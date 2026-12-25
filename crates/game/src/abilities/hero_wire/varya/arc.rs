@@ -148,6 +148,7 @@ pub(in crate::abilities::hero_wire) fn split_shield(
     let split = if let Some((offset, mut change)) = out[after..]
         .iter()
         .enumerate()
+        .rev()
         .find_map(|(i, m)| barrier(m).map(|c| (i, c)))
     {
         let split = change.set_mode == 0 && change.value + 0.001 >= amount;

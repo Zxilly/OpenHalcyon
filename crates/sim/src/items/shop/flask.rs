@@ -137,6 +137,12 @@ impl Room<'_> {
                 if energy > 0.
                     && self.uses_aral_regen()
                     && let Some(first) = income_start(events, actor)
+                    && !events[first..].iter().any(|event| {
+                        matches!(
+                            event,
+                            Event::Progression(ProgressionEvent::Level { id, .. }) if *id == actor
+                        )
+                    })
                 {
                     events.insert(first, pulse);
                 } else {
@@ -375,5 +381,36 @@ mod tests {
         assert!(w.entities.hp(0) > 0.);
         assert_eq!(w.entities.shield_state(0).barrier, 0.);
         assert!(!w.flask_available(0));
+    }
+
+    #[test]
+    fn aral_flask_energy_is_not_hoisted_ahead_of_same_tick_level_up() {
+        let mut w = hero(4, 350.);
+        w.entities.set_energy(0, 100.);
+        w.activate_healing_flask(1, 2000).unwrap();
+        let mut vitals = w.entities.vitals(0);
+        let mut events = vec![
+            ProgressionEvent::GoldAward {
+                id: 1,
+                amount: 15,
+                reward: RewardSource::PeriodicIncome,
+            }
+            .into(),
+            ProgressionEvent::Level { id: 1, level: 5 }.into(),
+        ];
+        w.state.tick += 1;
+        w.advance_flask(0, &mut vitals, &mut events);
+        let level_idx = events
+            .iter()
+            .position(|e| matches!(e, Event::Progression(ProgressionEvent::Level { id: 1, .. })))
+            .unwrap();
+        let pulse_idx = events
+            .iter()
+            .position(|e| matches!(e, Event::Item(ItemEvent::FlaskPulse { actor: 1, .. })))
+            .unwrap();
+        assert!(
+            pulse_idx > level_idx,
+            "FlaskPulse applied after Level must not be hoisted ahead of Level on the wire"
+        );
     }
 }

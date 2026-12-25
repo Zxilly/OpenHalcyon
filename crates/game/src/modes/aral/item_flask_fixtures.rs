@@ -151,7 +151,10 @@ async fn full_health_flask_reaches_owner_witness_and_observer_once_and_stays_hid
         }
     }
     let [mut witness, owner, enemy] = streams;
-    assert!(enemy.is_empty(), "{enemy:?}");
+    // Retail ARAL captures (ff8a37e1 #13690, 8033dd36 #14820) keep Flask
+    // activation/buff hidden in fog while streaming its barrier/energy/heal
+    // pulses on declared heroes so client bars stay authoritative.
+    compare(enemy, &original[2..]);
     assert!(witness.remove(0).is(Opcode::RequestActivateItemSelf));
     compare(witness, &original);
     compare(owner, &original[1..]);

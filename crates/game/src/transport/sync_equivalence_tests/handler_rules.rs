@@ -591,17 +591,9 @@ fn buff_compact_extended_duration_refresh_and_stack_modes_follow_native_rules() 
     assert!(hero(&mut model).buffs.contains_key(&1));
     assert!(hero(&mut model).buffs.contains_key(&3));
 
-    // 0x0443 stack updates: mode 0 adds (signed delta), non-zero sets absolute,
-    // and reaching zero ends definitions with native byte +0x2e set (`0xc67218`).
-    model.ingest(
-        &[
-            stack(2, 2, 0),
-            stack(2, (-10i32) as u32, 0),
-            stack(2, 7, 1),
-            stack(4, 0, 1),
-        ],
-        7,
-    );
+    // 0x0443 stack updates: native `0x82d760 -> 0xc048bc` always sets absolute stacks
+    // (ignoring transport padding), and reaching zero ends `f2e=1` definitions (`0xc67218`).
+    model.ingest(&[stack(2, 2, 0), stack(2, 7, 0), stack(4, 0, 0)], 7);
     assert_eq!(hero(&mut model).buffs[&2].stacks, 7);
     assert!(!hero(&mut model).buffs.contains_key(&4));
 

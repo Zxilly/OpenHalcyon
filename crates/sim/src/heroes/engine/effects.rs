@@ -856,6 +856,7 @@ impl KitEffect {
                     if ctx.room.bulwark_blocks_leap(i, dest) {
                         continue;
                     }
+                    ctx.supersede_flights(i, super::flight::Displacement::Superseded);
                     ctx.room.place_spell_actor(i, dest, ctx.events);
                     ctx.add_mark_ticks(i, marks::LYRA_PORTAL_USED, 1, 1, *cooldown_ticks);
                     ctx.add_decaying_speed_mark(

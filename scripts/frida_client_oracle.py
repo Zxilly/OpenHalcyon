@@ -1268,21 +1268,17 @@ class WireHeroModel(Authority):
         self._drop_buffs(at, hero, (instance,))
 
     def _modify_buff_stack(self, at: float, body: bytes) -> None:
-        # Native 0xc049cc -> 0xc6b0e0 -> 0xc67218 writes the count (or adds signed when
-        # mode byte == 0) and checks definition byte +0x2e when the written count is zero.
+        # Native 0x82d760 -> 0xc048bc passes hardcoded w4=1 (set_mode=1, absolute set)
+        # and never reads body[12..14] (2-byte zero transport padding on 16B wire frames).
+        # 0xc049cc -> 0xc6b0e0 -> 0xc67218 checks definition byte +0x2e when count is zero.
         target, instance, count = struct.unpack_from(">III", body)
         hero = self.heroes.get(target)
         buff = self._held_buff(target, instance)
         if buff is None:
             return
         stacks = self.buff_stacks.get((target, instance), BuffStacks())
-        written: Optional[int] = count
-        if body[12:13] == b"\0":
-            # The mode byte after the count: zero adds a signed amount.
-            signed = struct.unpack_from(">i", body, 8)[0]
-            written = None if stacks.count is None else max(stacks.count + signed, 0)
-        self.buff_stacks[target, instance] = stacks.write(written)
-        if hero is not None and written == 0 and buff_ends_on_zero_stacks(buff.definition):
+        self.buff_stacks[target, instance] = stacks.write(count)
+        if hero is not None and count == 0 and buff_ends_on_zero_stacks(buff.definition):
             self._drop_buffs(at, hero, (instance,))
 
     def _modify_buff_max_stacks(self, at: float, body: bytes) -> None:

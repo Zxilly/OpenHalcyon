@@ -469,7 +469,10 @@ mod tests {
         assert!(batch[2].is(Opcode::ModifyActorAttribute));
         assert!(batch[3].is(Opcode::ModifyActorResource));
         assert!(batch[4].is(Opcode::PlayTargetAbility));
-        assert_eq!(drain(&mut streams[0]), &batch[..3]);
+        // Retail ARAL streams paid energy debits and cast plays (batch[3..5])
+        // through fog to declared enemy seats so enemy energy stays synced;
+        // undeclared seats (streams[1]) still receive nothing.
+        assert_eq!(drain(&mut streams[0]), batch);
         assert!(drain(&mut streams[1]).is_empty());
     }
 }

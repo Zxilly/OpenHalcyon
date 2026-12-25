@@ -383,12 +383,24 @@ impl Pending {
     fn route(
         &self,
         world: &World,
+        views: &[View],
         deliveries: &[SeatTickFrame],
         cue: Option<&Envelope>,
         rewards: &[Message],
         frames: &mut AbilityTickFrames,
     ) {
         let aral = world.is_aral_lane();
+        let arc_reward = aral && !rewards.is_empty();
+        let energy_only = || -> Vec<Message> {
+            rewards
+                .iter()
+                .filter(|m| {
+                    halcyon_protocol::ResourceChange::read(m)
+                        .is_some_and(|c| c.resource() == halcyon_protocol::ActorResource::Energy)
+                })
+                .cloned()
+                .collect()
+        };
         for &seat in &self.seats {
             let delivery = TargetedDelivery::PrivateSeat(seat);
             let frame = deliveries.get(seat);
@@ -403,7 +415,7 @@ impl Pending {
             let no_damage = (primary || aral && basic)
                 && (aral || !frame.is_some_and(|f| f.visible_deaths.contains(&self.target)));
             if let Some(cue) = witnessed
-                && (contact.is_some() || aral && no_damage)
+                && (contact.is_some() || aral && no_damage || arc_reward)
             {
                 let (first, sight, offset, len) = contact.map_or((0, 0, 0, 0), |(hit, len)| {
                     (hit.first, hit.sight, hit.offset, len)
@@ -414,7 +426,7 @@ impl Pending {
                     sight,
                     offset,
                     len,
-                    marker: self.message.clone(),
+                    marker: Some(self.message.clone()),
                     before: if contact.is_some() {
                         cue.before.clone()
                     } else {
@@ -436,6 +448,47 @@ impl Pending {
                         .impact_and_cleanup
                         .push((delivery, vec![beam.clone()]));
                 }
+                if arc_reward {
+                    let energy = energy_only();
+                    if !energy.is_empty() {
+                        frames.impact_and_cleanup.push((delivery, energy));
+                    }
+                }
+            }
+        }
+        if arc_reward {
+            let source_index = world.entities.gameplay_index(self.source);
+            let mut cached_energy: Option<Vec<Message>> = None;
+            for (seat, view) in views.iter().enumerate() {
+                if self.seats.contains(&seat) || !view.knows(self.source) {
+                    continue;
+                }
+                let Some(viewer) = world.entities.get(seat) else {
+                    continue;
+                };
+                let source_visible = source_index.is_some_and(|idx| seen(world, viewer.team, idx));
+                if source_visible {
+                    frames.rise_hits.push(Hit {
+                        seat,
+                        first: 0,
+                        sight: 0,
+                        offset: 0,
+                        len: 0,
+                        marker: None,
+                        before: Vec::new(),
+                        after: Vec::new(),
+                        source: self.source,
+                        rewards: rewards.to_vec(),
+                        current: false,
+                    });
+                } else {
+                    let energy = cached_energy.get_or_insert_with(energy_only);
+                    if !energy.is_empty() {
+                        frames
+                            .impact_and_cleanup
+                            .push((TargetedDelivery::PrivateSeat(seat), energy.clone()));
+                    }
+                }
             }
         }
     }
@@ -449,7 +502,7 @@ pub(super) struct Hit {
     sight: usize,
     pub(super) offset: usize,
     pub(super) len: usize,
-    marker: Message,
+    marker: Option<Message>,
     before: Vec<Message>,
     after: Vec<Message>,
     rewards: Vec<Message>,
@@ -475,7 +528,9 @@ impl Hit {
         impacts.splice(self.sight..self.sight, self.before.iter().cloned());
         // ARAL 07 #52819..23 and #23931..35. The beam opens before Travel.
         // Both sight grants precede any 253 cancellation and the damage.
-        impacts.insert(self.first, self.marker.clone());
+        if let Some(marker) = &self.marker {
+            impacts.insert(self.first, marker.clone());
+        }
     }
 }
 
@@ -800,7 +855,7 @@ pub(super) fn collect(
             true_sight,
         }
         .project(world, state, None, Origin::Live, witnessed);
-        let rewards = if cue.is_some() {
+        let rewards = if cue.is_some() || world.is_aral_lane() {
             pending
                 .reward
                 .map(|r| r.apply(state, world.tick))
@@ -821,8 +876,16 @@ pub(super) fn collect(
                     .cloned()
                     .collect(),
             ));
+        } else if world.is_aral_lane() && !rewards.is_empty() {
+            frames.impact_and_cleanup.push((
+                TargetedDelivery::Observers {
+                    source,
+                    target: None,
+                },
+                rewards.clone(),
+            ));
         }
-        pending.route(world, deliveries, cue.as_ref(), &rewards, frames);
+        pending.route(world, views, deliveries, cue.as_ref(), &rewards, frames);
     }
 }
 
@@ -848,7 +911,7 @@ mod tests {
             sight: 1,
             offset: 1,
             len: 1,
-            marker: recorded[&85394].clone(),
+            marker: Some(recorded[&85394].clone()),
             before: Vec::new(),
             after: messages(&[85400, 85401]),
             current: true,
@@ -858,7 +921,7 @@ mod tests {
             first: 3,
             sight: 3,
             offset: 3,
-            marker: recorded[&85437].clone(),
+            marker: Some(recorded[&85437].clone()),
             before: messages(&[85438, 85439]),
             after: Vec::new(),
             current: false,
@@ -885,5 +948,86 @@ mod tests {
             );
             assert_eq!(frame.phase5_cleanup_clock, messages(&[85422]));
         }
+    }
+
+    #[test]
+    fn varya_arc_hits_without_health_impact_split_tail_barrier_and_keep_energy() {
+        use halcyon_protocol::{ActorResource, ResourceChange};
+
+        let actor = u32::from(wire_id(5));
+        let delta = |resource: ActorResource, value: f32| {
+            ResourceChange {
+                actor,
+                value,
+                index: resource.raw(),
+                set_mode: 0,
+                flags: [1, 0],
+            }
+            .message()
+        };
+        let barrier_buff = |inst: u32| {
+            super::super::packets::grant_effect(actor, actor, inst, Def::VaryaBBarrier, 2.0, None)
+        };
+        let damaged_hit = Hit {
+            seat: 0,
+            source: 5,
+            first: 0,
+            sight: 0,
+            offset: 0,
+            len: 1,
+            marker: None,
+            before: Vec::new(),
+            after: Vec::new(),
+            rewards: vec![
+                delta(ActorResource::Energy, 170.0),
+                barrier_buff(1),
+                delta(ActorResource::Barrier, 64.0),
+                delta(ActorResource::Barrier, 64.0),
+                barrier_buff(2),
+                delta(ActorResource::Barrier, 64.0),
+            ],
+            current: false,
+        };
+        let invulnerable_hit = Hit {
+            first: 0,
+            sight: 0,
+            offset: 0,
+            len: 0,
+            rewards: vec![
+                delta(ActorResource::Energy, 170.0),
+                barrier_buff(3),
+                delta(ActorResource::Barrier, 64.0),
+                barrier_buff(4),
+                delta(ActorResource::Barrier, 64.0),
+            ],
+            ..damaged_hit.clone()
+        };
+        let mut frame = SeatTickFrame {
+            phase4_impacts_health: vec![
+                Message::health_impact(u32::from(wire_id(1)), actor, -150.0, 74, 0, 0),
+                delta(ActorResource::Barrier, 320.0),
+            ],
+            ..Default::default()
+        };
+        // Process in descending offset order just like AbilityTickFrames::place_contacts.
+        damaged_hit.place(&mut frame);
+        invulnerable_hit.place(&mut frame);
+
+        let energy_sum: f32 = frame
+            .phase4_impacts_health
+            .iter()
+            .filter_map(ResourceChange::read)
+            .filter(|c| c.actor == actor && c.resource() == ActorResource::Energy)
+            .map(|c| c.value)
+            .sum();
+        let barrier_sum: f32 = frame
+            .phase4_impacts_health
+            .iter()
+            .filter_map(ResourceChange::read)
+            .filter(|c| c.actor == actor && c.resource() == ActorResource::Barrier)
+            .map(|c| c.value)
+            .sum();
+        assert!((energy_sum - 340.0).abs() < 0.001, "energy={energy_sum}");
+        assert!((barrier_sum - 320.0).abs() < 0.001, "barrier={barrier_sum}");
     }
 }

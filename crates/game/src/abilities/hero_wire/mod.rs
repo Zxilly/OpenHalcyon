@@ -4167,6 +4167,29 @@ fn restored_energy(events: &[Event]) -> BTreeMap<u32, f32> {
     restored
 }
 
+fn aral_paid_cast_delivery(
+    scope: ProjectileScope,
+    world: &World,
+    source: u32,
+    target: Option<u32>,
+    paid: bool,
+) -> TargetedDelivery {
+    // Retail ARAL captures (ff8a37e1/8033dd36/b98d3255) stream paid enemy hero
+    // casts (0x041D energy debit + 0x0415/0x0416 play) through fog whenever the
+    // caster (and any hero target) is already declared on the client.
+    let target_is_declared_hero = target.is_none_or(|id| {
+        world
+            .entities
+            .gameplay_index(id)
+            .is_some_and(|i| world.entities[i].kind == Kind::Hero)
+    });
+    if scope == ProjectileScope::Aral && paid && target_is_declared_hero {
+        TargetedDelivery::AllDeclared { actor: source }
+    } else {
+        TargetedDelivery::VisibleTo { source, target }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_cast_release_followup(
     world: &World,
@@ -4200,6 +4223,7 @@ fn collect_cast_release_followup(
         return;
     }
     let payment = state.take_payment(source, slot);
+    let paid = payment.is_some();
     let Some(profile) = hero_wire_profile(actor.type_id) else {
         return;
     };
@@ -4797,10 +4821,7 @@ fn collect_cast_release_followup(
 
     if !batch.is_empty() {
         frames.cast_and_launch.push((
-            TargetedDelivery::VisibleTo {
-                source,
-                target: tid,
-            },
+            aral_paid_cast_delivery(scope, world, source, tid, paid),
             batch,
         ));
     }
@@ -4816,13 +4837,15 @@ fn collect_cancel_cleanup(
     state.cast_started.remove(&(caster_id, data_slot(slot)));
     // The energy is gone even when the play was still waiting for a release.
     if let Some(payment) = state.take_payment(caster_id, slot) {
-        frames.impact_and_cleanup.push((
+        let delivery = if world.is_aral_lane() {
+            TargetedDelivery::AllDeclared { actor: caster_id }
+        } else {
             TargetedDelivery::VisibleTo {
                 source: caster_id,
                 target: None,
-            },
-            vec![payment],
-        ));
+            }
+        };
+        frames.impact_and_cleanup.push((delivery, vec![payment]));
     }
     if state.blitz_paid_casts.remove(&(caster_id, data_slot(slot)))
         && let Some(actor) = world.entities.iter_views().find(|e| e.id == caster_id)
@@ -6021,7 +6044,20 @@ fn collect_event_frames(
                 ));
             }
             Event::HeroAbility(HeroAbilityEvent::VaryaStormStarted { source, cost }) => {
+                let before = frames.cast_and_launch.len();
                 varya::storm(world, state, source, cost, &mut frames);
+                if scope == ProjectileScope::Aral && cost > 0.0 {
+                    for (delivery, _) in &mut frames.cast_and_launch[before..] {
+                        if *delivery
+                            == (TargetedDelivery::VisibleTo {
+                                source,
+                                target: None,
+                            })
+                        {
+                            *delivery = TargetedDelivery::AllDeclared { actor: source };
+                        }
+                    }
+                }
             }
             Event::HeroAbility(HeroAbilityEvent::EffectCooldownStarted {
                 source,
@@ -6067,15 +6103,14 @@ fn collect_event_frames(
                     .and_then(|seat| seat.native_abilities.catalog_cast.as_ref())
                     .filter(|p| p.matches(source, AbilitySlot::B, CastTarget::Point(point)));
                 let mut batch = varya_dash_messages(world, source, point, phase, pending);
-                if let Some(payment) = state.take_payment(source, AbilitySlot::B) {
+                let payment = state.take_payment(source, AbilitySlot::B);
+                let paid = payment.is_some();
+                if let Some(payment) = payment {
                     batch.insert(0, payment);
                 }
                 arc_recursion::dash(world, state, source, phase, &mut batch);
                 frames.cast_and_launch.push((
-                    TargetedDelivery::VisibleTo {
-                        source,
-                        target: None,
-                    },
+                    aral_paid_cast_delivery(scope, world, source, None, paid),
                     batch,
                 ));
             }
@@ -6196,14 +6231,13 @@ fn collect_event_frames(
                                 varya::begin_spear(state, source, world.tick, play, &mut batch);
                             }
                         }
-                        if let Some(payment) = state.take_payment(source, slot) {
+                        let payment = state.take_payment(source, slot);
+                        let paid = payment.is_some();
+                        if let Some(payment) = payment {
                             batch.insert(0, payment);
                         }
                         frames.cast_and_launch.push((
-                            TargetedDelivery::VisibleTo {
-                                source,
-                                target: target_id,
-                            },
+                            aral_paid_cast_delivery(scope, world, source, target_id, paid),
                             batch,
                         ));
                     }

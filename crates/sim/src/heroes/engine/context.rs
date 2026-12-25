@@ -2580,7 +2580,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     }
 
     /// Stops an actor's older flights from dragging it back to their own path.
-    fn supersede_flights(&mut self, actor_idx: usize, reason: Displacement) {
+    pub(super) fn supersede_flights(&mut self, actor_idx: usize, reason: Displacement) {
         let owner_id = self.room.entities[actor_idx].id;
         // Twister owns its movement and contacts in a native spell. Once
         // displaced, Karas no longer traverses that path or hits along it.

@@ -1005,3 +1005,238 @@ async fn aral_fogged_enemy_streams_regen_and_open_ground_trap_does_not_leak_aux(
         "hidden open-ground enemy near a ScoutTrap must not leak aux = MASK_NORMAL"
     );
 }
+
+#[tokio::test]
+async fn aral_fogged_enemy_streams_lifespring_heals_npc_damage_and_paid_casts() {
+    use halcyon_protocol::{ActorResource, ImpactBody, ResourceChange};
+    use halcyon_sim::{
+        CastTarget, CombatEvent, EquipmentHeal, Event, HealKind, HeroAbilityEvent, ImpactEffect,
+        ItemEvent, Kind, Position,
+    };
+
+    let shared = room_with_six_seats();
+    let mut room = shared.lock().unwrap();
+    room.phase(crate::RoomPhase::Running);
+    let mut rx = connect(&mut room, 0);
+    let team = room.world.entities[0].team;
+    let opening = aral::opening(&mut room, 0, Some(team));
+    room.scene_views[0].declarations(&opening);
+
+    let enemy_idx = (1..6)
+        .find(|&i| room.world.entities[i].team != team)
+        .unwrap();
+    let enemy_id = room.world.entities[enemy_idx].id;
+    let enemy_wire = u32::from(messages::wire_id(enemy_id));
+    let ally_id = room.world.entities[0].id;
+    let turret_id = room
+        .world
+        .entities
+        .iter()
+        .find(|e| e.kind == Kind::Tower && e.team == team)
+        .unwrap()
+        .id;
+    let turret_wire = u32::from(messages::wire_id(turret_id));
+
+    // Place viewer far away and hide enemy hero in fog.
+    room.world
+        .entities
+        .set_position(0, Position { x: -40.0, y: 0.0 });
+    room.world
+        .entities
+        .set_position(enemy_idx, Position { x: 24.0, y: 0.0 });
+    room.visible[usize::from(team)].remove(&enemy_id);
+
+    let events = [
+        Event::Item(ItemEvent::LifespringPulse {
+            actor: enemy_id,
+            amount: 12.5,
+            during_respawn: false,
+        }),
+        Event::Item(ItemEvent::EquipmentHeal {
+            actor: enemy_id,
+            kind: EquipmentHeal::Vampirism,
+            amount: 18.25,
+        }),
+        Event::Combat(CombatEvent::Heal {
+            source: enemy_id,
+            target: enemy_id,
+            amount: 42.0,
+            hp: 1000.0,
+            kind: HealKind::Ability,
+        }),
+        Event::Combat(CombatEvent::Damage {
+            source: turret_id,
+            target: enemy_id,
+            amount: 150.0,
+            hp: 850.0,
+            effect: ImpactEffect::Standard,
+            projectile: None,
+            presentation: None,
+        }),
+        // Hero-vs-hero fog damage must remain hidden (verified by verify_aral_seats.py).
+        Event::Combat(CombatEvent::Damage {
+            source: ally_id,
+            target: enemy_id,
+            amount: 77.0,
+            hp: 773.0,
+            effect: ImpactEffect::Standard,
+            projectile: None,
+            presentation: None,
+        }),
+    ];
+    room.replicate(&events);
+    let sent: Vec<Message> = std::iter::from_fn(|| rx.try_recv().ok())
+        .flat_map(Delivery::into_records)
+        .collect();
+
+    let hp_deltas: Vec<_> = sent
+        .iter()
+        .filter_map(ResourceChange::read)
+        .filter(|r| r.actor == enemy_wire && r.resource() == ActorResource::Hp)
+        .map(|r| (r.value, r.set_mode))
+        .collect();
+    assert!(
+        hp_deltas.contains(&(12.5, 0)),
+        "ARAL must stream living LifespringPulse for declared fogged enemy: {hp_deltas:?}"
+    );
+
+    let impacts: Vec<_> = sent
+        .iter()
+        .filter(|m| m.is(Opcode::HealthImpact))
+        .filter_map(|m| ImpactBody::read_body(&m.body).ok())
+        .filter(|i| i.target == enemy_wire)
+        .map(|i| (i.source, i.operand))
+        .collect();
+    assert!(
+        impacts.contains(&(u32::MAX, 18.25)),
+        "ARAL must stream fogged EquipmentHeal(Vampirism): {impacts:?}"
+    );
+    assert!(
+        impacts.contains(&(enemy_wire, 42.0)),
+        "ARAL must stream fogged CombatEvent::Heal: {impacts:?}"
+    );
+    assert!(
+        impacts.contains(&(turret_wire, -150.0)),
+        "ARAL must stream fogged turret 0x041E damage on declared enemy hero: {impacts:?}"
+    );
+    assert!(
+        !impacts.iter().any(|&(_, amt)| (amt + 77.0).abs() < 1e-3),
+        "ARAL must keep hero-vs-hero fog damage private: {impacts:?}"
+    );
+
+    // Paid ARAL cast in fog (e.g. Varya Spear) must stream its 0x041D energy debit + 0x0416 play.
+    let data = halcyon_data::GameData::builtin();
+    room.world.select_hero(enemy_idx, "Varya", data).unwrap();
+    let spear_event = Event::HeroAbility(HeroAbilityEvent::VaryaSpearStarted {
+        source: enemy_id,
+        target: CastTarget::Point(Position { x: 10.0, y: 0.0 }),
+        cost: 475.0,
+    });
+    crate::abilities::publish_before_impacts(&mut room, &[spear_event]);
+    let cast_sent: Vec<Message> = std::iter::from_fn(|| rx.try_recv().ok())
+        .flat_map(Delivery::into_records)
+        .collect();
+    assert!(
+        cast_sent.iter().any(|m| {
+            ResourceChange::read(m).is_some_and(|r| {
+                r.actor == enemy_wire
+                    && r.resource() == ActorResource::Energy
+                    && r.set_mode == 0
+                    && (r.value + 475.0).abs() < 1e-3
+            })
+        }),
+        "ARAL must stream paid fogged Varya A energy debit: {cast_sent:?}"
+    );
+    assert!(
+        cast_sent.iter().any(|m| m.is(Opcode::PlayPointAbility)),
+        "ARAL paid fogged cast must pair its 0x041D debit with 0x0416 play: {cast_sent:?}"
+    );
+}
+
+#[test]
+fn lyra_portal_supersedes_active_fixed_dash() {
+    use halcyon_sim::{
+        AbilitySlot, CastTarget, CombatEvent, Command, ForcedMoveKind, Position, TICK_HZ, World,
+    };
+
+    let data = halcyon_data::GameData::builtin();
+    let mut world = World::from_data(901, 6, data).unwrap();
+    world.use_six_human_roster().unwrap();
+    world.use_aral_lane().unwrap();
+    world.enable_builtin_hero_kits();
+    world.set_external_bot_driver(true);
+    world.select_hero(0, "Lyra", data).unwrap();
+    world.select_hero(1, "Lance", data).unwrap();
+    world.entities.set_level(0, 6);
+    world.entities.set_level(1, 6);
+    world.entities.set_ability_ranks(0, [2, 2, 1]);
+    world.entities.set_ability_ranks(1, [2, 2, 1]);
+    world.entities.set_energy(0, 1000.0);
+    world.entities.set_energy(1, 1000.0);
+
+    // Place Lyra and Lance on the same team near lane center.
+    let gate_a = Position { x: -18.0, y: 4.0 };
+    let gate_b = Position { x: -10.0, y: 4.0 };
+    world.entities[0].team = 1;
+    world.entities[1].team = 1;
+    world.entities.set_position(0, gate_a);
+    world
+        .entities
+        .set_position(1, Position { x: -15.0, y: 4.0 });
+    world.tick = 40 * TICK_HZ;
+
+    // Lyra opens Arcane Passage from gate_a -> gate_b.
+    let lyra_id = world.entities[0].id;
+    let lance_id = world.entities[1].id;
+    world
+        .command(
+            lyra_id,
+            Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::Point(gate_b),
+            },
+        )
+        .unwrap();
+    for _ in 0..12 {
+        world.step();
+    }
+
+    // Lance dashes west through gate_a toward (-23.0, 4.0).
+    world
+        .command(
+            lance_id,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(Position { x: -23.0, y: 4.0 }),
+            },
+        )
+        .unwrap();
+    let mut portal_dest = None;
+    for _ in 0..20 {
+        let evs = world.step();
+        for ev in &evs {
+            if let halcyon_sim::Event::Combat(CombatEvent::ForcedMove {
+                actor,
+                kind: ForcedMoveKind::Portal,
+                destination,
+                ..
+            }) = *ev
+                && actor == lance_id
+            {
+                portal_dest = Some(destination);
+            }
+        }
+        if let Some(dest) = portal_dest {
+            // Once portalled, Lance's superseded FixedDash must NOT pull him back west.
+            let pos = world.entities.position(1);
+            assert!(
+                (pos.x - dest.x).hypot(pos.y - dest.y) < 0.5,
+                "superseded FixedDash must not pull Lance back from LyraPortal exit {dest:?}; got {pos:?}"
+            );
+        }
+    }
+    assert!(
+        portal_dest.is_some(),
+        "expected Lance to transit LyraPortal during dash"
+    );
+}

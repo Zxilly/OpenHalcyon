@@ -1518,12 +1518,9 @@ impl WireClientModel {
             if let Some(actor) = self.actors.get_mut(&stack.target)
                 && let Some(buff) = actor.buffs.get_mut(&stack.instance)
             {
-                let requested = if stack.suffix.first() == Some(&0) {
-                    // The native mode byte follows the count. Zero adds.
-                    buff.stacks.saturating_add_signed(stack.count as i32)
-                } else {
-                    stack.count
-                };
+                // Native `0x82d760 -> 0xc048bc` passes hardcoded `w4 = 1` (absolute set)
+                // and ignores the 2-byte zero transport padding on 16-byte wire frames.
+                let requested = stack.count;
                 // The setter `0xc67518` clamps every write to the stored limit.
                 buff.stacks = buff
                     .max_stacks
@@ -4412,7 +4409,8 @@ fn a_lower_stack_limit_truncates_to_sixteen_bits_and_caps_later_writes() {
     assert_eq!(stacks(&model), (3, Some(3)));
     model.ingest(&[write(7, &[])], 3);
     assert_eq!(stacks(&model), (3, Some(3)));
-    model.ingest(&[write(1, &[]), write(1, &[0, 0])], 4);
+    // Native `0x82d760 -> 0xc048bc` always sets absolute stacks; `[0, 0]` is transport padding.
+    model.ingest(&[write(1, &[]), write(2, &[0, 0])], 4);
     assert_eq!(stacks(&model), (2, Some(3)));
     model.ingest(&[write(9, &[0, 0])], 5);
     assert_eq!(stacks(&model), (3, Some(3)));

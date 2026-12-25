@@ -611,6 +611,34 @@ pub(crate) fn publish_visible(room: &mut Room, actors: &[u32], frames: &[Message
     publish_projected(room, actors, frames, |_| None);
 }
 
+fn is_paid_energy_cast(frames: &[Message]) -> bool {
+    frames.iter().any(|m| {
+        halcyon_protocol::ResourceChange::read(m).is_some_and(|r| {
+            r.resource() == halcyon_protocol::ActorResource::Energy
+                && r.set_mode == 0
+                && r.value < 0.0
+        })
+    })
+}
+
+/// Retail ARAL streams only the cast's energy debit and play (`0x041D`/`0x0415`/`0x0416`)
+/// through fog; self-buffs and stat deltas (e.g. Ringo Twirling Silver) stay hidden until reveal.
+fn fog_energy_cast_messages(frames: &[Message]) -> Batch {
+    frames
+        .iter()
+        .filter(|m| {
+            m.is(crate::Opcode::PlayTargetAbility)
+                || m.is(crate::Opcode::PlayPointAbility)
+                || halcyon_protocol::ResourceChange::read(m).is_some_and(|r| {
+                    r.resource() == halcyon_protocol::ActorResource::Energy
+                        && r.set_mode == 0
+                        && r.value < 0.0
+                })
+        })
+        .cloned()
+        .collect()
+}
+
 /// Allocate effects once. Only diverging scene histories need a private batch.
 fn publish_projected(
     room: &mut Room,
@@ -620,17 +648,28 @@ fn publish_projected(
 ) {
     if let Some(event_index) = room.ability_wire.defer_legacy_event {
         let legacy = room.legacy_aral();
+        // Retail ARAL captures (ff8a37e1 #5282/#13736, 8033dd36 #3487, b98d3255 #17376)
+        // stream paid mana casts (0x041D energy debit + 0x0415/0x0416 play) through fog
+        // on already-declared actors so enemy energy bars remain authoritative.
+        let fog_paid = legacy && is_paid_energy_cast(frames);
         let mut seat_batches = Vec::new();
         for (i, seat) in room.seats.iter().enumerate() {
             let team = usize::from(room.world.entities[i].team);
+            let all_known = actors.iter().all(|id| room.scene_views[i].knows(*id));
+            let all_visible = actors.iter().all(|id| room.visible[team].contains(id));
             if seat.scene_events_ready()
-                && actors.iter().all(|id| {
-                    room.scene_views[i].knows(*id) && (!legacy || room.visible[team].contains(id))
-                })
+                && all_known
+                && (!legacy || all_visible || fog_paid)
                 && seat.gameplay_peer().is_some()
             {
-                let records = project(&room.scene_views[i]).unwrap_or_else(|| frames.to_vec());
-                seat_batches.push((i, records));
+                let records = if legacy && !all_visible {
+                    fog_energy_cast_messages(frames)
+                } else {
+                    project(&room.scene_views[i]).unwrap_or_else(|| frames.to_vec())
+                };
+                if !records.is_empty() {
+                    seat_batches.push((i, records));
+                }
             }
         }
         let observer_batches = room.collect_observer_projections(|view| {
@@ -666,23 +705,33 @@ fn publish_projected_to_seats(
     project: impl Fn(&crate::replication::slots::tower_aggro::View) -> Option<Batch>,
 ) {
     let legacy = room.legacy_aral();
+    let fog_paid = legacy && is_paid_energy_cast(frames);
     let mut shared = None;
     for (i, seat) in room.seats.iter().enumerate() {
         let team = usize::from(room.world.entities[i].team);
+        let all_known = actors.iter().all(|id| room.scene_views[i].knows(*id));
+        let all_visible = actors.iter().all(|id| room.visible[team].contains(id));
         if seat.scene_events_ready()
-            && actors.iter().all(|id| {
-                room.scene_views[i].knows(*id) && (!legacy || room.visible[team].contains(id))
-            })
+            && all_known
+            && (!legacy || all_visible || fog_paid)
             && let Some(peer) = seat.gameplay_peer()
         {
-            let records = project(&room.scene_views[i]).map_or_else(
-                || {
-                    shared
-                        .get_or_insert_with(|| TeamBatch::new(frames.to_vec()))
-                        .clone()
-                },
-                TeamBatch::new,
-            );
+            let records = if legacy && !all_visible {
+                let fog_msgs = fog_energy_cast_messages(frames);
+                if fog_msgs.is_empty() {
+                    continue;
+                }
+                TeamBatch::new(fog_msgs)
+            } else {
+                project(&room.scene_views[i]).map_or_else(
+                    || {
+                        shared
+                            .get_or_insert_with(|| TeamBatch::new(frames.to_vec()))
+                            .clone()
+                    },
+                    TeamBatch::new,
+                )
+            };
             // The projected batch bypasses the normal seat frame flush.
             room.scene_views[i]
                 .mirror

@@ -614,7 +614,8 @@ class ModelTests(unittest.TestCase):
             (oracle.OP_MODIFY_BUFF_MAX_STACKS, stacks(0x10003), (3, 3)),
             (oracle.OP_MODIFY_BUFF_STACK, stacks(7), (3, 3)),
             (oracle.OP_MODIFY_BUFF_STACK, stacks(1), (1, 3)),
-            (oracle.OP_MODIFY_BUFF_STACK, stacks(1, 0, 0), (2, 3)),
+            # Native 0x82d760 -> 0xc048bc hardcodes set_mode=1; trailing 0x0000 is transport padding.
+            (oracle.OP_MODIFY_BUFF_STACK, stacks(2, 0, 0), (2, 3)),
             (oracle.OP_MODIFY_BUFF_STACK, stacks(9, 0, 0), (3, 3)),
         ):
             model.apply(2.0, op, body)
@@ -641,6 +642,13 @@ class ModelTests(unittest.TestCase):
                     (2.0, oracle.OP_MODIFY_BUFF_STACK, struct.pack(">III", HERO, 1, 0)),
                 )
                 self.assertEqual(after_set.persistent_buffs, ())
+
+                # Padded 14-byte live/ARAL wire frames (`00 00` transport padding) also set 0.
+                after_padded_set = self.after(
+                    (1.0, wire.OP_APPLY_BUFF_EXTENDED, extended),
+                    (2.0, oracle.OP_MODIFY_BUFF_STACK, struct.pack(">III2x", HERO, 1, 0)),
+                )
+                self.assertEqual(after_padded_set.persistent_buffs, ())
 
                 after_dec = self.after(
                     (1.0, wire.OP_APPLY_BUFF_EXTENDED, extended),

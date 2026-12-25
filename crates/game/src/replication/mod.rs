@@ -3796,43 +3796,177 @@ impl Room {
                 }
                 continue;
             }
-            // A dead ARAL hero can still receive a nominal Lifespring write.
-            // Use only its existing declaration, without restoring vision.
+            // ARAL heroes receive Lifespring 0x041D HP writes through fog and
+            // death (retail ff8a37e1/8033dd36/b98d3255 stream enemy HP regen
+            // continuously in fog). Use only existing declarations, without
+            // restoring vision or duplicating newly declared hero bars.
             if let Event::Item(ItemEvent::LifespringPulse {
                 actor,
-                during_respawn: true,
+                during_respawn,
                 ..
             }) = *ev
+                && (during_respawn || (legacy_aral && !newly_declared.contains(&actor)))
             {
-                SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
-                for &seat in &team_seats {
-                    if self.scene_views[seat].knows(actor) {
-                        messages::append_combat(
-                            &mut seat_frames[seat].phase4_impacts_health,
-                            &self.world,
-                            ev,
-                            |id| id == actor,
-                        );
+                let receives = |seat: usize| {
+                    self.scene_views[seat].knows(actor)
+                        && (during_respawn || !partial_spawns.contains(&(seat, actor)))
+                };
+                if !during_respawn && team_seats.iter().all(|&seat| receives(seat)) {
+                    messages::append_combat(&mut phase4_shared, &self.world, ev, |id| id == actor);
+                } else if team_seats.iter().any(|&seat| receives(seat)) {
+                    SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
+                    for &seat in &team_seats {
+                        if receives(seat) {
+                            messages::append_combat(
+                                &mut seat_frames[seat].phase4_impacts_health,
+                                &self.world,
+                                ev,
+                                |id| id == actor,
+                            );
+                        }
                     }
                 }
                 continue;
             }
             // ARAL 01 #15969..70. The last Flask heal follows removal of
             // the unspent barrier. Each seat owns its previous shield value.
+            // Retail ARAL captures (ff8a37e1 #13690, 8033dd36 #14820) stream
+            // enemy Flask pulses through fog on existing declarations.
             if let Event::Item(ItemEvent::FlaskPulse { actor, shields, .. }) = *ev
                 && let Some(hero) = hero_shields(actor)
             {
-                if known(actor) && !newly_declared.contains(&actor) {
-                    if let Some(current) = shields {
-                        SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
-                        for &seat in &team_seats {
-                            hero.change(current, current).append(
+                if !newly_declared.contains(&actor) {
+                    if known(actor) {
+                        if let Some(current) = shields {
+                            SeatTickFrame::flush_impacts(
+                                &mut phase4_shared,
+                                &team_seats,
+                                seat_frames,
+                            );
+                            for &seat in &team_seats {
+                                hero.change(current, current).append(
+                                    &mut seat_frames[seat].phase4_impacts_health,
+                                    &mut self.scene_views[seat],
+                                );
+                            }
+                        }
+                        messages::append_combat(&mut phase4_shared, &self.world, ev, known);
+                    } else if legacy_aral {
+                        if let Some(current) = shields {
+                            SeatTickFrame::flush_impacts(
+                                &mut phase4_shared,
+                                &team_seats,
+                                seat_frames,
+                            );
+                            for &seat in &team_seats {
+                                if self.scene_views[seat].knows(actor)
+                                    && !partial_spawns.contains(&(seat, actor))
+                                {
+                                    hero.change(current, current).append(
+                                        &mut seat_frames[seat].phase4_impacts_health,
+                                        &mut self.scene_views[seat],
+                                    );
+                                }
+                            }
+                        }
+                        let receives = |seat: usize| {
+                            self.scene_views[seat].knows(actor)
+                                && !partial_spawns.contains(&(seat, actor))
+                        };
+                        if team_seats.iter().all(|&seat| receives(seat)) {
+                            messages::append_combat(&mut phase4_shared, &self.world, ev, |id| {
+                                id == actor
+                            });
+                        } else if team_seats.iter().any(|&seat| receives(seat)) {
+                            SeatTickFrame::flush_impacts(
+                                &mut phase4_shared,
+                                &team_seats,
+                                seat_frames,
+                            );
+                            for &seat in &team_seats {
+                                if receives(seat) {
+                                    messages::append_combat(
+                                        &mut seat_frames[seat].phase4_impacts_health,
+                                        &self.world,
+                                        ev,
+                                        |id| id == actor,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            // Retail ARAL captures stream enemy equipment and ability heals
+            // through fog on declared heroes (ff8a37e1 #19297..99).
+            if legacy_aral
+                && let Event::Item(ItemEvent::EquipmentHeal { actor, .. }) = *ev
+                && !known(actor)
+                && !newly_declared.contains(&actor)
+                && self
+                    .world
+                    .entities
+                    .gameplay_index(actor)
+                    .is_some_and(|i| self.world.entities[i].kind == Kind::Hero)
+            {
+                let receives = |seat: usize| {
+                    self.scene_views[seat].knows(actor) && !partial_spawns.contains(&(seat, actor))
+                };
+                if team_seats.iter().all(|&seat| receives(seat)) {
+                    messages::append_combat(&mut phase4_shared, &self.world, ev, |id| id == actor);
+                } else if team_seats.iter().any(|&seat| receives(seat)) {
+                    SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
+                    for &seat in &team_seats {
+                        if receives(seat) {
+                            messages::append_combat(
                                 &mut seat_frames[seat].phase4_impacts_health,
-                                &mut self.scene_views[seat],
+                                &self.world,
+                                ev,
+                                |id| id == actor,
                             );
                         }
                     }
-                    messages::append_combat(&mut phase4_shared, &self.world, ev, known);
+                }
+                continue;
+            }
+            if legacy_aral
+                && let Event::Combat(CombatEvent::Heal {
+                    source,
+                    target,
+                    kind,
+                    ..
+                }) = *ev
+                && (!known(target) || !known(source))
+                && !newly_declared.contains(&target)
+                && self
+                    .world
+                    .entities
+                    .gameplay_index(target)
+                    .is_some_and(|i| self.world.entities[i].kind == Kind::Hero)
+            {
+                let receives = |seat: usize| {
+                    let view = &self.scene_views[seat];
+                    view.knows(target)
+                        && !partial_spawns.contains(&(seat, target))
+                        && (kind == halcyon_sim::HealKind::Lifesteal || view.knows(source))
+                };
+                if team_seats.iter().all(|&seat| receives(seat)) {
+                    messages::append_combat(&mut phase4_shared, &self.world, ev, |id| {
+                        id == target || id == source
+                    });
+                } else if team_seats.iter().any(|&seat| receives(seat)) {
+                    SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
+                    for &seat in &team_seats {
+                        if receives(seat) {
+                            messages::append_combat(
+                                &mut seat_frames[seat].phase4_impacts_health,
+                                &self.world,
+                                ev,
+                                |id| id == target || id == source,
+                            );
+                        }
+                    }
                 }
                 continue;
             }
@@ -3850,6 +3984,32 @@ impl Room {
                 && frame.contacts.saw_fatal_impact(ev_idx, viewer_team)
                 && matches!(*ev, Event::Combat(CombatEvent::Damage { source, target, .. })
                     if frame.fallen.contains(&target) && !known(target) && known(source));
+            // Retail ARAL captures (8033dd36 #5315/#5385, b98d3255 #11581/#11583)
+            // stream non-hero (turret/minion/neutral) 0x041E damage on fogged
+            // declared heroes so client HP tracks accurately without disclosing
+            // hero-vs-hero brush contacts.
+            let aral_fog_npc_hero_damage = legacy_aral
+                && matches!(
+                    *ev,
+                    Event::Combat(CombatEvent::Damage {
+                        source,
+                        target,
+                        presentation,
+                        ..
+                    }) if !known(target)
+                        && !newly_declared.contains(&target)
+                        && self
+                            .world
+                            .entities
+                            .gameplay_index(target)
+                            .is_some_and(|i| self.world.entities[i].kind == Kind::Hero)
+                        && presentation.is_none_or(|d| d.source_kind != Some(Kind::Hero))
+                        && self
+                            .world
+                            .entities
+                            .gameplay_index(source)
+                            .is_none_or(|i| self.world.entities[i].kind != Kind::Hero)
+                );
             let private_shield = if let Event::Combat(CombatEvent::Damage {
                 source,
                 target,
@@ -3857,7 +4017,7 @@ impl Room {
                 presentation: Some(damage),
                 ..
             }) = *ev
-                && (known(target) || revealed_fatal)
+                && (known(target) || revealed_fatal || aral_fog_npc_hero_damage)
                 && let Some(hero) = hero_shields(target)
             {
                 let change = hero.impact(amount, damage);
@@ -3867,7 +4027,7 @@ impl Room {
                     &self.scene_views,
                     seat_frames,
                 );
-                if known(source) && !revealed_fatal {
+                if known(source) && !revealed_fatal && !aral_fog_npc_hero_damage {
                     for &seat in &team_seats {
                         change.append(
                             &mut seat_frames[seat].phase4_impacts_health,
@@ -3920,6 +4080,7 @@ impl Room {
                 ..
             }) = *ev
                 && (revealed_fatal
+                    || aral_fog_npc_hero_damage
                     || !known(source)
                         && (current.contains(&target)
                     // A lane bolt may outlive its minion. Hero spells on a
@@ -3961,7 +4122,10 @@ impl Room {
                     .is_some()
                     && projectile.is_some()
                     && source_idx.is_some_and(|idx| self.world.entities.hp(idx) <= 0.0);
-                if dead_basic_projectile && let Some(projectile) = projectile {
+                if dead_basic_projectile
+                    && !aral_fog_npc_hero_damage
+                    && let Some(projectile) = projectile
+                {
                     // Every surviving connection that received the launch
                     // needs the impact, including the defending crystal's team.
                     for &seat in &team_seats {
@@ -4003,6 +4167,12 @@ impl Room {
                     // (e.g. bush ability, delayed blast, DoT, or post-death spell): always
                     // deliver 0x041E HealthImpact so the player's HUD and HP stay authoritative.
                     for &seat in &team_seats {
+                        if aral_fog_npc_hero_damage
+                            && (!self.scene_views[seat].knows(target)
+                                || partial_spawns.contains(&(seat, target)))
+                        {
+                            continue;
+                        }
                         if revealed_fatal
                             && !(self.seats[seat].scene_events_ready()
                                 && self.scene_views[seat].knows(target)
