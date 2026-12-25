@@ -2,10 +2,58 @@
 //! their counters while they are in fog. A seeker needs the same handles.
 use super::{ActiveBuff, Batch, BlitzInventory, Room, messages};
 use halcyon_protocol::{
-    BuffApplication, BuffDefinition, DestroyEntityBody, HeroDeathState, HeroSpawnBody, ItemStacks,
-    Message, Opcode,
+    AttributeChange, BuffApplication, BuffDefinition, DestroyEntityBody, HeroDeathState,
+    HeroSpawnBody, ItemStacks, LevelUpBody, Message, Opcode,
 };
+use halcyon_sim::NativeItemStat;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
+
+const MAX_HERO_LEVEL: f32 = 12.0;
+
+fn hero_pool_growth(template: u32) -> (f32, f32) {
+    static TABLE: OnceLock<BTreeMap<u32, (f32, f32)>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let data = halcyon_data::GameData::builtin();
+        data.manifest
+            .iter()
+            .filter_map(|entry| {
+                data.unit(entry.name.trim_matches('*')).map(|unit| {
+                    (
+                        u32::from(entry.entity_type_id),
+                        (unit.hp_per_level, unit.energy_per_level),
+                    )
+                })
+            })
+            .collect()
+    });
+    table.get(&template).copied().unwrap_or((0.0, 0.0))
+}
+
+fn apply_pool_attribute(body: &mut HeroSpawnBody, change: AttributeChange) {
+    let slot = if change.index == NativeItemStat::Health.wire_index() {
+        match change.layer {
+            0 => &mut body.max_hp,
+            1 => &mut body.max_hp_bonus,
+            2 => &mut body.max_hp_pct,
+            _ => return,
+        }
+    } else if change.index == NativeItemStat::Energy.wire_index() {
+        match change.layer {
+            0 => &mut body.max_energy,
+            1 => &mut body.max_energy_bonus,
+            2 => &mut body.max_energy_pct,
+            _ => return,
+        }
+    } else {
+        return;
+    };
+    if change.set_mode != 0 {
+        *slot = change.value;
+    } else {
+        *slot += change.value;
+    }
+}
 
 /// Keep full declarations only for this recorder. Unlike the per-chunk
 /// inventory, these originate in a real scene, never in a seek prefix.
@@ -33,6 +81,27 @@ impl Recording {
                 Some(Opcode::DestroyEntity) => {
                     if let Ok(body) = DestroyEntityBody::read_exact_or_padded(&row.body) {
                         self.declarations.remove(&body.actor);
+                    }
+                }
+                Some(Opcode::ModifyActorAttribute) => {
+                    if let Some(change) = AttributeChange::read(row)
+                        && let Some(body) = self.declarations.get_mut(&change.actor)
+                    {
+                        apply_pool_attribute(body, change);
+                    }
+                }
+                Some(Opcode::LevelUp) => {
+                    if let Ok(level) = LevelUpBody::read_exact_or_padded(&row.body)
+                        && level.operand > 0
+                        && let Some(body) = self.declarations.get_mut(&level.actor)
+                    {
+                        let gained = (level.operand as f32)
+                            .min(MAX_HERO_LEVEL - body.level)
+                            .max(0.0);
+                        body.level += gained;
+                        let (hp_per_level, energy_per_level) = hero_pool_growth(body.template);
+                        body.max_hp += hp_per_level * gained;
+                        body.max_energy += energy_per_level * gained;
                     }
                 }
                 _ => {}
@@ -334,5 +403,65 @@ mod tests {
         recording.begin_scene(&opening);
         recording.begin_scene(&[]);
         absent(seek(&recording, &[]));
+    }
+
+    #[tokio::test]
+    async fn masked_blitz_seek_preserves_observed_pool_attributes_and_level_ups() {
+        let (_rooms, _, shared, _rx, opening) = confirm_seeded_solo_room(
+            "blitz_bots_solo",
+            Some(["Baron", "Churnwalker", "Grace", "Malene", "Reim", "Varya"]),
+            None,
+            Some(20_261_125),
+        );
+        let mut room = shared.lock().unwrap();
+        let mut recording = Recording::default();
+        recording.begin_scene(&opening);
+        let actor = 1501;
+        let initial = hero(&opening, actor).unwrap();
+        assert!(!room.world.visible_index(0, 1));
+        let (hp_per_level, energy_per_level) = hero_pool_growth(initial.template);
+        assert!(hp_per_level > 0.0);
+
+        // Observe an item HP bonus (+400 flat), an energy bonus (+150 flat), and a level-up
+        // delivered on the live stream while the hero stays masked at the checkpoint.
+        recording.observe(&[
+            AttributeChange {
+                actor,
+                source: u32::MAX,
+                value: 400.0,
+                index: NativeItemStat::Health.wire_index(),
+                layer: 1,
+                set_mode: 0,
+            }
+            .message(),
+            AttributeChange {
+                actor,
+                source: u32::MAX,
+                value: 150.0,
+                index: NativeItemStat::Energy.wire_index(),
+                layer: 1,
+                set_mode: 0,
+            }
+            .message(),
+            LevelUpBody { actor, operand: 1 }.encode_padded(),
+        ]);
+
+        // Unobserved private world edits must still not leak into the masked snapshot.
+        room.world.entities.set_max_hp(1, 9999.0);
+        room.scene_views[0].mirror.get_mut(2).unwrap().last_known_hp =
+            initial.max_hp + hp_per_level + 350.0;
+        let snapshot = Snapshot::capture(&room, 0, 90 * TICK_HZ);
+        assert!(!snapshot.visible.contains(&actor));
+        let out = snapshot.render_recorded(&Effects::default(), &[], Some(&recording));
+        let masked = hero(&out, actor).unwrap();
+        assert_eq!(masked.level, initial.level + 1.0);
+        assert!((masked.max_hp - (initial.max_hp + hp_per_level)).abs() < 1e-3);
+        assert!((masked.max_hp_bonus - (initial.max_hp_bonus + 400.0)).abs() < 1e-3);
+        assert!((masked.max_energy - (initial.max_energy + energy_per_level)).abs() < 1e-3);
+        assert!((masked.max_energy_bonus - (initial.max_energy_bonus + 150.0)).abs() < 1e-3);
+        assert!(
+            ((masked.max_hp + masked.max_hp_bonus) * (1.0 + masked.max_hp_pct)) >= masked.hp,
+            "restored masked max_hp must cover observed HP so subsequent 0x041E heals are not clamped"
+        );
     }
 }

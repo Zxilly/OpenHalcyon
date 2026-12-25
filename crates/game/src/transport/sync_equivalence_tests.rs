@@ -362,27 +362,61 @@ impl WireActorView {
         }
     }
 
+    /// Lance (ff8a37e1, b98d3255) and Rona (ARAL 06) lose these
+    /// replacements with the buff, without a ClearAbilityOverride.
+    fn client_owned_override_keys(definition: u16) -> Option<&'static [u32]> {
+        match BuffDefinition::from_raw(definition) {
+            Some(BuffDefinition::LanceEmpoweredAutoattackAvailable) => Some(&[8, 9, 10]),
+            Some(BuffDefinition::RonaSecondHitAvailable) => Some(&[10, 11, 12]),
+            _ => None,
+        }
+    }
+
     fn retain_buffs(&mut self, keep: impl Fn(&ActiveWireBuff) -> bool) {
         self.buffs.retain(|_, buff| {
             if keep(buff) {
                 return true;
             }
-            // Lance (ff8a37e1, b98d3255) and Rona (ARAL 06) lose these
-            // replacements with the buff, without a ClearAbilityOverride.
-            let keys = match BuffDefinition::from_raw(buff.prefix.definition) {
-                Some(BuffDefinition::Rebooting) => {
-                    self.rebooting = false;
-                    return false;
+            if BuffDefinition::from_raw(buff.prefix.definition) == Some(BuffDefinition::Rebooting) {
+                self.rebooting = false;
+                return false;
+            }
+            if let Some(keys) = Self::client_owned_override_keys(buff.prefix.definition) {
+                for key in keys {
+                    self.ability_overrides.remove(key);
                 }
-                Some(BuffDefinition::LanceEmpoweredAutoattackAvailable) => [8, 9, 10],
-                Some(BuffDefinition::RonaSecondHitAvailable) => [10, 11, 12],
-                _ => return false,
-            };
-            for key in keys {
-                self.ability_overrides.remove(&key);
             }
             false
         });
+    }
+
+    /// Omit client-owned attack replacements whose owning timed buff is already
+    /// within the same expiry-slack window ignored by [`Self::definitions`].
+    fn comparable_ability_overrides(&self, tick: u64) -> BTreeMap<u32, u32> {
+        let mut overrides = self.ability_overrides.clone();
+        for buff in self.buffs.values() {
+            let Some(keys) = Self::client_owned_override_keys(buff.prefix.definition) else {
+                continue;
+            };
+            let expiring = buff
+                .expires
+                .is_some_and(|at| at <= tick + 2 * EXPIRY_SLACK_TICKS);
+            if !expiring {
+                continue;
+            }
+            let renewed = self.buffs.values().any(|other| {
+                other.prefix.definition == buff.prefix.definition
+                    && other
+                        .expires
+                        .is_none_or(|at| at > tick + 2 * EXPIRY_SLACK_TICKS)
+            });
+            if !renewed {
+                for key in keys {
+                    overrides.remove(key);
+                }
+            }
+        }
+        overrides
     }
 
     fn place(&mut self, position: [f32; 3], tick: u64) {
@@ -1365,11 +1399,15 @@ fn compare(expected: &WireClientModel, actual: &WireClientModel, tick: u64) -> V
                 format!("{buff:?}"),
             );
         }
-        if a.ability_overrides != b.ability_overrides {
+        let (left_overrides, right_overrides) = (
+            a.comparable_ability_overrides(tick),
+            b.comparable_ability_overrides(tick),
+        );
+        if left_overrides != right_overrides {
             push(
                 Field::AbilityOverrides,
-                format!("{:?}", a.ability_overrides),
-                format!("{:?}", b.ability_overrides),
+                format!("{left_overrides:?}"),
+                format!("{right_overrides:?}"),
             );
         }
         let (left, right) = (a.running_cooldowns(tick), b.running_cooldowns(tick));
@@ -2941,6 +2979,36 @@ fn client_owned_attack_replacements_end_with_their_buff() {
                 "{definition:?} at tick {tick}"
             );
         }
+
+        // During the expiry-slack window after a natural timeout, compare() must
+        // not flag the still-retained client-owned overrides against a fresh rejoin,
+        // while active grants and unrelated overrides must still fail if missing.
+        let mut active_only = live.clone();
+        active_only
+            .actors
+            .get_mut(&FIRST_HERO_ACTOR)
+            .unwrap()
+            .ability_overrides
+            .remove(&recast_key);
+        let rejoin = declared_hero();
+        assert!(
+            compare(&active_only, &rejoin, 1)
+                .iter()
+                .any(|m| m.field == Field::AbilityOverrides),
+            "{definition:?}: missing active overrides must be flagged"
+        );
+        let mut after_timeout = active_only.clone();
+        after_timeout.ingest(&[], TICK_HZ + EXPIRY_SLACK_TICKS);
+        assert!(
+            compare(&after_timeout, &rejoin, TICK_HZ + EXPIRY_SLACK_TICKS).is_empty(),
+            "{definition:?}: expired client-owned overrides within slack must match rejoin"
+        );
+        assert!(
+            compare(&live, &rejoin, TICK_HZ + EXPIRY_SLACK_TICKS)
+                .iter()
+                .any(|m| m.field == Field::AbilityOverrides),
+            "{definition:?}: unrelated override key must still be flagged"
+        );
     }
 }
 
