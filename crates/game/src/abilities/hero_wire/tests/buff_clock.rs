@@ -132,6 +132,37 @@ async fn flush_respects_the_minimum_gap_and_dedicated_timer_paths() {
 }
 
 #[tokio::test]
+async fn short_periodic_buffs_do_not_flood_flush_due() {
+    let (shared, ..) = setup_5v5_room_with_two_peers(243, 244, 245);
+    let mut room = shared.lock().unwrap();
+    let mut state = AbilityWireState::default();
+    let buff = open(&room, &mut state, 0.5, 1);
+    for step in 1..=30 {
+        room.world.tick += 1;
+        let events = if step % 3 == 0 {
+            vec![update(buff, Some(0.5), None).into()]
+        } else {
+            Vec::new()
+        };
+        let frames = collect_tick_frames(
+            &room.world,
+            &mut state,
+            &room.seats,
+            &room.scene_views,
+            &events,
+        );
+        assert!(
+            frames
+                .impact_and_cleanup
+                .iter()
+                .flat_map(|(_, batch)| batch)
+                .all(|m| !m.is(Opcode::ModifyBuffDuration)),
+            "short 0.5s periodic buff should not spam 0x0441 at step {step}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_late_refresh_redeclares_the_timer_and_its_current_count_once() {
     for elapsed in [20, 21, 40] {
         let (shared, ..) = setup_5v5_room_with_two_peers(243, 244, 245);

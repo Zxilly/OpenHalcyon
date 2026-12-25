@@ -130,6 +130,7 @@ const MIN_EXTENSION: f32 = 1.;
 const MIN_RENEW_INTERVAL: u64 = 2 * TICK_HZ;
 const FLUSH_WINDOW: f32 = 0.25;
 const MIN_FLUSH_GAP: f32 = 0.25;
+const MIN_FLUSH_INTERVAL: u64 = TICK_HZ;
 const LARGE_CUT: f32 = 2.;
 
 /// The same ledger owns expiry, refresh, removal and resume for all
@@ -255,7 +256,11 @@ impl ActiveSimBuffWire {
         let elapsed = tick.saturating_sub(self.timer.advertised_at);
         let left = self.timer.advertised_seconds - elapsed as f32 / TICK_HZ as f32;
         let remaining = self.timer.remaining(tick)?;
-        if left > 0. && left <= FLUSH_WINDOW && remaining - left >= MIN_FLUSH_GAP {
+        if elapsed >= MIN_FLUSH_INTERVAL
+            && left > 0.
+            && left <= FLUSH_WINDOW
+            && remaining - left >= MIN_FLUSH_GAP
+        {
             let message =
                 packets::update_buff_duration(self.target_wire, self.wire_instance, remaining)?;
             self.timer = Timer::new(tick, remaining, remaining);
