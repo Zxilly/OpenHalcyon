@@ -419,6 +419,10 @@ pub(crate) fn finish_triple_tap(ctx: &mut HeroKitContext<'_, '_>) {
     );
 }
 
+pub(crate) fn has_ammo(ctx: &mut HeroKitContext<'_, '_>) -> bool {
+    update(ctx).remaining > 0
+}
+
 pub(crate) fn fire(ctx: &mut HeroKitContext<'_, '_>) -> bool {
     let mut state = update(ctx);
     if state.remaining == 0 {

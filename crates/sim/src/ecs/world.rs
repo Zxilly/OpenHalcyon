@@ -5194,13 +5194,20 @@ impl Room<'_> {
                     }
                     if self.hero_kit_enabled()
                         && self.entities[i].type_id == EntityTemplate::Caine.as_raw()
-                        && !crate::heroes::kits::caine_fire_basic(
-                            &mut crate::heroes::engine::HeroKitContext::new(self, events, i),
-                            id,
-                        )
                     {
-                        self.reveal_attacker_to_team(i, self.entities[j].team);
-                        continue;
+                        let mut ctx = crate::heroes::engine::HeroKitContext::new(self, events, i);
+                        // ARAL 8033dd36 #11434..#11441: Caine spends his round when the
+                        // windup releases the bullet (0x040D -> 0x0443 -> 1208/1209),
+                        // while an empty clip dry-fires immediately on attack start.
+                        let ok = if matches!(launch, Launch::Windup(_)) {
+                            crate::heroes::kits::caine_check_basic_ammo(&mut ctx, id)
+                        } else {
+                            crate::heroes::kits::caine_fire_basic(&mut ctx, id)
+                        };
+                        if !ok {
+                            self.reveal_attacker_to_team(i, self.entities[j].team);
+                            continue;
+                        }
                     }
                     self.spin_up_on_release(i, events);
                     let weapon = if ranged {

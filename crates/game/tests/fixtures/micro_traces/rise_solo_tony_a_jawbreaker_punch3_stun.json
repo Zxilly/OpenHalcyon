@@ -1,0 +1,126 @@
+{
+  "id": "rise_solo_tony_a_jawbreaker_punch3_stun",
+  "source_capture": "vgr_decoded.jsonl",
+  "source_lines": [
+    12423,
+    12440
+  ],
+  "mode": "rise5v5_solo",
+  "subject_hero": "Tony",
+  "viewer": "subject",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Ringo",
+    "target_position": [
+      1.5,
+      0.0
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "tony_jawbreaker_punch3"
+  },
+  "step_ticks": 6,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 862
+      }
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 16,
+        "layer": 1,
+        "exact_delta": -1.8
+      }
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 863
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

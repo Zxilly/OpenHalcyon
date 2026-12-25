@@ -1,0 +1,94 @@
+{
+  "id": "aral_perk_glaive_bloodsong_stack",
+  "source_capture": "20260403_213752_b98d3255.jsonl",
+  "source_lines": [
+    15002,
+    15036
+  ],
+  "mode": "aral",
+  "subject_hero": "Glaive",
+  "viewer": "teammate",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Lance",
+    "target_position": [
+      1.5,
+      0.0
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "glaive_bloodsong_attack"
+  },
+  "step_ticks": 15,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 66
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 411
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 23,
+        "layer": 1,
+        "exact_delta": 0.012
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 24,
+        "layer": 1,
+        "exact_delta": 0.012
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

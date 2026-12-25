@@ -337,6 +337,22 @@ fn caine_on_tick(ctx: &mut HeroKitContext<'_, '_>) {
     super::caine::update_markers(ctx);
 }
 
+pub(crate) fn caine_check_basic_ammo(ctx: &mut HeroKitContext<'_, '_>, target: u32) -> bool {
+    if super::caine::has_ammo(ctx) {
+        return true;
+    }
+    ctx.events.push(
+        crate::CombatEvent::CaineDryFire {
+            source: ctx.caster_id(),
+            target,
+        }
+        .into(),
+    );
+    ctx.room
+        .feedback_effect(ctx.caster, crate::FeedbackEffect::CaineDryFire, ctx.events);
+    false
+}
+
 pub(crate) fn caine_fire_basic(ctx: &mut HeroKitContext<'_, '_>, target: u32) -> bool {
     if super::caine::fire(ctx) {
         return true;

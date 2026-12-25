@@ -9,6 +9,7 @@ use crate::{
     CastProjectile, CastTarget, CombatEvent, DamageSchool, Event, Kind, ProjectileEnd,
     ProjectileId, Room, TICK_HZ,
 };
+use halcyon_data::EntityTemplate;
 use serde::Serialize;
 
 const SAMPLE_HZ: u64 = 10;
@@ -327,6 +328,17 @@ impl SpellEffect {
             self.cancel_windup(world, events);
             return false;
         }
+        let caine_weapon = matches!(projectile, HeroWindup::Weapon(_))
+            && world.hero_kit_enabled()
+            && world.entities[source].type_id == EntityTemplate::Caine.as_raw();
+        if caine_weapon
+            && !crate::heroes::kits::caine::has_ammo(
+                &mut crate::heroes::engine::HeroKitContext::new(world, events, source),
+            )
+        {
+            self.cancel_windup(world, events);
+            return false;
+        }
         self.retire_attempt(world);
         let release_tick = self
             .basic_projectile_release_tick
@@ -338,6 +350,11 @@ impl SpellEffect {
             // now and leave the split projectile to its own target.
             let launch = projectile.fire(world, source, target, id, release_tick, events);
             events.push(launch.into());
+            if caine_weapon {
+                crate::heroes::kits::caine::fire(&mut crate::heroes::engine::HeroKitContext::new(
+                    world, events, source,
+                ));
+            }
             self.projectile.expect("launched weapon").end(
                 world,
                 self.src,
@@ -386,6 +403,11 @@ impl SpellEffect {
         }
         let launch = projectile.fire(world, source, target, id, release_tick, events);
         events.push(launch.into());
+        if caine_weapon {
+            crate::heroes::kits::caine::fire(&mut crate::heroes::engine::HeroKitContext::new(
+                world, events, source,
+            ));
+        }
         true
     }
 }

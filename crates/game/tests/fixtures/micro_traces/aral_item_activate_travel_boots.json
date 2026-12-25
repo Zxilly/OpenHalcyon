@@ -1,0 +1,48 @@
+{
+  "id": "aral_item_activate_travel_boots",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    49398,
+    49399
+  ],
+  "mode": "aral",
+  "subject_hero": "Idris",
+  "viewer": "teammate",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [
+      478
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "activate_item",
+    "item_id": 478
+  },
+  "step_ticks": 2,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 279
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

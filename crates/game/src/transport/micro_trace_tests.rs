@@ -111,6 +111,25 @@ const YLVA_ADRENALINE_BUFF: u16 = 1050;
 const GLAIVE_BLOODSONG_STACK_BUFF: u16 = 411;
 const RINGO_DOUBLE_DOWN_BUFF: u16 = 379;
 const RINGO_DOUBLE_DOWN_OPERAND: u16 = 92;
+const CRYSTAL_TREANT_ORB_BUFF: u16 = 1066;
+const TREANT_RECOVERY_ORB_OPERAND: u16 = 46;
+const TONY_CHARGED_ATTACK_3_BUFF: u16 = 862;
+const TONY_JAWBREAKER_ACTIVE_BUFF: u16 = 863;
+const TRAVEL_BOOTS_SPRINT_BUFF: u16 = 279;
+const LANCE_IMPALE_MARKER_TEMPLATE: u32 = 387;
+const LANCE_IMPALE_ROOT_BUFF: u16 = 748;
+const VARYA_CHAIN_LIGHTNING_MARK_BUFF: u16 = 961;
+const VARYA_CHAIN_LIGHTNING_PRIME_BUFF: u16 = 962;
+const VARYA_CHAIN_LIGHTNING_STRIKE_BUFF: u16 = 963;
+const CAINE_BULLET_OPERAND: u16 = 193;
+const CAINE_OUT_OF_AMMO_BUFF: u16 = 1208;
+const CAINE_RELOADING_BUFF: u16 = 1209;
+const YLVA_CHARGED_BUFF: u16 = 1049;
+const YLVA_CHARGED_SHOT_OPERAND: u16 = 192;
+const REIM_CHILL_BUFF: u16 = 656;
+const REIM_FROSTGUARD_DOT_BUFF: u16 = 657;
+const BLAZING_SALVO_ITEM_TEMPLATE: u32 = 463;
+const HALCYON_CHARGERS_ITEM_TEMPLATE: u32 = 490;
 /// Body offsets shared by `0x043E` and `0x043F`.
 const BUFF_INSTANCE_OFFSET: usize = 10;
 const BUFF_DEFINITION_OFFSET: usize = 14;
@@ -313,6 +332,20 @@ enum MicroAction {
     CastGlaiveAfterburnPunt,
     /// Ringo basic attack empowered by Double Down (379) after securing a kill.
     RingoDoubleDownAttack,
+    /// Kill a Rise 5v5 Crystal Treant (326) and let its recovery orb land.
+    KillCrystalTreant,
+    /// Kill a Rise 5v5 Big Bear (327) jungle camp.
+    KillBigBear,
+    /// Tony A (Jawbreaker) active at stage 3: land punch 3 to stun and tear down Jawbreaker.
+    TonyJawbreakerPunch3,
+    /// Caine fires the final round of his Double Bullets clip to trigger OutOfAmmo (1208) + Reloading (1209).
+    CaineFireLastRound,
+    /// Ylva A (Tether Mine) charged release onto target after reaching YlvaCharged (1049).
+    CastYlvaTetherRelease {
+        rank: u8,
+    },
+    /// Glaive basic attack with Bloodsong (C) learned to build a Bloodsong stack (411).
+    GlaiveBloodsongAttack,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -888,18 +921,21 @@ impl Replay {
             MicroAction::CastSelfAbility { slot, rank } => Some((slot, rank.unwrap_or(1))),
             MicroAction::CastIdrisShimmerOnAllyAndLeap { .. }
             | MicroAction::CastGlaiveBloodsongWithStack
-            | MicroAction::CastInaraSpiritWalkDash { .. } => Some((2, 1)),
+            | MicroAction::CastInaraSpiritWalkDash { .. }
+            | MicroAction::GlaiveBloodsongAttack => Some((2, 1)),
             MicroAction::ReimFortifyAndTakeHit { .. } | MicroAction::CastVaryaArcDash { .. } => {
                 Some((1, 1))
             }
             MicroAction::CastLyraSigilOnAllies { .. }
             | MicroAction::CastLyraSigilDetonate { .. }
             | MicroAction::TonyJawbreakerPunch
+            | MicroAction::TonyJawbreakerPunch3
             | MicroAction::CastCaineQuickDraw { .. }
             | MicroAction::CastVaryaQuickSpear { .. }
             | MicroAction::CastGlaiveAfterburnPunt => Some((0, 1)),
             MicroAction::CastYlvaShatteredFang => Some((1, 2)),
-            MicroAction::CastAmaelSuperPunchRelease { rank, .. } => Some((0, rank)),
+            MicroAction::CastAmaelSuperPunchRelease { rank, .. }
+            | MicroAction::CastYlvaTetherRelease { rank } => Some((0, rank)),
             MicroAction::CastCaineLockAndLoad { .. } => Some((2, 1)),
             _ => None,
         };
@@ -1046,7 +1082,9 @@ impl Replay {
         }
         if matches!(
             fixture.action,
-            MicroAction::CastCaineQuickDraw { .. } | MicroAction::CastCaineLockAndLoad { .. }
+            MicroAction::CastCaineQuickDraw { .. }
+                | MicroAction::CastCaineLockAndLoad { .. }
+                | MicroAction::CaineFireLastRound
         ) {
             self.command(Command::Learn(AbilitySlot::B));
             // Wait for Caine's opening ARAL reload (2.0 s) so Quick Draw starts at 12 rounds.
@@ -1072,6 +1110,36 @@ impl Replay {
                 loaded,
                 "Caine Double Bullets magazine never finished loading"
             );
+            if matches!(fixture.action, MicroAction::CaineFireLastRound) {
+                // Spend 11 rounds cleanly so the next shot drops the magazine to 0.
+                let target = self.target;
+                let target_seat = self.target_index();
+                for _ in 0..200 {
+                    let remaining = {
+                        let mut room = self.client.room.lock().unwrap();
+                        room.world.entities.set_hp(target_seat, 10_000.);
+                        room.world
+                            .caine_magazine(self.subject)
+                            .map_or(0, |clip| clip.remaining)
+                    };
+                    if remaining <= 1 {
+                        break;
+                    }
+                    self.command(Command::Attack(target));
+                }
+                let origin = self.subject_position();
+                self.command(Command::MoveTo(origin));
+                for _ in 0..10 {
+                    self.client.step(&[]);
+                }
+                let remaining = {
+                    let room = self.client.room.lock().unwrap();
+                    room.world
+                        .caine_magazine(self.subject)
+                        .map_or(0, |clip| clip.remaining)
+                };
+                assert_eq!(remaining, 1, "Caine must enter the slice with 1 round left");
+            }
         }
         if matches!(fixture.action, MicroAction::TonyJawbreakerPunch) {
             // Activate Jawbreaker in prepare so the punch slice starts with
@@ -1081,6 +1149,77 @@ impl Replay {
                 target: CastTarget::SelfCast,
             });
             self.client.step(&[]);
+        }
+        if matches!(fixture.action, MicroAction::TonyJawbreakerPunch3) {
+            // Activate Jawbreaker and land punches 1 and 2 so stage 3 (862) is active.
+            let target = self.target;
+            let target_seat = self.target_index();
+            self.command(Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::SelfCast,
+            });
+            self.client.step(&[]);
+            for _ in 0..80 {
+                let stage3 = {
+                    let mut room = self.client.room.lock().unwrap();
+                    room.world.entities.set_hp(target_seat, 10_000.);
+                    room.world
+                        .active_actor_buffs(self.subject)
+                        .iter()
+                        .any(|b| b.kind == halcyon_sim::SimBuffKind::TonyAChargedAttack3)
+                };
+                if stage3 {
+                    break;
+                }
+                self.command(Command::Attack(target));
+            }
+            let origin = self.subject_position();
+            self.command(Command::MoveTo(origin));
+            for _ in 0..15 {
+                self.client.step(&[]);
+            }
+            let stage3 = {
+                let room = self.client.room.lock().unwrap();
+                room.world
+                    .active_actor_buffs(self.subject)
+                    .iter()
+                    .any(|b| b.kind == halcyon_sim::SimBuffKind::TonyAChargedAttack3)
+            };
+            assert!(
+                stage3,
+                "Tony never reached Jawbreaker stage 3 (862) during prepare"
+            );
+        }
+        if matches!(fixture.action, MicroAction::CastYlvaTetherRelease { .. }) {
+            // Start charging Tether Mine and wait until YlvaCharged (1049) is active.
+            self.command(Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::SelfCast,
+            });
+            for _ in 0..40 {
+                let charged = {
+                    let room = self.client.room.lock().unwrap();
+                    room.world
+                        .active_actor_buffs(self.subject)
+                        .iter()
+                        .any(|b| b.kind == halcyon_sim::SimBuffKind::YlvaCharged)
+                };
+                if charged {
+                    break;
+                }
+                self.client.step(&[]);
+            }
+            let charged = {
+                let room = self.client.room.lock().unwrap();
+                room.world
+                    .active_actor_buffs(self.subject)
+                    .iter()
+                    .any(|b| b.kind == halcyon_sim::SimBuffKind::YlvaCharged)
+            };
+            assert!(
+                charged,
+                "Ylva never reached YlvaCharged (1049) during prepare"
+            );
         }
         if matches!(fixture.action, MicroAction::CastGlaiveBloodsongWithStack) {
             // Build exactly one Bloodsong stack via a single basic attack, then stop attacking.
@@ -1253,6 +1392,12 @@ impl Replay {
         }
         if matches!(fixture.action, MicroAction::KillGoldTreant) {
             self.await_gold_treant();
+        }
+        if matches!(fixture.action, MicroAction::KillCrystalTreant) {
+            self.await_neutral_template(EntityTemplate::CrystalTreant);
+        }
+        if matches!(fixture.action, MicroAction::KillBigBear) {
+            self.await_neutral_template(EntityTemplate::BigBear);
         }
         if matches!(
             fixture.action,
@@ -1868,9 +2013,10 @@ impl Replay {
             MicroAction::CastStunOnAttackingTarget { slot, x, z } => {
                 self.cast_stun_on_attacking_target(slot, x, z)
             }
-            MicroAction::KillHealingTreant | MicroAction::KillGoldTreant => {
-                self.kill_healing_treant()
-            }
+            MicroAction::KillHealingTreant
+            | MicroAction::KillGoldTreant
+            | MicroAction::KillCrystalTreant
+            | MicroAction::KillBigBear => self.kill_healing_treant(),
             MicroAction::DestroyOuterTurret => self.destroy_outer_turret(),
             MicroAction::CastIdrisShimmerOnAllyAndLeap { x, z } => {
                 self.cast_idris_shimmer_on_ally_and_leap(x, z)
@@ -1951,7 +2097,12 @@ impl Replay {
             MicroAction::CastYlvaShatteredFang => {
                 self.request_target_cast(AbilitySlot::B, self.target);
             }
-            MicroAction::CastGlaiveAfterburnPunt | MicroAction::RingoDoubleDownAttack => {
+            MicroAction::CastGlaiveAfterburnPunt
+            | MicroAction::RingoDoubleDownAttack
+            | MicroAction::TonyJawbreakerPunch3
+            | MicroAction::CaineFireLastRound
+            | MicroAction::CastYlvaTetherRelease { .. }
+            | MicroAction::GlaiveBloodsongAttack => {
                 self.command(Command::Attack(self.target));
             }
             MicroAction::AdvanceToRespawn => {
@@ -4281,6 +4432,407 @@ async fn micro_trace_aral_perk_ringo_double_down() {
         (cancels, clears, shots),
         (1, 4, 1),
         "Double Down attack must cancel buff 379, clear 4 overrides, and fire operand-92 shot once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_crystal_treant_kill() {
+    let actual = checked_replay("rise_solo_crystal_treant_kill");
+    let orb_buff = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(CRYSTAL_TREANT_ORB_BUFF),
+                    }
+        })
+        .count();
+    let recovery_shot = actual
+        .iter()
+        .filter(|packet| {
+            packet.opcode == Opcode::FireProjectile
+                && packet.detail
+                    == PacketDetail::Projectile {
+                        operand: TREANT_RECOVERY_ORB_OPERAND,
+                    }
+        })
+        .count();
+    let gold = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && matches!(
+                    packet.detail,
+                    PacketDetail::Resource { resource, value }
+                        if ActorResource::from_raw(resource) == ActorResource::SpendableGold
+                            && (value - 80.0).abs() <= FLOAT_TOLERANCE
+                )
+        })
+        .count();
+    let recovery_buff = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(TREANT_RECOVERY_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        (orb_buff, recovery_shot, gold, recovery_buff),
+        (1, 1, 1, 1),
+        "Crystal Treant kill must grant orb buff 1066, fire operand-46 shot, pay +80 gold, and land recovery buff 220"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_big_bear_kill() {
+    let actual = checked_replay("rise_solo_big_bear_kill");
+    let gold = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && matches!(
+                    packet.detail,
+                    PacketDetail::Resource { resource, value }
+                        if ActorResource::from_raw(resource) == ActorResource::SpendableGold
+                            && (value - 90.0).abs() <= FLOAT_TOLERANCE
+                )
+        })
+        .count();
+    assert_eq!(gold, 1, "Big Bear kill must award exact +90 gold once");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_tony_a_jawbreaker_punch3_stun() {
+    let actual = checked_replay("rise_solo_tony_a_jawbreaker_punch3_stun");
+    let stuns = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(STUNNED_BUFF),
+                    }
+        })
+        .count();
+    let clears = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ClearAbilityOverride
+        })
+        .count();
+    let cancels = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::CancelBuff
+                && matches!(
+                    packet.detail,
+                    PacketDetail::Buff {
+                        definition: Some(TONY_CHARGED_ATTACK_3_BUFF | TONY_JAWBREAKER_ACTIVE_BUFF)
+                    }
+                )
+        })
+        .count();
+    assert_eq!(
+        (stuns, clears, cancels),
+        (1, 6, 2),
+        "Jawbreaker punch 3 must stun target once, clear 6 overrides, and cancel buffs 862 & 863"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_item_upgrade_blazing_salvo() {
+    let actual = checked_replay("rise_solo_item_upgrade_blazing_salvo");
+    let grants = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ItemGrant
+                && packet.detail
+                    == PacketDetail::Item {
+                        item_id: BLAZING_SALVO_ITEM_TEMPLATE,
+                    }
+        })
+        .count();
+    let consumes = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::ConsumeItem
+        })
+        .count();
+    assert_eq!(
+        (consumes, grants),
+        (1, 1),
+        "Solo Rise Blazing Salvo upgrade must consume Swift Shooter and grant item 463 once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_activate_travel_boots() {
+    let actual = checked_replay("aral_item_activate_travel_boots");
+    let sprints = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(TRAVEL_BOOTS_SPRINT_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        sprints, 1,
+        "Travel Boots activation must apply sprint buff 279 once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_lance_a_impale_root() {
+    let actual = checked_replay("aral_cast_lance_a_impale_root");
+    let roots = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(LANCE_IMPALE_ROOT_BUFF),
+                    }
+        })
+        .count();
+    let dashes = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::AutoMoveTo
+        })
+        .count();
+    let markers = actual
+        .iter()
+        .filter(|packet| {
+            packet.opcode == Opcode::EntitySpawn
+                && packet.detail
+                    == PacketDetail::EntitySpawn {
+                        template: LANCE_IMPALE_MARKER_TEMPLATE,
+                    }
+        })
+        .count();
+    assert_eq!(
+        (markers, dashes, roots),
+        (1, 1, 1),
+        "Lance Impale must spawn marker 387, dash once, and root the target with buff 748"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_perk_varya_chain_lightning() {
+    let actual = checked_replay("aral_perk_varya_chain_lightning");
+    let marks = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(VARYA_CHAIN_LIGHTNING_MARK_BUFF),
+                    }
+        })
+        .count();
+    let primes = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffExtended
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(VARYA_CHAIN_LIGHTNING_PRIME_BUFF),
+                    }
+        })
+        .count();
+    let strikes = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffExtended
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(VARYA_CHAIN_LIGHTNING_STRIKE_BUFF),
+                    }
+        })
+        .count();
+    assert!(
+        marks >= 1 && primes >= 2 && strikes >= 1,
+        "Varya Chain Lightning must emit mark 961, prime 962, and strike 963 on target (got marks={marks}, primes={primes}, strikes={strikes})"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_perk_caine_out_of_ammo() {
+    let actual = checked_replay("aral_perk_caine_out_of_ammo");
+    let shots = actual
+        .iter()
+        .filter(|packet| {
+            packet.opcode == Opcode::FireProjectile
+                && packet.detail
+                    == PacketDetail::Projectile {
+                        operand: CAINE_BULLET_OPERAND,
+                    }
+        })
+        .count();
+    let overrides = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::OverrideAbility
+        })
+        .count();
+    let buffs = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && matches!(
+                    packet.detail,
+                    PacketDetail::Buff {
+                        definition: Some(CAINE_OUT_OF_AMMO_BUFF | CAINE_RELOADING_BUFF)
+                    }
+                )
+        })
+        .count();
+    assert_eq!(
+        (shots, overrides, buffs),
+        (1, 3, 2),
+        "Caine final bullet must fire operand 193, install 3 NoAmmo overrides, and apply buffs 1208 & 1209"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_ylva_a_tether_release() {
+    let actual = checked_replay("aral_cast_ylva_a_tether_release");
+    let shots = actual
+        .iter()
+        .filter(|packet| {
+            packet.opcode == Opcode::FireProjectile
+                && packet.detail
+                    == PacketDetail::Projectile {
+                        operand: YLVA_CHARGED_SHOT_OPERAND,
+                    }
+        })
+        .count();
+    let cancels = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::CancelBuff
+                && matches!(
+                    packet.detail,
+                    PacketDetail::Buff {
+                        definition: Some(YLVA_CHARGE_CONTROL_BUFF | YLVA_CHARGED_BUFF)
+                    }
+                )
+        })
+        .count();
+    let stuns = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(STUNNED_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        (shots, cancels, stuns),
+        (1, 2, 1),
+        "Ylva charged Tether release must fire operand-192 shot, cancel 1047 & 1049, and stun target once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_perk_reim_frostguard_chill() {
+    let actual = checked_replay("aral_perk_reim_frostguard_chill");
+    let dots = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(REIM_FROSTGUARD_DOT_BUFF),
+                    }
+        })
+        .count();
+    let chills = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(REIM_CHILL_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        (dots, chills),
+        (1, 1),
+        "Reim Frostguard basic attack must apply Frostguard DoT (657) and Chill (656) once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_upgrade_halcyon_chargers() {
+    let actual = checked_replay("aral_item_upgrade_halcyon_chargers");
+    let consumes = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::ConsumeItem
+        })
+        .count();
+    let grants = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ItemGrant
+                && packet.detail
+                    == PacketDetail::Item {
+                        item_id: HALCYON_CHARGERS_ITEM_TEMPLATE,
+                    }
+        })
+        .count();
+    assert_eq!(
+        (consumes, grants),
+        (2, 1),
+        "Halcyon Chargers upgrade must consume both components and grant item 490 once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_perk_glaive_bloodsong_stack() {
+    let actual = checked_replay("aral_perk_glaive_bloodsong_stack");
+    let stacks = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(GLAIVE_BLOODSONG_STACK_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        stacks, 1,
+        "Glaive basic attack must grant Bloodsong stack buff 411 once"
     );
 }
 
