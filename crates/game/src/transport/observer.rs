@@ -132,8 +132,8 @@ impl SpectatorHistory {
                     self.paused = false;
                     true
                 }
-                PauseCommand::PauseOrToggle => {
-                    self.paused = !self.paused;
+                PauseCommand::Pause => {
+                    self.paused = true;
                     true
                 }
                 PauseCommand::Unknown(_) => false,

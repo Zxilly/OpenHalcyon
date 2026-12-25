@@ -90,7 +90,10 @@ pub enum DraftAction {
     SelectBan { hero_id: u32 },
     /// `0x0465`: confirm/lock active ban (`u8`).
     ConfirmBan { confirm: u8 },
-    /// `0x0466`: skip active ban turn (`u32 BE flags`).
+    /// `0x0466`: skip active ban turn (`u32 LE flags`, meaning unknown).
+    ///
+    /// Unlike every other draft word, the native sender `0x82648c` stores its operand
+    /// without a byte swap.
     SkipBan { flags: u32 },
     /// `0x0467`: propose hero swap (`[requester_seat, target_seat]`).
     SwapRequest { first: u8, second: u8 },
@@ -108,6 +111,13 @@ pub enum DraftAction {
 #[brw(big)]
 struct DraftWordPayload {
     word: u32,
+}
+
+/// `0x0466` payload. The client copies the word in host order, so it is little-endian.
+#[derive(BinRead, BinWrite)]
+#[brw(little)]
+struct DraftSkipBanPayload {
+    flags: u32,
 }
 
 #[derive(BinRead, BinWrite)]
@@ -281,9 +291,9 @@ impl DraftAction {
                 })
             }
             wire_opcode::DraftSkipBan if accepts_body_len(opcode, body.len(), 4).is_some() => {
-                let payload: DraftWordPayload = read_prefix(body)?;
+                let payload: DraftSkipBanPayload = read_prefix(body)?;
                 Some(Self::SkipBan {
-                    flags: payload.word,
+                    flags: payload.flags,
                 })
             }
             wire_opcode::DraftSwapRequest if accepts_body_len(opcode, body.len(), 2).is_some() => {
@@ -378,7 +388,7 @@ impl DraftAction {
                 &DraftBytePayload { value: confirm },
             ),
             Self::SkipBan { flags } => {
-                encode_padded_6(Opcode::DraftSkipBan, &DraftWordPayload { word: flags })
+                encode_padded_6(Opcode::DraftSkipBan, &DraftSkipBanPayload { flags })
             }
             Self::SwapRequest { first, second } => encode_padded_6(
                 Opcode::DraftSwapRequest,
@@ -748,6 +758,22 @@ mod tests {
                 matches!(message.fields(), Ok(Fields::Opaque(raw)) if raw == &message.body[..])
             );
         }
+    }
+
+    #[test]
+    fn skip_ban_flags_use_native_host_order() {
+        const NATIVE: [u8; 4] = [0x78, 0x56, 0x34, 0x12];
+        const PADDED: [u8; 6] = [0x78, 0x56, 0x34, 0x12, 0, 0];
+        let action = DraftAction::SkipBan { flags: 0x1234_5678 };
+        assert_eq!(
+            DraftAction::decode_raw(wire_opcode::DraftSkipBan, &NATIVE),
+            Some(action)
+        );
+        assert_eq!(
+            DraftAction::decode_raw(wire_opcode::DraftSkipBan, &PADDED),
+            Some(action)
+        );
+        assert_eq!(&action.encode().body[..], &PADDED);
     }
 
     #[test]

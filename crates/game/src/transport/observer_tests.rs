@@ -3095,7 +3095,7 @@ async fn spectator_pause_speed_and_seek_are_isolated_from_live_simulation() {
     // in-flight socket data, then verify live simulation keeps advancing while spectator receives nothing.
     wr.write_all(
         &cipher
-            .encode(&PauseTutorialBody::pause_or_toggle().encode_padded())
+            .encode(&PauseTutorialBody::pause().encode_padded())
             .unwrap(),
     )
     .await
@@ -3107,6 +3107,13 @@ async fn spectator_pause_speed_and_seek_are_isolated_from_live_simulation() {
     })
     .await
     .expect("PauseTutorial should pause spectator history");
+    {
+        let mut history = observer_history.lock().unwrap();
+        history.apply_timeline_control(halcyon_protocol::SpectatorTimelineControl::Pause(
+            PauseTutorialBody::pause(),
+        ));
+        assert!(history.paused, "a repeated pause must not resume");
+    }
     tokio::task::yield_now().await;
     while matches!(
         timeout(Duration::from_millis(20), rd.peek(&mut [0u8; 1])).await,

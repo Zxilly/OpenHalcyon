@@ -566,7 +566,7 @@ opcodes! {
     TeamSurrenderStateChanged = 0x0473 => "ActionTeamSurrenderStateChanged",
     /// Observer control (`0x0474`): C->S spectator exit match request (1-byte zero operand, 6 bytes padded).
     SpectatorExitMatchRequest = 0x0474 => "ActionSpectatorExitMatchRequest",
-    /// Observer/tutorial timeline control (`0x0475`): 4-byte BE `u32` pause/resume command (`0` = resume, `1` = pause/toggle).
+    /// Observer/tutorial timeline control (`0x0475`): 4-byte BE `u32` pause/resume command (`0` = resume, `1` = pause).
     PauseTutorial = 0x0475 => "ActionPauseTutorial",
     /// Observer timeline control (`0x0476`): 4-byte BE `f32` simulation/playback speed multiplier (`0.25x..=4.0x`).
     SetSimulationSpeed = 0x0476 => "ActionSetSimulationSpeed",

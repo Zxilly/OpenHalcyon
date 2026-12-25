@@ -116,12 +116,15 @@ pub const VGR_HEADER_EXTENSION_OPCODE: u16 = 0xff01;
 pub const REPLAY_FORMAT_VERSION: u16 = 1;
 
 /// Decoded command carried in `0x0475` (`PauseTutorial`).
+///
+/// The word is the requested state. The client handler `0xc05f68` sets its time scale to
+/// `1.0` for zero and `0.0` otherwise, so repeating a command must not flip the state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PauseCommand {
     /// Resume playback/simulation (`0`).
     Resume,
-    /// Pause or toggle playback/simulation (`1`).
-    PauseOrToggle,
+    /// Pause playback/simulation (`1`).
+    Pause,
     /// Uncatalogued control word preserved losslessly.
     Unknown(u32),
 }
@@ -132,7 +135,7 @@ impl PauseCommand {
     pub const fn from_wire(raw: u32) -> Self {
         match raw {
             0 => Self::Resume,
-            1 => Self::PauseOrToggle,
+            1 => Self::Pause,
             other => Self::Unknown(other),
         }
     }
@@ -142,7 +145,7 @@ impl PauseCommand {
     pub const fn to_wire(self) -> u32 {
         match self {
             Self::Resume => 0,
-            Self::PauseOrToggle => 1,
+            Self::Pause => 1,
             Self::Unknown(other) => other,
         }
     }
@@ -152,7 +155,7 @@ impl PauseCommand {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BinRead, BinWrite)]
 #[brw(big)]
 pub struct PauseTutorialBody {
-    /// Raw control word (`0` = resume, `1` = pause/toggle).
+    /// Raw control word (`0` = resume, `1` = pause).
     pub state: u32,
 }
 fixed_packet!(PauseTutorialBody, Opcode::PauseTutorial, 4);
@@ -164,9 +167,9 @@ impl PauseTutorialBody {
         Self { state: 0 }
     }
 
-    /// Constructs a pause/toggle (`1`) control frame.
+    /// Constructs a pause (`1`) control frame.
     #[must_use]
-    pub const fn pause_or_toggle() -> Self {
+    pub const fn pause() -> Self {
         Self { state: 1 }
     }
 
@@ -642,8 +645,8 @@ mod tests {
 
     #[test]
     fn spectator_timeline_controls_and_vgr_header_roundtrip() {
-        let pause = PauseTutorialBody::pause_or_toggle();
-        assert_eq!(pause.command(), PauseCommand::PauseOrToggle);
+        let pause = PauseTutorialBody::pause();
+        assert_eq!(pause.command(), PauseCommand::Pause);
         assert_eq!(pause.encode().body, [0, 0, 0, 1]);
         assert_eq!(pause.encode_padded().body, [0, 0, 0, 1, 0, 0]);
         assert_eq!(

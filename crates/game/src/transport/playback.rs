@@ -447,8 +447,8 @@ impl ReplayPlaybackController {
                     guard.paused = false;
                     true
                 }
-                PauseCommand::PauseOrToggle => {
-                    guard.paused = !guard.paused;
+                PauseCommand::Pause => {
+                    guard.paused = true;
                     true
                 }
                 PauseCommand::Unknown(_) => false,
@@ -1006,7 +1006,7 @@ mod tests {
         // Pause immediately, verify playback can seek back to tick 0 and resume at 4.0x.
         sock.write_all(
             &cipher
-                .encode(&PauseTutorialBody::pause_or_toggle().encode_padded())
+                .encode(&PauseTutorialBody::pause().encode_padded())
                 .unwrap(),
         )
         .await
@@ -1076,10 +1076,10 @@ mod tests {
         let first = rx.recv().await.unwrap();
         assert_eq!(first.tick, 0);
 
-        controller.apply_control(SpectatorTimelineControl::Pause(
-            PauseTutorialBody::pause_or_toggle(),
-        ));
+        controller.apply_control(SpectatorTimelineControl::Pause(PauseTutorialBody::pause()));
         assert!(controller.snapshot().0);
+        controller.apply_control(SpectatorTimelineControl::Pause(PauseTutorialBody::pause()));
+        assert!(controller.snapshot().0, "a repeated pause must not resume");
         tokio::time::sleep(Duration::from_millis(60)).await;
         assert!(rx.try_recv().is_err());
 

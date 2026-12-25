@@ -2793,8 +2793,18 @@ async fn blitz_03f3_talents_idris_reversed_slots_and_passive_attributes() {
     assert_eq!(armor_attr.source, u32::MAX);
     assert!(armor_attr.value > 0.35);
 
-    let unequip = Message::known(crate::Opcode::UnequipTalent, wire_amael.to_be_bytes());
+    // An actor-0 request is answered with the hero's own id, never relayed as received.
+    let unequip = Message::known(crate::Opcode::UnequipTalent, [0; 6]);
     let cleared = room.receive(0, 0, unequip).unwrap();
+    let echoes: Vec<_> = cleared
+        .iter()
+        .filter(|m| m.is(crate::Opcode::UnequipTalent))
+        .cloned()
+        .collect();
+    assert_eq!(
+        echoes,
+        [halcyon_protocol::UnequipTalentBody { actor: wire_amael }.encode()]
+    );
     assert!(cleared.iter().any(|m| m.is(crate::Opcode::CancelBuff)));
     let reverted = cleared
         .iter()

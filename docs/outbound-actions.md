@@ -23,7 +23,7 @@ supply the independent references.
 | `0455`, `0465`, `0474`, `047B` | Both clients write one byte. A separate Android draft capture contains `0455`, and its existing control view takes precedence. Windows identifies `0474` as `ActionSpectatorExitMatchRequest`; the Android wrapper supplies zero. The other raw byte roles are unresolved. |
 | `045D`, `0464`, `0486` | Matching 4-byte bodies and Android BE32 conversion at `0x8259DC`, `0x82624C` and `0xBE78DC`. The wrapper for `045D` first masks its operand to eight bits. Windows identifies `0486` as `ActionRequestLevelLogicEvent_Client`. |
 | `0467`, `0468` | Matching 2-byte bodies. Android wrappers near `0x8265D0` and `0x826700` write two separate bytes. |
-| `0466` | Matching 4-byte body. The Android wrapper copies a prepacked operand. Its byte order and purpose remain unresolved. |
+| `0466` | Matching 4-byte body. The Android sender `0x82648C` stores its operand without a byte swap, so the word is little-endian. Its purpose remains unresolved. |
 | `03F7`, `0450`, `0457`, `0460`, `0469`, `046A`, `048E` | Android writer width established. Independent formatter corroboration is unavailable in the local bundle. These seven retain opaque payload views. |
 | `040C`, `0426`, `042A`, `042D`, `047A` | No confirmed writer width in either source. |
 

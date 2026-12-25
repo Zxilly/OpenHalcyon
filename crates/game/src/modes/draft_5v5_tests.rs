@@ -1297,8 +1297,17 @@ async fn wire_quick_buy_downgrade_ability_play_vo_and_pause_tutorial() {
         assert!(r.tutorial_paused);
         r.tick();
         assert_eq!(r.world.tick, before);
-        let toggle_off = static_1word(Opcode::PauseTutorial, 1);
-        r.receive(0, 1, toggle_off).unwrap();
+        // The client treats the word as a state: a repeated pause keeps its time scale at 0.
+        let repeated = static_1word(Opcode::PauseTutorial, 1);
+        r.receive(0, 1, repeated).unwrap();
+        assert!(r.tutorial_paused);
+        r.tick();
+        assert_eq!(r.world.tick, before);
+        let unknown = static_1word(Opcode::PauseTutorial, 2);
+        assert!(r.receive(0, 1, unknown).unwrap().is_empty());
+        assert!(r.tutorial_paused);
+        let resume = static_1word(Opcode::PauseTutorial, 0);
+        r.receive(0, 1, resume).unwrap();
         assert!(!r.tutorial_paused);
         r.tick();
         assert_eq!(r.world.tick, before + 1);

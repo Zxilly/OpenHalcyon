@@ -10,7 +10,7 @@ use crate::replication::{
 };
 use halcyon_protocol::{
     AttributeChange, DowngradeAbilityBody, DraftAction, Fields, LiveFields, Message, Opcode,
-    StaticAction, StaticValue, ce::KnownQueue, wire_opcode,
+    PauseCommand, StaticAction, StaticValue, UnequipTalentBody, ce::KnownQueue, wire_opcode,
 };
 use halcyon_sim::{AbilitySlot, BlitzTalentSlot, Command, Kind, Position, native_learn_operand};
 use std::time::Instant;
@@ -1162,7 +1162,9 @@ impl Room {
                     selection: halcyon_protocol::TalentSelection::NoTalent,
                     level: 0,
                 };
-                let mut out = vec![m.clone()];
+                // The client looks up the echoed actor, so an actor-0 request must not be relayed
+                // as is: no hero would match and the talent would stay equipped on screen.
+                let mut out = vec![UnequipTalentBody { actor: wire_actor }.encode()];
                 if let Ok(msg) = cleared.message() {
                     out.push(msg);
                 }
@@ -1235,13 +1237,10 @@ impl Room {
                 let Some((_, StaticValue::Be32(flag))) = action.primitives().next() else {
                     return Vec::new();
                 };
-                if flag > 1 {
-                    return Vec::new();
-                }
-                self.tutorial_paused = if flag == 0 {
-                    false
-                } else {
-                    !self.tutorial_paused
+                self.tutorial_paused = match PauseCommand::from_wire(flag) {
+                    PauseCommand::Resume => false,
+                    PauseCommand::Pause => true,
+                    PauseCommand::Unknown(_) => return Vec::new(),
                 };
                 fun_modes::on_tutorial_pause_changed(self);
                 let out = vec![m.clone()];

@@ -1670,7 +1670,7 @@ fn spectator_controls_and_post_match_stats_match_native_binary_offsets() {
 
     // `0x0475 PauseTutorial` (`0xc05f10` -> `0xc05f68`), `0x0476 SetSimulationSpeed`
     // (`0xc06dd8` -> `0xc06e00`), and `0x0477 SetPlayerAsSpectator` (`0xc06e80` -> `0xc06eb8`).
-    let pause = PauseTutorialBody::pause_or_toggle().encode();
+    let pause = PauseTutorialBody::pause().encode();
     assert_eq!(pause.body, 1u32.to_be_bytes());
     let speed = SetSimulationSpeedBody { speed: 2.0 }.encode();
     assert_eq!(speed.body, 2.0f32.to_be_bytes());
