@@ -282,7 +282,7 @@ SPAWN_SPEED_BUFF_DEFS = {253, 254, 256}
 BOOT_SPRINT_BUFF_DEFS = {278, 279, 280, 281, 282}
 # Client-local generic speed and Skye target lock. In Solo, 187 is a
 # five-second lockout. Only a signed 188 can contribute river speed.
-LOCAL_ACTION_SPEED_BUFF_DEFS = {55, 606}
+LOCAL_ACTION_SPEED_BUFF_DEFS = {55, 606, 706, 713, 813}
 ARDAN_TEMPLATE = 257
 IDRIS_TEMPLATE = 273
 AMAEL_TEMPLATE = 925
@@ -435,7 +435,7 @@ class BlitzBoosts:
     # Initial speed and full duration, independent of remaining time on seek.
     # ff8a37e1 #38368 and #6309 match Lyra's portal and sigil respectively.
     DECAY = {MATCH_START: (2.45, 20.0), 706: (2.4, 1.0), 713: (1.5, 2.0)}
-    SPRINT = {278: 2.0, 279: 2.0, 280: 2.0, 281: 3.0, 282: 3.0}
+    SPRINT = {278: 2.0, 279: 2.0, 280: 2.0, 281: 3.0, 282: 3.0, 813: 2.5}
 
     def __init__(self):
         self.active = {}

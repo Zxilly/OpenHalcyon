@@ -29,8 +29,8 @@ MAGNUS = 418
 TENDRILS = Flight(77, 7, 20.0, 8.5, 3, 1)
 BINDING = Flight(140, 5, 16.0, 10.0, 1, 2)
 PROFILES = {MALENE: TENDRILS, MAGNUS: BINDING}
-# Contact distance on the ground: the tendril's own radius plus a hero's.
-TENDRIL_REACH = 0.65 + 0.7
+# Contact distance on the ground: tendril radius + PROJECTILE_HIT_PADDING (0.55).
+TENDRIL_REACH = 0.65 + 0.55
 POINT_SELECTOR = 1  # Malene Shadow A and Magnus B
 STUNNED = 22
 SPELL_MARK = 1013
