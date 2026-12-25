@@ -34,6 +34,14 @@
     },
     {
       "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
       "actor": "subject",
       "matcher": {
         "kind": "buff",

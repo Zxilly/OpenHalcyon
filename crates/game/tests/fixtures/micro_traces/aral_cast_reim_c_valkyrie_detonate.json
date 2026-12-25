@@ -1,0 +1,70 @@
+{
+  "id": "aral_cast_reim_c_valkyrie_detonate",
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    33682,
+    33690
+  ],
+  "mode": "aral",
+  "subject_hero": "Reim",
+  "viewer": "teammate",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Caine",
+    "target_position": [
+      4.0,
+      0.0
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_reim_valkyrie_detonate",
+    "x": 4.0,
+    "z": 0.0
+  },
+  "step_ticks": 45,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 5,
+        "sign": 1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 22
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

@@ -1,0 +1,46 @@
+{
+  "id": "rise_solo_base_shop_enter",
+  "source_capture": "vgr_decoded.jsonl",
+  "source_lines": [
+    37972,
+    37973
+  ],
+  "mode": "rise5v5_solo",
+  "subject_hero": "Varya",
+  "viewer": "subject",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "enter_base_shop"
+  },
+  "step_ticks": 4,
+  "expected_sequence": [
+    {
+      "opcode": "ActionApplyBuff_Extended",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 174
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 173
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

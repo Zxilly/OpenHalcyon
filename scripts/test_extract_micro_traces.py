@@ -462,6 +462,46 @@ class ExtractMicroTracesTests(unittest.TestCase):
             [{"opcode": self.names[traces.MODIFY_ATTRIBUTE], "definition": None}],
         )
 
+    def test_death_reveal_on_target_and_single_row_buff_cancel(self):
+        self.write(
+            {"dir": "S->C", "payload": data.hex()}
+            for data in [
+                buff(ACTOR, 173, 15866),
+                packet(traces.ACTOR_DEATH, OTHER, bytes(4)),
+                buff(OTHER, 61, 10134),
+                removal(traces.CANCEL_BUFF, ACTOR, 15866),
+            ]
+        )
+        death_spec = self.spec(
+            rows=(1, 2),
+            opcodes=(traces.ACTOR_DEATH, traces.APPLY_BUFF_COMPACT),
+            buffs=frozenset({61}),
+            target=OTHER,
+            target_opcodes=(traces.ACTOR_DEATH, traces.APPLY_BUFF_COMPACT),
+        )
+        self.assertEqual(
+            [(e["opcode"], e["actor"], e["matcher"]) for e in traces.expected_sequence(self.capture, death_spec, self.names)],
+            [
+                (self.names[traces.ACTOR_DEATH], "target", {"kind": "any"}),
+                (self.names[traces.APPLY_BUFF_COMPACT], "target", {"kind": "buff", "definition": 61}),
+            ],
+        )
+        exit_spec = self.spec(
+            rows=(3, 3),
+            opcodes=(traces.CANCEL_BUFF,),
+            buffs=frozenset({173}),
+            forbidden=((traces.CANCEL_BUFF, 174),),
+        )
+        built = traces.build(self.capture, exit_spec, self.names)
+        self.assertEqual(
+            [(e["opcode"], e["actor"], e["matcher"]) for e in built["expected_sequence"]],
+            [(self.names[traces.CANCEL_BUFF], "subject", {"kind": "buff", "definition": 173})],
+        )
+        self.assertEqual(
+            built["forbidden_opcodes"],
+            [{"opcode": self.names[traces.CANCEL_BUFF], "definition": 174}],
+        )
+
     def test_checked_in_fixtures_cover_every_slice(self):
         fixtures = {path.stem for path in (traces.ROOT / traces.FIXTURES).glob("*.json")}
         self.assertEqual(fixtures, {spec.id for spec in traces.SLICES})

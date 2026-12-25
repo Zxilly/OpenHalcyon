@@ -130,7 +130,23 @@ const REIM_CHILL_BUFF: u16 = 656;
 const REIM_FROSTGUARD_DOT_BUFF: u16 = 657;
 const BLAZING_SALVO_ITEM_TEMPLATE: u32 = 463;
 const HALCYON_CHARGERS_ITEM_TEMPLATE: u32 = 490;
+const FROSTBURN_ITEM_TEMPLATE: u32 = 486;
+const SERPENT_MASK_ITEM_TEMPLATE: u32 = 479;
+const TYRANTS_MONOCLE_ITEM_TEMPLATE: u32 = 491;
+const DEATH_REVEAL_BUFF: u16 = 61;
+const SHOP_CAN_SHOP_ICON_BUFF: u16 = 173;
+const SHOP_ACCESS_BUFF: u16 = 174;
+const RISE_BLUE_BASE_SHOP_KEEPER: u32 = 6530;
+const FROSTBURN_PASSIVE_BUFF: u16 = 321;
+const SERPENT_MASK_PASSIVE_BUFF: u16 = 328;
+const VARYA_SECOND_DASH_BUFF: u16 = 978;
+const LANCE_COMBAT_ROLL_EMPOWER_BUFF: u16 = 739;
+const LANCE_COMBAT_ROLL_HIT_BUFF: u16 = 746;
+const ALPHA_REBOOT_COOLDOWN_BUFF: u16 = 684;
+const REIM_VALKYRIE_IMPACT_BUFF: u16 = 658;
+const RINGO_TWIRLING_SILVER_OPERAND: u16 = 91;
 /// Body offsets shared by `0x043E` and `0x043F`.
+const BUFF_SOURCE_OFFSET: usize = 4;
 const BUFF_INSTANCE_OFFSET: usize = 10;
 const BUFF_DEFINITION_OFFSET: usize = 14;
 /// Body offset of the instance named by `0x0445` and `0x0446`.
@@ -346,6 +362,28 @@ enum MicroAction {
     },
     /// Glaive basic attack with Bloodsong (C) learned to build a Bloodsong stack (411).
     GlaiveBloodsongAttack,
+    /// Leave Solo Rise base shop until opening visit lapses, then return as a living hero.
+    EnterBaseShop,
+    /// Leave Solo Rise base shop after a living return and wait past the 1.5s store grace.
+    ExitBaseShop,
+    /// Kill a Rise 5v5 Small Bear (328) jungle camp.
+    KillSmallBear,
+    /// Varya B (Arc Recursion) second dash recast after the first dash arms SecondDash (978).
+    CastVaryaArcSecondDash {
+        x: f32,
+        z: f32,
+    },
+    /// Lance C (Combat Roll) empowered basic attack after rolling to arm CombatRoll (739).
+    LanceCombatRollStrike,
+    /// Alpha survives Rebooting (683) through completion to restore HP and apply Reboot CD (684).
+    AlphaCompleteReboot,
+    /// Reim C (Valkyrie) center detonation hitting and stunning an attacking enemy hero.
+    CastReimValkyrieDetonate {
+        x: f32,
+        z: f32,
+    },
+    /// Ringo basic attack while Twirling Silver (B) is active.
+    RingoTwirlingSilverAttack,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -506,6 +544,7 @@ struct ActualPacket {
     opcode: Opcode,
     actor: ActorRoleOnWire,
     detail: PacketDetail,
+    buff_source: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -770,6 +809,8 @@ struct Replay {
     target: u32,
     target2: u32,
     next_target: Option<u32>,
+    /// Subject hero's opening spawn position (base shop on Solo Rise).
+    base_position: Position,
     /// Definition of every buff instance the viewer has been told about.
     definitions: BTreeMap<u32, u16>,
 }
@@ -845,6 +886,10 @@ impl Replay {
             Viewer::Teammate => Some(Observer::join(&client, TEAMMATE_SEAT)),
             Viewer::Enemy => Some(Observer::join(&client, ENEMY_SEAT)),
         };
+        let base_position = {
+            let room = client.room.lock().unwrap();
+            room.world.entities.position(subject_seat)
+        };
         Self {
             client,
             observer,
@@ -855,6 +900,7 @@ impl Replay {
             target,
             target2,
             next_target: None,
+            base_position,
             definitions: BTreeMap::new(),
         }
     }
@@ -922,10 +968,13 @@ impl Replay {
             MicroAction::CastIdrisShimmerOnAllyAndLeap { .. }
             | MicroAction::CastGlaiveBloodsongWithStack
             | MicroAction::CastInaraSpiritWalkDash { .. }
-            | MicroAction::GlaiveBloodsongAttack => Some((2, 1)),
-            MicroAction::ReimFortifyAndTakeHit { .. } | MicroAction::CastVaryaArcDash { .. } => {
-                Some((1, 1))
-            }
+            | MicroAction::GlaiveBloodsongAttack
+            | MicroAction::LanceCombatRollStrike
+            | MicroAction::CastReimValkyrieDetonate { .. } => Some((2, 1)),
+            MicroAction::ReimFortifyAndTakeHit { .. }
+            | MicroAction::CastVaryaArcDash { .. }
+            | MicroAction::CastVaryaArcSecondDash { .. }
+            | MicroAction::RingoTwirlingSilverAttack => Some((1, 1)),
             MicroAction::CastLyraSigilOnAllies { .. }
             | MicroAction::CastLyraSigilDetonate { .. }
             | MicroAction::TonyJawbreakerPunch
@@ -1371,6 +1420,91 @@ impl Replay {
                 self.client.step(&[]);
             }
         }
+        if matches!(fixture.action, MicroAction::CastVaryaArcSecondDash { .. }) {
+            // Recompute enemy sight first so the observer witnesses 977/974/978.
+            self.client.step(&[]);
+            let origin = self.subject_position();
+            self.command(Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::SelfCast,
+            });
+            for _ in 0..24 {
+                self.client.step(&[]);
+            }
+            self.command(Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::Point(Position {
+                    x: origin.x + 1.,
+                    y: origin.y,
+                }),
+            });
+            for _ in 0..5 {
+                self.client.step(&[]);
+            }
+            let mut room = self.client.room.lock().unwrap();
+            room.world.entities.set_position(SUBJECT_SEAT, origin);
+        }
+        if matches!(fixture.action, MicroAction::LanceCombatRollStrike) {
+            self.client.step(&[]);
+            let origin = self.subject_position();
+            self.command(Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::Point(Position {
+                    x: origin.x - 1.,
+                    y: origin.y,
+                }),
+            });
+            for _ in 0..14 {
+                self.client.step(&[]);
+            }
+            let mut room = self.client.room.lock().unwrap();
+            room.world.entities.set_position(SUBJECT_SEAT, origin);
+        }
+        if matches!(fixture.action, MicroAction::AlphaCompleteReboot) {
+            self.command(Command::Learn(AbilitySlot::A));
+            self.command(Command::Learn(AbilitySlot::B));
+            self.command(Command::Learn(AbilitySlot::C));
+            self.kill(100_000.0);
+        }
+        if matches!(fixture.action, MicroAction::RingoTwirlingSilverAttack) {
+            self.client.step(&[]);
+            self.command(Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::SelfCast,
+            });
+            for _ in 0..2 {
+                self.client.step(&[]);
+            }
+        }
+        if matches!(
+            fixture.action,
+            MicroAction::EnterBaseShop | MicroAction::ExitBaseShop
+        ) {
+            // Leave base and let the opening shop visit lapse cleanly (>1.5s).
+            {
+                let mut room = self.client.room.lock().unwrap();
+                room.world
+                    .entities
+                    .set_position(SUBJECT_SEAT, Position { x: 0., y: 0. });
+            }
+            for _ in 0..45 {
+                self.client.step(&[]);
+            }
+            if matches!(fixture.action, MicroAction::ExitBaseShop) {
+                // Re-enter base as a living hero so 173 is recorded before exit.
+                let base = self.base_position;
+                {
+                    let mut room = self.client.room.lock().unwrap();
+                    room.world.entities.set_position(SUBJECT_SEAT, base);
+                }
+                for _ in 0..2 {
+                    self.client.step(&[]);
+                }
+            }
+        }
+        if matches!(fixture.action, MicroAction::KillSmallBear) {
+            self.await_neutral_template(EntityTemplate::SmallBear);
+        }
         // Only a walking hero is stopped by a cast.
         if fixture
             .expected_sequence
@@ -1385,7 +1519,7 @@ impl Replay {
             assert_ne!(self.subject_position(), from, "the subject never walked");
         }
         if matches!(fixture.action, MicroAction::KillLaneMinion) {
-            self.await_enemy_minion();
+            self.await_enemy_minion(fixture.mode);
         }
         if matches!(fixture.action, MicroAction::KillHealingTreant) {
             self.await_healing_treant();
@@ -1612,7 +1746,7 @@ impl Replay {
     }
 
     /// Take the first enemy minion to spawn as the target.
-    fn await_enemy_minion(&mut self) {
+    fn await_enemy_minion(&mut self, mode: MicroMode) {
         for _ in 0..FIRST_WAVE_LIMIT_TICKS {
             {
                 let room = self.client.room.lock().unwrap();
@@ -1622,6 +1756,8 @@ impl Replay {
                     entities[index].kind == Kind::Minion
                         && entities[index].team != team
                         && entities.hp(index) > 0.
+                        && (!matches!(mode, MicroMode::Rise5v5Solo)
+                            || entities[index].type_id == EntityTemplate::MinionMelee5v5.as_raw())
                 }) {
                     self.target = entities[minion].id;
                     return;
@@ -2016,7 +2152,56 @@ impl Replay {
             MicroAction::KillHealingTreant
             | MicroAction::KillGoldTreant
             | MicroAction::KillCrystalTreant
-            | MicroAction::KillBigBear => self.kill_healing_treant(),
+            | MicroAction::KillBigBear
+            | MicroAction::KillSmallBear => self.kill_healing_treant(),
+            MicroAction::EnterBaseShop => {
+                let base = self.base_position;
+                {
+                    let mut room = self.client.room.lock().unwrap();
+                    room.world.entities.set_position(SUBJECT_SEAT, base);
+                }
+                self.client.step(&[]);
+            }
+            MicroAction::ExitBaseShop => {
+                {
+                    let mut room = self.client.room.lock().unwrap();
+                    room.world
+                        .entities
+                        .set_position(SUBJECT_SEAT, Position { x: 0., y: 0. });
+                }
+                self.client.step(&[]);
+            }
+            MicroAction::CastVaryaArcSecondDash { x, z } => {
+                let origin = self.subject_position();
+                self.command(Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: CastTarget::Point(Position {
+                        x: origin.x + x,
+                        y: origin.y + z,
+                    }),
+                });
+            }
+            MicroAction::LanceCombatRollStrike | MicroAction::RingoTwirlingSilverAttack => {
+                self.command(Command::Attack(self.target));
+            }
+            MicroAction::AlphaCompleteReboot => {
+                self.client.step(&[]);
+            }
+            MicroAction::CastReimValkyrieDetonate { x, z } => {
+                let origin = self.subject_position();
+                let point = Position {
+                    x: origin.x + x,
+                    y: origin.y + z,
+                };
+                self.request_point_cast(AbilitySlot::C, point);
+                let target = self.target;
+                let subject = self.subject;
+                // Wait just before the 1.25s center blast so the target's attack windup is active.
+                for _ in 0..22 {
+                    self.client.step(&[]);
+                }
+                self.client.step(&[(target, Command::Attack(subject))]);
+            }
             MicroAction::DestroyOuterTurret => self.destroy_outer_turret(),
             MicroAction::CastIdrisShimmerOnAllyAndLeap { x, z } => {
                 self.cast_idris_shimmer_on_ally_and_leap(x, z)
@@ -2195,10 +2380,15 @@ impl Replay {
                     .then_some(ActorRoleOnWire::Other)
                 });
             if let (Some(opcode), Some(actor)) = (message.known_opcode(), role) {
+                let buff_source =
+                    matches!(opcode, Opcode::ApplyBuffCompact | Opcode::ApplyBuffExtended)
+                        .then(|| word(&message.body, BUFF_SOURCE_OFFSET))
+                        .flatten();
                 packets.push(ActualPacket {
                     opcode,
                     actor,
                     detail,
+                    buff_source,
                 });
             }
         }
@@ -4135,10 +4325,21 @@ async fn micro_trace_rise_solo_gold_treant_kill() {
                     }
         })
         .count();
+    let death_reveal = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(DEATH_REVEAL_BUFF),
+                    }
+        })
+        .count();
     assert_eq!(
-        (gold_bounty, recovery),
-        (1, 1),
-        "Gold Treant kill must pay exact +220 gold and apply recovery buff 220 once"
+        (death_reveal, gold_bounty, recovery),
+        (1, 1, 1),
+        "Gold Treant kill must reveal corpse (61), pay exact +220 gold, and apply recovery buff 220 once"
     );
 }
 
@@ -4482,16 +4683,38 @@ async fn micro_trace_rise_solo_crystal_treant_kill() {
                     }
         })
         .count();
+    let death_reveal = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(DEATH_REVEAL_BUFF),
+                    }
+        })
+        .count();
     assert_eq!(
-        (orb_buff, recovery_shot, gold, recovery_buff),
-        (1, 1, 1, 1),
-        "Crystal Treant kill must grant orb buff 1066, fire operand-46 shot, pay +80 gold, and land recovery buff 220"
+        (death_reveal, orb_buff, recovery_shot, gold, recovery_buff),
+        (1, 1, 1, 1, 1),
+        "Crystal Treant kill must reveal corpse (61), grant orb buff 1066, fire operand-46 shot, pay +80 gold, and land recovery buff 220"
     );
 }
 
 #[tokio::test]
 async fn micro_trace_rise_solo_big_bear_kill() {
     let actual = checked_replay("rise_solo_big_bear_kill");
+    let death_reveal = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(DEATH_REVEAL_BUFF),
+                    }
+        })
+        .count();
     let gold = actual
         .iter()
         .filter(|packet| {
@@ -4504,7 +4727,11 @@ async fn micro_trace_rise_solo_big_bear_kill() {
                 )
         })
         .count();
-    assert_eq!(gold, 1, "Big Bear kill must award exact +90 gold once");
+    assert_eq!(
+        (death_reveal, gold),
+        (1, 1),
+        "Big Bear kill must reveal corpse (61) and award exact +90 gold once"
+    );
 }
 
 #[tokio::test]
@@ -4837,6 +5064,377 @@ async fn micro_trace_aral_perk_glaive_bloodsong_stack() {
 }
 
 #[tokio::test]
+async fn micro_trace_rise_solo_base_shop_enter() {
+    let actual = checked_replay("rise_solo_base_shop_enter");
+    let access_from_keeper = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffExtended
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(SHOP_ACCESS_BUFF),
+                    }
+                && packet.buff_source == Some(RISE_BLUE_BASE_SHOP_KEEPER)
+        })
+        .count();
+    let icon_from_keeper = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(SHOP_CAN_SHOP_ICON_BUFF),
+                    }
+                && packet.buff_source == Some(RISE_BLUE_BASE_SHOP_KEEPER)
+        })
+        .count();
+    assert!(
+        access_from_keeper >= 1 && icon_from_keeper == 1,
+        "Solo Rise living base shop entry must emit 174 and compact 173 from keeper 6530 (got access={access_from_keeper}, icon={icon_from_keeper})"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_base_shop_exit() {
+    let actual = checked_replay("rise_solo_base_shop_exit");
+    let icon_cancels = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::CancelBuff
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(SHOP_CAN_SHOP_ICON_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        icon_cancels, 1,
+        "Solo Rise base shop exit must cancel icon 173 once and never cancel 174"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_minion_kill_gold() {
+    let actual = checked_replay("rise_solo_minion_kill_gold");
+    let death_reveal = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(DEATH_REVEAL_BUFF),
+                    }
+        })
+        .count();
+    let gold = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && matches!(
+                    packet.detail,
+                    PacketDetail::Resource { resource, value }
+                        if ActorResource::from_raw(resource) == ActorResource::SpendableGold
+                            && (value - 35.0).abs() <= FLOAT_TOLERANCE
+                )
+        })
+        .count();
+    assert_eq!(
+        (death_reveal, gold),
+        (1, 1),
+        "Solo Rise melee minion kill must reveal corpse (61) and pay exact +35 gold once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_small_bear_kill() {
+    let actual = checked_replay("rise_solo_small_bear_kill");
+    let death_reveal = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(DEATH_REVEAL_BUFF),
+                    }
+        })
+        .count();
+    let gold = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && matches!(
+                    packet.detail,
+                    PacketDetail::Resource { resource, value }
+                        if ActorResource::from_raw(resource) == ActorResource::SpendableGold
+                            && (value - 25.0).abs() <= FLOAT_TOLERANCE
+                )
+        })
+        .count();
+    assert_eq!(
+        (death_reveal, gold),
+        (1, 1),
+        "Solo Rise Small Bear kill must reveal corpse (61) and pay exact +25 gold once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_varya_b_second_dash() {
+    let actual = checked_replay("aral_cast_varya_b_second_dash");
+    let cancels = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::CancelBuff
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(VARYA_SECOND_DASH_BUFF),
+                    }
+        })
+        .count();
+    let quick_spear = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(VARYA_QUICK_SPEAR_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        (cancels, quick_spear),
+        (1, 1),
+        "Varya second Arc Recursion dash must cancel buff 978 and grant QuickSpearAvailable (968) once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_lance_c_combat_roll_strike() {
+    let actual = checked_replay("aral_cast_lance_c_combat_roll_strike");
+    let hits = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(LANCE_COMBAT_ROLL_HIT_BUFF),
+                    }
+        })
+        .count();
+    let cancels = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::CancelBuff
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(LANCE_COMBAT_ROLL_EMPOWER_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        (hits, cancels),
+        (1, 1),
+        "Lance Combat Roll strike must apply hit buff 746 on target and cancel empower 739 once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_reboot_complete() {
+    let actual = checked_replay("aral_alpha_reboot_complete");
+    let reboot_cd = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(ALPHA_REBOOT_COOLDOWN_BUFF),
+                    }
+        })
+        .count();
+    let cooldowns = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::ModifyCooldown
+        })
+        .count();
+    assert_eq!(
+        (reboot_cd, cooldowns),
+        (1, 3),
+        "Alpha Reboot completion must emit 3 cooldown updates and Reboot Cooldown buff 684 once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_reim_c_valkyrie_detonate() {
+    let actual = checked_replay("aral_cast_reim_c_valkyrie_detonate");
+    let valkyrie_hits = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(REIM_VALKYRIE_IMPACT_BUFF),
+                    }
+        })
+        .count();
+    let stuns = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(STUNNED_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        (valkyrie_hits, stuns),
+        (1, 1),
+        "Reim Valkyrie center detonation must apply buff 658 and Stunned (22) once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_upgrade_frostburn() {
+    let actual = checked_replay("aral_item_upgrade_frostburn");
+    let consumes = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::ConsumeItem
+        })
+        .count();
+    let grants = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ItemGrant
+                && packet.detail
+                    == PacketDetail::Item {
+                        item_id: FROSTBURN_ITEM_TEMPLATE,
+                    }
+        })
+        .count();
+    let passive = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(FROSTBURN_PASSIVE_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        (consumes, grants, passive),
+        (2, 1, 1),
+        "Frostburn upgrade must consume both components, grant item 486, and apply passive buff 321 once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_upgrade_serpent_mask() {
+    let actual = checked_replay("aral_item_upgrade_serpent_mask");
+    let consumes = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::ConsumeItem
+        })
+        .count();
+    let grants = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ItemGrant
+                && packet.detail
+                    == PacketDetail::Item {
+                        item_id: SERPENT_MASK_ITEM_TEMPLATE,
+                    }
+        })
+        .count();
+    let passive = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(SERPENT_MASK_PASSIVE_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        (consumes, grants, passive),
+        (2, 1, 1),
+        "Serpent Mask upgrade must consume both components, grant item 479, and apply passive buff 328 once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_upgrade_tyrants_monocle() {
+    let actual = checked_replay("aral_item_upgrade_tyrants_monocle");
+    let consumes = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::ConsumeItem
+        })
+        .count();
+    let grants = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ItemGrant
+                && packet.detail
+                    == PacketDetail::Item {
+                        item_id: TYRANTS_MONOCLE_ITEM_TEMPLATE,
+                    }
+        })
+        .count();
+    assert_eq!(
+        (consumes, grants),
+        (2, 1),
+        "Tyrant's Monocle upgrade must consume both components and grant item 491 once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_perk_ringo_twirling_silver_attack() {
+    let actual = checked_replay("aral_perk_ringo_twirling_silver_attack");
+    let shots = actual
+        .iter()
+        .filter(|packet| {
+            packet.opcode == Opcode::FireProjectile
+                && packet.detail
+                    == PacketDetail::Projectile {
+                        operand: RINGO_TWIRLING_SILVER_OPERAND,
+                    }
+        })
+        .count();
+    let hits = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && matches!(packet.detail, PacketDetail::HealthImpact { amount } if amount < 0.)
+        })
+        .count();
+    assert!(
+        shots == 1 && hits >= 2,
+        "Ringo Twirling Silver attack must fire operand-91 shot once and land dual crystal+weapon impacts (shots={shots}, hits={hits})"
+    );
+}
+
+#[tokio::test]
 async fn micro_trace_rejects_a_swapped_sequence() {
     let mut fixture = load("aral_item_buy_weapon_blade");
     let actual = replay(&fixture);
@@ -4858,6 +5456,7 @@ async fn micro_trace_rejects_a_forbidden_cancel() {
         detail: PacketDetail::Buff {
             definition: Some(HEALING_FLASK_BUFF),
         },
+        buff_source: None,
     });
     let diff = check(&fixture, &actual).unwrap_err();
     assert!(diff.contains("forbidden packet"), "{diff}");

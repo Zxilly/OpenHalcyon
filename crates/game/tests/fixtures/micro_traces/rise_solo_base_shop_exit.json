@@ -1,0 +1,43 @@
+{
+  "id": "rise_solo_base_shop_exit",
+  "source_capture": "vgr_decoded.jsonl",
+  "source_lines": [
+    39290,
+    39290
+  ],
+  "mode": "rise5v5_solo",
+  "subject_hero": "Varya",
+  "viewer": "subject",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "exit_base_shop"
+  },
+  "step_ticks": 40,
+  "expected_sequence": [
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 173
+      }
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionCancelBuff",
+      "definition": 174
+    }
+  ]
+}
