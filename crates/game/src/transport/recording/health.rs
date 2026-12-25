@@ -20,7 +20,11 @@ pub(crate) struct ReplayHealth {
 
 impl ReplayHealth {
     pub(crate) fn append(&mut self, room: &Room, seat: usize, batch: &mut Batch, checkpoint: bool) {
-        if !(fold_blitz::is_managed(room.known_queue) || room.world.is_5v5_enabled()) {
+        // 5v5 Sovereign's Rise checkpoints already populate `HeroSpawnBody`
+        // base/bonus max HP and live `0x041C(index=0, layer=1, set_mode=0)` +
+        // `0x0434`/`0x041D`/`0x041E` streams (retail `c65272bb` never emits
+        // `0x041C(index=0, set_mode=1)` or checkpoint `0x041C`/`0x041D`).
+        if !fold_blitz::is_managed(room.known_queue) {
             return;
         }
         // Settlement contains an ordered group of score attributes followed by
@@ -282,6 +286,34 @@ mod tests {
         assert_eq!(
             (current.actor, current.value, current.resource()),
             (1501, 2000.0, ActorResource::Hp)
+        );
+    }
+
+    #[tokio::test]
+    async fn solo_rise_skips_synthetic_replay_health_041c_and_041d_overlays() {
+        let (_rooms, _id, shared, _rx, mut opening) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let room = shared.lock().unwrap();
+        let before_len = opening.len();
+        let mut health = ReplayHealth::default();
+        health.append(&room, 0, &mut opening, true);
+        assert_eq!(
+            opening.len(),
+            before_len,
+            "5v5 Solo Rise opening must not append synthetic ReplayHealth 0x041C/0x041D rows"
+        );
+        assert!(
+            opening
+                .iter()
+                .filter_map(AttributeChange::read)
+                .all(|row| !(row.index == u8::from(NativeItemStat::Health) && row.set_mode == 1)),
+            "5v5 Solo Rise opening must never emit 0x041C(index=0, set_mode=1)"
+        );
+        let mut checkpoint = Vec::new();
+        health.append(&room, 0, &mut checkpoint, true);
+        assert!(
+            checkpoint.is_empty(),
+            "5v5 Solo Rise checkpoints must not inject synthetic 0x041C(index=0, set_mode=1) or 0x041D(Hp) overlays"
         );
     }
 }
