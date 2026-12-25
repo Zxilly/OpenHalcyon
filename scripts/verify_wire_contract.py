@@ -179,7 +179,7 @@ BUFF_PREFIX = struct.Struct(">IIHIH")
 # Native f2c=0 definitions, matching abilities::hero_wire::cleared_by_death.
 BUFF_DEFS_CLEARED_BY_DEATH = frozenset({
     21, 22, 28, 35, 46, 259, 274, 278, 280, 281, 282, 333, 335, 347,
-    380, 396, 520, 572, 589, 601, 656, 691, 810, 827, 857, 858, 968,
+    380, 396, 520, 572, 589, 601, 656, 691, 704, 810, 827, 857, 858, 968,
     1066, 1161, 1162, 1164, 1165, 1363, 1364, 1365, 1366, 1372,
 })
 # Sprint Boots, Stormguard Banner and Stormcrown also have inventory controllers.

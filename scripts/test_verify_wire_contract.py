@@ -10,6 +10,7 @@ if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from verify_wire_contract import (
+    BUFF_DEFS_CLEARED_BY_DEATH,
     BlitzBoosts, HERO_TEMPLATE_NAMES, OP_ACTOR_DEAD, OP_ACTOR_DEATH, OP_ACTOR_RESPAWN, OP_DESTROY_ENTITY,
     RiverBoosts, WalkSlows, absorb_damage, buff_lifecycle_check, live_vgr_records, verify_replay, vgr_records,
 )
@@ -2308,6 +2309,14 @@ class StatefulInvariantTests(unittest.TestCase):
                            strict=True)["buff_instance_lifecycle_valid"]
         self.assertFalse(check["pass"])
         self.assertIn("renewed_live=1", check["value"])
+
+    def test_death_clear_ids_match_hero_wire(self):
+        import audit_protocol_tables as audit
+
+        tree = audit.Tree(Path(__file__).resolve().parent.parent)
+        cleared = audit.parse_cleared_by_death(tree)
+        ids = {raw for name, raw, _ in audit.parse_buff_enum(tree) if name in cleared}
+        self.assertEqual(ids, BUFF_DEFS_CLEARED_BY_DEATH)
 
     def test_same_tick_respawn_grants_survive_pending_death_cleanup(self):
         respawn = frame(6.0, OP_ACTOR_RESPAWN, struct.pack(">Ifff", self.ACTOR, 1., 1.3, 2.))
