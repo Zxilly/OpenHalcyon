@@ -1748,26 +1748,6 @@ mod offline_ai_replay {
 
     #[tokio::test]
     #[ignore = "explicit offline QA artifact; set HALCYON_QA_AI_REPLAY_DIR to a separate output directory"]
-    async fn offline_ai_fold_3v3_generates_native_owner_replay() {
-        let root = PathBuf::from(
-            std::env::var_os("HALCYON_QA_AI_REPLAY_DIR")
-                .expect("set HALCYON_QA_AI_REPLAY_DIR for this explicit offline run"),
-        );
-        assert!(root.is_absolute());
-        std::fs::create_dir_all(&root).expect("create QA output directory");
-        run_match(
-            &root,
-            "standard_bots_solo",
-            None,
-            BotDifficulty::Medium,
-            false,
-            3600 * TICK_HZ,
-        )
-        .await;
-    }
-
-    #[tokio::test]
-    #[ignore = "explicit offline QA artifact; set HALCYON_QA_AI_REPLAY_DIR to a separate output directory"]
     async fn offline_ai_5v5_generates_native_owner_replay() {
         let root = PathBuf::from(
             std::env::var_os("HALCYON_QA_AI_REPLAY_DIR")
@@ -1949,6 +1929,7 @@ mod offline_ai_replay {
 
     mod audit;
     mod campaign;
+    mod fold;
     mod oracle;
 
     async fn run_match(
@@ -1958,7 +1939,7 @@ mod offline_ai_replay {
         difficulty: BotDifficulty,
         write_audit: bool,
         max_ticks: u64,
-    ) {
+    ) -> Vec<halcyon_protocol::ReplayRecord> {
         let seed = (mode == "5v5_bots_solo" && heroes.is_some()).then_some(20261124);
         let (rooms, id, shared, mut rx, mut opening) =
             confirm_solo_roster(mode, heroes, Some(difficulty), seed);
@@ -2131,6 +2112,7 @@ mod offline_ai_replay {
             records.len(),
             root.join(id.to_string()).display()
         );
+        records
     }
 
     type TickBatch = (u64, Vec<Message>, Option<keyframe::Snapshot>);
