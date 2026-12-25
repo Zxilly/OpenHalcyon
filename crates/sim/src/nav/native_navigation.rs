@@ -1230,6 +1230,9 @@ mod tests {
         world.use_six_human_roster().unwrap();
         world.use_aral_lane().unwrap();
         world.install_map_data(data).unwrap();
+        // Remove the starter ARAL VisionTotem so the bot evaluates brush-gated target acquisition
+        // instead of detouring into the adjacent unwarded lane brush to deploy a Scout Cam.
+        world.entities[0].aral_inventory = None;
         for idx in 2..world.entities.len() {
             world.entities.set_hp(idx, 0.);
         }

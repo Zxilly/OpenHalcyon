@@ -263,7 +263,7 @@ async fn learns_once_and_only_confirms_the_registered_caster_after_release() {
     let frames = recipients[2].try_recv().unwrap().into_records();
     assert_eq!(
         frames[0],
-        Message::known(crate::Opcode::ActorUndead, 1500u32.to_be_bytes())
+        halcyon_protocol::ActorUndeadBody { actor: 1500 }.encode_padded()
     );
     assert!(
         matches!(frames[1].fields(),Ok(halcyon_protocol::Fields::BuffApplication(b)) if b.prefix.definition==683 && b.prefix.duration_bits==0x4300 && b.prefix.instance==1899 && b.prefix.target==1500 && b.prefix.source==1500)

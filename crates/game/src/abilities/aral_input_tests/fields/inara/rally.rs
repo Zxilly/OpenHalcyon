@@ -50,11 +50,11 @@ fn start(r: &mut Room, f: &Samples) -> (mpsc::Receiver<Delivery>, mpsc::Receiver
         .unwrap();
     let (_, ally) = take_scene(r, 1);
     r.world.tick = 30 * TICK_HZ;
+    progression(r, f, OPENING);
     for (i, n) in [(CASTER, 17378), (5, 17424), (1, 17439)] {
         r.world.entities.set_position(i, correction(&f[&n]));
     }
     advance(r, &mut rx, 1);
-    progression(r, f, OPENING);
     r.world
         .entities
         .set_ability_ranks(1, ranks(f, OPENING, LANCE));

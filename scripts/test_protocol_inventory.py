@@ -23,6 +23,8 @@ def use(instance, target, mode):
 
 
 def cancel(instance):
+    # Retail item cancels carry 00 01: byte 8 = cancel_shared, byte 9 = is_item
+    # (`libGameKindred.so` 0xc5a0ac).
     return 0x043C, struct.pack(">IIBB4x", 1503, instance, 0, 1)
 
 
@@ -65,8 +67,8 @@ class Holdings(unittest.TestCase):
         self.assertEqual(shapes["043C", "inventory", "removed"], 1)
         self.assertEqual(shapes["043C", "inventory", "not-seen"], 1)
         detail = heroes.collect(packets)
-        self.assertEqual(detail["915", "cancel", "item=481", "item_flag=0", "shared=1"], 3)
-        self.assertEqual(detail["915", "cancel", "item=unknown", "item_flag=0", "shared=1"], 2)
+        self.assertEqual(detail["915", "cancel", "item=481", "item_flag=1", "shared=0"], 3)
+        self.assertEqual(detail["915", "cancel", "item=unknown", "item_flag=1", "shared=0"], 2)
 
     def test_only_a_targeted_self_infusion_consumes_without_a_later_removal(self):
         for item, target, mode, held in (
@@ -84,7 +86,7 @@ class Holdings(unittest.TestCase):
                 self.assertEqual(shapes["043C", "inventory", status], 1)
                 detail = heroes.collect(packets)
                 key = f"item={item}" if held else "item=unknown"
-                self.assertEqual(detail["915", "cancel", key, "item_flag=0", "shared=1"], 1)
+                self.assertEqual(detail["915", "cancel", key, "item_flag=1", "shared=0"], 1)
 
 
 if __name__ == "__main__":

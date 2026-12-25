@@ -713,16 +713,11 @@ fn actor_visibility_rows_with_global(
             return VisibilityRow { state, mask, aux };
         }
         let has_true_sight = flags.true_sight_mask & (1 << team) != 0 || turret_ts;
-        let normal = if attack_revealed && (world.is_aral_lane() || world.is_solo_rise()) {
-            unit_normal || globally_visible || has_true_sight || world.sees_position(team, pos)
-        } else {
-            true
-        };
         let brush = in_brush || attack_revealed;
         let stealth = flags.stealthed || has_true_sight;
         VisibilityRow {
             state,
-            mask: VisibilityBody::mask_from_flags(normal, brush, stealth),
+            mask: VisibilityBody::mask_from_flags(true, brush, stealth),
             aux: MASK_HIDDEN,
         }
     };
