@@ -1369,7 +1369,19 @@ impl Room {
             } else if self.world.is_5v5_enabled() {
                 o.view.declarations_at(&batch, tick);
             }
+            let mut stopped_actors = std::collections::HashSet::new();
             batch.retain(|m| {
+                if m.is(Opcode::StopActor)
+                    && let Ok(stop) = halcyon_protocol::StopActorBody::read_body(&m.body)
+                {
+                    if o.scene.is_some()
+                        && let Some(id) = stop.actor.checked_sub(u32::from(wire_id(0)))
+                        && !o.view.knows(id)
+                    {
+                        return false;
+                    }
+                    return stopped_actors.insert(stop.actor);
+                }
                 if aral
                     && o.scene.is_some()
                     && m.is(Opcode::PlayPointAbility)

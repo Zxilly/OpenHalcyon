@@ -801,7 +801,7 @@ impl AfterPurchases {
 impl Room {
     pub(crate) fn publish_aral_items(&mut self, events: &[Event]) -> AfterPurchases {
         let mut pending = AfterPurchases::default();
-        let announced = std::mem::take(&mut self.announced_sales);
+        let mut announced = std::mem::take(&mut self.announced_sales);
         for (index, event) in events.iter().enumerate() {
             if let Event::Item(ItemEvent::ItemCooldownUpdated {
                 actor,
@@ -895,13 +895,14 @@ impl Room {
             let sent = match event {
                 Event::Item(ItemEvent::ItemSold(sale)) => announced
                     .iter()
-                    .find(|a| (a.actor, a.instance) == (sale.actor, sale.sold.instance)),
+                    .position(|a| (a.actor, a.instance) == (sale.actor, sale.sold.instance))
+                    .map(|pos| announced.remove(pos)),
                 _ => None,
             };
             let legacy_aral = self.legacy_aral();
             let defer = legacy_aral && activated_on_purchase(events, id, index);
             for (i, (seat, viewer)) in self.seats.iter().zip(&self.world.entities).enumerate() {
-                if sent.is_some_and(|sale| sale.seats.contains(&i)) {
+                if sent.as_ref().is_some_and(|sale| sale.seats.contains(&i)) {
                     continue;
                 }
                 let team = viewer.team;
