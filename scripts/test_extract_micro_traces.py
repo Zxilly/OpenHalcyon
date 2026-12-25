@@ -425,6 +425,43 @@ class ExtractMicroTracesTests(unittest.TestCase):
             [(self.names[traces.FIRE_PROJECTILE], "any", {"kind": "projectile", "operand": 187})],
         )
 
+    def test_ally_and_target_impacts_are_filtered_to_subject_source(self):
+        ally, bystander = 0x5DD, 0x5DF
+        self.write(
+            {"dir": "S->C", "payload": data.hex()}
+            for data in [
+                buff(ACTOR, 716, 4764),
+                removal(traces.CANCEL_BUFF, ACTOR, 4764),
+                impact(ally, bystander),
+                impact(ally, ACTOR),
+                buff(ally, 713),
+                impact(OTHER, ACTOR),
+            ]
+        )
+        spec = self.spec(
+            rows=(1, 5),
+            opcodes=(traces.CANCEL_BUFF, traces.HEALTH_IMPACT, traces.APPLY_BUFF_COMPACT),
+            buffs=frozenset({713, 716}),
+            ally=ally,
+            ally_opcodes=(traces.HEALTH_IMPACT, traces.APPLY_BUFF_COMPACT),
+            target=OTHER,
+            forbidden=((traces.MODIFY_ATTRIBUTE, None),),
+        )
+        built = traces.build(self.capture, spec, self.names)
+        self.assertEqual(
+            [(entry["opcode"], entry["actor"], entry["matcher"]) for entry in built["expected_sequence"]],
+            [
+                (self.names[traces.CANCEL_BUFF], "subject", {"kind": "buff", "definition": 716}),
+                (self.names[traces.HEALTH_IMPACT], "ally", {"kind": "any"}),
+                (self.names[traces.APPLY_BUFF_COMPACT], "ally", {"kind": "buff", "definition": 713}),
+                (self.names[traces.HEALTH_IMPACT], "target", {"kind": "any"}),
+            ],
+        )
+        self.assertEqual(
+            built["forbidden_opcodes"],
+            [{"opcode": self.names[traces.MODIFY_ATTRIBUTE], "definition": None}],
+        )
+
     def test_checked_in_fixtures_cover_every_slice(self):
         fixtures = {path.stem for path in (traces.ROOT / traces.FIXTURES).glob("*.json")}
         self.assertEqual(fixtures, {spec.id for spec in traces.SLICES})

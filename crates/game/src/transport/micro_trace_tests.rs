@@ -100,6 +100,17 @@ const VARYA_DOUBLE_DASH_BUFF: u16 = 974;
 const AMAEL_CHARGE_CONTROL_BUFF: u16 = 1363;
 const TREANT_RECOVERY_BUFF: u16 = 220;
 const STUNNED_BUFF: u16 = 22;
+const SPRINT_BOOTS_BUFF: u16 = 274;
+const TRAVEL_BOOTS_BUFF: u16 = 275;
+const TRAVEL_PASSIVE_BUFF: u16 = 273;
+const TURRET_RAMP_BUFF: u16 = 193;
+const RISE_TURRET_PROJECTILE_OPERAND: u16 = 113;
+const LYRA_SIGIL_BURST_BUFF: u16 = 713;
+const YLVA_SHATTERED_FANG_TRAP_TEMPLATE: u32 = 438;
+const YLVA_ADRENALINE_BUFF: u16 = 1050;
+const GLAIVE_BLOODSONG_STACK_BUFF: u16 = 411;
+const RINGO_DOUBLE_DOWN_BUFF: u16 = 379;
+const RINGO_DOUBLE_DOWN_OPERAND: u16 = 92;
 /// Body offsets shared by `0x043E` and `0x043F`.
 const BUFF_INSTANCE_OFFSET: usize = 10;
 const BUFF_DEFINITION_OFFSET: usize = 14;
@@ -286,6 +297,22 @@ enum MicroAction {
     },
     /// Kill a Rise 5v5 Gold Treant and let its recovery orb land.
     KillGoldTreant,
+    /// Varya A (Quick Spear) cast after Arc Recursion dash grants QuickSpearAvailable (968).
+    CastVaryaQuickSpear {
+        x: f32,
+        z: f32,
+    },
+    /// Lyra A (Imperial Sigil) recast detonation while an injured ally and an enemy stand in the sigil.
+    CastLyraSigilDetonate {
+        x: f32,
+        z: f32,
+    },
+    /// Ylva B (Crimson Fang) rank 2 with Legendary Shattered Fang talent onto a nearby hero.
+    CastYlvaShatteredFang,
+    /// Glaive A (Afterburn) empowered knockback punt after dashing to arm Afterburn (408).
+    CastGlaiveAfterburnPunt,
+    /// Ringo basic attack empowered by Double Down (379) after securing a kill.
+    RingoDoubleDownAttack,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -836,7 +863,13 @@ impl Replay {
         }
         for &item in &state.items {
             self.grant_gold(u32::MAX / 2);
-            self.command(Command::Buy(BasicItem::from_template(item).unwrap()));
+            if self.subject_seat == SUBJECT_SEAT
+                && matches!(fixture.action, MicroAction::BuyItem { .. })
+            {
+                self.buy(item);
+            } else {
+                self.command(Command::Buy(BasicItem::from_template(item).unwrap()));
+            }
         }
         for &definition in &state.active_buffs {
             assert_eq!(
@@ -860,8 +893,12 @@ impl Replay {
                 Some((1, 1))
             }
             MicroAction::CastLyraSigilOnAllies { .. }
+            | MicroAction::CastLyraSigilDetonate { .. }
             | MicroAction::TonyJawbreakerPunch
-            | MicroAction::CastCaineQuickDraw { .. } => Some((0, 1)),
+            | MicroAction::CastCaineQuickDraw { .. }
+            | MicroAction::CastVaryaQuickSpear { .. }
+            | MicroAction::CastGlaiveAfterburnPunt => Some((0, 1)),
+            MicroAction::CastYlvaShatteredFang => Some((1, 2)),
             MicroAction::CastAmaelSuperPunchRelease { rank, .. } => Some((0, rank)),
             MicroAction::CastCaineLockAndLoad { .. } => Some((2, 1)),
             _ => None,
@@ -935,6 +972,17 @@ impl Replay {
                     );
                     entities.set_hp(seat, 500.);
                 }
+            }
+            if let MicroAction::CastLyraSigilDetonate { x, z } = fixture.action {
+                let origin = entities.position(subject_seat);
+                entities.set_position(
+                    TEAMMATE_SEAT,
+                    Position {
+                        x: origin.x + x,
+                        y: origin.y + z - 0.5,
+                    },
+                );
+                entities.set_hp(TEAMMATE_SEAT, 500.);
             }
             if matches!(fixture.viewer, Viewer::Enemy)
                 && matches!(fixture.mode, MicroMode::Aral)
@@ -1079,6 +1127,111 @@ impl Replay {
                 self.client.step(&[]);
             }
         }
+        if matches!(fixture.action, MicroAction::CastVaryaQuickSpear { .. }) {
+            self.command(Command::Learn(AbilitySlot::B));
+            // Recompute enemy sight first so the observer witnesses QuickSpearAvailable (968).
+            self.client.step(&[]);
+            let origin = self.subject_position();
+            self.command(Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::SelfCast,
+            });
+            for _ in 0..24 {
+                self.client.step(&[]);
+            }
+            self.command(Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::Point(Position {
+                    x: origin.x + 1.,
+                    y: origin.y,
+                }),
+            });
+            for _ in 0..5 {
+                self.client.step(&[]);
+            }
+            let mut room = self.client.room.lock().unwrap();
+            room.world.entities.set_position(SUBJECT_SEAT, origin);
+            room.world.entities.set_energy(SUBJECT_SEAT, 1000.);
+        }
+        if let MicroAction::CastLyraSigilDetonate { x, z } = fixture.action {
+            // Recompute enemy sight so the observer records Lyra's recast buff (716).
+            self.client.step(&[]);
+            let origin = self.subject_position();
+            let point = Position {
+                x: origin.x + x,
+                y: origin.y + z,
+            };
+            self.request_point_cast(AbilitySlot::A, point);
+            for _ in 0..10 {
+                self.client.step(&[]);
+            }
+        }
+        if matches!(fixture.action, MicroAction::CastGlaiveAfterburnPunt) {
+            self.command(Command::Learn(AbilitySlot::C));
+            let origin = self.subject_position();
+            let target_pos = {
+                let room = self.client.room.lock().unwrap();
+                room.world.entities.position(TARGET_SEAT)
+            };
+            // Dash away from the target so Afterburn arms 408 without building a Bloodsong stack first.
+            self.request_point_cast(
+                AbilitySlot::A,
+                Position {
+                    x: origin.x - 4.,
+                    y: origin.y,
+                },
+            );
+            for _ in 0..15 {
+                self.client.step(&[]);
+            }
+            let mut room = self.client.room.lock().unwrap();
+            room.world.entities.set_position(SUBJECT_SEAT, origin);
+            room.world.entities.set_position(TARGET_SEAT, target_pos);
+        }
+        if matches!(fixture.action, MicroAction::RingoDoubleDownAttack) {
+            // Recompute sight so the enemy observer witnesses Double Down (379) on the setup kill.
+            self.client.step(&[]);
+            let origin = self.subject_position();
+            let victim = self.target2;
+            let home = {
+                let mut room = self.client.room.lock().unwrap();
+                let entities = &mut room.world.entities;
+                let home = entities.position(SECOND_TARGET_SEAT);
+                entities.set_position(
+                    SECOND_TARGET_SEAT,
+                    Position {
+                        x: origin.x,
+                        y: origin.y + 3.,
+                    },
+                );
+                entities.set_hp(SECOND_TARGET_SEAT, 1.);
+                home
+            };
+            self.command(Command::Attack(victim));
+            for _ in 0..ATTACK_LIMIT_TICKS {
+                self.client.step(&[]);
+                let dead = {
+                    let room = self.client.room.lock().unwrap();
+                    room.world.entities.hp(SECOND_TARGET_SEAT) <= 0.
+                };
+                if dead {
+                    break;
+                }
+            }
+            {
+                let mut room = self.client.room.lock().unwrap();
+                room.world.entities.set_position(SECOND_TARGET_SEAT, home);
+            }
+            self.command(Command::MoveTo(origin));
+            self.command(Command::Learn(AbilitySlot::B));
+            self.command(Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::SelfCast,
+            });
+            for _ in 0..2 {
+                self.client.step(&[]);
+            }
+        }
         // Only a walking hero is stopped by a cast.
         if fixture
             .expected_sequence
@@ -1111,7 +1264,10 @@ impl Replay {
                 | MicroAction::CastLyraSigilOnAllies { .. }
         ) || (matches!(fixture.mode, MicroMode::Aral)
             && (matches!(fixture.viewer, Viewer::Enemy)
-                || matches!(fixture.action, MicroAction::CastTargetAbility { .. })))
+                || matches!(
+                    fixture.action,
+                    MicroAction::CastTargetAbility { .. } | MicroAction::CastYlvaShatteredFang
+                )))
         {
             // Recompute team sight after placing actors near the action.
             self.client.step(&[]);
@@ -1777,6 +1933,26 @@ impl Replay {
                         y: origin.y + z,
                     }),
                 });
+            }
+            MicroAction::CastVaryaQuickSpear { x, z } => {
+                let origin = self.subject_position();
+                self.request_point_cast(
+                    AbilitySlot::A,
+                    Position {
+                        x: origin.x + x,
+                        y: origin.y + z,
+                    },
+                );
+            }
+            MicroAction::CastLyraSigilDetonate { .. } => self.command(Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::SelfCast,
+            }),
+            MicroAction::CastYlvaShatteredFang => {
+                self.request_target_cast(AbilitySlot::B, self.target);
+            }
+            MicroAction::CastGlaiveAfterburnPunt | MicroAction::RingoDoubleDownAttack => {
+                self.command(Command::Attack(self.target));
             }
             MicroAction::AdvanceToRespawn => {
                 self.kill(f32::MAX);
@@ -3833,6 +4009,278 @@ async fn micro_trace_rise_solo_hero_kill_first_blood() {
     assert_eq!(
         first_blood, 1,
         "Solo Rise First Blood must award exact +375 gold once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_item_buy_sprint_boots() {
+    let actual = checked_replay("rise_solo_item_buy_sprint_boots");
+    let sprint = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(SPRINT_BOOTS_BUFF),
+                    }
+        })
+        .count();
+    let attr_deltas = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ModifyActorAttribute
+        })
+        .count();
+    assert_eq!(
+        (sprint, attr_deltas),
+        (1, 0),
+        "Solo Rise Sprint Boots must grant bucket-0 buff 274 once with zero 0x041C deltas"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_turret_shot_hero_ramp() {
+    let actual = checked_replay("rise_solo_turret_shot_hero_ramp");
+    let shots = actual
+        .iter()
+        .filter(|packet| {
+            packet.opcode == Opcode::FireProjectile
+                && packet.detail
+                    == PacketDetail::Projectile {
+                        operand: RISE_TURRET_PROJECTILE_OPERAND,
+                    }
+        })
+        .count();
+    let ramps = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(TURRET_RAMP_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        (shots, ramps),
+        (1, 1),
+        "Solo Rise turret shot must fire operand 113 and apply ramp buff 193 once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_upgrade_travel_boots() {
+    let actual = checked_replay("aral_item_upgrade_travel_boots");
+    let cancels = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::CancelBuff
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(SPRINT_BOOTS_BUFF),
+                    }
+        })
+        .count();
+    let travel = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && matches!(
+                    packet.detail,
+                    PacketDetail::Buff {
+                        definition: Some(TRAVEL_BOOTS_BUFF | TRAVEL_PASSIVE_BUFF)
+                    }
+                )
+        })
+        .count();
+    assert_eq!(
+        (cancels, travel),
+        (1, 2),
+        "Travel Boots upgrade must cancel buff 274 once and apply buffs 275 and 273"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_varya_a_quick_spear() {
+    let actual = checked_replay("aral_cast_varya_a_quick_spear");
+    let cancels = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::CancelBuff
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(VARYA_QUICK_SPEAR_BUFF),
+                    }
+        })
+        .count();
+    let impacts = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(VARYA_A_IMPACT_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        (cancels, impacts),
+        (1, 1),
+        "Quick Spear must cancel QuickSpearAvailable (968) and land Impact (966) once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_lyra_a_sigil_detonate() {
+    let actual = checked_replay("aral_cast_lyra_a_sigil_detonate");
+    let cancels = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::CancelBuff
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(LYRA_SIGIL_RECAST_BUFF),
+                    }
+        })
+        .count();
+    let burst_buff = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Ally
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(LYRA_SIGIL_BURST_BUFF),
+                    }
+        })
+        .count();
+    let enemy_hits = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && matches!(packet.detail, PacketDetail::HealthImpact { amount } if amount < 0.)
+        })
+        .count();
+    assert_eq!(
+        (cancels, burst_buff, enemy_hits),
+        (1, 1, 1),
+        "Imperial Sigil detonate must cancel 716, grant ally burst buff 713, and damage target once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_ylva_b_shattered_fang() {
+    let actual = checked_replay("aral_cast_ylva_b_shattered_fang");
+    let traps = actual
+        .iter()
+        .filter(|packet| {
+            packet.opcode == Opcode::EntitySpawn
+                && packet.detail
+                    == PacketDetail::EntitySpawn {
+                        template: YLVA_SHATTERED_FANG_TRAP_TEMPLATE,
+                    }
+        })
+        .count();
+    let adrenaline = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(YLVA_ADRENALINE_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        (traps, adrenaline),
+        (2, 1),
+        "Shattered Fang must spawn two template-438 traps and grant Adrenaline (1050) once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_glaive_a_afterburn_punt() {
+    let actual = checked_replay("aral_cast_glaive_a_afterburn_punt");
+    let bloodsong = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(GLAIVE_BLOODSONG_STACK_BUFF),
+                    }
+        })
+        .count();
+    let clears = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ClearAbilityOverride
+        })
+        .count();
+    let cancels = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::CancelBuff
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(GLAIVE_AFTERBURN_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        (bloodsong, cancels, clears),
+        (1, 1, 4),
+        "Afterburn punt must apply Bloodsong (411), cancel Afterburn (408), and clear 4 overrides"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_perk_ringo_double_down() {
+    let actual = checked_replay("aral_perk_ringo_double_down");
+    let cancels = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::CancelBuff
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(RINGO_DOUBLE_DOWN_BUFF),
+                    }
+        })
+        .count();
+    let clears = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ClearAbilityOverride
+        })
+        .count();
+    let shots = actual
+        .iter()
+        .filter(|packet| {
+            packet.opcode == Opcode::FireProjectile
+                && packet.detail
+                    == PacketDetail::Projectile {
+                        operand: RINGO_DOUBLE_DOWN_OPERAND,
+                    }
+        })
+        .count();
+    assert_eq!(
+        (cancels, clears, shots),
+        (1, 4, 1),
+        "Double Down attack must cancel buff 379, clear 4 overrides, and fire operand-92 shot once"
     );
 }
 

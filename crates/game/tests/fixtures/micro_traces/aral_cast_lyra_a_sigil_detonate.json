@@ -1,0 +1,87 @@
+{
+  "id": "aral_cast_lyra_a_sigil_detonate",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    10137,
+    10145
+  ],
+  "mode": "aral",
+  "subject_hero": "Lyra",
+  "viewer": "enemy",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      473
+    ],
+    "active_buffs": [],
+    "target_hero": "Alpha",
+    "target_position": [
+      2.0,
+      0.0
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_lyra_sigil_detonate",
+    "x": 2.0,
+    "z": 0.0
+  },
+  "step_ticks": 4,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 716
+      }
+    },
+    {
+      "opcode": "ActionModifyCooldown",
+      "actor": "subject",
+      "matcher": {
+        "kind": "cooldown",
+        "key": 1486630454,
+        "value": 12.95,
+        "mode": 1
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "ally",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "ally",
+      "matcher": {
+        "kind": "buff",
+        "definition": 713
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}
