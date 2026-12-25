@@ -110,18 +110,19 @@ impl Room<'_> {
         let shield_before = self.entities.shield_state(i);
         let outer_tower = self.is_outer_tower(i);
         let remaining = self.spend_barriers(i, n);
-        let (remaining, shield_after) =
+        let (remaining, shield_before, shield_after) =
             if self.hero_kit_enabled() || self.entities.hero_kit(i).is_some() {
                 self.kit_modify_incoming_damage(
                     Contact {
                         amount: remaining,
                         ..ctx
                     },
+                    shield_before,
                     events,
                 )
             } else {
                 self.entities.sync_shield_state(i, self.state.tick);
-                (remaining, self.entities.shield_state(i))
+                (remaining, shield_before, self.entities.shield_state(i))
             };
         self.entities.sync_shield_state(i, self.state.tick);
         let absorbed = (shield_before.barrier - shield_after.barrier).max(0.0)
@@ -223,5 +224,114 @@ impl Room<'_> {
                 self.state.tick,
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{CombatEvent, DamageSchool, Event, Position, TICK_HZ, World};
+    use halcyon_data::GameData;
+
+    #[test]
+    fn sanfeng_counter_stance_reduces_damage_before_fortified_health_split_and_reentrant_reflect() {
+        let mut world = World::new(42, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        world.enable_builtin_hero_kits();
+        let data = GameData::builtin();
+        world.select_hero(0, "Sanfeng", data).unwrap();
+        world.select_hero(1, "Sanfeng", data).unwrap();
+        world.entities.set_position(0, Position { x: 0.0, y: 0.0 });
+        world.entities.set_position(1, Position { x: 2.0, y: 0.0 });
+        let tick = world.tick;
+
+        // 1. Single Sanfeng in counter stance with 200 fortified health taking 100 true damage:
+        //    0.5x counter reduction runs BEFORE 50% fortified split -> 25 fortified + 25 HP.
+        {
+            let kit = world.entities.hero_kit_or_insert(0);
+            kit.timers[0] = tick + TICK_HZ;
+            kit.fortified_health = 200.0;
+            kit.fortified_until = tick + 3 * TICK_HZ;
+        }
+        world.entities.sync_shield_state(0, tick);
+        let sanfeng_a = world.entities[0].id;
+        let sanfeng_b = world.entities[1].id;
+        let hp_before = world.entities.hp(0);
+        let mut events = Vec::new();
+        world.hurt_with_critical(
+            sanfeng_b,
+            1,
+            0,
+            100.0,
+            (DamageSchool::True, false),
+            &mut events,
+        );
+        let (amount, pres) = events
+            .iter()
+            .find_map(|e| match e {
+                Event::Combat(CombatEvent::Damage {
+                    target,
+                    amount,
+                    presentation: Some(pres),
+                    ..
+                }) if *target == sanfeng_a => Some((*amount, *pres)),
+                _ => None,
+            })
+            .expect("damage event on Sanfeng");
+        assert!(
+            (amount - 25.0).abs() < 1e-4,
+            "expected 25 HP dmg: {amount} {pres:?}"
+        );
+        assert!((pres.shield_before.fortified_health - 200.0).abs() < 1e-4);
+        assert!((pres.shield_after.fortified_health - 175.0).abs() < 1e-4);
+        assert!((pres.absorbed - 25.0).abs() < 1e-4);
+        assert!((hp_before - world.entities.hp(0) - 25.0).abs() < 1e-4);
+
+        // 2. Re-entrant counter: both Sanfengs in counter stance + fortified health.
+        //    Sanfeng A's counter triggers Sanfeng B's counter back onto A while A's outer
+        //    hit is still in `mitigate`. Every Damage event on A must preserve an exact,
+        //    non-overlapping fortified health transition (no stale `shield_before`).
+        for idx in [0usize, 1] {
+            let kit = world.entities.hero_kit_or_insert(idx);
+            kit.timers[0] = tick + TICK_HZ;
+            kit.fortified_health = 200.0;
+            kit.fortified_until = tick + 3 * TICK_HZ;
+            world.entities.sync_shield_state(idx, tick);
+        }
+        let mut reentrant_events = Vec::new();
+        world.hurt_with_critical(
+            sanfeng_b,
+            1,
+            0,
+            100.0,
+            (DamageSchool::True, false),
+            &mut reentrant_events,
+        );
+        let hits_on_a: Vec<_> = reentrant_events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Combat(CombatEvent::Damage {
+                    target,
+                    presentation: Some(pres),
+                    ..
+                }) if *target == sanfeng_a => Some(*pres),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            hits_on_a.len(),
+            2,
+            "expected re-entrant reflect hit + outer hit on Sanfeng A"
+        );
+        let total_fort_delta: f32 = hits_on_a
+            .iter()
+            .map(|p| (p.shield_before.fortified_health - p.shield_after.fortified_health).max(0.0))
+            .sum();
+        let actual_fort_spent = 200.0 - world.entities.shield_state(0).fortified_health;
+        assert!(
+            (total_fort_delta - actual_fort_spent).abs() < 1e-4,
+            "re-entrant reflect must not leave stale shield_before: reported={total_fort_delta}, actual={actual_fort_spent}, hits={hits_on_a:?}"
+        );
     }
 }

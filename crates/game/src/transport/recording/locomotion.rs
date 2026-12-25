@@ -163,8 +163,17 @@ impl ReplayLocomotion {
             let Some((point, target)) = step else {
                 // Only synthesize `0x03FB` for the predicting owner seat; non-owner heroes
                 // already emit authoritative stops via `point_move` inside `SeatTickFrame`.
+                // Never synthesize a stop while the actor is mid-dash / forced-moving
+                // (e.g. across a chunk boundary), which would cancel the active slide.
+                let sliding = view.mirror.get(hero.id).is_some_and(|sent| {
+                    sent.slide_position(tick).is_some()
+                        || sent
+                            .forced_move_until_tick
+                            .is_some_and(|until| tick <= until)
+                });
                 if self.routes.remove(&actor).is_some()
                     && actor == owner_wire
+                    && !sliding
                     && !routed.contains(&slot)
                     && self.last_stop_tick.get(&actor) != Some(&tick)
                     && room.world.entities.walked_position(index, tick).is_none()
@@ -311,5 +320,50 @@ mod tests {
             }
         }
         panic!("the owner never reached ordinary legal walking");
+    }
+
+    #[tokio::test]
+    async fn recorded_owner_active_forced_move_does_not_synthesize_stop_actor() {
+        let (_, _, shared, _receiver, _) = confirm_seeded_solo_room(
+            "blitz_bots_solo",
+            None,
+            Some(BotDifficulty::Medium),
+            Some(20_261_280),
+        );
+        let mut room = shared.lock().unwrap();
+        let holder = room.world.entities[0].id;
+        let actor = u32::from(wire_id(holder));
+        let pos = room.world.entities.position(0);
+        let tick = room.world.tick;
+        let dest = Position {
+            x: pos.x + 6.0,
+            y: pos.y,
+        };
+        room.scene_views[0].mirror.mark_forced_move(
+            holder,
+            halcyon_sim::ForcedMoveKind::Dash,
+            pos,
+            dest,
+            12.0,
+            0.5,
+            tick,
+        );
+
+        let mut replay = ReplayLocomotion::default();
+        replay.routes.insert(
+            actor,
+            Route {
+                point: dest,
+                pursuit: false,
+                sent_tick: tick,
+            },
+        );
+        let mut messages = Vec::new();
+        replay.append(&room, 0, &mut messages, false);
+        assert!(
+            !messages.iter().any(|m| m.is(Opcode::StopActor)),
+            "must not synthesize 0x03FB StopActor while owner has an active forced move: {messages:?}"
+        );
+        assert!(!replay.routes.contains_key(&actor));
     }
 }

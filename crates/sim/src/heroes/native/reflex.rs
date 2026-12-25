@@ -77,9 +77,17 @@ impl Room<'_> {
             h.item_stats.reflex_ready = Some(tick + 90 * TICK_HZ);
             h.id
         };
+        let prev_barrier = self
+            .entities
+            .status(i)
+            .reflex
+            .filter(|r| tick < r.until)
+            .map_or(0.0, |r| r.barrier);
+        let new_barrier = barrier.max(prev_barrier);
+        let barrier_delta = new_barrier - prev_barrier;
         self.entities.status_mut(i).reflex = Some(Active {
             until: tick + rule.duration,
-            barrier,
+            barrier: new_barrier,
             effect: first_effect + 1,
         });
         self.entities.sync_shield_state(i, tick);
@@ -88,7 +96,7 @@ impl Room<'_> {
                 actor: actor_id,
                 item: instance,
                 first_effect,
-                barrier,
+                barrier: barrier_delta,
             }
             .into(),
         );

@@ -907,3 +907,101 @@ async fn amael_c_lunge_after_walk_does_not_emit_premature_stop_actor_on_followin
         );
     }
 }
+
+#[tokio::test]
+async fn aral_fogged_enemy_streams_regen_and_open_ground_trap_does_not_leak_aux() {
+    use halcyon_protocol::{ActorResource, MASK_HIDDEN, ResourceChange};
+    use halcyon_sim::{BasicItem, Command, Event, ItemTarget, Position, ProgressionEvent};
+
+    let shared = room_with_six_seats();
+    let mut room = shared.lock().unwrap();
+    room.phase(crate::RoomPhase::Running);
+    let mut rx = connect(&mut room, 0);
+    let team = room.world.entities[0].team;
+    let opening = aral::opening(&mut room, 0, Some(team));
+    room.scene_views[0].declarations(&opening);
+
+    let enemy_idx = (1..6)
+        .find(|&i| room.world.entities[i].team != team)
+        .unwrap();
+    let enemy_id = room.world.entities[enemy_idx].id;
+    let enemy_wire = u32::from(messages::wire_id(enemy_id));
+    assert!(room.scene_views[0].knows(enemy_id));
+
+    // Place viewer far away and enemy on open ground out of sight.
+    let base_pos = room.world.entities.position(0);
+    let open_pos = Position { x: 24.0, y: 0.0 };
+    assert!(!room.world.in_brush(open_pos));
+    room.world
+        .entities
+        .set_position(0, Position { x: -40.0, y: 0.0 });
+    room.world.entities.set_position(enemy_idx, open_pos);
+    room.visible[usize::from(team)].remove(&enemy_id);
+
+    // 1. Living fogged enemy hero must still receive HealthRegenerated & EnergyRestored deltas.
+    let regen_events = [
+        Event::Progression(ProgressionEvent::HealthRegenerated {
+            id: enemy_id,
+            delta: 4.5,
+        }),
+        Event::Progression(ProgressionEvent::EnergyRestored {
+            id: enemy_id,
+            amount: 3.25,
+            energy: 250.0,
+        }),
+    ];
+    room.replicate(&regen_events);
+    let sent: Vec<Message> = std::iter::from_fn(|| rx.try_recv().ok())
+        .flat_map(Delivery::into_records)
+        .collect();
+    let deltas: Vec<_> = sent
+        .iter()
+        .filter_map(ResourceChange::read)
+        .filter(|r| r.actor == enemy_wire)
+        .map(|r| (r.resource(), r.value, r.set_mode))
+        .collect();
+    assert!(
+        deltas.contains(&(ActorResource::Hp, 4.5, 0)),
+        "ARAL must stream HealthRegenerated for declared fogged enemy: {deltas:?}"
+    );
+    assert!(
+        deltas.contains(&(ActorResource::Energy, 3.25, 0)),
+        "ARAL must stream EnergyRestored for declared fogged enemy: {deltas:?}"
+    );
+
+    // 2. Open-ground hidden enemy (`!team_sees`) near a ScoutTrap must keep aux == MASK_HIDDEN.
+    let viewer_id = room.world.entities[0].id;
+    room.world.entities.set_position(0, base_pos);
+    room.world.entities.set_gold(0, 50_000);
+    let trap = room
+        .world
+        .purchase(viewer_id, BasicItem::ScoutTrap)
+        .unwrap()
+        .granted
+        .instance;
+    room.world.entities.set_position(0, open_pos);
+    room.world
+        .command(
+            viewer_id,
+            Command::ActivateItem {
+                instance: trap,
+                target: ItemTarget::SelfCast,
+            },
+        )
+        .unwrap();
+    room.world.step();
+    room.world
+        .entities
+        .set_position(0, Position { x: -40.0, y: 0.0 });
+    let (row, _) = super::actor_visibility_rows(
+        &room.world,
+        enemy_idx,
+        room.world.entities.view(enemy_idx),
+        team,
+        false,
+    );
+    assert_eq!(
+        row.aux, MASK_HIDDEN,
+        "hidden open-ground enemy near a ScoutTrap must not leak aux = MASK_NORMAL"
+    );
+}

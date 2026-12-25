@@ -314,6 +314,22 @@ pub(crate) fn append(
                 );
             }
         }
+        Event::HeroAbility(halcyon_sim::HeroAbilityEvent::VaryaArcHit {
+            source, energy, ..
+        }) if !world.is_aral_lane() && !world.is_5v5_enabled() && energy > 0.0 => {
+            if previously_declared(source) {
+                out.push(
+                    ResourceChange {
+                        actor: u32::from(wire_id(source)),
+                        value: energy,
+                        index: ActorResource::Energy.raw(),
+                        set_mode: 0,
+                        flags: [1, 0],
+                    }
+                    .message(),
+                );
+            }
+        }
         Event::HeroAbility(ref ability) => {
             use halcyon_protocol::CooldownMode;
             use halcyon_sim::HeroAbilityEvent;
@@ -1469,5 +1485,46 @@ mod dead_bloodrage_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn varya_arc_hit_emits_energy_delta_in_blitz_only() {
+        let event = Event::HeroAbility(halcyon_sim::HeroAbilityEvent::VaryaArcHit {
+            source: 1,
+            target: 2,
+            energy: 165.0,
+            barrier: 0.0,
+            charges: 0,
+        });
+
+        let mut blitz = World::new(7, 6);
+        blitz.use_six_human_roster().unwrap();
+        blitz.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        blitz.use_blitz().unwrap();
+        let mut out = Vec::new();
+        assert!(append(&blitz, &mut out, &event, |_| false));
+        assert!(out.is_empty());
+        assert!(append(&blitz, &mut out, &event, |id| id == 1));
+        assert_eq!(out.len(), 1);
+        let change = ResourceChange::read(&out[0]).unwrap();
+        assert_eq!(change.actor, u32::from(wire_id(1)));
+        assert_eq!(change.resource(), ActorResource::Energy);
+        assert_eq!(change.value, 165.0);
+        assert_eq!(change.set_mode, 0);
+        assert_eq!(change.flags, [1, 0]);
+
+        let mut aral = World::new(7, 6);
+        aral.use_six_human_roster().unwrap();
+        aral.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        aral.use_aral_lane().unwrap();
+        let mut aral_out = Vec::new();
+        assert!(!append(&aral, &mut aral_out, &event, |_| true));
+        assert!(aral_out.is_empty());
+
+        let mut rise = World::new(7, 10);
+        rise.use_sovereigns_rise_5v5(None).unwrap();
+        let mut rise_out = Vec::new();
+        assert!(!append(&rise, &mut rise_out, &event, |_| true));
+        assert!(rise_out.is_empty());
     }
 }

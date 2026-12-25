@@ -455,9 +455,9 @@ async fn seeded_hero_gameplay_campaign() {
         let roster =
             std::array::from_fn(|seat| chunk.get(seat).copied().unwrap_or(profiles[seat]).hero_id);
         let match_seed = seed.wrapping_add(index as u64);
-        let first = run(root.as_path(), roster, match_seed).await;
+        let first = run(root.as_path(), roster, match_seed, true).await;
         let repeat_root = tempfile::tempdir().unwrap();
-        let repeat = run(repeat_root.path(), roster, match_seed).await;
+        let repeat = run(repeat_root.path(), roster, match_seed, false).await;
         assert_eq!(
             first.outcome, repeat.outcome,
             "seed {seed}, match {index}, roster {roster:?}"
@@ -501,11 +501,20 @@ impl Campaign {
     }
 }
 
-async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence {
+async fn run(
+    root: &Path,
+    roster: [&'static str; 6],
+    seed: u64,
+    export_oracle: bool,
+) -> MatchEvidence {
     let (rooms, id, shared, mut rx, mut opening) =
         confirm_seeded_solo_room(MODE, Some(roster), Some(DIFFICULTY), Some(seed));
     println!("{id}: seed offset {seed}, roster {roster:?}");
-    let mut oracle = oracle::Oracle::from_env(id);
+    let mut oracle = if export_oracle {
+        oracle::Oracle::from_env(id)
+    } else {
+        oracle::Oracle::disabled()
+    };
     rooms.set_replay_directory(root).unwrap();
     let mut health_timeline = Vec::new();
     let mut fortified_after_tick: Vec<Vec<(u32, f32, f32)>> = Vec::new();

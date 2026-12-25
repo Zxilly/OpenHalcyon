@@ -1460,3 +1460,108 @@ async fn human_sale_reaches_teammate_opponent_and_observer() {
         assert!(!resold(&messages), "one sale is observed once");
     }
 }
+
+#[tokio::test]
+async fn overlapping_crucible_emits_zero_extra_barrier_delta() {
+    let (rooms, id) = aral_room();
+    let shared = rooms.room(id).unwrap();
+    let mut room = shared.lock().unwrap();
+    let ally_a = room.world.entities[0].id;
+    let team = room.world.entities[0].team;
+    let ally_b_idx = (1..6)
+        .find(|&idx| room.world.entities[idx].team == team)
+        .unwrap();
+    let ally_b = room.world.entities[ally_b_idx].id;
+    let pos = room.world.entities.position(0);
+    room.world.entities.set_position(ally_b_idx, pos);
+    room.world.entities.set_gold(0, 50_000);
+    room.world.entities.set_gold(ally_b_idx, 50_000);
+    let item_a = room
+        .world
+        .purchase(ally_a, BasicItem::Crucible)
+        .unwrap()
+        .granted
+        .instance;
+    let item_b = room
+        .world
+        .purchase(ally_b, BasicItem::Crucible)
+        .unwrap()
+        .granted
+        .instance;
+    room.world.step();
+
+    room.world
+        .command(
+            ally_a,
+            halcyon_sim::Command::ActivateItem {
+                instance: item_a,
+                target: halcyon_sim::ItemTarget::SelfCast,
+            },
+        )
+        .unwrap();
+    let first_events = room.world.step();
+    let first_crucible: Vec<_> = first_events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                Event::Item(ItemEvent::TeamEffect {
+                    target,
+                    effect: TeamItemEffect::Crucible { barrier, .. },
+                    ..
+                }) if *target == ally_a && *barrier > 0.0
+            )
+        })
+        .collect();
+    assert_eq!(first_crucible.len(), 1);
+
+    // Activate teammate's Crucible on the next tick while the first barrier is still full:
+    // barrier_delta must be 0.0 and transaction() must emit no 0x041D Barrier change.
+    room.world
+        .command(
+            ally_b,
+            halcyon_sim::Command::ActivateItem {
+                instance: item_b,
+                target: halcyon_sim::ItemTarget::SelfCast,
+            },
+        )
+        .unwrap();
+    let second_events = room.world.step();
+    let second_pos = second_events
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                Event::Item(ItemEvent::TeamEffect {
+                    target,
+                    effect: TeamItemEffect::Crucible { .. },
+                    ..
+                }) if *target == ally_a
+            )
+        })
+        .expect("overlapping Crucible emits TeamEffect for ally_a");
+    let Event::Item(ItemEvent::TeamEffect {
+        effect: TeamItemEffect::Crucible { barrier, .. },
+        ..
+    }) = second_events[second_pos]
+    else {
+        unreachable!();
+    };
+    assert_eq!(
+        barrier, 0.0,
+        "overlapping Crucible must report net zero barrier delta"
+    );
+    let (_, batch) = transaction(
+        &room.world,
+        &second_events[..second_pos],
+        &second_events[second_pos],
+    )
+    .unwrap();
+    assert!(
+        !batch
+            .iter()
+            .any(|m| ResourceChange::read(m)
+                .is_some_and(|r| r.index == ActorResource::Barrier.raw())),
+        "overlapping Crucible must not emit a duplicate 0x041D Barrier delta: {batch:?}"
+    );
+}

@@ -2080,9 +2080,17 @@ impl Room<'_> {
                 let hero = &mut self.entities[i];
                 hero.item_stats.reflex_ready = Some(tick + rules.aegis_cooldown);
                 let actor_id = hero.id;
+                let prev_barrier = self
+                    .entities
+                    .status(i)
+                    .reflex
+                    .filter(|r| tick < r.until)
+                    .map_or(0.0, |r| r.barrier);
+                let new_barrier = applied.max(prev_barrier);
+                let barrier_delta = new_barrier - prev_barrier;
                 self.entities.status_mut(i).reflex = Some(crate::heroes::native::reflex::Active {
                     until: tick + rules.reflex_duration,
-                    barrier: applied,
+                    barrier: new_barrier,
                     effect: first_effect + 1,
                 });
                 self.entities.sync_shield_state(i, tick);
@@ -2091,7 +2099,7 @@ impl Room<'_> {
                         actor: actor_id,
                         item: instance,
                         first_effect,
-                        barrier: applied,
+                        barrier: barrier_delta,
                     }
                     .into(),
                 );
@@ -2135,6 +2143,14 @@ impl Room<'_> {
                         self.entities.level(ally),
                     );
                     let barrier = base * amp * mw * self.entities.recovery_multiplier(ally);
+                    let prev_barrier = self
+                        .entities
+                        .status(ally)
+                        .reflex
+                        .filter(|r| tick < r.until)
+                        .map_or(0.0, |r| r.barrier);
+                    let new_barrier = barrier.max(prev_barrier);
+                    let barrier_delta = new_barrier - prev_barrier;
                     let effect = first.map(|base| base + 2 * offset as u32);
                     if let Some(id) = effect {
                         self.state.pending_item_events.push(
@@ -2144,7 +2160,7 @@ impl Room<'_> {
                                 item: instance,
                                 instance: id,
                                 effect: TeamItemEffect::Crucible {
-                                    barrier,
+                                    barrier: barrier_delta,
                                     duration_ticks: rules.reflex_duration,
                                 },
                             }
@@ -2156,7 +2172,7 @@ impl Room<'_> {
                         let prev_effect = status.reflex.map_or(0, |r| r.effect);
                         status.reflex = Some(crate::heroes::native::reflex::Active {
                             until: tick + rules.reflex_duration,
-                            barrier,
+                            barrier: new_barrier,
                             effect: effect.unwrap_or(prev_effect),
                         });
                     }

@@ -325,7 +325,20 @@ impl Room {
         aral::announcements::collect_into_frames(self, &announcements, &mut seat_frames);
         self.flush_seat_frames(seat_frames);
         if legacy {
-            abilities::publish(self, &events);
+            let legacy_events: Vec<Event> = events
+                .iter()
+                .filter(|ev| {
+                    !matches!(
+                        ev,
+                        Event::HeroAbility(
+                            halcyon_sim::HeroAbilityEvent::RebootStarted { .. }
+                                | halcyon_sim::HeroAbilityEvent::RebootRecovered { .. }
+                        )
+                    )
+                })
+                .cloned()
+                .collect();
+            abilities::publish(self, &legacy_events);
         } else {
             self.publish_legacy_hero_ability_fallbacks(&events);
         }

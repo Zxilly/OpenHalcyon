@@ -5286,8 +5286,6 @@ fn aral_handled_separately(world: &World, event: &Event) -> bool {
             HeroAbilityEvent::AlphaDash { .. }
             | HeroAbilityEvent::AlphaCoreChargeStarted { .. }
             | HeroAbilityEvent::AlphaSelfDestruct { .. }
-            | HeroAbilityEvent::RebootStarted { .. }
-            | HeroAbilityEvent::RebootRecovered { .. }
             | HeroAbilityEvent::VaryaDash { .. }
             | HeroAbilityEvent::VaryaStrikeHit { .. }
             | HeroAbilityEvent::VaryaSpearHit { .. },
@@ -5786,9 +5784,17 @@ fn collect_event_frames(
             Event::HeroAbility(HeroAbilityEvent::RebootStarted {
                 actor, instance, ..
             }) => {
-                if let Some(batch) =
-                    crate::abilities::legacy::reboot::start_messages(actor, instance)
+                let is_alpha = world.entities.gameplay_index(actor).is_some_and(|i| {
+                    let e = &world.entities[i];
+                    e.kind == Kind::Hero && e.type_id == EntityTemplate::Alpha.as_raw()
+                });
+                if is_alpha
+                    && let Some(mut batch) =
+                        crate::abilities::legacy::reboot::start_messages(actor, instance)
                 {
+                    if scope == ProjectileScope::Aral {
+                        alpha::end_overload(state, actor, &mut batch);
+                    }
                     let prior_hits = events[..ev_idx]
                         .iter()
                         .filter(|ev| {

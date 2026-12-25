@@ -655,7 +655,7 @@ fn actor_visibility_rows_with_global(
         let turret_ts = turret_has_true_sight(world, team, pos);
         let aux = if scout_cam_sight {
             VisibilityBody::aux_mask_from_flags(true, in_brush)
-        } else if cross_brush_cam_sight || scout_trap_sight {
+        } else if cross_brush_cam_sight || (scout_trap_sight && (team_sees || in_brush)) {
             MASK_NORMAL
         } else {
             MASK_HIDDEN
@@ -3397,11 +3397,11 @@ impl Room {
                 }
                 continue;
             }
-            // All six ARAL declarations receive travel, income and XP through fog
-            // and death. ff8a37e1 #11583 even levels a dead hero. Controller
-            // 123 and energy updates continue on corpses (04 #62438 and
-            // #44001). Live bars remain sight gated. A new 03F3 already
-            // contains this tick's final values.
+            // All six ARAL declarations receive travel, income, XP, and regen
+            // deltas through fog and death (retail ff8a37e1/8033dd36/b98d3255
+            // stream enemy 0x041D HP/Energy regen continuously in fog instead of
+            // sending absolute bars on fog reveal). A new 03F3 already contains
+            // this tick's final values.
             if legacy_aral
                 && let Event::Progression(
                     ProgressionEvent::GoldAward {
@@ -3425,17 +3425,11 @@ impl Room {
                     | ProgressionEvent::XpGain { id, .. }
                     | ProgressionEvent::Level { id, .. },
                 ) = *ev
-                && self.world.entities.gameplay_index(id).is_some_and(|i| {
-                    self.world.entities[i].kind == Kind::Hero
-                        && (self.world.entities.hp(i) <= 0.
-                            || !matches!(
-                                ev,
-                                Event::Progression(
-                                    ProgressionEvent::HealthRegenerated { .. }
-                                        | ProgressionEvent::EnergyRestored { .. }
-                                )
-                            ))
-                })
+                && self
+                    .world
+                    .entities
+                    .gameplay_index(id)
+                    .is_some_and(|i| self.world.entities[i].kind == Kind::Hero)
             {
                 if newly_declared.contains(&id) {
                     continue;

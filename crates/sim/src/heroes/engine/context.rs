@@ -3815,8 +3815,9 @@ impl Room<'_> {
     pub(crate) fn kit_modify_incoming_damage(
         &mut self,
         damage: crate::ecs::progression::Contact,
+        mut shield_before: crate::ActorShieldState,
         events: &mut Vec<Event>,
-    ) -> (f32, crate::ActorShieldState) {
+    ) -> (f32, crate::ActorShieldState, crate::ActorShieldState) {
         let crate::ecs::progression::Contact {
             src: source_id,
             target_idx,
@@ -3826,11 +3827,15 @@ impl Room<'_> {
             ..
         } = damage;
         if target_idx >= self.entities.len() {
-            return (raw, crate::ActorShieldState::default());
+            return (
+                raw,
+                crate::ActorShieldState::default(),
+                crate::ActorShieldState::default(),
+            );
         }
         if raw <= 0.0 {
             self.entities.sync_shield_state(target_idx, self.tick);
-            return (raw, self.entities.shield_state(target_idx));
+            return (raw, shield_before, self.entities.shield_state(target_idx));
         }
         let src_idx = self.index(source_id);
         let mut amount = raw;
@@ -3854,7 +3859,7 @@ impl Room<'_> {
                 .is_some_and(|s| s.special == TalentSpecial::TonyImmuneToTaunted)
         {
             self.entities.sync_shield_state(target_idx, self.tick);
-            return (0.0, self.entities.shield_state(target_idx));
+            return (0.0, shield_before, self.entities.shield_state(target_idx));
         }
 
         // Catherine Stormguard (B): HeroKit bubble caps burst damage > 7.5% max HP and reflects to nearby enemies.
@@ -3927,35 +3932,16 @@ impl Room<'_> {
             }
         }
 
-        // Fortified Health absorbs 50% of remaining damage.
         let tick = self.tick;
-        if let Some(k) = self.entities.hero_kit_mut(target_idx) {
-            let cap = amount * 0.5;
-            let other_saved = if tick < k.fortified_until && k.fortified_health > 0.0 {
-                let saved = k.fortified_health.min(cap);
-                k.fortified_health -= saved;
-                saved
-            } else {
-                0.0
-            };
-            let mut total_saved = other_saved;
-            if let Some(state) = k.rona_whirlwind_fortification.as_mut()
-                && !state.expired(tick)
-            {
-                let saved = state.amount.min(cap - other_saved);
-                state.amount -= saved;
-                total_saved += saved;
-            }
-            amount -= total_saved;
-        }
-        // Snapshot the post-absorption shield balance before on_take_damage
-        // perks (e.g. Tony's heroic perk) can grant a replacement barrier.
-        // Syncing here also marks ActorShieldState changed even if the perk
-        // re-grants the exact same numeric balance on the same hit.
+        // Snapshot the post-barrier balance before on_take_damage perks
+        // (e.g. Tony's heroic perk) can grant a replacement barrier.
         self.entities.sync_shield_state(target_idx, tick);
-        let shield_after_absorb = self.entities.shield_state(target_idx);
+        let barrier_after_absorb = self.entities.shield_state(target_idx).barrier;
 
-        // Record combat timestamp & trigger on_take_damage perk.
+        // Record combat timestamp & trigger on_take_damage perk before Fortified
+        // Health absorption so damage reduction multipliers (Sanfeng counter
+        // stance, Grumpjaw Living Armor, Joule Heavy Plating) scale the hit
+        // before the 50/50 fortified split, matching the native 0x041E client.
         // A first hit can arrive before Idris has cast and allocated kit state.
         if self.entities[target_idx].type_id == halcyon_data::EntityTemplate::Idris.as_raw()
             && self.entities.ability_ranks(target_idx)[0] > 0
@@ -3983,6 +3969,42 @@ impl Room<'_> {
             let mult = cb(&mut ctx, src_idx, amount, school);
             amount *= mult.clamp(0.0, 2.0);
         }
+
+        // Snapshot fortified health *after* on_take_damage (and any re-entrant
+        // reflect hits it triggered, e.g. Sanfeng counter -> Pulseweave/thorns)
+        // so the outer hit's `shield_before` does not double-count fortified
+        // already spent by those inner hits.
+        self.entities.sync_shield_state(target_idx, tick);
+        shield_before.fortified_health = self.entities.shield_state(target_idx).fortified_health;
+
+        // Fortified Health absorbs 50% of remaining post-reduction damage.
+        if let Some(k) = self.entities.hero_kit_mut(target_idx) {
+            let cap = amount * 0.5;
+            let other_saved = if tick < k.fortified_until && k.fortified_health > 0.0 {
+                let saved = k.fortified_health.min(cap);
+                k.fortified_health -= saved;
+                saved
+            } else {
+                0.0
+            };
+            let mut total_saved = other_saved;
+            if let Some(state) = k.rona_whirlwind_fortification.as_mut()
+                && !state.expired(tick)
+            {
+                let saved = state.amount.min(cap - other_saved);
+                state.amount -= saved;
+                total_saved += saved;
+            }
+            amount -= total_saved;
+        }
+        // Sync after both on_take_damage (e.g. Tony replacement barrier) and
+        // fortified absorption, while returning the pre-perk barrier so 0x041E
+        // spends against the prior barrier and projects any replacement grant separately.
+        self.entities.sync_shield_state(target_idx, tick);
+        let shield_after_absorb = crate::ActorShieldState {
+            barrier: barrier_after_absorb,
+            fortified_health: self.entities.shield_state(target_idx).fortified_health,
+        };
 
         // Churnwalker Futility of Life: heal Churnwalker & share damage with other tethered enemies.
         if !tether_share
@@ -4044,7 +4066,7 @@ impl Room<'_> {
             }
         }
 
-        (amount.max(0.0), shield_after_absorb)
+        (amount.max(0.0), shield_before, shield_after_absorb)
     }
 
     /// Dispatches basic-attack on-hit item passives (`AttackItems` + `passives::on_basic_hit`

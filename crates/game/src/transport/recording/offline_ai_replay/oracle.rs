@@ -13,10 +13,11 @@ use halcyon_sim::World;
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsStr,
     fs::File,
     io::{self, BufWriter, Write},
     num::NonZeroU64,
-    path::Path,
+    path::PathBuf,
 };
 use uuid::Uuid;
 
@@ -410,15 +411,37 @@ pub(super) struct Oracle {
     observed_wire: bool,
 }
 
+fn resolve_oracle_path(
+    jsonl_env: Option<&OsStr>,
+    dir_env: Option<&OsStr>,
+    room: Uuid,
+) -> Option<PathBuf> {
+    if let Some(path) = jsonl_env.filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(
+            path.to_string_lossy().replace("{room}", &room.to_string()),
+        ));
+    }
+    dir_env
+        .filter(|p| !p.is_empty())
+        .map(|dir| PathBuf::from(dir).join(format!("{room}.jsonl")))
+}
+
 impl Oracle {
+    pub(super) fn disabled() -> Self {
+        Self {
+            output: None,
+            wire_buffs: WireBuffTracker::default(),
+            observed_wire: false,
+        }
+    }
+
     pub(super) fn from_env(room: Uuid) -> Self {
-        let Some(path) = std::env::var_os("HALCYON_ORACLE_STATE_JSONL").filter(|p| !p.is_empty())
-        else {
-            return Self {
-                output: None,
-                wire_buffs: WireBuffTracker::default(),
-                observed_wire: false,
-            };
+        let Some(path) = resolve_oracle_path(
+            std::env::var_os("HALCYON_ORACLE_STATE_JSONL").as_deref(),
+            std::env::var_os("HALCYON_ORACLE_STATE_DIR").as_deref(),
+            room,
+        ) else {
+            return Self::disabled();
         };
         let stride = std::env::var_os("HALCYON_ORACLE_STATE_STRIDE")
             .map(|s| {
@@ -427,16 +450,11 @@ impl Oracle {
                     .expect("HALCYON_ORACLE_STATE_STRIDE must be a positive integer")
             })
             .unwrap_or(NonZeroU64::new(DEFAULT_STRIDE).unwrap());
-        // Campaigns can keep one file per match with a {room} placeholder.
-        let path = path.to_string_lossy().replace("{room}", &room.to_string());
-        if let Some(parent) = Path::new(&path)
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-        {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).expect("create oracle state directory");
         }
-        let file =
-            File::create(&path).unwrap_or_else(|e| panic!("create oracle state {path}: {e}"));
+        let file = File::create(&path)
+            .unwrap_or_else(|e| panic!("create oracle state {}: {e}", path.display()));
         Self {
             output: Some((BufWriter::new(file), stride)),
             wire_buffs: WireBuffTracker::default(),
@@ -750,5 +768,27 @@ fn wire_buff_tracker_preserves_river_aura_checker_on_raw_instance_collision() {
     assert_eq!(
         tracker.active_defs(HERO, 7810),
         vec![BuffDefinition::RiverAuraChecker.as_raw()]
+    );
+}
+
+#[test]
+fn resolve_oracle_path_supports_explicit_file_and_per_match_directory() {
+    let room = Uuid::from_u128(0xff8a_37e1_0000_0000_0000_0000_ff8a_37e1);
+    assert_eq!(resolve_oracle_path(None, None, room), None);
+    assert_eq!(
+        resolve_oracle_path(Some(OsStr::new("")), Some(OsStr::new("")), room),
+        None
+    );
+    assert_eq!(
+        resolve_oracle_path(None, Some(OsStr::new("oracle_dir")), room),
+        Some(PathBuf::from("oracle_dir").join(format!("{room}.jsonl")))
+    );
+    assert_eq!(
+        resolve_oracle_path(
+            Some(OsStr::new("explicit/{room}.jsonl")),
+            Some(OsStr::new("oracle_dir")),
+            room,
+        ),
+        Some(PathBuf::from(format!("explicit/{room}.jsonl")))
     );
 }

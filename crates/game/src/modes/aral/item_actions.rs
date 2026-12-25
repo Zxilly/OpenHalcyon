@@ -257,22 +257,27 @@ fn team_effect(
         TeamItemEffect::Crucible {
             barrier,
             duration_ticks,
-        } => vec![
-            timed(BuffDefinition::ItemReflexBlock, id, duration_ticks)?,
-            ResourceChange {
-                actor: recipient,
-                value: barrier,
-                index: ActorResource::Barrier.raw(),
-                set_mode: 0,
-                flags: [1, 0],
+        } => {
+            let mut batch = vec![timed(BuffDefinition::ItemReflexBlock, id, duration_ticks)?];
+            if barrier != 0.0 {
+                batch.push(
+                    ResourceChange {
+                        actor: recipient,
+                        value: barrier,
+                        index: ActorResource::Barrier.raw(),
+                        set_mode: 0,
+                        flags: [1, 0],
+                    }
+                    .message(),
+                );
             }
-            .message(),
-            timed(
+            batch.push(timed(
                 BuffDefinition::BlockDebuffs,
                 id.checked_add(1)?,
                 duration_ticks,
-            )?,
-        ],
+            )?);
+            batch
+        }
     })
 }
 
