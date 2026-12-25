@@ -339,6 +339,41 @@ class ExtractMicroTracesTests(unittest.TestCase):
             [{"opcode": self.names[traces.ACTOR_DEATH], "definition": None}],
         )
 
+    def test_entity_spawn_and_auto_actor_bounce_matchers_are_decoded(self):
+        mine = packet(traces.ENTITY_SPAWN, 437, bytes(42))
+        bounce = packet(traces.AUTO_ACTOR_BOUNCE, OTHER, struct.pack(">ffI", 6.0, 5.0, 1))
+        point_proj = packet(traces.FIRE_POINT_PROJECTILE, 0x114C, bytes(16))
+        detonate = packet(traces.DETONATE_PROJECTILE, 0x114C, bytes(18))
+        self.write(
+            {"dir": "S->C", "payload": data.hex()}
+            for data in [mine, bounce, point_proj, detonate]
+        )
+        spec = self.spec(
+            rows=(0, 3),
+            opcodes=(
+                traces.ENTITY_SPAWN,
+                traces.AUTO_ACTOR_BOUNCE,
+                traces.FIRE_POINT_PROJECTILE,
+                traces.DETONATE_PROJECTILE,
+            ),
+            target=OTHER,
+            target_opcodes=(traces.AUTO_ACTOR_BOUNCE,),
+        )
+        sequence = traces.expected_sequence(self.capture, spec, self.names)
+        self.assertEqual(
+            [(entry["opcode"], entry["actor"], entry["matcher"]) for entry in sequence],
+            [
+                (self.names[traces.ENTITY_SPAWN], "any", {"kind": "entity_spawn", "template": 437}),
+                (
+                    self.names[traces.AUTO_ACTOR_BOUNCE],
+                    "target",
+                    {"kind": "bounce", "height": 6.0, "duration": 5.0, "enabled": 1},
+                ),
+                (self.names[traces.FIRE_POINT_PROJECTILE], "any", {"kind": "any"}),
+                (self.names[traces.DETONATE_PROJECTILE], "any", {"kind": "any"}),
+            ],
+        )
+
     def test_checked_in_fixtures_cover_every_slice(self):
         fixtures = {path.stem for path in (traces.ROOT / traces.FIXTURES).glob("*.json")}
         self.assertEqual(fixtures, {spec.id for spec in traces.SLICES})

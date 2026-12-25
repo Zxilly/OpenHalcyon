@@ -1,0 +1,87 @@
+{
+  "id": "rise_solo_inara_a_dance_of_leaves",
+  "source_capture": "vgr_decoded.jsonl",
+  "source_lines": [
+    9585,
+    9596
+  ],
+  "mode": "rise5v5_solo",
+  "subject_hero": "Inara",
+  "viewer": "subject",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      458
+    ],
+    "active_buffs": [],
+    "target_hero": "Idris",
+    "target_position": [
+      2.0,
+      0.0
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_self_ability",
+    "slot": 0,
+    "rank": 1
+  },
+  "step_ticks": 6,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1161
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

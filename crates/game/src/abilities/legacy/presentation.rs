@@ -88,8 +88,11 @@ impl Cast {
             // 02 #16560..62 and #27454..56 anchor the cast before the backstep.
             (Some(Hero::Inara), B, CastTarget::Point(_)) => Play(Position, Reveal),
             (Some(Hero::Inara), C, _) => Play(Position, Reveal),
-            // 02 #6744..46 and #14960..63. Only an active walk adds 03FB.
-            (Some(Hero::Alpha | Hero::Gwen | Hero::Inara), A, _) => Play(StopAndPosition, Reveal),
+            // 01 #4050..53 (40/40 Caine A casts) and 02 #6744..46, #14960..63.
+            // Only an active walk adds 03FB; every cast anchors position and applies Reveal (61).
+            (Some(Hero::Alpha | Hero::Caine | Hero::Gwen | Hero::Inara), A, _) => {
+                Play(StopAndPosition, Reveal)
+            }
             // 01 #4001..08 stops an active walk before PlayTargetAbility without adding a post-play anchor.
             (Some(Hero::Amael), A, _) => Play(StopOnly, Reveal),
             (Some(Hero::Alpha), B, _) => Play(StopAndPosition, targeted_sight(recipient)),

@@ -25,7 +25,9 @@ ARAL_8033 = "20260403_192414_8033dd36.jsonl"
 ARAL_B98D = "20260403_213752_b98d3255.jsonl"
 RISE = "vgr_decoded.jsonl"
 
+ENTITY_SPAWN = 0x03F2
 STOP_ACTOR = 0x03FB
+AUTO_ACTOR_BOUNCE = 0x0402
 AUTO_MOVE_TO = 0x0403
 AUTO_ORBIT = 0x0406
 CANCEL_AUTO_ORBIT = 0x0407
@@ -403,6 +405,70 @@ SLICES = (
           state(position=[0.0, 0.0], target_hero="Ringo", target_position=[1.5, 0.0]),
           {"kind": "tony_jawbreaker_punch"}, 6,
           buffs=frozenset({61, 860, 861}), target=0x23F2),
+    # Lance C (Combat Roll) pays stamina, plays point selector 2, applies Combat Roll buff (752), and dashes via 0x0403 AutoMoveTo.
+    Slice("aral_cast_lance_c_combat_roll", ARAL, (31179, 31182), 0x05E1,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, AUTO_MOVE_TO),
+          "aral", "Lance", 6,
+          state(position=[0.0, 0.0]),
+          {"kind": "cast_point_ability", "slot": 2, "x": 3.0, "z": 0.0}, 10,
+          buffs=frozenset({752}), viewer="enemy", resources=frozenset({(STAMINA, -1)})),
+    # Caine A (Quick Draw) stops walk, plays point cast + Reveal (61), fires 3 bullets (0x040E) with Double Bullets magazine decrements (11->10->9), slows target (1207), reduces Once More CD (-1.0s), and detonates hits (0x0410).
+    Slice("aral_cast_caine_a_quick_draw", ARAL_8033, (4050, 4111), 0x05DC,
+          (STOP_ACTOR, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, FIRE_POINT_PROJECTILE,
+           MODIFY_BUFF_STACK, HEALTH_IMPACT, MODIFY_COOLDOWN, DETONATE_PROJECTILE),
+          "aral", "Caine", 1,
+          state(position=[0.0, 0.0], target_hero="Reim", target_position=[4.8, 0.0], talent_slot=2),
+          {"kind": "cast_caine_quick_draw", "x": 6.0, "z": 0.0}, 30,
+          buffs=frozenset({61, 1205, 1207}), viewer="enemy", target=0x05E1,
+          target_opcodes=(APPLY_BUFF_COMPACT,)),
+    # Ringo A (Achilles Shot) pays energy, fires homing shot (0x040D), damages target (0x041E), and applies Achilles Shot slow (380).
+    Slice("aral_cast_ringo_a_achilles_shot", ARAL_B98D, (22448, 22473), 0x05E1,
+          (MODIFY_RESOURCE, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, FIRE_PROJECTILE, HEALTH_IMPACT),
+          "aral", "Ringo", 1,
+          state(position=[0.0, 0.0], target_hero="Amael", target_position=[4.0, 0.0]),
+          {"kind": "cast_target_ability", "slot": 0}, 15,
+          buffs=frozenset({61, 380}), viewer="enemy", target=0x05DC,
+          target_opcodes=(APPLY_BUFF_COMPACT,), resources=frozenset({(ENERGY, -1)})),
+    # Glaive B (Twisted Stroke) pays energy, winds up target swing, and lands both the crit weapon strike and crystal bonus impact.
+    Slice("aral_cast_glaive_b_twisted_stroke", ARAL_B98D, (5751, 5787), 0x05E0,
+          (MODIFY_RESOURCE, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, HEALTH_IMPACT),
+          "aral", "Glaive", 1,
+          state(position=[0.0, 0.0], target_hero="Inara", target_position=[2.0, 0.0]),
+          {"kind": "cast_target_ability", "slot": 1}, 10,
+          buffs=frozenset({61}), viewer="teammate", target=0x05DF,
+          resources=frozenset({(ENERGY, -1)})),
+    # Amael C (Elbow Drop) pays energy, lunges via 0x0403, launches the target via 0x0402 AutoActorBounce (h=6, v=5), deals impact damage, and applies follow-up buff (1371).
+    Slice("aral_cast_amael_c_elbow_drop_bounce", ARAL_8033, (35427, 35457), 0x05E0,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT,
+           AUTO_MOVE_TO, AUTO_ACTOR_BOUNCE, HEALTH_IMPACT),
+          "aral", "Amael", 6,
+          state(position=[0.0, 0.0], target_hero="Reim", target_position=[4.0, 0.0]),
+          {"kind": "cast_target_ability", "slot": 2}, 25,
+          buffs=frozenset({61, 1371}), viewer="enemy", target=0x05E1,
+          target_opcodes=(AUTO_ACTOR_BOUNCE,), resources=frozenset({(ENERGY, -1)})),
+    # Alpha C (Termination Protocol) activates self-destruct buffs (686/687), grants barrier (0x041D res=4), and applies speed modifier (0x041C attr=1 layer=2 -1.0).
+    Slice("aral_cast_alpha_c_termination_protocol", ARAL, (88577, 88583), 0x05DD,
+          (PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, MODIFY_ATTRIBUTE),
+          "aral", "Alpha", 6,
+          state(position=[0.0, 0.0]),
+          {"kind": "cast_self_ability", "slot": 2, "rank": 1}, 4,
+          buffs=frozenset({61, 686, 687}), viewer="teammate",
+          resources=frozenset({(BARRIER, 1)}), attributes=frozenset({1})),
+    # Ylva C (Binding Mine) pays energy, plays point selector 3, and spawns a Binding Mine entity (0x03F2 template=437).
+    Slice("aral_cast_ylva_c_binding_mine", ARAL_8033, (30691, 30694), 0x05DF,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, ENTITY_SPAWN),
+          "aral", "Ylva", 6,
+          state(position=[0.0, 0.0]),
+          {"kind": "cast_point_ability", "slot": 2, "x": 3.0, "z": 0.0}, 10,
+          viewer="teammate", resources=frozenset({(ENERGY, -1)})),
+    # Inara A (Dance of Leaves) in Solo Rise pays energy, plays target selector 0, lands bonus-weapon + crystal double impact, and applies slow buff (1161).
+    Slice("rise_solo_inara_a_dance_of_leaves", RISE, (9585, 9596), 0x05EB,
+          (MODIFY_RESOURCE, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, HEALTH_IMPACT),
+          "rise5v5_solo", "Inara", 1,
+          state(position=[0.0, 0.0], items=[458], target_hero="Idris", target_position=[2.0, 0.0]),
+          {"kind": "cast_self_ability", "slot": 0, "rank": 1}, 6,
+          buffs=frozenset({61, 1161}), target=0x05F2, target_opcodes=(APPLY_BUFF_COMPACT,),
+          resources=frozenset({(ENERGY, -1)})),
 )
 
 
@@ -459,9 +525,13 @@ def actor_role(
     zones: set[int],
 ) -> Optional[str]:
     """Role of a packet in the slice, or `None` when it belongs to something else."""
+    if opcode == ENTITY_SPAWN:
+        return "any"
     if opcode in (FIRE_PROJECTILE, FIRE_POINT_PROJECTILE) and (
         spec.target is not None or spec.ally is not None
     ):
+        if opcode == FIRE_POINT_PROJECTILE and spec.target is not None:
+            directed_projectiles.add(actor)
         # A projectile packet names the projectile, not its owner.
         return "any"
     if opcode == FIRE_DIRECTED_PROJECTILE and spec.target is not None:
@@ -538,6 +608,17 @@ def constraint(opcode: int, actor: int, body: bytes, granted: dict[tuple[int, in
     if opcode == MODIFY_BUFF_STACK:
         count = struct.unpack_from(">I", body, BUFF_STACK_COUNT_OFFSET)[0]
         return {"kind": "buff_stack", "count": count}
+    if opcode == ENTITY_SPAWN:
+        template = struct.unpack_from(">I", body, 0)[0]
+        return {"kind": "entity_spawn", "template": template}
+    if opcode == AUTO_ACTOR_BOUNCE:
+        height, duration, enabled = struct.unpack_from(">ffI", body, 4)
+        return {
+            "kind": "bounce",
+            "height": number(height),
+            "duration": number(duration),
+            "enabled": enabled,
+        }
     if opcode == CREATE_ZONE_OF_CONTROL:
         radius = struct.unpack_from(">f", body, ZONE_RADIUS_OFFSET)[0]
         flag = body[ZONE_FLAG_OFFSET]

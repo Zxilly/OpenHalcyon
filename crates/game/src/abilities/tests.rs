@@ -1000,8 +1000,11 @@ async fn aral_no_energy_plays_require_visible_actors_at_their_primary_cast_phase
     room.visible[0].extend([1, 2]);
     publish_before_impacts(&mut room, &[shot]);
     let packet = rx.try_recv().unwrap().into_records();
-    assert_eq!(packet.len(), 1);
+    // 8033dd36 #4051..53 (40/40 Caine A casts): PlayPointAbility, anchor, and Reveal (61).
+    assert_eq!(packet.len(), 3);
     assert!(packet[0].is(crate::Opcode::PlayPointAbility));
+    assert!(packet[1].is(crate::Opcode::MoveToCorrection));
+    assert!(packet[2].is(crate::Opcode::ApplyBuffCompact));
     assert_eq!(
         &packet[0].body[..17],
         &[

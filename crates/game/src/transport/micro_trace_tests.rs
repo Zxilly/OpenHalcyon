@@ -12,10 +12,10 @@ use crate::{Message, Opcode};
 use halcyon_data::{AbilityAction, AbilitySetEntry, EntityTemplate};
 use halcyon_protocol::ce::KnownQueue;
 use halcyon_protocol::{
-    ActorResource, AttributeChange, BuyItemBody, ConfirmSceneOwnerBody, GrantAbilityBody,
-    ImpactBody, ItemAction, ItemGrantBody, LevelUpBody, ModifyCooldownBody, NativeBuffFlags,
-    OverrideAbilityBody, RequestPointAbilityBody, ResourceChange, TalentSelection, VisibilityBody,
-    ZoneAction,
+    ActorBounceBody, ActorResource, AttributeChange, BuyItemBody, ConfirmSceneOwnerBody,
+    EntitySpawnBody, GrantAbilityBody, ImpactBody, ItemAction, ItemGrantBody, LevelUpBody,
+    ModifyCooldownBody, NativeBuffFlags, OverrideAbilityBody, RequestPointAbilityBody,
+    RequestTargetAbilityBody, ResourceChange, TalentSelection, VisibilityBody, ZoneAction,
 };
 use halcyon_sim::{AbilitySlot, BasicItem, CastTarget, Command, Event, Kind, Position, TICK_HZ};
 use serde::{Deserialize, Deserializer, de::Error as _};
@@ -66,6 +66,14 @@ const IDRIS_SHIMMER_ATTACHED_BUFF: u16 = 834;
 const LYRA_SIGIL_SPEED_BUFF: u16 = 715;
 const LYRA_SIGIL_RECAST_BUFF: u16 = 716;
 const TONY_CHARGED_ATTACK_2_BUFF: u16 = 861;
+const LANCE_COMBAT_ROLL_BUFF: u16 = 752;
+const CAINE_A_SLOW_BUFF: u16 = 1207;
+const RINGO_ACHILLES_SLOW_BUFF: u16 = 380;
+const AMAEL_FOLLOWUP_BUFF: u16 = 1371;
+const ALPHA_TERMINATION_CHARGE_BUFF: u16 = 686;
+const ALPHA_TERMINATION_BARRIER_BUFF: u16 = 687;
+const YLVA_BINDING_MINE_TEMPLATE: u32 = 437;
+const INARA_DANCE_SLOW_BUFF: u16 = 1161;
 const STUNNED_BUFF: u16 = 22;
 /// Body offsets shared by `0x043E` and `0x043F`.
 const BUFF_INSTANCE_OFFSET: usize = 10;
@@ -213,6 +221,11 @@ enum MicroAction {
     },
     /// Tony A (Jawbreaker) active: land empowered punch 1 to transition into stage 2 overrides.
     TonyJawbreakerPunch,
+    /// Caine A (Quick Draw) fired after opening reload finishes so the full 12-round volley connects.
+    CastCaineQuickDraw {
+        x: f32,
+        z: f32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -271,6 +284,14 @@ enum PacketConstraint {
     Zone {
         radius: f32,
         flag: u8,
+    },
+    Bounce {
+        height: f32,
+        duration: f32,
+        enabled: u32,
+    },
+    EntitySpawn {
+        template: u32,
     },
 }
 
@@ -343,6 +364,14 @@ enum PacketDetail {
     Zone {
         radius: f32,
         flag: u8,
+    },
+    Bounce {
+        height: f32,
+        duration: f32,
+        enabled: u32,
+    },
+    EntitySpawn {
+        template: u32,
     },
 }
 
@@ -441,6 +470,25 @@ impl PacketConstraint {
                     flag: actual_flag,
                 },
             ) => flag == actual_flag && close(Some(radius), actual_radius),
+            (
+                Self::Bounce {
+                    height,
+                    duration,
+                    enabled,
+                },
+                PacketDetail::Bounce {
+                    height: actual_height,
+                    duration: actual_duration,
+                    enabled: actual_enabled,
+                },
+            ) => {
+                enabled == actual_enabled
+                    && close(Some(height), actual_height)
+                    && close(Some(duration), actual_duration)
+            }
+            (Self::EntitySpawn { template }, PacketDetail::EntitySpawn { template: actual }) => {
+                template == actual
+            }
             _ => false,
         }
     }
@@ -737,9 +785,9 @@ impl Replay {
             MicroAction::CastSelfAbility { slot, rank } => Some((slot, rank.unwrap_or(1))),
             MicroAction::CastIdrisShimmerOnAllyAndLeap { .. } => Some((2, 1)),
             MicroAction::ReimFortifyAndTakeHit { .. } => Some((1, 1)),
-            MicroAction::CastLyraSigilOnAllies { .. } | MicroAction::TonyJawbreakerPunch => {
-                Some((0, 1))
-            }
+            MicroAction::CastLyraSigilOnAllies { .. }
+            | MicroAction::TonyJawbreakerPunch
+            | MicroAction::CastCaineQuickDraw { .. } => Some((0, 1)),
             _ => None,
         };
         if let Some((slot, ranks)) = learned {
@@ -862,6 +910,32 @@ impl Replay {
                 );
             }
         }
+        if matches!(fixture.action, MicroAction::CastCaineQuickDraw { .. }) {
+            self.command(Command::Learn(AbilitySlot::B));
+            // Wait for Caine's opening ARAL reload (2.0 s) so Quick Draw starts at 12 rounds.
+            for _ in 0..50 {
+                let loaded = {
+                    let room = self.client.room.lock().unwrap();
+                    room.world
+                        .caine_magazine(self.subject)
+                        .is_some_and(|clip| clip.remaining >= 12)
+                };
+                if loaded {
+                    break;
+                }
+                self.client.step(&[]);
+            }
+            let loaded = {
+                let room = self.client.room.lock().unwrap();
+                room.world
+                    .caine_magazine(self.subject)
+                    .is_some_and(|clip| clip.remaining >= 12)
+            };
+            assert!(
+                loaded,
+                "Caine Double Bullets magazine never finished loading"
+            );
+        }
         if matches!(fixture.action, MicroAction::TonyJawbreakerPunch) {
             // Activate Jawbreaker in prepare so the punch slice starts with
             // stage-1 buff (860) already recorded in `self.definitions`.
@@ -955,6 +1029,19 @@ impl Replay {
             room.receive(SUBJECT_SEAT, 0, request).unwrap()
         };
         assert!(!reply.is_empty(), "the room refused the cast request");
+        self.client.step(&[]);
+    }
+
+    fn request_target_cast(&mut self, slot: AbilitySlot, target: u32) {
+        let request = RequestTargetAbilityBody {
+            target: u32::from(wire_id(target)),
+            selector: self.primary_selector(slot),
+        }
+        .encode_padded();
+        {
+            let mut room = self.client.room.lock().unwrap();
+            room.receive(SUBJECT_SEAT, 0, request).unwrap();
+        }
         self.client.step(&[]);
     }
 
@@ -1379,7 +1466,9 @@ impl Replay {
     }
 
     /// Run the action and return the index of the first recorded tick it owns.
-    fn act(&mut self, mode: MicroMode, action: MicroAction) -> usize {
+    fn act(&mut self, fixture: &MicroTraceFixture) -> usize {
+        let mode = fixture.mode;
+        let action = fixture.action;
         let mut start = self.client.history.len();
         match action {
             MicroAction::BuyItem { item_id } => {
@@ -1409,11 +1498,18 @@ impl Replay {
                 }
             }
             MicroAction::CastTargetAbility { slot } => {
-                let target = CastTarget::Entity(self.target);
-                self.command(Command::Cast {
-                    slot: ability_slot(slot),
-                    target,
-                });
+                let slot = ability_slot(slot);
+                let expects_stop = fixture
+                    .expected_sequence
+                    .iter()
+                    .any(|packet| packet.opcode == Opcode::StopActor);
+                match mode {
+                    MicroMode::Aral if expects_stop => self.request_target_cast(slot, self.target),
+                    _ => {
+                        let target = CastTarget::Entity(self.target);
+                        self.command(Command::Cast { slot, target });
+                    }
+                }
             }
             MicroAction::CastSelfAbility { slot, .. } => self.command(Command::Cast {
                 slot: ability_slot(slot),
@@ -1451,6 +1547,16 @@ impl Replay {
             }
             MicroAction::CastLyraSigilOnAllies { x, z } => self.cast_lyra_sigil_on_allies(x, z),
             MicroAction::TonyJawbreakerPunch => self.tony_jawbreaker_punch(),
+            MicroAction::CastCaineQuickDraw { x, z } => {
+                let origin = self.subject_position();
+                self.request_point_cast(
+                    AbilitySlot::A,
+                    Position {
+                        x: origin.x + x,
+                        y: origin.y + z,
+                    },
+                );
+            }
             MicroAction::AdvanceToRespawn => {
                 self.kill(f32::MAX);
                 for _ in 0..RESPAWN_LIMIT_TICKS {
@@ -1527,7 +1633,8 @@ impl Replay {
                     matches!(
                         message.known_opcode(),
                         Some(
-                            Opcode::FireProjectile
+                            Opcode::EntitySpawn
+                                | Opcode::FireProjectile
                                 | Opcode::FirePointProjectile
                                 | Opcode::FireDirectedProjectile
                                 | Opcode::DetonateProjectile
@@ -1655,6 +1762,22 @@ fn decode(message: &Message, definitions: &mut BTreeMap<u32, u16>) -> PacketDeta
                     ZoneAction::Rectangle { .. } | ZoneAction::Destroy { .. } => None,
                 })
             }
+            Some(Opcode::AutoActorBounce) => {
+                ActorBounceBody::read_exact_or_padded(body)
+                    .ok()
+                    .map(|bounce| PacketDetail::Bounce {
+                        height: bounce.height,
+                        duration: bounce.duration,
+                        enabled: bounce.enabled,
+                    })
+            }
+            Some(Opcode::EntitySpawn) => {
+                EntitySpawnBody::read_padded(body).ok().map(|(spawn, _)| {
+                    PacketDetail::EntitySpawn {
+                        template: spawn.template,
+                    }
+                })
+            }
             _ => None,
         };
     detail.unwrap_or(PacketDetail::Opaque)
@@ -1673,7 +1796,7 @@ fn load(id: &str) -> MicroTraceFixture {
 fn replay(fixture: &MicroTraceFixture) -> Vec<ActualPacket> {
     let mut replay = Replay::open(fixture);
     replay.prepare(fixture);
-    let start = replay.act(fixture.mode, fixture.action);
+    let start = replay.act(fixture);
     for _ in 1..fixture.step_ticks {
         replay.client.step(&[]);
     }
@@ -1992,7 +2115,7 @@ async fn micro_trace_aral_stun_celeste_b_core_collapse() {
     let fixture = load("aral_stun_celeste_b_core_collapse");
     let mut run = Replay::open(&fixture);
     run.prepare(&fixture);
-    let start = run.act(fixture.mode, fixture.action);
+    let start = run.act(&fixture);
     for _ in 1..fixture.step_ticks {
         run.client.step(&[]);
     }
@@ -2164,7 +2287,7 @@ async fn micro_trace_aral_dash_idris_a_shroudstep() {
     let mut run = Replay::open(&fixture);
     run.prepare(&fixture);
     let before = run.subject_position();
-    let start = run.act(fixture.mode, fixture.action);
+    let start = run.act(&fixture);
     for _ in 1..fixture.step_ticks {
         run.client.step(&[]);
     }
@@ -2496,7 +2619,7 @@ async fn micro_trace_aral_reim_fortified_health_gain_and_hit() {
         let room = run.client.room.lock().unwrap();
         room.world.entities.hp(SUBJECT_SEAT)
     };
-    let start = run.act(fixture.mode, fixture.action);
+    let start = run.act(&fixture);
     for _ in 1..fixture.step_ticks {
         run.client.step(&[]);
     }
@@ -2580,7 +2703,7 @@ async fn micro_trace_aral_item_upgrade_proportional_hp() {
             room.world.entities.max_hp(SUBJECT_SEAT),
         )
     };
-    let start = run.act(fixture.mode, fixture.action);
+    let start = run.act(&fixture);
     for _ in 1..fixture.step_ticks {
         run.client.step(&[]);
     }
@@ -2674,6 +2797,195 @@ async fn micro_trace_rise_solo_tony_a_jawbreaker_punch() {
         })
         .count();
     assert_eq!(stage2, 1, "Jawbreaker punch 1 must equip stage-2 buff 861");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_lance_c_combat_roll() {
+    let actual = checked_replay("aral_cast_lance_c_combat_roll");
+    let rolls = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(LANCE_COMBAT_ROLL_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(rolls, 1, "Combat Roll must apply buff 752 once");
+    let dashes = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::AutoMoveTo
+        })
+        .count();
+    assert_eq!(dashes, 1, "Combat Roll must emit one 0x0403 AutoMoveTo");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_caine_a_quick_draw() {
+    let actual = checked_replay("aral_cast_caine_a_quick_draw");
+    let shots = actual
+        .iter()
+        .filter(|packet| packet.opcode == Opcode::FirePointProjectile)
+        .count();
+    let detonations = actual
+        .iter()
+        .filter(|packet| packet.opcode == Opcode::DetonateProjectile)
+        .count();
+    let slows = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(CAINE_A_SLOW_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        (shots, detonations, slows),
+        (3, 3, 3),
+        "Quick Draw volley must fire 3 bullets, detonate 3, and apply slow 1207 3 times"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_ringo_a_achilles_shot() {
+    let actual = checked_replay("aral_cast_ringo_a_achilles_shot");
+    let slows = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(RINGO_ACHILLES_SLOW_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(slows, 1, "Achilles Shot must apply slow buff 380 once");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_glaive_b_twisted_stroke() {
+    let actual = checked_replay("aral_cast_glaive_b_twisted_stroke");
+    let hits: Vec<f32> = actual
+        .iter()
+        .filter_map(|packet| {
+            (packet.actor == ActorRoleOnWire::Target)
+                .then_some(packet.detail)
+                .and_then(|detail| match detail {
+                    PacketDetail::HealthImpact { amount } if amount < 0. => Some(amount),
+                    _ => None,
+                })
+        })
+        .collect();
+    assert_eq!(
+        hits.len(),
+        2,
+        "Twisted Stroke must land weapon crit and crystal bonus impacts: {hits:?}"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_amael_c_elbow_drop_bounce() {
+    let actual = checked_replay("aral_cast_amael_c_elbow_drop_bounce");
+    let bounces = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target && packet.opcode == Opcode::AutoActorBounce
+        })
+        .count();
+    assert_eq!(bounces, 1, "Elbow Drop must bounce target once via 0x0402");
+    let followup = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(AMAEL_FOLLOWUP_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        followup, 1,
+        "Elbow Drop must apply follow-up buff 1371 once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_alpha_c_termination_protocol() {
+    let actual = checked_replay("aral_cast_alpha_c_termination_protocol");
+    for def in [
+        ALPHA_TERMINATION_CHARGE_BUFF,
+        ALPHA_TERMINATION_BARRIER_BUFF,
+    ] {
+        let count = actual
+            .iter()
+            .filter(|packet| {
+                packet.actor == ActorRoleOnWire::Subject
+                    && packet.opcode == Opcode::ApplyBuffCompact
+                    && packet.detail
+                        == PacketDetail::Buff {
+                            definition: Some(def),
+                        }
+            })
+            .count();
+        assert_eq!(count, 1, "Termination Protocol must apply buff {def} once");
+    }
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_ylva_c_binding_mine() {
+    let actual = checked_replay("aral_cast_ylva_c_binding_mine");
+    let mines = actual
+        .iter()
+        .filter(|packet| {
+            packet.opcode == Opcode::EntitySpawn
+                && packet.detail
+                    == PacketDetail::EntitySpawn {
+                        template: YLVA_BINDING_MINE_TEMPLATE,
+                    }
+        })
+        .count();
+    assert_eq!(mines, 1, "Binding Mine must spawn one template 437 mine");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_inara_a_dance_of_leaves() {
+    let actual = checked_replay("rise_solo_inara_a_dance_of_leaves");
+    let hits: Vec<f32> = actual
+        .iter()
+        .filter_map(|packet| {
+            (packet.actor == ActorRoleOnWire::Target)
+                .then_some(packet.detail)
+                .and_then(|detail| match detail {
+                    PacketDetail::HealthImpact { amount } if amount < 0. => Some(amount),
+                    _ => None,
+                })
+        })
+        .collect();
+    assert_eq!(
+        hits.len(),
+        2,
+        "Rise Inara A with bonus WP must land both weapon and crystal hits: {hits:?}"
+    );
+    let slows = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(INARA_DANCE_SLOW_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(slows, 1, "Dance of Leaves must apply slow buff 1161 once");
 }
 
 #[tokio::test]
