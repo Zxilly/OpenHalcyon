@@ -8328,14 +8328,94 @@ async fn blitz_fog_reveal_only_restores_missing_grants_from_visible_sources() {
             _ => None,
         })
         .collect();
+    // 34 ticks = 1.7 s. Truncate the binary16 mantissa to 716 (not 717).
+    const DETACH_DURATION_BITS: u16 = 0x3ecc;
+    let expected = halcyon_protocol::BuffPrefix {
+        target: actor,
+        source: actor,
+        instance: DETACH,
+        definition: BuffDefinition::IdrisStaminaPaused.as_raw(),
+        duration_bits: DETACH_DURATION_BITS,
+    };
+    assert_eq!(grants, [expected]);
+    let resume = room
+        .ability_wire
+        .reconnect_frames(&room.world, &room.scene_views[0], 0);
+    assert!(resume.iter().any(|m| matches!(
+        m.fields(), Ok(Fields::BuffApplication(b)) if b.prefix == expected
+    )));
+}
+
+#[tokio::test]
+async fn blitz_fog_reveal_restores_malene_form_and_attack_after_masked_rejoin() {
+    let (shared, mut rx, ..) = setup_room_with_two_peers(
+        KnownQueue::BlitzBotsSolo,
+        EntityTemplate::Gwen.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+        EntityTemplate::Malene.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let enemy = 3;
+    let id = room.world.entities[enemy].id;
+    let actor = u32::from(wire_id(id));
+    let lane = room.world.entities.position(enemy);
+    let far = room.world.entities.position(4);
+    room.world.entities.set_position(enemy, far);
+    room.world.entities.set_ability_ranks(enemy, [1; 3]);
+    room.world.set_external_bot_driver(true);
+    room.world
+        .command(
+            id,
+            halcyon_sim::Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::SelfCast,
+            },
+        )
+        .unwrap();
+    for _ in 0..TICK_HZ {
+        room.tick();
+    }
+    assert!(!room.visible[0].contains(&id));
+    let mut opening = room.spawn_view(Some(0));
+    room.ability_wire
+        .append_reconnect_frames(&room.world, 0, &mut opening);
+    let mut view = View::default();
+    view.restore_scene(&room.world, &opening);
+    let masked = view.mirror.get(id).unwrap();
     assert_eq!(
-        grants,
-        [halcyon_protocol::BuffPrefix::timed_self(
-            actor,
-            DETACH,
-            BuffDefinition::IdrisStaminaPaused,
-            1.7,
-        )]
+        (masked.malene_dark_form, masked.malene_attack),
+        (None, None)
+    );
+    room.scene_views[0] = view;
+    drain_deliveries(&mut rx);
+    room.world.entities.set_position(enemy, lane);
+    room.replicate(&[]);
+    let reveal = drain_deliveries(&mut rx);
+    let resume = room
+        .ability_wire
+        .reconnect_frames(&room.world, &room.scene_views[0], 0);
+    for def in [
+        BuffDefinition::MaleneDarkForm,
+        BuffDefinition::MaleneDarkEmpAttack,
+    ] {
+        let instance = received_grant(&resume, actor, def.as_raw()).unwrap();
+        assert_eq!(received_grant(&reveal, actor, def.as_raw()), Some(instance));
+    }
+    let overrides = reveal
+        .iter()
+        .filter_map(|m| match m.fields().ok()? {
+            Fields::AbilityOverride {
+                actor: owner,
+                key,
+                replacement: Some(slot),
+                ..
+            } if owner == actor => Some((key, slot)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        overrides,
+        [(15, 7), (16, 7), (17, 7), (0, 1), (2, 3), (4, 5)]
     );
 }
 
@@ -10428,7 +10508,7 @@ async fn shimmer_strike_detach_stamina_resumes_until_expiry_death_or_reattach() 
             let restored = resume(&room, &state);
             assert_eq!(restored.len(), 1);
             assert_eq!(restored[0].instance, live[0].instance);
-            assert!((restored[0].duration() - 1.7).abs() < 0.001);
+            assert_eq!(restored[0].duration_bits, 0x3ecc);
             room.world.tick += 34;
             assert!(resume(&room, &state).is_empty());
         }

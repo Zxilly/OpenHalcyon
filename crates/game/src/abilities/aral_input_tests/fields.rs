@@ -18,6 +18,7 @@ mod cast_points;
 mod celeste;
 mod chakram;
 mod dash_projectiles;
+mod fog;
 mod gauntlet;
 mod glaive;
 mod gwen;

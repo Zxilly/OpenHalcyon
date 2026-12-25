@@ -1528,7 +1528,7 @@ impl Room {
                         ));
                     }
                     // Even a continuous viewer can miss form and perk changes in fog.
-                    if aral_enemy && hero.type_id == EntityTemplate::Malene.as_raw() {
+                    if hero.type_id == EntityTemplate::Malene.as_raw() {
                         self.ability_wire
                             .reconcile_malene(actor_id, sent, tick, reveal);
                     } else if aral_enemy && hero.type_id == EntityTemplate::Gwen.as_raw() {

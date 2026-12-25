@@ -573,7 +573,7 @@ fn publish_projected(
 }
 
 fn publish_projected_to_seats(
-    room: &Room,
+    room: &mut Room,
     actors: &[u32],
     frames: &[Message],
     project: impl Fn(&crate::replication::slots::tower_aggro::View) -> Option<Batch>,
@@ -596,6 +596,10 @@ fn publish_projected_to_seats(
                 },
                 TeamBatch::new,
             );
+            // The projected batch bypasses the normal seat frame flush.
+            room.scene_views[i]
+                .mirror
+                .observe_batch(records.messages(), room.world.tick);
             peer.send(Delivery::Team(records));
         }
     }

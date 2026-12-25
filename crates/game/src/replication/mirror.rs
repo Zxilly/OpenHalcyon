@@ -832,6 +832,10 @@ pub(crate) struct MirroredActor {
     pub(crate) malene_dark_form: Option<u32>,
     // A timed attack buff can expire in fog before its explicit slot clears arrive.
     pub(crate) malene_attack: Option<(u32, BuffDefinition)>,
+    // A grant alone does not install attack slots. Reconnect can send the
+    // overrides later in the batch, after unrelated grants.
+    pending_attack: Option<(u32, BuffDefinition)>,
+    pub(crate) attack_override: Option<(u32, BuffDefinition)>,
     /// Actual grants survive loss of sight. Rechecking source visibility
     /// instead would slow a continuously connected client twice.
     slow_grants: Vec<(u32, u32, BuffDefinition)>,
@@ -1197,6 +1201,8 @@ impl ClientActorMirror {
                 gwen_boomstick: None,
                 malene_dark_form: None,
                 malene_attack: None,
+                pending_attack: None,
+                attack_override: None,
                 slow_grants: Vec::new(),
                 active_move: None,
                 stopped_sent: true,
@@ -1573,6 +1579,7 @@ impl ClientActorMirror {
                     actor.gwen_boomstick = None;
                     actor.malene_dark_form = None;
                     actor.malene_attack = None;
+                    actor.pending_attack = None;
                     actor.slow_grants.clear();
                     actor.shields = ActorShieldState::default();
                 }
@@ -1716,6 +1723,14 @@ impl ClientActorMirror {
                         ) => {
                             actor.malene_attack = Some((buff.prefix.instance, def));
                         }
+                        // Double Down has its own contact plan.
+                        Some(def)
+                            if def != BuffDefinition::RingoDoubleDownCritNext
+                                && crate::abilities::hero_wire::empowered_aa_override(def)
+                                    .is_some() =>
+                        {
+                            actor.pending_attack = Some((buff.prefix.instance, def));
+                        }
                         _ => {}
                     }
                     // Fresh pulse handles expire locally without an explicit cancel.
@@ -1732,15 +1747,36 @@ impl ClientActorMirror {
                     }
                 }
             }
-            Some(Opcode::ClearAbilityOverride) => {
-                if let Ok(Fields::AbilityOverride { actor, key, .. }) = message.fields()
-                    && let Some(id) = actor.checked_sub(u32::from(wire_id(0)))
-                    && let Some(sent) = self.actors.get_mut(&id)
-                    && let Some((_, def)) = sent.malene_attack
-                    && crate::abilities::hero_wire::empowered_aa_override(def)
-                        .is_some_and(|pairs| pairs[0].0 == key)
-                {
-                    sent.malene_attack = None;
+            Some(Opcode::OverrideAbility | Opcode::ClearAbilityOverride) => {
+                use crate::abilities::hero_wire::empowered_aa_override;
+                let Ok(Fields::AbilityOverride {
+                    actor,
+                    key,
+                    replacement,
+                    ..
+                }) = message.fields()
+                else {
+                    return;
+                };
+                let Some(sent) = actor
+                    .checked_sub(u32::from(wire_id(0)))
+                    .and_then(|id| self.actors.get_mut(&id))
+                else {
+                    return;
+                };
+                if let Some(replacement) = replacement {
+                    if let Some((_, def)) = sent.pending_attack
+                        && empowered_aa_override(def)
+                            .is_some_and(|pairs| pairs[0] == (key, replacement))
+                    {
+                        sent.attack_override = sent.pending_attack.take();
+                    }
+                } else {
+                    for attack in [&mut sent.malene_attack, &mut sent.attack_override] {
+                        attack.take_if(|&mut (_, def)| {
+                            empowered_aa_override(def).is_some_and(|pairs| pairs[0].0 == key)
+                        });
+                    }
                 }
             }
             Some(Opcode::ModifyBuffDuration | Opcode::CancelBuff | Opcode::TimeoutBuff) => {

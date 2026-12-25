@@ -1318,7 +1318,8 @@ impl AbilityWireState {
         speed.resume(id, tick, Some(viewer_team))
     }
 
-    /// Restore only grants missed by this seat while the target was in fog.
+    /// Either endpoint can be the last to enter sight. Only restore a
+    /// third-party grant once this seat can see the target and name the source.
     pub(crate) fn reconcile_revealed_buffs(
         &self,
         world: &World,
@@ -1341,26 +1342,37 @@ impl AbilityWireState {
             && tick < until
             && missing(instance)
         {
-            let wire = u32::from(wire_id(actor_id));
             let remaining = (until - tick) as f32 / TICK_HZ as f32;
-            out.extend(packets::apply_buff(
-                wire,
-                wire,
+            out.push(shimmer_strike::grant(
+                actor_id,
                 instance,
                 BuffDefinition::IdrisStaminaPaused,
                 remaining,
             ));
         }
 
-        let source_visible = |id| {
-            (view.knows(id)
+        // Slot replacements and additive range outlive the icon. Retire
+        // the witnessed overlay before installing a new one on the same keys.
+        if let Some((instance, def)) = sent.attack_override
+            && !self.aa_overrides.contains_key(&(actor_id, instance))
+            && let Some(overlay) = EmpoweredAaOverride::for_buff(actor_id, def)
+            && overlay.clear_on_end
+        {
+            overlay.emit_clear(out);
+        }
+
+        let visible = |id| {
+            view.knows(id)
                 && world
                     .entities
                     .gameplay_index(id)
-                    .is_some_and(|idx| world.visible_index(viewer_team, idx)))
-                || declared_dead_hero(world, view, id)
+                    .is_some_and(|idx| world.visible_index(viewer_team, idx))
         };
-        for (_, active) in self.sim_buffs.range((actor_id, 0)..=(actor_id, u32::MAX)) {
+        let source_visible = |id| visible(id) || declared_dead_hero(world, view, id);
+        for (&(target, _), active) in &self.sim_buffs {
+            if target != actor_id && (active.source_id() != Some(actor_id) || !visible(target)) {
+                continue;
+            }
             // Sight, form attacks, tethers and mortar slows have separate wire paths.
             if is_vision_reveal_buff(active.definition)
                 || matches!(
@@ -1371,15 +1383,40 @@ impl AbilityWireState {
                         | BuffDefinition::ChurnwalkerChainTether
                 )
                 || active.baron_slow_amount.is_some()
-                || !missing(active.wire_instance)
                 || !active.can_disclose(source_visible)
             {
                 continue;
             }
-            if let Some(rem) = active.timer.remaining(tick) {
-                let overlay = self.aa_overrides.get(&(actor_id, active.wire_instance));
-                active.snapshot(rem, overlay, out);
+            let Some(target_view) = view.mirror.get(target) else {
+                continue;
+            };
+            let Some(rem) = active.timer.remaining(tick) else {
+                continue;
+            };
+            let instance = active.wire_instance;
+            if let Some(&end) = target_view.active_buffs.get(&instance)
+                && end > tick
+            {
+                if active.timer.expires().is_some_and(|until| end < until) {
+                    out.extend(packets::update_buff_duration(
+                        active.target_wire,
+                        instance,
+                        rem,
+                    ));
+                }
+                continue;
             }
+            let overlay = self
+                .aa_overrides
+                .get(&(target, instance))
+                .filter(|_| target_view.attack_override != Some((instance, active.definition)));
+            active.snapshot(rem, overlay, out);
+            // Unlike reconnect there is no HeroSpawn carrying this bonus.
+            out.extend(
+                active
+                    .attribute
+                    .map(|change| change.apply(active.target_wire)),
+            );
         }
     }
 

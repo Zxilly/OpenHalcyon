@@ -45,7 +45,7 @@ fn position(world: &World, point: Position) -> OrbitPosition {
         z_bits: z.to_bits(),
     }
 }
-fn grant(id: u32, instance: u32, definition: Def, seconds: f32) -> Message {
+pub(super) fn grant(id: u32, instance: u32, definition: Def, seconds: f32) -> Message {
     packets::grant_effect(actor(id), actor(id), instance, definition, seconds, None)
 }
 fn cancel(id: u32, instance: u32) -> Message {

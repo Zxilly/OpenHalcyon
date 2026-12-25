@@ -97,6 +97,28 @@ impl ActiveSimBuffWire {
     }
 }
 
+impl super::EmpoweredAaOverride {
+    pub(super) fn for_buff(actor: u32, def: BuffDefinition) -> Option<Self> {
+        let pairs = super::empowered_aa_override(def)?;
+        let mut overlay = Self::mapped(u32::from(wire_id(actor)), pairs);
+        overlay.afterburn = def == BuffDefinition::GlaiveAfterburnKnockbackWindUp;
+        overlay.clear_on_end = !matches!(
+            def,
+            BuffDefinition::RonaSecondHitAvailable
+                | BuffDefinition::LanceEmpoweredAutoattackAvailable
+        );
+        if matches!(
+            def,
+            BuffDefinition::TonyAChargedAttack1
+                | BuffDefinition::TonyAChargedAttack2
+                | BuffDefinition::TonyAChargedAttack3
+        ) {
+            overlay.punch_keys = &[1, 2, 3];
+        }
+        Some(overlay)
+    }
+}
+
 impl AbilityWireState {
     /// #5018..22 and #5370..72. Each declaration, its overrides or
     /// attribute, and the timer precede the victim's possible death.
@@ -138,24 +160,9 @@ impl AbilityWireState {
         def: BuffDefinition,
         out: &mut Vec<Message>,
     ) {
-        let Some(pairs) = super::empowered_aa_override(def) else {
+        let Some(overlay) = super::EmpoweredAaOverride::for_buff(actor, def) else {
             return;
         };
-        let mut overlay = super::EmpoweredAaOverride::mapped(u32::from(wire_id(actor)), pairs);
-        overlay.afterburn = def == BuffDefinition::GlaiveAfterburnKnockbackWindUp;
-        overlay.clear_on_end = !matches!(
-            def,
-            BuffDefinition::RonaSecondHitAvailable
-                | BuffDefinition::LanceEmpoweredAutoattackAvailable
-        );
-        if matches!(
-            def,
-            BuffDefinition::TonyAChargedAttack1
-                | BuffDefinition::TonyAChargedAttack2
-                | BuffDefinition::TonyAChargedAttack3
-        ) {
-            overlay.punch_keys = &[1, 2, 3];
-        }
         overlay.emit_apply(out);
         self.aa_overrides.insert((actor, instance), overlay);
     }
