@@ -32,7 +32,8 @@ HALF_FIVE = 0x4500
 
 
 def hero_spawn(actor=HERO, hp=800.0, max_hp=1000.0, energy=300.0, max_energy=400.0,
-               barrier=0.0, position=(10.0, 1.0, 20.0)):
+               barrier=0.0, position=(10.0, 1.0, 20.0), level=1.0,
+               hp_flat=0.0, hp_amp=0.0, max_alt_hp=0.0):
     body = bytearray(746)
 
     def put(form, offset, *values):
@@ -41,9 +42,10 @@ def hero_spawn(actor=HERO, hp=800.0, max_hp=1000.0, energy=300.0, max_energy=400
     put(">I", HeroSpawnOffset.TEMPLATE, TEMPLATE)
     put(">I", HeroSpawnOffset.ACTOR, actor)
     put(">3f", HeroSpawnOffset.POSITION, *position)
-    put(">2f", HeroSpawnOffset.HP, hp, max_hp)
+    put(">4f", HeroSpawnOffset.HP, hp, max_hp, hp_flat, hp_amp)
+    put(">2f", HeroSpawnOffset.ALT_HP, 0.0, max_alt_hp)
     put(">2f", HeroSpawnOffset.ENERGY, energy, max_energy)
-    put(">f", HeroSpawnOffset.LEVEL, 1.0)
+    put(">f", HeroSpawnOffset.LEVEL, level)
     put(">f", HeroSpawnOffset.BARRIER, barrier)
     body[HeroSpawnOffset.SLOT] = SLOT
     return bytes(body)
@@ -233,8 +235,10 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(self.after((1.0, wire.OP_MOD_RES, resource(123.0, 0, set_mode=1))).hp, 123)
 
     def test_item_health_raises_both_values(self):
+        # 800 / 1000 * 1150 = 920 (proportional scaling on positive 0x041C delta).
         hero = self.after((1.0, wire.OP_MOD_ATTR, attribute(150.0)))
-        self.assertEqual((hero.hp, hero.max_hp), (950, 1150))
+        self.assertAlmostEqual(hero.hp, 920.0)
+        self.assertAlmostEqual(hero.max_hp, 1150.0)
 
     def test_restated_layers_keep_the_total(self):
         hero = self.after(
@@ -243,13 +247,175 @@ class ModelTests(unittest.TestCase):
             (2.0, wire.OP_MOD_ATTR, attribute(0.0, layer=2, set_mode=1)),
             (2.0, wire.OP_MOD_ATTR, attribute(1150.0, layer=0, set_mode=1)),
         )
-        self.assertEqual((hero.hp, hero.max_hp), (950, 1150))
+        self.assertAlmostEqual(hero.hp, 920.0)
+        self.assertAlmostEqual(hero.max_hp, 1150.0)
+
+    def test_attribute_scaling_on_gain_and_clamp_only_on_loss_or_set(self):
+        # Base 100, flat 50, amp 0.5 -> max 225, current 90 (matches handler_rules.rs).
+        base_spawn = hero_spawn(hp=90.0, max_hp=100.0, hp_flat=50.0, hp_amp=0.5)
+        for layer, value, set_mode, expected in (
+            (1, 50.0, 0, 90.0 + 90.0 * (75.0 / 225.0)),
+            (2, 0.5, 0, 90.0 + 90.0 * (75.0 / 225.0)),
+            (1, -50.0, 0, 90.0),
+            (0, -90.0, 0, 90.0),
+            (0, 0.0, 1, 75.0),
+        ):
+            with self.subTest((layer, value, set_mode)):
+                hero = model_of(
+                    (0.0, wire.OP_HERO_SPAWN, base_spawn),
+                    (1.0, wire.OP_MOD_ATTR, attribute(value, index=0, layer=layer, set_mode=set_mode)),
+                ).heroes[HERO]
+                self.assertAlmostEqual(hero.hp, expected, places=4)
+        # Positive energy attribute gain also scales proportionally; loss only clamps.
+        en_hero = self.after(
+            (1.0, wire.OP_MOD_ATTR, attribute(100.0, index=2, layer=1, set_mode=0)),
+            (2.0, wire.OP_MOD_ATTR, attribute(-200.0, index=2, layer=1, set_mode=0)),
+        )
+        # 300/400 * 500 = 375, then max drops to 300 -> clamped to 300 (not 175).
+        self.assertAlmostEqual(en_hero.energy, 300.0)
+        self.assertAlmostEqual(en_hero.max_energy, 300.0)
+        # 0-HP actor gains no HP from positive 0x041C.
+        zero = model_of(
+            (0.0, wire.OP_HERO_SPAWN, hero_spawn(hp=0.0, max_hp=1000.0)),
+            (1.0, wire.OP_MOD_ATTR, attribute(200.0)),
+        ).heroes[HERO]
+        self.assertEqual((zero.hp, zero.max_hp), (0.0, 1200.0))
 
     def test_level_up_keeps_the_filled_fraction(self):
         hero = self.after((1.0, wire.OP_LEVEL_UP, struct.pack(">II", HERO, 1)))
         self.assertEqual((hero.level, hero.max_hp, hero.max_energy), (2, 1100, 440))
         self.assertAlmostEqual(hero.hp, 880)
         self.assertAlmostEqual(hero.energy, 330)
+
+    def test_level_up_caps_at_twelve_scales_with_amp_and_updates_respawn_refill(self):
+        # Level 10 + 5 levels -> capped to +2 levels (level 12), with amp 0.5.
+        spawn = hero_spawn(hp=75.0, max_hp=100.0, hp_amp=0.5, energy=150.0, max_energy=300.0, level=10.0)
+        model = model_of(
+            (0.0, wire.OP_HERO_SPAWN, spawn),
+            (1.0, wire.OP_LEVEL_UP, struct.pack(">II", HERO, 5)),
+        )
+        hero = model.heroes[HERO]
+        # old_max_hp = 150, share = 0.5, base += 200 -> new_max_hp = 450, hp = 75 + 100*1.5*0.5*2 = 225.
+        self.assertEqual(hero.level, 12)
+        self.assertAlmostEqual(hero.max_hp, 450.0)
+        self.assertAlmostEqual(hero.hp, 225.0)
+        self.assertAlmostEqual(hero.max_energy, 380.0)
+        self.assertAlmostEqual(hero.energy, 190.0)
+        # Extra LevelUp at cap 12 is a no-op; respawn refills to the new max pools.
+        model.apply(2.0, wire.OP_LEVEL_UP, struct.pack(">II", HERO, 3))
+        model.apply(3.0, wire.OP_ACTOR_DEATH, struct.pack(">II", HERO, ENEMY))
+        model.apply(4.0, wire.OP_ACTOR_RESPAWN, struct.pack(">I3f", HERO, 2.0, 0.0, 3.0))
+        back = model.heroes[HERO]
+        self.assertEqual(back.level, 12)
+        self.assertAlmostEqual(back.hp, 450.0)
+        self.assertAlmostEqual(back.energy, 380.0)
+
+    def test_fortified_health_never_absorbs_more_than_current_hp(self):
+        hero = model_of(
+            (0.0, wire.OP_HERO_SPAWN, hero_spawn(hp=10.0, max_hp=1000.0)),
+            (1.0, wire.OP_MOD_RES, resource(100.0, oracle.ResourceIndex.FORTIFIED)),
+            (1.0, wire.OP_HEALTH_IMPACT, impact(-60.0)),
+        ).heroes[HERO]
+        self.assertEqual((hero.hp, hero.fortified), (0.0, 90.0))
+
+    def test_health_impact_heal_clamps_and_zero_hp_ignores_impacts_and_deltas(self):
+        healed = self.after((1.0, wire.OP_HEALTH_IMPACT, impact(500.0)))
+        self.assertEqual((healed.hp, healed.barrier), (1000.0, 50.0))
+        # At 0 HP: both heal/damage HealthImpact and HP resource delta are ignored; set_mode=1 applies.
+        model = model_of(
+            (0.0, wire.OP_HERO_SPAWN, hero_spawn(hp=0.0, max_hp=1000.0, barrier=30.0)),
+            (1.0, wire.OP_HEALTH_IMPACT, impact(50.0)),
+            (1.0, wire.OP_HEALTH_IMPACT, impact(-20.0)),
+            (1.0, wire.OP_MOD_RES, resource(25.0, oracle.ResourceIndex.HP, set_mode=0)),
+        )
+        self.assertEqual((model.heroes[HERO].hp, model.heroes[HERO].barrier), (0.0, 30.0))
+        model.apply(2.0, wire.OP_MOD_RES, resource(25.0, oracle.ResourceIndex.HP, set_mode=1))
+        self.assertEqual(model.heroes[HERO].hp, 25.0)
+
+    def test_dead_actor_resource_gates_and_fortified_unbounded(self):
+        model = model_of(
+            (0.0, wire.OP_HERO_SPAWN, hero_spawn(energy=0.0, max_energy=100.0)),
+            (1.0, wire.OP_ACTOR_DEATH, struct.pack(">II", HERO, ENEMY)),
+            (1.0, wire.OP_MOD_RES, resource(40.0, oracle.ResourceIndex.ENERGY, set_mode=0)),
+            (1.0, wire.OP_MOD_RES, resource(5000.0, oracle.ResourceIndex.FORTIFIED, set_mode=0)),
+        )
+        self.assertEqual((model.heroes[HERO].energy, model.heroes[HERO].fortified), (0.0, 5000.0))
+        model.apply(2.0, wire.OP_MOD_RES, resource(400.0, oracle.ResourceIndex.ENERGY, set_mode=1))
+        model.apply(2.0, wire.OP_MOD_RES, resource(-5.0, oracle.ResourceIndex.FORTIFIED, set_mode=1))
+        self.assertEqual((model.heroes[HERO].energy, model.heroes[HERO].fortified), (100.0, 0.0))
+
+    def test_life_state_machine_stop_dash_and_respawn_shields(self):
+        model = model_of((0.0, wire.OP_HERO_SPAWN, hero_spawn()))
+        start = model.heroes[HERO].position
+        # ActorDead while Alive is ignored.
+        model.apply(1.0, wire.OP_ACTOR_DEAD, struct.pack(">I", HERO))
+        self.assertEqual(model.heroes[HERO].life, oracle.LifeState.ALIVE)
+        # Forced move ignores MoveToCorrection until stopped.
+        model.apply(1.5, wire.OP_AUTO_MOVE, struct.pack(">I", HERO))
+        model.apply(1.6, wire.OP_MOVE_CORR, struct.pack(">I2f", HERO, 99.0, 88.0))
+        self.assertEqual(model.heroes[HERO].position, start)
+        model.apply(1.7, wire.OP_STOP_ACTOR, placed(12.0, 1.0, 22.0))
+        model.apply(1.8, wire.OP_MOVE_CORR, struct.pack(">I2f", HERO, 14.0, 24.0))
+        self.assertEqual(model.heroes[HERO].position, (14.0, 1.0, 24.0))
+        # Dying/Dead actors ignore StopActor; ActorDeath ignored once Dying/Dead.
+        model.apply(2.0, wire.OP_ACTOR_DEATH, struct.pack(">II", HERO, ENEMY))
+        model.apply(2.1, wire.OP_STOP_ACTOR, placed(5.0, 0.0, 5.0))
+        self.assertEqual((model.heroes[HERO].life, model.heroes[HERO].position), (oracle.LifeState.DYING, (14.0, 1.0, 24.0)))
+        model.apply(2.2, wire.OP_MOD_RES, resource(40.0, oracle.ResourceIndex.BARRIER))
+        model.apply(2.3, wire.OP_ACTOR_DEAD, struct.pack(">I", HERO))
+        model.apply(2.4, wire.OP_ACTOR_DEATH, struct.pack(">II", HERO, ENEMY))
+        model.apply(2.5, wire.OP_STOP_ACTOR, placed(5.0, 0.0, 5.0))
+        self.assertEqual((model.heroes[HERO].life, model.heroes[HERO].barrier), (oracle.LifeState.DEAD, 40.0))
+        # Respawn restores Alive + full HP/Energy and preserves shields granted to the corpse.
+        model.apply(3.0, wire.OP_ACTOR_RESPAWN, struct.pack(">I3f", HERO, 1.0, 0.0, 2.0))
+        back = model.heroes[HERO]
+        self.assertEqual((back.life, back.alive, back.hp, back.energy, back.barrier), (oracle.LifeState.ALIVE, True, 1000.0, 400.0, 40.0))
+
+    def test_actor_undead_switches_to_alt_hp_pool_and_ignores_corpse(self):
+        model = model_of(
+            (0.0, wire.OP_HERO_SPAWN, hero_spawn(hp=100.0, max_hp=1000.0, max_alt_hp=600.0)),
+            (1.0, wire.OP_MOD_ATTR, attribute(150.0, index=oracle.AttributeIndex.MAX_ALT_HP, layer=0)),
+            (2.0, oracle.OP_ACTOR_UNDEAD, struct.pack(">I", HERO)),
+            (2.5, wire.OP_HEALTH_IMPACT, impact(-100.0)),
+            (2.6, wire.OP_HEALTH_IMPACT, impact(500.0)),
+        )
+        self.assertEqual((model.heroes[HERO].rebooting, model.heroes[HERO].hp, model.heroes[HERO].max_alt_hp), (True, 750.0, 750.0))
+        # Dying/Dead actors ignore ActorUndead (0xbfe7a8..0xbfe7d0).
+        model.apply(3.0, wire.OP_ACTOR_DEATH, struct.pack(">II", HERO, ENEMY))
+        model.apply(3.1, oracle.OP_ACTOR_UNDEAD, struct.pack(">I", HERO))
+        self.assertEqual((model.heroes[HERO].rebooting, model.heroes[HERO].hp), (False, 0.0))
+
+    def test_buff_timeout_vs_cancel_and_timed_death_survival_flags(self):
+        # Withdraw (25) and f24=0 (174) survive TimeoutBuff (0x0446); Stunned (21, f24=1) expires.
+        apply = wire.OP_APPLY_BUFF_COMPACT
+        model = model_of(
+            (0.0, wire.OP_HERO_SPAWN, hero_spawn()),
+            (1.0, apply, grant(10, oracle.WITHDRAW_BUFF_DEF, duration=HALF_FIVE)),
+            (1.0, apply, grant(11, 174, duration=HALF_FIVE)),
+            (1.0, apply, grant(12, 21, duration=HALF_FIVE)),
+            (1.0, apply, grant(13, 21, duration=HALF_FIVE)),
+            # Refresh instance 13 via 0x0441 before a stale 0x0446 arrives.
+            (5.5, wire.OP_MOD_BUFF_DURATION, struct.pack(">IIf", HERO, 13, 4.0)),
+            (5.8, wire.OP_TIMEOUT_BUFF, struct.pack(">II", HERO, 10)),
+            (5.8, wire.OP_TIMEOUT_BUFF, struct.pack(">II", HERO, 11)),
+            (5.8, wire.OP_TIMEOUT_BUFF, struct.pack(">II", HERO, 12)),
+            (5.8, wire.OP_TIMEOUT_BUFF, struct.pack(">II", HERO, 13)),
+        )
+        self.assertEqual({g.instance for g in model.heroes[HERO].timed_grants}, {10, 11, 13})
+        # vgr_sample keeps Withdraw (25) past nominal expiry until explicit CancelBuff, while
+        # non-Withdraw timed grants (174) expire once wire_time >= expires.
+        self.assertEqual(oracle.vgr_sample(model, 5.9).actors[0].buff_defs, frozenset({21, 25, 174}))
+        self.assertEqual(oracle.vgr_sample(model, 7.0).actors[0].buff_defs, frozenset({21, 25}))
+        model.apply(7.5, wire.OP_CANCEL_BUFF, struct.pack(">II", HERO, 10))
+        model.apply(7.5, wire.OP_CANCEL_BUFF, struct.pack(">II", HERO, 11))
+        self.assertEqual({g.instance for g in model.heroes[HERO].timed_grants}, {13})
+        # On death, timed grants with FLAG_SURVIVES_DEATH (61 Revealed, 70 BlitzGloballyVisible)
+        # and self RebootCooldown (684) survive, while Stunned (21) is cleared.
+        model.apply(8.0, apply, grant(14, 61, duration=HALF_FIVE, source=ENEMY))
+        model.apply(8.0, apply, grant(15, 70, duration=HALF_FIVE, source=ENEMY))
+        model.apply(8.0, apply, grant(16, oracle.REBOOT_COOLDOWN_DEF, duration=HALF_FIVE, source=HERO))
+        model.apply(8.5, wire.OP_ACTOR_DEATH, struct.pack(">II", HERO, ENEMY))
+        self.assertEqual({g.instance for g in model.heroes[HERO].timed_grants}, {14, 15, 16})
 
     def test_level_up_of_an_unlisted_hero_is_unknown(self):
         model = oracle.WireHeroModel({})
@@ -445,20 +611,28 @@ class CommandLineTests(unittest.TestCase):
         code, report = self.compare([self.state()], [self.state(buff_defs=[60000, 174, 174])], "--strict")
         self.assertEqual((code, report["passed"], report["compared_actors"]), (0, True, 1))
         fields = report["actors"][str(HERO)]["fields"]
-        self.assertEqual(set(fields), {"hp", "max_hp", "energy", "max_energy", "pos", "level", "buff_defs"})
+        self.assertEqual(
+            set(fields),
+            {"hp", "max_hp", "energy", "max_energy", "barrier", "fortified", "pos", "level", "buff_defs"},
+        )
         self.assertTrue(all(f["max_drift"] == 0 and f["checked"] == 1 for f in fields.values()))
 
     def test_snapshot_tolerance_is_inclusive_and_configurable(self):
-        close = self.state(0.35, hp=801, max_hp=999, energy=299, max_energy=401, z=20.5)
+        close = self.state(0.35, hp=801, max_hp=999, energy=299, max_energy=401,
+                           barrier=10.5, fortified=14.5, z=20.5)
         code, report = self.compare([self.state()], [close], "--strict")
         self.assertEqual((code, report["violations"]), (0, 0))
-        far = self.state(hp=803, max_hp=1004, energy=305, max_energy=406, x=13, z=24,
-                         level=2, buff_defs=[174])
+        far = self.state(hp=803, max_hp=1004, energy=305, max_energy=406, barrier=12, fortified=18,
+                         x=13, z=24, level=2, buff_defs=[174])
         code, report = self.compare([self.state()], [far], "--strict", "--hp-tolerance", "3",
                                     "--max-hp-tolerance", "4", "--energy-tolerance", "5",
-                                    "--max-energy-tolerance", "6", "--pos-tolerance", "5",
+                                    "--max-energy-tolerance", "6", "--barrier-tolerance", "2",
+                                    "--fortified-tolerance", "3", "--pos-tolerance", "5",
                                     "--level-tolerance", "1", "--buff-defs-tolerance", "1")
         self.assertEqual((code, report["violations"]), (0, 0))
+        # Exceeding shield tolerances reports barrier and fortified violations.
+        code, report = self.compare([self.state()], [self.state(barrier=12, fortified=18)], "--strict")
+        self.assertEqual((code, report["violations_by_field"]), (1, {"barrier": 1, "fortified": 1}))
 
     def test_snapshot_peaks_and_strict_exit(self):
         server = [self.state(), self.state(0.4)]
@@ -498,16 +672,38 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual((code, report["missing_actors"]), (0, 0))
 
     def test_snapshot_frida_anchor_positions_and_unknown_instances(self):
-        trace = [anchor(12), snapshot(12.2, client_row(pos=[10, 999, 20], active_buffs=[77])),
-                 snapshot(12.4, client_row(buff_defs=[174], active_buffs=[77]))]
+        trace = [anchor(12), snapshot(12.2, client_row(pos=[10, 999, 20], barrier=10.0, fortified=15.0, active_buffs=[77])),
+                 snapshot(12.4, client_row(barrier=10.0, fortified=15.0, buff_defs=[174], active_buffs=[77]))]
         code, report = self.compare([self.state(), self.state(0.4)], trace, "--strict")
         fields = report["actors"][str(HERO)]["fields"]
         self.assertEqual((code, report["aligned_snapshots"], fields["pos"]["max_drift"]), (1, 2, 0))
         self.assertEqual(fields["buff_defs"]["unverified"], 1)
         self.assertEqual(fields["buff_defs"]["max_drift"], 1)
 
+    def test_snapshot_vgr_skips_chunk_checkpoint_preamble(self):
+        chunks = self.folder / "preamble_vgr"
+        chunks.mkdir()
+        (chunks / "00000000.vgr").write_bytes(
+            record(0.0, wire.OP_HERO_SPAWN, hero_spawn(hp=800.0))
+            + record(1.0, wire.OP_APPLY_BUFF_COMPACT, grant(101, 21))
+            + record(2.0, wire.OP_CANCEL_BUFF, struct.pack(">II", HERO, 101))
+        )
+        # Chunk 1 opens with a seekable checkpoint preamble terminated by 0x0470
+        # that restates hero state and buff handles never sent to a live client.
+        (chunks / "00000001.vgr").write_bytes(
+            record(10.0, wire.OP_HERO_SPAWN, hero_spawn(hp=5.0))
+            + record(10.0, wire.OP_MOD_RES, resource(5.0, oracle.ResourceIndex.HP, set_mode=1))
+            + record(10.0, wire.OP_APPLY_BUFF_COMPACT, grant(101, 21))
+            + record(10.0, wire.OP_SCENE_LOADED_DISMISS, b"\x00")
+            + record(10.0, wire.OP_MOD_RES, resource(1.0, oracle.ResourceIndex.GOLD))
+        )
+        model = oracle.load_vgr(chunks)
+        hero = model.heroes[HERO]
+        self.assertEqual((hero.hp, hero.gold), (800.0, 1.0))
+        self.assertEqual(hero.persistent_buffs, ())
+
     def test_snapshot_vgr_holds_state_between_packets(self):
-        path = self.write("server.jsonl", self.state(5, buff_defs=[UNLISTED_DEFINITION]))
+        path = self.write("server.jsonl", self.state(5, barrier=0.0, fortified=0.0, buff_defs=[UNLISTED_DEFINITION]))
         code, text = self.run_main("--compare-snapshots", "--server-state-jsonl", path,
                                    "--compare-vgr", self.vgr(), "--strict")
         self.assertEqual(code, 0, text)
@@ -524,9 +720,10 @@ class CommandLineTests(unittest.TestCase):
             + record(2, wire.OP_MOD_BUFF_DURATION, struct.pack(">IIf", HERO, 78, 1.0))
             + record(3, wire.OP_MOD_RES, resource(1, oracle.ResourceIndex.GOLD))
         )
-        server = self.write("server.jsonl", self.state(0.2, buff_defs=[174]),
-                            self.state(0.4, buff_defs=[55, 174]), self.state(1, buff_defs=[55]),
-                            self.state(3, buff_defs=[]))
+        server = self.write("server.jsonl", self.state(0.2, barrier=0.0, fortified=0.0, buff_defs=[174]),
+                            self.state(0.4, barrier=0.0, fortified=0.0, buff_defs=[55, 174]),
+                            self.state(1, barrier=0.0, fortified=0.0, buff_defs=[55]),
+                            self.state(3, barrier=0.0, fortified=0.0, buff_defs=[]))
         code, text = self.run_main("--compare-snapshots", "--server-state-jsonl", server,
                                    "--compare-vgr", str(path), "--time-tolerance", "0", "--strict")
         self.assertEqual(code, 0, text)

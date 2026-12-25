@@ -23,6 +23,7 @@ import bisect
 import hashlib
 import json
 import math
+import re
 import struct
 import sys
 import time
@@ -38,6 +39,7 @@ import verify_wire_contract as wire  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parent.parent
 AGENT_PATH = Path(__file__).resolve().parent / "frida" / "vg_oracle_agent.js"
 UNITS_PATH = REPO_ROOT / "crates" / "data" / "assets" / "extra" / "units_full.json"
+BUFF_FLAGS_PATH = REPO_ROOT / "crates" / "protocol" / "src" / "packets" / "combat" / "buff_flags.rs"
 DEFAULT_CLIENT = Path(
     r"E:\Project\CS_Project\2026\vg\windows-4.13.0\localhost\Vainglory\Vainglory.exe"
 )
@@ -305,6 +307,14 @@ def load_trace(path: Path) -> ClientTrace:
 # --- Authoritative state ----------------------------------------------------
 
 
+class LifeState(IntEnum):
+    """Native actor lifecycle state machine ([actor + 0x88])."""
+
+    ALIVE = 1
+    DYING = 3
+    DEAD = 4
+
+
 class StatLayers(NamedTuple):
     """One stat as StatsBlock stores it. Field order is the wire layer index."""
 
@@ -315,6 +325,38 @@ class StatLayers(NamedTuple):
 
     def total(self) -> float:
         return (self.amp + 1.0) * (self.base + self.flat * (self.pct + 1.0))
+
+    def modify(
+        self, current: Optional[float], value: float, layer: int, set_mode: int
+    ) -> Tuple[Optional[float], Optional[float], Optional["StatLayers"]]:
+        """Apply ``0x041C`` (``StatsBlock::AddAttribute`` / ``SetAttribute``).
+
+        On ``set_mode == 0`` with ``value > 0``: scales ``current`` proportionally
+        by ``delta_max / old_max`` when ``current > 0`` and ``old_max > 0``.
+        On ``value <= 0`` or ``set_mode != 0``: never subtracts from ``current``,
+        only clamps ``current`` into ``[0, new_max]``.
+        """
+        if layer >= len(self):
+            return current, None, None
+        before = self.total()
+        values = list(self)
+        if set_mode:
+            values[layer] = value
+            updated = StatLayers(*values)
+            maximum = updated.total()
+            if current is not None:
+                current = min(max(current, 0.0), maximum)
+            return current, maximum, updated
+        values[layer] += value
+        updated = StatLayers(*values)
+        maximum = updated.total()
+        if value > 0.0:
+            gained = (self.base + self.flat) * value if layer == 2 else (1.0 + self.amp) * value
+            if current is not None and current > 0.0 and before > 0.0:
+                current = current + current * (gained / before)
+        if current is not None:
+            current = min(max(current, 0.0), maximum)
+        return current, maximum, updated
 
 
 class PersistentBuff(NamedTuple):
@@ -327,6 +369,8 @@ class TimedGrant(NamedTuple):
     instance: int
     definition: int
     expires: float
+    source: int = 0
+    refreshed_at: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -354,6 +398,11 @@ class ActorState:
     buffs_known: bool = True
     template: Optional[int] = None
     timed_grants: Tuple[TimedGrant, ...] = ()
+    life: LifeState = LifeState.ALIVE
+    dashing: bool = False
+    alt_hp_layers: Optional[StatLayers] = None
+    max_alt_hp: Optional[float] = None
+    rebooting: bool = False
 
 
 class LevelGrowth(NamedTuple):
@@ -376,6 +425,51 @@ def load_level_growth(path: Path = UNITS_PATH) -> Dict[int, LevelGrowth]:
     }
 
 
+NATIVE_FLAG_CLIENT_EXPIRES_ON_TIMEOUT = 0x01
+NATIVE_FLAG_SURVIVES_DEATH = 0x02
+
+
+def load_native_buff_flags(path: Path = BUFF_FLAGS_PATH) -> Optional[Tuple[int, ...]]:
+    """Load the packed ``NATIVE_BUFF_FLAGS`` table from ``buff_flags.rs``."""
+    try:
+        source = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    match = re.search(r"\bNATIVE_BUFF_FLAGS\s*:[^=]*=\s*\[([^\]]*)\]", source)
+    if not match:
+        raise ValueError(f"no NATIVE_BUFF_FLAGS in {path}")
+    return tuple(int(value, 0) for value in re.findall(r"0x[\da-fA-F]+", match.group(1)))
+
+
+NATIVE_BUFF_FLAGS = load_native_buff_flags()
+
+
+def native_buff_flags(definition: int) -> Optional[int]:
+    if NATIVE_BUFF_FLAGS is None or not 0 <= definition < len(NATIVE_BUFF_FLAGS):
+        return None
+    return NATIVE_BUFF_FLAGS[definition]
+
+
+def buff_client_expires_on_timeout(definition: int) -> bool:
+    """Whether ``0x0446`` removes this definition on timeout (``f24`` + Withdraw bit 9)."""
+    if definition == WITHDRAW_BUFF_DEF:
+        return False
+    flags = native_buff_flags(definition)
+    if flags is None:
+        return True
+    return bool(flags & NATIVE_FLAG_CLIENT_EXPIRES_ON_TIMEOUT)
+
+
+def buff_native_survives_death(definition: int) -> bool:
+    """Whether ``buff_flags.rs`` marks this definition as surviving death (``f2c``)."""
+    flags = native_buff_flags(definition)
+    if flags is None:
+        # Unknown extensions outside the native table need an explicit end when the
+        # table is available; standalone copies fall back to wire.BUFF_DEFS_CLEARED_BY_DEATH.
+        return True if NATIVE_BUFF_FLAGS is not None else definition not in wire.BUFF_DEFS_CLEARED_BY_DEATH
+    return bool(flags & NATIVE_FLAG_SURVIVES_DEATH)
+
+
 class ResourceIndex(IntEnum):
     HP = 0
     ALT_HP = 1
@@ -389,6 +483,7 @@ class ResourceIndex(IntEnum):
 class AttributeIndex(IntEnum):
     MAX_HP = 0
     MAX_ENERGY = 2
+    MAX_ALT_HP = 44
 
 
 class HeroSpawnOffset(IntEnum):
@@ -398,6 +493,7 @@ class HeroSpawnOffset(IntEnum):
     ACTOR = 8
     POSITION = 18
     HP = 42
+    ALT_HP = 58
     ENERGY = 122
     GOLD = 286
     LEVEL = 294
@@ -408,9 +504,15 @@ class HeroSpawnOffset(IntEnum):
 
 
 HERO_SPAWN_MIN_BYTES = 350
+OP_ACTOR_UNDEAD = 0x042F
 OP_MODIFY_BUFF_STACK = 0x0443
+MAX_HERO_LEVEL = 12
 TELEPORT_RESPAWN_APPROACH = 1
 IMPACT_FORTIFIED_SHARE = 0.5
+TIMEOUT_SLACK_SECONDS = 0.1
+WITHDRAW_BUFF_DEF = 25
+REBOOTING_BUFF_DEF = 683
+REBOOT_COOLDOWN_DEF = 684
 F32_ACTOR = struct.Struct(">I3f")
 ACTOR_INSTANCE = struct.Struct(">II")
 # actor, source, value, index, layer, set_mode
@@ -489,21 +591,23 @@ class WireHeroModel(Authority):
             wire.OP_MOVE_TO: self._move_by_slot,
             wire.OP_SRV_MOVE: self._move_by_slot,
             wire.OP_MOVE_AND_FACE: self._move_actor,
-            wire.OP_AUTO_MOVE: self._move_actor,
+            wire.OP_AUTO_MOVE: self._auto_move,
             wire.OP_STOP_ACTOR: self._stop,
             wire.OP_TELEPORT_TO: self._teleport,
             wire.OP_MOVE_CORR: self._correct_position,
             wire.OP_MOD_ATTR: self._modify_attribute,
             wire.OP_MOD_RES: self._modify_resource,
             wire.OP_HEALTH_IMPACT: self._health_impact,
+            OP_ACTOR_UNDEAD: self._undead,
             wire.OP_ACTOR_DEATH: self._death,
+            wire.OP_ACTOR_DEAD: self._dead,
             wire.OP_ACTOR_RESPAWN: self._respawn,
             wire.OP_LEVEL_UP: self._level_up,
             wire.OP_APPLY_BUFF_COMPACT: self._compact_buff,
             wire.OP_APPLY_BUFF_EXTENDED: self._extended_buff,
             wire.OP_MOD_BUFF_DURATION: self._modify_buff_duration,
             wire.OP_CANCEL_BUFF: self._cancel_buff,
-            wire.OP_TIMEOUT_BUFF: self._remove_buff,
+            wire.OP_TIMEOUT_BUFF: self._timeout_buff,
             OP_MODIFY_BUFF_STACK: self._modify_buff_stack,
         }
 
@@ -551,12 +655,15 @@ class WireHeroModel(Authority):
 
         actor = struct.unpack_from(">I", body, HeroSpawnOffset.ACTOR)[0]
         hp, hp_layers = pool(HeroSpawnOffset.HP)
+        _alt_hp, alt_hp_layers = pool(HeroSpawnOffset.ALT_HP)
         energy, energy_layers = pool(HeroSpawnOffset.ENERGY)
         known = self.heroes.get(actor)
         if known is None:
             self.anchors.append(ServerAnchor(wire.OP_HERO_SPAWN, actor, at))
         if len(body) > HeroSpawnOffset.SLOT:
             self.slots[body[HeroSpawnOffset.SLOT]] = actor
+        death_state = struct.unpack_from(">I", body, HeroSpawnOffset.DEATH_STATE)[0]
+        life = LifeState.ALIVE if death_state == 0 else LifeState.DYING
         self._commit(at, ActorState(
             actor_id=actor,
             template=struct.unpack_from(">I", body, HeroSpawnOffset.TEMPLATE)[0],
@@ -571,7 +678,12 @@ class WireHeroModel(Authority):
             fortified=number(HeroSpawnOffset.FORTIFIED),
             gold=number(HeroSpawnOffset.GOLD),
             level=round(number(HeroSpawnOffset.LEVEL)),
-            alive=struct.unpack_from(">I", body, HeroSpawnOffset.DEATH_STATE)[0] == 0,
+            alive=life is LifeState.ALIVE,
+            life=life,
+            dashing=False if known is None else known.dashing,
+            alt_hp_layers=alt_hp_layers,
+            max_alt_hp=alt_hp_layers.total(),
+            rebooting=False if known is None else known.rebooting,
             # A repeated declaration does not end movement or remove buffs.
             settled_at=at if known is None else known.settled_at,
             persistent_buffs=() if known is None else known.persistent_buffs,
@@ -579,24 +691,33 @@ class WireHeroModel(Authority):
         ))
 
     def _move_by_slot(self, at: float, body: bytes) -> None:
-        self._start_moving(at, self.slots.get(body[0]))
+        self._start_moving(at, self.slots.get(body[0]), dashing=False)
 
     def _move_actor(self, at: float, body: bytes) -> None:
         self._start_moving(at, struct.unpack_from(">I", body)[0])
 
-    def _start_moving(self, at: float, actor: Optional[int]) -> None:
+    def _auto_move(self, at: float, body: bytes) -> None:
+        self._start_moving(at, struct.unpack_from(">I", body)[0], dashing=True)
+
+    def _start_moving(
+        self, at: float, actor: Optional[int], *, dashing: Optional[bool] = None
+    ) -> None:
         hero = self.heroes.get(actor)
         if hero is not None:
-            self._commit(at, replace(hero, settled_at=None))
+            next_dashing = hero.dashing if dashing is None else dashing
+            self._commit(at, replace(hero, settled_at=None, dashing=next_dashing))
 
     def _place(self, at: float, hero: ActorState, position: Position) -> ActorState:
         resting = hero.settled_at is not None and hero.position == position
-        return replace(hero, position=position, settled_at=hero.settled_at if resting else at)
+        return replace(
+            hero, position=position, settled_at=hero.settled_at if resting else at, dashing=False
+        )
 
     def _stop(self, at: float, body: bytes) -> None:
         actor, x, y, z = F32_ACTOR.unpack_from(body)
         hero = self.heroes.get(actor)
-        if hero is not None:
+        # Binary state gate (0xc077ec..0xc07814): Dying/Dead actors ignore StopActor.
+        if hero is not None and hero.life is LifeState.ALIVE:
             self._commit(at, self._place(at, hero, Position(x, y, z)))
 
     def _teleport(self, at: float, body: bytes) -> None:
@@ -611,7 +732,8 @@ class WireHeroModel(Authority):
     def _correct_position(self, at: float, body: bytes) -> None:
         actor, x, z = struct.unpack_from(">I2f", body)
         hero = self.heroes.get(actor)
-        if hero is not None and hero.position is not None:
+        # Binary dash gate (0xc61090): MoveToCorrection is ignored during forced moves.
+        if hero is not None and hero.position is not None and not hero.dashing:
             self._commit(at, replace(hero, position=Position(x, hero.position.y, z)))
 
     # Pools and life
@@ -619,53 +741,61 @@ class WireHeroModel(Authority):
     def _modify_attribute(self, at: float, body: bytes) -> None:
         actor, _source, value, index, layer, set_mode = MODIFY_ATTRIBUTE.unpack_from(body)
         hero = self.heroes.get(actor)
-        if hero is None or index not in (AttributeIndex.MAX_HP, AttributeIndex.MAX_ENERGY):
+        if hero is None:
             return
-
-        def changed(current: Optional[float], layers: Optional[StatLayers]):
-            if layers is None or layer >= len(layers):
-                return current, None, None
-            before = layers.total()
-            values = list(layers)
-            values[layer] = value if set_mode else values[layer] + value
-            layers = StatLayers(*values)
-            maximum = layers.total()
-            # Added maximum also fills the pool. An absolute write is one step of
-            # restating all layers, so it says nothing about the current value.
-            if hero.alive and current is not None and not set_mode:
-                current = min(max(current + maximum - before, 0.0), maximum)
-            return current, maximum, layers
-
         if index == AttributeIndex.MAX_HP:
-            hp, max_hp, layers = changed(hero.hp, hero.hp_layers)
+            if hero.hp_layers is None:
+                return
+            hp, max_hp, layers = hero.hp_layers.modify(hero.hp, value, layer, set_mode)
             self._commit(at, replace(hero, hp=hp, max_hp=max_hp, hp_layers=layers))
-        else:
-            energy, max_energy, layers = changed(hero.energy, hero.energy_layers)
+        elif index == AttributeIndex.MAX_ENERGY:
+            if hero.energy_layers is None:
+                return
+            energy, max_energy, layers = hero.energy_layers.modify(hero.energy, value, layer, set_mode)
             self._commit(at, replace(
                 hero, energy=energy, max_energy=max_energy, energy_layers=layers
             ))
+        elif index == AttributeIndex.MAX_ALT_HP and hero.alt_hp_layers is not None:
+            _cur, max_alt_hp, layers = hero.alt_hp_layers.modify(None, value, layer, set_mode)
+            self._commit(at, replace(hero, max_alt_hp=max_alt_hp, alt_hp_layers=layers))
 
     def _modify_resource(self, at: float, body: bytes) -> None:
         actor, value, index, set_mode = struct.unpack_from(">IfBB", body)
         hero = self.heroes.get(actor)
         if hero is None:
             return
+        if not set_mode:
+            # 0-HP guard (0xc0457c..0xc0458c) and Dying/Dead pool gate (0xc5b838..0xc5b90c).
+            if index == ResourceIndex.HP and hero.hp is not None and hero.hp <= 0.0:
+                return
+            if index in (ResourceIndex.HP, ResourceIndex.ENERGY) and hero.life is not LifeState.ALIVE:
+                return
 
         def changed(current: Optional[float], maximum: Optional[float]) -> Optional[float]:
             if set_mode:
-                return value
+                total = max(value, 0.0)
+                return total if maximum is None else min(total, maximum)
             if current is None or (maximum is None and value > 0.0):
                 return None
             total = max(current + value, 0.0)
             return total if maximum is None else min(total, maximum)
 
         if index == ResourceIndex.HP:
-            hero = replace(hero, hp=changed(hero.hp, hero.max_hp))
+            if set_mode:
+                if hero.rebooting and value < 0.0:
+                    return
+                rebooting = False if value > 0.0 else hero.rebooting
+                limit = hero.max_alt_hp if rebooting else hero.max_hp
+                hero = replace(hero, hp=changed(hero.hp, limit), rebooting=rebooting)
+            else:
+                limit = hero.max_alt_hp if hero.rebooting else hero.max_hp
+                hero = replace(hero, hp=changed(hero.hp, limit))
         elif index == ResourceIndex.ENERGY:
             hero = replace(hero, energy=changed(hero.energy, hero.max_energy))
         elif index == ResourceIndex.BARRIER:
             hero = replace(hero, barrier=changed(hero.barrier, math.inf))
         elif index == ResourceIndex.FORTIFIED:
+            # Fortified health (resource 5) is lower-clamped at 0 and never upper-clamped.
             hero = replace(hero, fortified=changed(hero.fortified, math.inf))
         elif index == ResourceIndex.GOLD:
             hero = replace(hero, gold=changed(hero.gold, math.inf))
@@ -676,34 +806,65 @@ class WireHeroModel(Authority):
         hero = self.heroes.get(target)
         if hero is None:
             return
+        # Binary 0-HP guard (0xc01660..0xc01688): ignore entire HealthImpact when current HP <= 0.
+        if (hero.hp is not None and hero.hp <= 0.0) or (hero.hp is None and hero.life is not LifeState.ALIVE):
+            return
         barrier, fortified = hero.barrier or 0.0, hero.fortified or 0.0
         if operand < 0.0:
             damage = -operand
             absorbed = min(barrier, damage)
             barrier -= absorbed
             damage -= absorbed
-            absorbed = min(fortified, damage * IMPACT_FORTIFIED_SHARE)
+            # Binary fortified clamp (0xcaa5ec..0xcaa5f8): eff_fort = min(fortified, current_hp).
+            eff_fortified = min(fortified, hero.hp) if hero.hp is not None else fortified
+            absorbed = min(eff_fortified, damage * IMPACT_FORTIFIED_SHARE)
             fortified -= absorbed
             operand = absorbed - damage
         hp = hero.hp
+        limit = hero.max_alt_hp if hero.rebooting else hero.max_hp
         if hp is not None:
             hp = max(hp + operand, 0.0)
-            if hero.max_hp is not None:
-                hp = min(hp, hero.max_hp)
+            if limit is not None:
+                hp = min(hp, limit)
             elif operand > 0.0:
                 hp = None  # the heal may have been clamped
         self._commit(at, replace(hero, hp=hp, barrier=barrier, fortified=fortified))
 
+    def _undead(self, at: float, body: bytes) -> None:
+        hero = self.heroes.get(struct.unpack_from(">I", body)[0])
+        # Binary state gate (0xbfe7a8..0xbfe7d0): Dying/Dead actors ignore ActorUndead.
+        if hero is None or hero.life is not LifeState.ALIVE or hero.rebooting or not hero.max_alt_hp:
+            return
+        self._commit(at, replace(hero, hp=hero.max_alt_hp, rebooting=True))
+
     def _death(self, at: float, body: bytes) -> None:
         hero = self.heroes.get(struct.unpack_from(">I", body)[0])
-        if hero is None:
+        # Binary state gate (0xbfe528..0xbfe550): ignore if already Dying or Dead.
+        if hero is None or hero.life is not LifeState.ALIVE:
             return
         self._commit(at, replace(
-            hero, alive=False, hp=0.0, barrier=0.0, fortified=0.0, timed_grants=(),
+            hero,
+            alive=False,
+            life=LifeState.DYING,
+            rebooting=False,
+            dashing=False,
+            hp=0.0,
+            barrier=0.0,
+            fortified=0.0,
+            timed_grants=tuple(
+                grant for grant in hero.timed_grants if self._timed_survives_death(hero, grant)
+            ),
             persistent_buffs=tuple(
                 buff for buff in hero.persistent_buffs if self._survives_death(hero, buff)
             ),
         ))
+
+    def _dead(self, at: float, body: bytes) -> None:
+        hero = self.heroes.get(struct.unpack_from(">I", body)[0])
+        # Binary strict state gate (0xbfe3bc..0xbfe3e0): only Dying -> Dead.
+        if hero is None or hero.life is not LifeState.DYING:
+            return
+        self._commit(at, replace(hero, alive=False, life=LifeState.DEAD))
 
     @staticmethod
     def _survives_death(hero: ActorState, buff: PersistentBuff) -> bool:
@@ -714,7 +875,15 @@ class WireHeroModel(Authority):
         return (
             buff.source == hero.actor_id
             or buff.definition in MAP_DEFS_KEPT_BY_DEATH
-            or buff.definition not in wire.BUFF_DEFS_CLEARED_BY_DEATH
+            or buff_native_survives_death(buff.definition)
+        )
+
+    @staticmethod
+    def _timed_survives_death(hero: ActorState, grant: TimedGrant) -> bool:
+        return (
+            buff_native_survives_death(grant.definition)
+            or grant.definition in MAP_DEFS_KEPT_BY_DEATH
+            or (grant.source == hero.actor_id and grant.definition == REBOOT_COOLDOWN_DEF)
         )
 
     def _respawn(self, at: float, body: bytes) -> None:
@@ -722,7 +891,14 @@ class WireHeroModel(Authority):
         self.anchors.append(ServerAnchor(wire.OP_ACTOR_RESPAWN, actor, at))
         hero = self.heroes.get(actor)
         if hero is not None:
-            hero = replace(hero, alive=True, hp=hero.max_hp, energy=hero.max_energy)
+            hero = replace(
+                hero,
+                alive=True,
+                life=LifeState.ALIVE,
+                rebooting=False,
+                hp=hero.max_hp,
+                energy=hero.max_energy,
+            )
             self._commit(at, self._place(at, hero, Position(x, y, z)))
 
     def _level_up(self, at: float, body: bytes) -> None:
@@ -730,7 +906,14 @@ class WireHeroModel(Authority):
         hero = self.heroes.get(actor)
         if hero is None:
             return
-        level = None if hero.level is None else hero.level + levels
+        if hero.level is not None:
+            gained = max(0, min(levels, MAX_HERO_LEVEL - hero.level))
+            level = hero.level + gained
+        else:
+            gained = levels
+            level = None
+        if gained == 0:
+            return
         growth = self.growth.get(hero.template)
         if growth is None or hero.hp_layers is None or hero.energy_layers is None:
             self._commit(at, replace(
@@ -739,15 +922,19 @@ class WireHeroModel(Authority):
             ))
             return
 
-        # Both pools keep their filled fraction. The retail capture c65272bb repeats
-        # HeroSpawn after six level-ups, and each repeat has exactly these values.
+        # Binary Actor::LevelUp (0xc56aa4): raise base by per_level * gained and scale
+        # current pool by per_level * (1 + amp) * (cur / old_max) * gained.
         def grown(current: Optional[float], layers: StatLayers, per_level: float):
             before = layers.total()
-            layers = layers._replace(base=layers.base + per_level * levels)
-            maximum = layers.total()
-            if current is not None and maximum != before:
-                current = current / before * maximum if before else None
-            return current, maximum, layers
+            updated = layers._replace(base=layers.base + per_level * gained)
+            maximum = updated.total()
+            if current is not None and per_level != 0.0:
+                share = (current / before) if before > 0.0 else 1.0
+                current = min(
+                    max(current + per_level * (1.0 + layers.amp) * share * gained, 0.0),
+                    maximum,
+                )
+            return current, maximum, updated
 
         hp, max_hp, hp_layers = grown(hero.hp, hero.hp_layers, growth.hp)
         energy, max_energy, energy_layers = grown(hero.energy, hero.energy_layers, growth.energy)
@@ -771,7 +958,7 @@ class WireHeroModel(Authority):
             return
         duration = struct.unpack(">e", struct.pack(">H", duration_bits))[0]
         if math.isfinite(duration) and duration >= 0.0:
-            self._timed_grant(at, hero, instance, definition, duration)
+            self._timed_grant(at, hero, instance, definition, duration, source=source)
             return
         held = hero.persistent_buffs
         if any(buff.instance == instance for buff in held):
@@ -792,20 +979,39 @@ class WireHeroModel(Authority):
             hero, persistent_buffs=held + (PersistentBuff(instance, definition, source),)
         ))
 
-    def _timed_grant(self, at: float, hero: ActorState, instance: int, definition: int, duration: float) -> None:
+    def _timed_grant(
+        self,
+        at: float,
+        hero: ActorState,
+        instance: int,
+        definition: int,
+        duration: float,
+        *,
+        source: int = 0,
+        refreshed_at: Optional[float] = None,
+    ) -> None:
         # The legacy instance comparison excludes timed handles. For replay
         # samples retain their definitions only over the observed lifetime.
         self.timed_buffs[hero.actor_id].add(instance)
-        active = tuple(b for b in hero.timed_grants if b.instance != instance and b.expires > at)
+        active = tuple(
+            b for b in hero.timed_grants
+            if b.instance != instance and (b.expires > at or b.definition == WITHDRAW_BUFF_DEF)
+        )
         self._commit(at, replace(
-            hero, timed_grants=active + (TimedGrant(instance, definition, at + duration),),
+            hero,
+            timed_grants=active + (TimedGrant(instance, definition, at + duration, source, refreshed_at),),
             persistent_buffs=tuple(b for b in hero.persistent_buffs if b.instance != instance),
         ))
 
     def _drop_buffs(self, at: float, hero: ActorState, instances: Iterable[int]) -> None:
         gone = frozenset(instances)
+        ended_reboot = any(
+            b.instance in gone and b.definition == REBOOTING_BUFF_DEF
+            for b in hero.persistent_buffs + hero.timed_grants
+        )
         self._commit(at, replace(
             hero,
+            rebooting=False if ended_reboot else hero.rebooting,
             persistent_buffs=tuple(b for b in hero.persistent_buffs if b.instance not in gone),
             timed_grants=tuple(b for b in hero.timed_grants if b.instance not in gone),
         ))
@@ -813,11 +1019,27 @@ class WireHeroModel(Authority):
     def _modify_buff_duration(self, at: float, body: bytes) -> None:
         target, instance, duration = struct.unpack_from(">IIf", body)
         hero = self.heroes.get(target)
-        if hero is not None and math.isfinite(duration) and duration >= 0.0:
+        if hero is None:
+            return
+        if math.isfinite(duration) and duration >= 0.0:
             self.timed_buffs[target].add(instance)
             for buff in hero.persistent_buffs + hero.timed_grants:
                 if buff.instance == instance:
-                    self._timed_grant(at, hero, instance, buff.definition, duration)
+                    self._timed_grant(
+                        at, hero, instance, buff.definition, duration,
+                        source=buff.source, refreshed_at=at,
+                    )
+                    break
+        else:
+            for grant in hero.timed_grants:
+                if grant.instance == instance:
+                    self._commit(at, replace(
+                        hero,
+                        timed_grants=tuple(b for b in hero.timed_grants if b.instance != instance),
+                        persistent_buffs=hero.persistent_buffs + (
+                            PersistentBuff(grant.instance, grant.definition, grant.source),
+                        ),
+                    ))
                     break
 
     def _cancel_buff(self, at: float, body: bytes) -> None:
@@ -834,11 +1056,21 @@ class WireHeroModel(Authority):
             )
         self._drop_buffs(at, hero, gone)
 
-    def _remove_buff(self, at: float, body: bytes) -> None:
+    def _timeout_buff(self, at: float, body: bytes) -> None:
         target, instance = ACTOR_INSTANCE.unpack_from(body)
         hero = self.heroes.get(target)
-        if hero is not None:
-            self._drop_buffs(at, hero, (instance,))
+        if hero is None:
+            return
+        # Binary Buff::Timeout (0xc66d3c): refreshed timers, Withdraw (bit 9), and
+        # definitions with f24=0 survive timeout until an explicit 0x0445 CancelBuff.
+        for buff in hero.persistent_buffs + hero.timed_grants:
+            if buff.instance == instance:
+                if isinstance(buff, TimedGrant) and buff.refreshed_at is not None and buff.expires > at + TIMEOUT_SLACK_SECONDS:
+                    return
+                if not buff_client_expires_on_timeout(buff.definition):
+                    return
+                break
+        self._drop_buffs(at, hero, (instance,))
 
     def _modify_buff_stack(self, at: float, body: bytes) -> None:
         target, instance, count = struct.unpack_from(">III", body)
@@ -853,9 +1085,20 @@ def load_vgr(path: Path) -> WireHeroModel:
     model = WireHeroModel()
     _kind, chunks = wire.resolve_vgr_files(path, include_partial=True)
     for index, chunk in enumerate(chunks):
-        start: Optional[float] = None
-        for at, opcode, body in wire.vgr_records(Path(chunk).read_bytes()):
-            start = at if start is None else start
+        records = list(wire.vgr_records(Path(chunk).read_bytes()))
+        if not records:
+            continue
+        start = records[0][0]
+        first_live = 0
+        if index > 0:
+            # Chunks after the first open with a seekable checkpoint preamble ending
+            # at OP_SCENE_LOADED_DISMISS (0x0470) that a connected client never receives.
+            for pos, (at, opcode, _body) in enumerate(records):
+                if at != start:
+                    break
+                if opcode == wire.OP_SCENE_LOADED_DISMISS:
+                    first_live = pos + 1
+        for at, opcode, body in records[first_live:]:
             if index > 0 and at == start and model.is_keyframe_repeat(opcode, body):
                 continue
             model.apply(at, opcode, body)
@@ -1229,7 +1472,8 @@ def load_state_jsonl(path: Path, *, client: bool = False) -> Iterable[StateSnaps
                 for actor in actors:
                     values = (actor.hp, actor.max_hp, actor.energy, actor.max_energy,
                               actor.level, actor.pos.x, actor.pos.z)
-                    if any(v is not None and not math.isfinite(v) for v in values):
+                    optional = (actor.barrier, actor.fortified)
+                    if any(v is not None and not math.isfinite(v) for v in values + optional):
                         raise ValueError(f"non-finite field on actor {actor.actor_id}")
                     if actor.template_id is not None and not isinstance(actor.template_id, (int, str)):
                         raise ValueError("invalid template ID")
@@ -1247,6 +1491,8 @@ class SnapshotTolerances:
     max_hp: float = RESOURCE_TOLERANCE
     energy: float = RESOURCE_TOLERANCE
     max_energy: float = RESOURCE_TOLERANCE
+    barrier: float = SHIELD_TOLERANCE
+    fortified: float = SHIELD_TOLERANCE
     pos: float = PLANAR_TOLERANCE
     level: float = 0
     buff_defs: float = 0
@@ -1280,22 +1526,27 @@ def vgr_sample(model: WireHeroModel, at: float) -> StateSnapshot:
             continue
         state = timeline.states[index]
         definitions = {buff.definition for buff in state.persistent_buffs}
-        definitions.update(b.definition for b in state.timed_grants if b.expires > wire_time)
+        definitions.update(
+            b.definition for b in state.timed_grants
+            if b.expires > wire_time or b.definition == WITHDRAW_BUFF_DEF
+        )
         actors.append(ClientActor(
             actor_id=actor_id, template_id=state.template,
             pos=state.position if state.alive and state.settled_at is not None else Position(None, None, None),
             hp=state.hp, max_hp=state.max_hp, energy=state.energy if state.alive else None,
             max_energy=state.max_energy,
-            barrier=state.barrier, fortified=state.fortified, gold=state.gold, level=state.level,
+            barrier=state.barrier if state.alive else None,
+            fortified=state.fortified if state.alive else None,
+            gold=state.gold, level=state.level,
             active_buffs=frozenset(), buff_defs=frozenset(definitions),
         ))
     return StateSnapshot(at if wire_time <= model.last_record_time else model.last_record_time, tuple(actors))
 
 
 def snapshot_deltas(expected: ClientActor, seen: ClientActor):
-    for name in ("hp", "max_hp", "energy", "max_energy", "level"):
+    for name in ("hp", "max_hp", "energy", "max_energy", "barrier", "fortified", "level"):
         left, right = getattr(expected, name), getattr(seen, name)
-        yield name, left, right, None if right is None else abs(left - right)
+        yield name, left, right, None if left is None or right is None else abs(left - right)
     left = (expected.pos.x, expected.pos.z)
     right = (seen.pos.x, seen.pos.z)
     yield "pos", left, right, None if None in right else math.dist(left, right)
@@ -1355,7 +1606,7 @@ def compare_server_vs_client_snapshots(
                 })
                 if delta is None:
                     stats["unverified"] += 1
-                    if model or name == "buff_defs":
+                    if model or name in ("buff_defs", "barrier", "fortified"):
                         continue
                 else:
                     stats["checked"] += 1
