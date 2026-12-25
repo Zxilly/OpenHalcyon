@@ -63,6 +63,7 @@ pub(crate) struct RejoinSnapshot {
 #[derive(Default)]
 pub(crate) struct Seat {
     pub(crate) last_hud: Option<Instant>,
+    pub(crate) last_voice_line: Option<Instant>,
     pub(crate) used_aral_reroll: bool,
     pub(crate) presence: player_presence::Presence,
     pub(crate) action_receipts: player_actions::Receipts,
@@ -72,6 +73,8 @@ pub(crate) struct Seat {
     pub(crate) draft_refreshed: bool,
     pub(crate) recommended_path: Option<halcyon_protocol::RecommendedBuildPath>,
     pub(crate) equipped_talent: Option<halcyon_protocol::EquippedTalent>,
+    /// `0x0483` switched the equipped talent's effect off. Equipping any talent restores it.
+    pub(crate) talent_invalidated: bool,
     pub(crate) active_talent_buff: Option<(u32, u16, u8)>,
     pub(crate) active_talent_stat_deltas: Vec<halcyon_protocol::AttributeChange>,
     pub(crate) next_talent_buff_seq: u32,

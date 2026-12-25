@@ -2813,6 +2813,42 @@ async fn blitz_03f3_talents_idris_reversed_slots_and_passive_attributes() {
         .expect("UnequipTalent should revert passive armor percentage AttributeChange");
     assert!((reverted.value + armor_attr.value).abs() < 1e-5);
 
+    // `0x0483` needs an equipped talent and the sender's own actor.
+    let invalidate = |actor: u32| halcyon_protocol::InvalidateTalentBody { actor }.encode();
+    assert!(room.receive(0, 0, invalidate(0)).unwrap().is_empty());
+    room.receive(0, 0, TalentSelection::Slot1.request())
+        .unwrap();
+    let equipped = room.seats[0].equipped_talent;
+    assert!(equipped.is_some());
+    let foreign = invalidate(wire_amael + 1);
+    assert!(room.receive(0, 0, foreign).unwrap().is_empty());
+    assert!(!room.seats[0].talent_invalidated);
+
+    // The effect ends for everyone while the talent stays equipped, including for a rejoin.
+    let disabled = room.receive(0, 0, invalidate(0)).unwrap();
+    assert_eq!(disabled[0], invalidate(wire_amael));
+    assert!(disabled.iter().any(|m| m.is(crate::Opcode::CancelBuff)));
+    assert!(!disabled.iter().any(|m| m.is(crate::Opcode::EquipTalent)));
+    assert!(!disabled.iter().any(|m| m.is(crate::Opcode::UnequipTalent)));
+    assert_eq!(room.seats[0].equipped_talent, equipped);
+    let snapshot = crate::modes::aral::talent_snapshot(&room);
+    assert!(snapshot.contains(&invalidate(wire_amael)));
+    assert!(!snapshot.iter().any(|m| AttributeChange::read(m).is_some()));
+    assert!(
+        room.receive(0, 0, invalidate(wire_amael))
+            .unwrap()
+            .is_empty()
+    );
+
+    // Selecting the same talent again restores the effect.
+    let restored = room
+        .receive(0, 0, TalentSelection::Slot1.request())
+        .unwrap();
+    assert!(restored.iter().any(|m| AttributeChange::read(m).is_some()));
+    assert!(!room.seats[0].talent_invalidated);
+    let snapshot = crate::modes::aral::talent_snapshot(&room);
+    assert!(!snapshot.contains(&invalidate(wire_amael)));
+
     // Switch seat 0 to Idris and verify Slot0 = ShimmerHeal (0x0348, Lv 5) -> Slot2 = PathOfTheSeeker (839, Lv 10).
     room.world.entities[0].type_id = EntityTemplate::Idris.as_raw();
     let idris_s0 = room

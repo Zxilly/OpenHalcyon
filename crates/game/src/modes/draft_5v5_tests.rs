@@ -1433,6 +1433,15 @@ async fn wire_quick_buy_downgrade_ability_play_vo_and_pause_tutorial() {
         assert_eq!(out, vec![vo.clone()]);
         assert!(drain_delivery(&mut ally_rxs[1]).contains(&vo));
         assert!(drain_observer(&mut pvp_obs_rx).contains(&vo));
+
+        // A repeat inside the interval reaches nobody.
+        assert!(r.receive(0, 1, vo.clone()).unwrap().is_empty());
+        assert!(!drain_delivery(&mut ally_rxs[1]).contains(&vo));
+        assert!(!drain_observer(&mut pvp_obs_rx).contains(&vo));
+        // HUD messages do not use up the voice line allowance.
+        r.seats[0].last_voice_line = None;
+        r.seats[0].last_hud = Some(std::time::Instant::now());
+        assert_eq!(r.receive(0, 1, vo.clone()).unwrap(), [vo]);
     }
 }
 

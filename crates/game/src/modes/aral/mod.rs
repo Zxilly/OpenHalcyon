@@ -68,7 +68,8 @@ pub(crate) fn talent_response(
         selection.request(),
         equipped.message().expect("validated numeric equip"),
     ];
-    if room.seats[seat].equipped_talent.replace(equipped) != Some(equipped) {
+    let restored = std::mem::take(&mut room.seats[seat].talent_invalidated);
+    if room.seats[seat].equipped_talent.replace(equipped) != Some(equipped) || restored {
         crate::room::apply_talent_wire_effects(
             room,
             seat,
@@ -106,6 +107,10 @@ pub(crate) fn talent_snapshot(room: &Room) -> Vec<Message> {
         };
         if let Ok(msg) = equipped.message() {
             out.push(msg);
+        }
+        if seat.talent_invalidated {
+            let actor = equipped.actor;
+            out.push(halcyon_protocol::InvalidateTalentBody { actor }.encode());
         }
         if let Some((instance, def_id, level)) = seat.active_talent_buff
             && let Ok(msg) = halcyon_protocol::BuffApplication::talent_extended(

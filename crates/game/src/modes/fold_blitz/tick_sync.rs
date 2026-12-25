@@ -229,7 +229,8 @@ pub(crate) fn talent_response(
         selection.request(),
         equipped.message().expect("validated Blitz talent equip"),
     ];
-    if room.seats[seat].equipped_talent.replace(equipped) != Some(equipped) {
+    let restored = std::mem::take(&mut room.seats[seat].talent_invalidated);
+    if room.seats[seat].equipped_talent.replace(equipped) != Some(equipped) || restored {
         crate::room::apply_talent_wire_effects(
             room,
             seat,

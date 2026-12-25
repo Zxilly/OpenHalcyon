@@ -17,8 +17,9 @@ pub static CATALOG: &[Entry] = &[
             Field::new("handshake_meta", 64, 68, Bytes),
         ] }) },
     Entry { opcode: Opcode::ServerHelloAck, direction: Direction::ServerToClient, phase: Phase::Handshake,
-        layout: Some(Layout { body_bytes: 2, fields: &[
-            Field::new("ack_status", 0, 2, U16),
+        // Sent as plaintext `00 03 00 06 00`. The dispatcher (`0x82b940`) only compares the opcode.
+        layout: Some(Layout { body_bytes: 1, fields: &[
+            Field::new("ack_status", 0, 1, U8),
         ] }) },
     Entry { opcode: Opcode::RegisterPlayerUuid, direction: Direction::Bidirectional, phase: Phase::Handshake,
         layout: Some(Layout { body_bytes: 64, fields: &[
@@ -1021,7 +1022,7 @@ pub static CATALOG: &[Entry] = &[
 mod tests {
     use super::*;
     use crate::{
-        AndroidLayout, DowngradeAbilityBody, EndMatchBody, EndMatchReason, FaceDirBody,
+        ACK_FRAME, AndroidLayout, DowngradeAbilityBody, EndMatchBody, EndMatchReason, FaceDirBody,
         InvalidateTalentBody, MapPing, Message, ModifyBuffMaxStacksBody, Opcode,
         PlayerLoadedSceneBody, PlayerSpectatorState, READ_SIZES, StaticActionLayout, StaticValue,
         UnequipTalentBody,
@@ -1443,6 +1444,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn catalog_reads_the_plaintext_handshake_acknowledgement() {
+        let [_, _, opcode_high, opcode_low, body @ ..] = ACK_FRAME;
+        let message = Message::new(u16::from_be_bytes([opcode_high, opcode_low]), body);
+        assert!(message.is(Opcode::ServerHelloAck));
+        assert_eq!(
+            fields_of(&message),
+            [("ack_status", 0, 1, Value::Unsigned(0))]
+        );
+    }
+
     /// Every fixed Android receiver has a layout that covers its body without gaps.
     #[test]
     fn every_native_receiver_has_a_complete_catalog_layout() {
@@ -1453,11 +1465,15 @@ mod tests {
             let layout = Entry::lookup(opcode)
                 .and_then(|entry| entry.layout)
                 .unwrap_or_else(|| panic!("{opcode:#06x} has a receiver and no layout"));
-            // The handshake acknowledgement is sent before the cipher starts. Its operator
-            // layout follows the short plaintext frame, not the receiver's 10-byte table row.
-            if opcode != Opcode::ServerHelloAck.raw() {
-                assert_eq!(layout.body_bytes, frame_bytes - 4, "{opcode:#06x}");
-            }
+            // The handshake acknowledgement is plaintext, so it is not padded to a cipher block.
+            // Its table row is the padded size of a frame whose body the client never reads.
+            let frame_bytes = if opcode == Opcode::ServerHelloAck.raw() {
+                assert_eq!(frame_bytes, 2 + (ACK_FRAME.len() - 2).next_multiple_of(8));
+                ACK_FRAME.len()
+            } else {
+                frame_bytes
+            };
+            assert_eq!(layout.body_bytes, frame_bytes - 4, "{opcode:#06x}");
             let covered = layout.fields.iter().fold(0, |offset, field| {
                 assert_eq!(field.offset, offset, "{opcode:#06x} {}", field.name);
                 offset + field.width

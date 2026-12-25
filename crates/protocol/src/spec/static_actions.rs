@@ -2,6 +2,13 @@
 //! This table labels static action classes. It does not identify network inputs.
 use crate::{AndroidLayout, Fields, Message};
 
+const BUILD_PATH_ITEMS_OFFSET: usize = 4;
+const BUILD_PATH_TAGS_OFFSET: usize = 84;
+const BUILD_PATH_ITEM_COUNT_OFFSET: usize = 96;
+/// The item words end where the tag bytes begin.
+const BUILD_PATH_MAX_ITEMS: usize =
+    (BUILD_PATH_TAGS_OFFSET - BUILD_PATH_ITEMS_OFFSET) / size_of::<u32>();
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StaticValue {
     Byte(u8),
@@ -116,10 +123,16 @@ impl<'a> StaticAction<'a> {
     pub fn primitives(self) -> impl Iterator<Item = (usize, StaticValue)> + 'a {
         let body = self.payload();
         let words = if self.layout.opcode == crate::Opcode::SetBuildPath.raw() {
-            // The reader uses byte 96 as the number of words starting at byte 4.
-            // Out-of-range counts leave the entire operand region opaque.
-            let count = usize::from(body[96]);
-            (count <= 23).then_some(span(Primitive::Be32, 4, count, 4))
+            // Decode site `0x82d6a4` swaps as many words as the count says, without a bound.
+            // Reader `0x8294ac` takes the tags from byte 84, so only 20 words are items.
+            // Larger counts leave the entire operand region opaque.
+            let count = usize::from(body[BUILD_PATH_ITEM_COUNT_OFFSET]);
+            (count <= BUILD_PATH_MAX_ITEMS).then_some(span(
+                Primitive::Be32,
+                BUILD_PATH_ITEMS_OFFSET,
+                count,
+                size_of::<u32>(),
+            ))
         } else {
             None
         };
@@ -190,7 +203,8 @@ pub const STATIC_ACTIONS: &[StaticActionLayout] = &[
     entry(
         crate::wire_opcode::StopAuthoritative,
         Some("ActionStopAuthoritative_Client"),
-        &[span(F, 1, 2, 4)],
+        // Reader `0x827f14` loads the byte at 9 and passes it on as a boolean.
+        &[span(F, 1, 2, 4), at(B, 9)],
     ),
     entry(
         crate::wire_opcode::StopNavigating,
@@ -323,7 +337,7 @@ pub const STATIC_ACTIONS: &[StaticActionLayout] = &[
     entry(
         crate::wire_opcode::SetBuildPath,
         Some("ActionSetBuildPath"),
-        &[at(W, 0), at(B, 96)],
+        &[at(W, 0), at(B, BUILD_PATH_ITEM_COUNT_OFFSET)],
     ),
     entry(
         crate::wire_opcode::SyncAbilityBehavior,

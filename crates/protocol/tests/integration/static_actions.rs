@@ -130,6 +130,38 @@ fn packed_words_keep_their_types_and_bit_patterns() {
             (96, Byte(2))
         ]
     );
-    body[96] = 255;
-    assert_eq!(decode(&body), [(0, Be32(0)), (96, Byte(255))]);
+
+    // Twenty words end at the first tag byte. A larger count would read tags as items.
+    const MAX_ITEMS: u8 = 20;
+    const LAST_ITEM_OFFSET: usize = 80;
+    const TAGS: std::ops::Range<usize> = 84..96;
+    body[LAST_ITEM_OFFSET..TAGS.start].copy_from_slice(&0x90ab_cdefu32.to_be_bytes());
+    body[TAGS].fill(0x22);
+    body[96] = MAX_ITEMS;
+    let full = decode(&body);
+    assert_eq!(full.len(), 2 + usize::from(MAX_ITEMS));
+    assert_eq!(
+        full[full.len() - 2..],
+        [(LAST_ITEM_OFFSET, Be32(0x90ab_cdef)), (96, Byte(MAX_ITEMS))]
+    );
+    for count in [MAX_ITEMS + 1, 23, 255] {
+        body[96] = count;
+        assert_eq!(decode(&body), [(0, Be32(0)), (96, Byte(count))]);
+    }
+}
+
+#[test]
+fn authoritative_stop_exposes_its_flag_byte() {
+    use StaticValue::{BeFloatBits, Byte};
+    let layout =
+        StaticActionLayout::for_opcode(halcyon_protocol::wire_opcode::StopAuthoritative).unwrap();
+    let body = [7, 0x3f, 0x80, 0, 0, 0x40, 0, 0, 0, 1];
+    assert_eq!(
+        layout.read(&body).unwrap().primitives().collect::<Vec<_>>(),
+        [
+            (1, BeFloatBits(1f32.to_bits())),
+            (5, BeFloatBits(2f32.to_bits())),
+            (9, Byte(1)),
+        ]
+    );
 }

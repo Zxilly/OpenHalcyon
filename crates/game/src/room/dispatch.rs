@@ -9,17 +9,21 @@ use crate::replication::{
     slots::point_move,
 };
 use halcyon_protocol::{
-    AttributeChange, DowngradeAbilityBody, DraftAction, Fields, LiveFields, Message, Opcode,
-    PauseCommand, StaticAction, StaticValue, UnequipTalentBody, ce::KnownQueue, wire_opcode,
+    AttributeChange, DowngradeAbilityBody, DraftAction, Fields, InvalidateTalentBody, LiveFields,
+    Message, Opcode, PauseCommand, StaticAction, StaticValue, UnequipTalentBody, ce::KnownQueue,
+    wire_opcode,
 };
 use halcyon_sim::{AbilitySlot, BlitzTalentSlot, Command, Kind, Position, native_learn_operand};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// `StatBlock.stat[29]` unspent skill points. The client's `0x043B` handler leaves the refund
 /// to the server (`0xc01370` gates it on `IsServer()`), so it travels as its own `0x041C`.
 const ATTRIBUTE_SKILL_POINTS: u8 = 29;
 const ATTRIBUTE_BASE_LAYER: u8 = 0;
 const SYSTEM_SOURCE: u32 = u32::MAX;
+/// Voice lines reach every player who can see the hero, so each seat is held to the pace of
+/// HUD messages. The two are counted separately: a ping does not silence a voice line.
+const MIN_VOICE_LINE_INTERVAL: Duration = Duration::from_millis(300);
 
 struct PreambleStep {
     scene_requested: bool,
@@ -1127,7 +1131,7 @@ impl Room {
                 self.publish_observers(&out);
                 out
             }
-            Some(Opcode::UnequipTalent)
+            Some(request @ (Opcode::UnequipTalent | Opcode::InvalidateTalent))
                 if self.allows_talents()
                     && (fold_blitz::is_blitz(self.known_queue)
                         || self.legacy_aral()
@@ -1145,7 +1149,28 @@ impl Room {
                 if w0 != 0 && w0 != wire_actor {
                     return Vec::new();
                 }
-                self.seats[i].equipped_talent = None;
+                // The client looks up the echoed actor, so an actor-0 request must not be relayed
+                // as is: no hero would match and the talent would stay active on screen.
+                let mut out = if request == Opcode::InvalidateTalent {
+                    let seat = &mut self.seats[i];
+                    if seat.equipped_talent.is_none() || seat.talent_invalidated {
+                        return Vec::new();
+                    }
+                    seat.talent_invalidated = true;
+                    vec![InvalidateTalentBody { actor: wire_actor }.encode()]
+                } else {
+                    let seat = &mut self.seats[i];
+                    seat.equipped_talent = None;
+                    seat.talent_invalidated = false;
+                    let cleared = halcyon_protocol::EquippedTalent {
+                        actor: wire_actor,
+                        selection: halcyon_protocol::TalentSelection::NoTalent,
+                        level: 0,
+                    };
+                    let mut out = vec![UnequipTalentBody { actor: wire_actor }.encode()];
+                    out.extend(cleared.message());
+                    out
+                };
                 if self.world.blitz_state().is_some() {
                     let _ = self.world.equip_blitz_talent(
                         actor_id,
@@ -1156,17 +1181,6 @@ impl Room {
                 }
                 if let Some(data) = self.data.as_deref() {
                     let _ = self.world.set_named_talent(actor_id, None, data);
-                }
-                let cleared = halcyon_protocol::EquippedTalent {
-                    actor: wire_actor,
-                    selection: halcyon_protocol::TalentSelection::NoTalent,
-                    level: 0,
-                };
-                // The client looks up the echoed actor, so an actor-0 request must not be relayed
-                // as is: no hero would match and the talent would stay equipped on screen.
-                let mut out = vec![UnequipTalentBody { actor: wire_actor }.encode()];
-                if let Ok(msg) = cleared.message() {
-                    out.push(msg);
                 }
                 if let Some(hero_type_id) = self.world.entities.get(i).map(|e| e.type_id) {
                     crate::room::apply_talent_wire_effects(
@@ -1218,6 +1232,14 @@ impl Room {
                 if actor_word != wire_actor || vo_id == 0 {
                     return Vec::new();
                 }
+                let now = Instant::now();
+                if self.seats[i]
+                    .last_voice_line
+                    .is_some_and(|at| now.duration_since(at) < MIN_VOICE_LINE_INTERVAL)
+                {
+                    return Vec::new();
+                }
+                self.seats[i].last_voice_line = Some(now);
                 let sender_team = self.world.entities[i].team;
                 let out = vec![m.clone()];
                 let shared = crate::transport::TeamBatch::new(out.clone());
