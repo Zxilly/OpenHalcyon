@@ -1,7 +1,9 @@
 //! One test per client handler rule read from `libGameKindred.so`.
 //! `scripts/audit_client_handlers.py` prints the handler addresses.
 use super::*;
-use halcyon_protocol::BuffMutation;
+use halcyon_protocol::{
+    ActorUndeadBody, BuffMutation, BuffStack, ForcedMoveMode, ItemAction, ItemActivationMode,
+};
 
 const HERO: u32 = FIRST_HERO_ACTOR;
 
@@ -324,4 +326,507 @@ fn timeout_spares_a_buff_that_waits_for_its_cancel() {
     assert!(hero(&mut model).buffs.keys().eq(&[1]));
     model.ingest(&[end(BuffChange::Cancel, 1)], 2);
     assert!(hero(&mut model).buffs.is_empty());
+}
+
+#[test]
+fn forced_move_packet_starts_dash_blocks_corrections_and_move_order_clears_it() {
+    let mut model = declared_hero();
+    let start = hero(&mut model).position;
+    let dash = ForcedMove {
+        actor: HERO,
+        speed: 14.,
+        destination: [12., 0., 6.],
+        mode: ForcedMoveMode::Dash,
+    }
+    .message();
+    let fix = Message::position(HERO as u16, 8., 9.);
+    model.ingest(&[dash, fix.clone()], 1);
+    let actor = hero(&mut model);
+    assert!(actor.dashing);
+    assert!(!actor.settled);
+    assert_eq!(actor.position, start);
+    assert_eq!(actor.fixed_at, 0);
+    assert_eq!(model.moments, 1);
+
+    let move_to = MoveToBody {
+        selector: 16,
+        x: 3.,
+        y: 4.,
+    }
+    .encode();
+    model.ingest(&[move_to, fix.clone()], 2);
+    let actor = hero(&mut model);
+    assert!(!actor.dashing);
+    assert!(!actor.settled);
+    assert_eq!(actor.position, [8., start[1], 9.]);
+    assert_eq!(actor.fixed_at, 2);
+
+    let server_move = ServerMoveBody {
+        selector: 16,
+        values: [4., 0., 5.],
+        flag: 0,
+    }
+    .encode();
+    let move_and_face = MoveAndFaceBody {
+        actor: HERO,
+        reference: HERO + 1,
+        values: [5., 0., 6.],
+    }
+    .encode();
+    model.ingest(
+        &[
+            ForcedMove {
+                actor: HERO,
+                speed: 10.,
+                destination: [1., 0., 1.],
+                mode: ForcedMoveMode::Knockback,
+            }
+            .message(),
+            server_move,
+        ],
+        3,
+    );
+    assert!(!hero(&mut model).dashing);
+    assert!(!hero(&mut model).settled);
+
+    model.ingest(&[stop([2., 1., 3.])], 4);
+    assert!(hero(&mut model).settled);
+    assert_eq!(hero(&mut model).position, [2., 1., 3.]);
+
+    model.ingest(&[move_and_face], 5);
+    assert!(!hero(&mut model).settled);
+}
+
+#[test]
+fn teleport_keeps_elevation_on_respawn_approach_and_replaces_it_otherwise() {
+    let mut model = declared_hero();
+    hero(&mut model).position = [1., 2.5, 3.];
+    let dash = ForcedMove {
+        actor: HERO,
+        speed: 12.,
+        destination: [4., 2.5, 5.],
+        mode: ForcedMoveMode::Dash,
+    }
+    .message();
+    let approach = Message::actor_relocation(HERO, [10., 0., 20.], RESPAWN_APPROACH);
+    model.ingest(&[dash, approach], 2);
+    let actor = hero(&mut model);
+    assert_eq!(actor.position, [10., 2.5, 20.]);
+    assert_eq!(actor.fixed_at, 2);
+    assert!(actor.settled);
+    assert!(!actor.dashing);
+
+    let relocation = Message::actor_relocation(HERO, [15., 4.25, 25.], 0);
+    model.ingest(&[relocation], 3);
+    assert_eq!(hero(&mut model).position, [15., 4.25, 25.]);
+}
+
+#[test]
+fn ability_overrides_insert_replace_clear_and_drop_with_buff_end() {
+    let override_msg = |key, replacement, flag| {
+        OverrideAbilityBody {
+            actor: HERO,
+            key,
+            replacement,
+            flag,
+        }
+        .encode()
+    };
+    let clear_msg = |key| ClearAbilityOverrideBody { actor: HERO, key }.encode();
+    let cancel = |instance| {
+        BuffMutation {
+            target: HERO,
+            instance,
+            change: BuffChange::Cancel,
+            padding: &[],
+        }
+        .to_message()
+        .unwrap()
+    };
+    let mut model = declared_hero();
+    model.ingest(
+        &[
+            override_msg(8, 101, 1),
+            override_msg(9, 102, 0),
+            override_msg(10, 103, 1),
+            override_msg(8, 201, 1),
+        ],
+        1,
+    );
+    assert_eq!(
+        hero(&mut model).ability_overrides,
+        BTreeMap::from([(8, 201), (9, 102), (10, 103)])
+    );
+
+    model.ingest(&[clear_msg(9)], 2);
+    assert_eq!(
+        hero(&mut model).ability_overrides,
+        BTreeMap::from([(8, 201), (10, 103)])
+    );
+
+    // Lance's empowered-attack buff clears override keys 8, 9, 10 when cancelled.
+    model.ingest(
+        &[
+            grant(BuffDefinition::LanceEmpoweredAutoattackAvailable, 50, 5.),
+            cancel(50),
+        ],
+        3,
+    );
+    assert!(hero(&mut model).ability_overrides.is_empty());
+
+    // Rona's second-hit buff clears override keys 10, 11, 12 when cancelled.
+    model.ingest(
+        &[
+            override_msg(10, 310, 1),
+            override_msg(11, 311, 1),
+            override_msg(12, 312, 1),
+            override_msg(7, 307, 1),
+            grant(BuffDefinition::RonaSecondHitAvailable, 51, 5.),
+            cancel(51),
+        ],
+        4,
+    );
+    assert_eq!(
+        hero(&mut model).ability_overrides,
+        BTreeMap::from([(7, 307)])
+    );
+}
+
+#[test]
+fn visibility_tracks_each_index_independently_and_ignores_unknown_actors() {
+    let mut model = declared_hero();
+    model.ingest(
+        &[
+            Message::actor_visibility(HERO, 0, 1, [0x01, 0x02]),
+            Message::actor_visibility(HERO, 1, 2, [0x03, 0x04]),
+            Message::actor_visibility(HERO, 0, 3, [0x05, 0x06]),
+            Message::actor_visibility(HERO + 99, 0, 7, [0xFF, 0xFF]),
+        ],
+        1,
+    );
+    assert_eq!(
+        hero(&mut model).visibility,
+        BTreeMap::from([(0, (3, [0x05, 0x06])), (1, (2, [0x03, 0x04]))])
+    );
+    assert!(!model.actors.contains_key(&(HERO + 99)));
+}
+
+#[test]
+fn buff_compact_extended_duration_refresh_and_stack_modes_follow_native_rules() {
+    let mutate = |change, instance| {
+        BuffMutation {
+            target: HERO,
+            instance,
+            change,
+            padding: &[],
+        }
+        .to_message()
+        .unwrap()
+    };
+    let stack = |instance, count, mode: u8| {
+        BuffStack {
+            target: HERO,
+            instance,
+            count,
+            suffix: &[mode, 0],
+        }
+        .to_message()
+        .unwrap()
+    };
+    assert!(
+        !BuffDefinition::TakaHeroicPerkKi
+            .native_flags()
+            .client_expires_on_timeout()
+    );
+
+    let mut model = declared_hero();
+    let extended = grant_with_extras(
+        BuffDefinition::Stunned,
+        2,
+        4.,
+        Some(BuffExtras {
+            stacks: 3,
+            words: [0; 4],
+        }),
+    );
+    let caine_ammo = grant_with_extras(
+        BuffDefinition::CaineAmmoPerk,
+        4,
+        -1.,
+        Some(BuffExtras {
+            stacks: 4,
+            words: [0; 4],
+        }),
+    );
+    model.ingest(
+        &[
+            grant(BuffDefinition::Stunned, 1, 2.),
+            extended,
+            grant(BuffDefinition::TakaHeroicPerkKi, 3, 4.),
+            caine_ammo,
+        ],
+        1,
+    );
+    assert_eq!(hero(&mut model).buffs[&1].stacks, 1);
+    assert_eq!(hero(&mut model).buffs[&2].stacks, 3);
+
+    // 0x0441 duration refresh protects against an earlier 0x0446 timeout.
+    model.ingest(&[mutate(BuffChange::Duration(10.), 1)], 5);
+    assert_eq!(hero(&mut model).buffs[&1].refreshed_at, Some(5));
+    assert_eq!(hero(&mut model).buffs[&1].expires, expiry(10., 5));
+    model.ingest(
+        &[
+            mutate(BuffChange::Timeout, 1),
+            mutate(BuffChange::Timeout, 3),
+        ],
+        6,
+    );
+    assert!(hero(&mut model).buffs.contains_key(&1));
+    assert!(hero(&mut model).buffs.contains_key(&3));
+
+    // 0x0443 stack updates: mode 0 adds (signed delta), non-zero sets absolute,
+    // and Caine ammo count 0 removes the instance.
+    model.ingest(
+        &[
+            stack(2, 2, 0),
+            stack(2, (-10i32) as u32, 0),
+            stack(2, 7, 1),
+            stack(4, 0, 1),
+        ],
+        7,
+    );
+    assert_eq!(hero(&mut model).buffs[&2].stacks, 7);
+    assert!(!hero(&mut model).buffs.contains_key(&4));
+
+    // Explicit 0x0445 CancelBuff unconditionally removes stay-alive buffs.
+    model.ingest(&[mutate(BuffChange::Cancel, 3)], 8);
+    assert!(!hero(&mut model).buffs.contains_key(&3));
+}
+
+#[test]
+fn actor_death_clears_mortal_buffs_and_preserves_death_survivors() {
+    assert!(!BuffDefinition::Stunned.native_flags().survives_death());
+    assert!(BuffDefinition::SkaarfBurn.native_flags().survives_death());
+    assert!(BuffDefinition::AttachCamera.native_flags().survives_death());
+
+    let unknown_extension = BuffApplication {
+        prefix: BuffPrefix {
+            target: HERO,
+            source: HERO,
+            duration_bits: BuffApplication::INFINITE_DURATION_BITS,
+            instance: 4,
+            definition: u16::MAX,
+        },
+        extras: None,
+        suffix: &[],
+    }
+    .to_message()
+    .unwrap();
+    let cancel = |instance| {
+        BuffMutation {
+            target: HERO,
+            instance,
+            change: BuffChange::Cancel,
+            padding: &[],
+        }
+        .to_message()
+        .unwrap()
+    };
+
+    let mut model = declared_hero();
+    (hero(&mut model).barrier, hero(&mut model).fortified) = (25., 35.);
+    model.ingest(
+        &[
+            grant(BuffDefinition::Stunned, 1, 5.),
+            grant(BuffDefinition::SkaarfBurn, 2, 5.),
+            grant(BuffDefinition::AttachCamera, 3, -1.),
+            unknown_extension,
+        ],
+        1,
+    );
+    model.ingest(&[death()], 2);
+    let actor = hero(&mut model);
+    assert_eq!((actor.hp, actor.barrier, actor.fortified), (0., 0., 0.));
+    assert!(actor.buffs.keys().eq(&[2, 3, 4]));
+
+    model.ingest(&[cancel(2), cancel(3), cancel(4)], 3);
+    assert!(hero(&mut model).buffs.is_empty());
+}
+
+#[test]
+fn actor_undead_uses_alternate_hp_bar_until_recovery_or_death() {
+    let mut model = declared_hero();
+    let mut body = [0; AttributeChange::BODY_LEN];
+    AttributeChange {
+        actor: HERO,
+        source: HERO,
+        value: 250.,
+        index: crate::replication::hero_progress::ATTRIBUTE_MAX_ALT_HP,
+        layer: 0,
+        set_mode: 0,
+    }
+    .write_body(&mut body)
+    .unwrap();
+    let set_alt_max = Message::known(Opcode::ModifyActorAttribute, body);
+    let undead = ActorUndeadBody { actor: HERO }.encode_padded();
+
+    model.ingest(&[set_alt_max, undead], 1);
+    let actor = hero(&mut model);
+    assert!(actor.rebooting);
+    assert_eq!((actor.hp, actor.max_alt_hp), (250., 250.));
+
+    // While rebooting, impacts cap at max_alt_hp and negative absolute HP sets are ignored.
+    model.ingest(
+        &[
+            impact(-100.),
+            impact(500.),
+            resource(ActorResource::Hp, -1., 1),
+        ],
+        2,
+    );
+    let actor = hero(&mut model);
+    assert!(actor.rebooting);
+    assert_eq!(actor.hp, 250.);
+
+    // Positive absolute HP set exits rebooting; ActorDeath also clears rebooting.
+    model.ingest(&[resource(ActorResource::Hp, 80., 1)], 3);
+    assert!(!hero(&mut model).rebooting);
+    assert_eq!(hero(&mut model).hp, 80.);
+
+    model.ingest(
+        &[ActorUndeadBody { actor: HERO }.encode_padded(), death()],
+        4,
+    );
+    assert!(!hero(&mut model).rebooting);
+    assert_eq!(hero(&mut model).life, ClientLifeState::Dying);
+}
+
+#[test]
+fn item_consumption_self_infusions_and_redeclaration_preserve_inventory() {
+    const WEAPON_INFUSION: u32 = 493;
+    let grant_item = |item, instance| {
+        ItemGrantBody {
+            actor: HERO,
+            item,
+            instance,
+        }
+        .encode_padded()
+    };
+    let consume = |instance| {
+        ConsumeItemBody {
+            actor: HERO,
+            instance,
+            flags: 0,
+        }
+        .encode_padded()
+    };
+    let activate = |instance, target_word, mode| {
+        ItemAction::Activation {
+            actor: HERO,
+            instance,
+            target_word,
+            coordinate_bits: [0; 2],
+            mode,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap()
+    };
+
+    let mut model = declared_hero();
+    model.ingest(
+        &[
+            grant_item(40, 900),
+            grant_item(40, ItemGrantBody::STACK_EXISTING),
+            grant_item(WEAPON_INFUSION, 901),
+        ],
+        1,
+    );
+    assert_eq!(
+        hero(&mut model).inventory(),
+        BTreeMap::from([(40, 2), (WEAPON_INFUSION, 1)])
+    );
+
+    // 0x044B consumes one unit at a time, keeping the handle until the last unit.
+    model.ingest(&[consume(900)], 2);
+    assert_eq!(hero(&mut model).items[&900].count, 1);
+    model.ingest(&[consume(900)], 3);
+    assert!(!hero(&mut model).items.contains_key(&900));
+
+    // Only mode 0 targeting self auto-consumes an infusion on 0x044C.
+    model.ingest(
+        &[
+            activate(901, HERO + 1, ItemActivationMode::Target),
+            activate(901, HERO, ItemActivationMode::Untargeted),
+        ],
+        4,
+    );
+    assert!(hero(&mut model).items.contains_key(&901));
+    model.ingest(&[activate(901, HERO, ItemActivationMode::Target)], 5);
+    assert!(!hero(&mut model).items.contains_key(&901));
+
+    // A second 0x03F3 hero declaration keeps the client's live inventory.
+    model.ingest(&[grant_item(42, 902)], 6);
+    let redeclare = HeroSpawnBody::new(EntityTemplate::Idris.as_raw().into(), 0, HERO, 1, 16);
+    model.ingest(&[redeclare.encode()], 7);
+    assert_eq!(hero(&mut model).inventory(), BTreeMap::from([(42, 1)]));
+}
+
+#[test]
+fn kestrel_point_ability_spends_one_glimmershot_charge() {
+    let mut model = WireClientModel::default();
+    let mut spawn = HeroSpawnBody::new(EntityTemplate::Kestrel.as_raw().into(), 0, HERO, 1, 16);
+    spawn.ability_count = 2;
+    spawn.ability_slots[0] = u32::from(GLIMMERSHOT_SELECTOR);
+    spawn.ability_cooldown_flags[0] = 4;
+    spawn.ability_slots[1] = 1;
+    spawn.ability_cooldown_flags[1] = 1;
+    model.ingest(&[spawn.encode()], 0);
+
+    let cast = |selector| {
+        PlayPointAbilityBody {
+            actor: HERO,
+            coordinates: [5., 0., 2.],
+            selector,
+        }
+        .encode_padded()
+    };
+    model.ingest(&[cast(GLIMMERSHOT_SELECTOR), cast(1)], 1);
+    assert_eq!(
+        hero(&mut model).charges[&u32::from(GLIMMERSHOT_SELECTOR)],
+        3
+    );
+    assert_eq!(hero(&mut model).charges[&1], 1);
+}
+
+#[test]
+fn entity_spawn_and_destroy_manage_actor_and_slot_bindings() {
+    const MINION: u32 = 2400;
+    const SLOT: u8 = 42;
+    let spawn = EntitySpawnBody {
+        template: 500,
+        actor: MINION,
+        position: [3., 0., 4.],
+        hp: 120.,
+        max_hp: 120.,
+        slot: SLOT,
+        ..EntitySpawnBody::default()
+    };
+    let mut model = WireClientModel::default();
+    model.ingest(&[spawn.encode()], 1);
+    let view = &model.actors[&MINION];
+    assert!(!view.hero);
+    assert!(view.pools.is_none());
+    assert_eq!(view.hp, 120.);
+    assert_eq!(model.slots[&SLOT], MINION);
+
+    model.ingest(
+        &[
+            DestroyEntityBody { actor: MINION }.encode(),
+            Message::actor_visibility(MINION, 0, 1, [1, 2]),
+        ],
+        2,
+    );
+    assert!(!model.actors.contains_key(&MINION));
+    assert!(!model.slots.contains_key(&SLOT));
 }

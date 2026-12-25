@@ -28,11 +28,54 @@ PT_LOAD = 1
 PF_X = 1
 STACK_POINTER = 31
 
-# Opcodes whose client behaviour the WireClientModel oracle reproduces.
-ORACLE_OPCODES = (
-    0x03F3, 0x03FB, 0x041A, 0x041B, 0x041C, 0x041D, 0x041E, 0x0429, 0x042B, 0x042E, 0x0430,
-    0x0431, 0x0432, 0x0434, 0x043D, 0x043E, 0x043F, 0x0441, 0x0443, 0x0445, 0x0446, 0x044C, 0x048A,
-)
+# Opcodes whose client behaviour the WireClientModel oracle reproduces, plus adjacent
+# binary-verified S->C cooldown, buff, item, and announcement handlers.
+OPCODE_NAMES: dict[int, str] = {
+    0x03F2: "EntitySpawn",
+    0x03F3: "HeroSpawn",
+    0x03F8: "MoveTo",
+    0x03F9: "MoveToServerAuthoritative",
+    0x03FA: "MoveAndFace",
+    0x03FB: "StopActor",
+    0x0403: "AutoMoveTo",
+    0x0409: "TeleportTo",
+    0x040B: "DestroyEntity",
+    0x0416: "PlayPointAbility",
+    0x041A: "OverrideAbility",
+    0x041B: "ClearAbilityOverride",
+    0x041C: "ModifyActorAttribute",
+    0x041D: "ModifyActorResource",
+    0x041E: "HealthImpact",
+    0x0427: "PauseCooldown",
+    0x0428: "ModifyCooldown",
+    0x0429: "ModifyAbilityCharges",
+    0x042B: "ModifyVisibility",
+    0x042E: "MoveToCorrection",
+    0x042F: "ActorUndead",
+    0x0430: "ActorDeath",
+    0x0431: "ActorDead",
+    0x0432: "ActorRespawn",
+    0x0434: "LevelUp",
+    0x0435: "MakeAnnouncement",
+    0x043D: "ItemGrant",
+    0x043E: "ApplyBuffCompact",
+    0x043F: "ApplyBuffExtended",
+    0x0441: "ModifyBuffDuration",
+    0x0443: "ModifyBuffStack",
+    0x0444: "ModifyItemStack",
+    0x0445: "CancelBuff",
+    0x0446: "TimeoutBuff",
+    0x0447: "DecrementBuffStack",
+    0x044B: "ConsumeItem",
+    0x044C: "ItemActivated",
+    0x044D: "SellItem",
+    0x048A: "InitCooldown",
+}
+ORACLE_OPCODES = tuple(sorted(OPCODE_NAMES))
+
+DEFAULT_LIBRARY = Path(r"E:\Project\CS_Project\2026\vg\_ana\apk\lib\arm64-v8a\libGameKindred.so")
+DEFAULT_OPCODE_AUDIT = Path(r"E:\Project\CS_Project\2026\vg\_ana\opcode_master_audit.json")
+DEFAULT_RELOCATIONS = Path(r"E:\Project\CS_Project\2026\vg\_ana\relmap.json")
 
 
 class AuditInputError(ValueError):
@@ -65,6 +108,7 @@ class Handler:
     opcode: str
     size: Optional[int]
     reader: Optional[str]
+    name: Optional[str] = None
     constructor: Optional[str] = None
     vtable: Optional[str] = None
     execute: Optional[str] = None
@@ -209,24 +253,28 @@ class Auditor:
         raise AuditInputError("no constructor installs a vtable with an Execute slot")
 
     def resolve(self, opcode: int, entry: Optional[dict]) -> Handler:
-        name = f"{opcode:#06x}"
+        tag = f"{opcode:#06x}"
+        name = OPCODE_NAMES.get(opcode)
         receive = (entry or {}).get("rx") or {}
         size, address = receive.get("size"), receive.get("reader")
         if address is None:
-            return Handler(name, size, None, error="no reader in the opcode audit")
+            return Handler(tag, size, None, name=name, error="no reader in the opcode audit")
         try:
             reader = self.image.function(int(address, 16))
         except AuditInputError as error:
-            return Handler(name, size, address, error=str(error))
+            return Handler(tag, size, address, name=name, error=str(error))
         try:
             constructor, table = self.constructor(reader)
             execute = self.image.function(self.slots[table + EXECUTE_SLOT * POINTER_BYTES])
         except AuditInputError as error:
-            return Handler(name, size, address, reader_sha256=reader.digest(), error=str(error))
+            return Handler(
+                tag, size, address, name=name, reader_sha256=reader.digest(), error=str(error)
+            )
         return Handler(
-            opcode=name,
+            opcode=tag,
             size=size,
             reader=address,
+            name=name,
             constructor=f"{constructor.address:#x}",
             vtable=f"{table:#x}",
             execute=f"{execute.address:#x}",
@@ -254,10 +302,10 @@ def markdown(report: dict) -> str:
         "",
         f"Library SHA-256: `{report['library_sha256']}`",
         "",
-        "| Opcode | Size | Reader | Constructor | Vtable | Execute | Execute SHA-256 | Error |",
-        "| --- | ---: | --- | --- | --- | --- | --- | --- |",
+        "| Opcode | Size | Name | Reader | Constructor | Vtable | Execute | Execute SHA-256 | Error |",
+        "| --- | ---: | --- | --- | --- | --- | --- | --- | --- |",
     ]
-    columns = ("opcode", "size", "reader", "constructor", "vtable", "execute", "execute_sha256", "error")
+    columns = ("opcode", "size", "name", "reader", "constructor", "vtable", "execute", "execute_sha256", "error")
     for row in report["handlers"]:
         cells = ("" if row[column] is None else str(row[column]) for column in columns)
         lines.append("| " + " | ".join(cells) + " |")
@@ -271,9 +319,16 @@ def parse_opcode(text: str) -> int:
     return value
 
 
-def resolve_input(flag: Optional[Path], variable: str, option: str) -> Path:
+def resolve_input(
+    flag: Optional[Path],
+    variable: str,
+    option: str,
+    default: Optional[Path] = None,
+) -> Path:
     path = flag or (Path(os.environ[variable]) if os.environ.get(variable) else None)
     if path is None:
+        if default is not None and default.is_file():
+            return default
         raise AuditInputError(f"pass {option} or set {variable}")
     if not path.is_file():
         raise AuditInputError(f"{option} not found: {path}")
@@ -300,9 +355,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--md-out", type=Path)
     args = parser.parse_args(argv)
     try:
-        library = resolve_input(args.library, "HALCYON_CLIENT_LIBRARY", "--library")
-        audit = resolve_input(args.opcode_audit, "HALCYON_OPCODE_AUDIT_JSON", "--opcode-audit")
-        relocations = resolve_input(args.relocations, "HALCYON_RELOCATIONS_JSON", "--relocations")
+        library = resolve_input(args.library, "HALCYON_CLIENT_LIBRARY", "--library", DEFAULT_LIBRARY)
+        audit = resolve_input(
+            args.opcode_audit, "HALCYON_OPCODE_AUDIT_JSON", "--opcode-audit", DEFAULT_OPCODE_AUDIT
+        )
+        relocations = resolve_input(
+            args.relocations, "HALCYON_RELOCATIONS_JSON", "--relocations", DEFAULT_RELOCATIONS
+        )
         opcodes = args.opcodes or list(ORACLE_OPCODES)
         report = build_report(library.read_bytes(), load_object(audit), load_object(relocations), opcodes)
     except AuditInputError as error:

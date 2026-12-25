@@ -1,12 +1,30 @@
+import argparse
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import struct
+import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
-from audit_client_handlers import EXECUTE_SLOT, AuditInputError, Image, build_report, main
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from audit_client_handlers import (
+    EXECUTE_SLOT,
+    OPCODE_NAMES,
+    ORACLE_OPCODES,
+    AuditInputError,
+    Function,
+    Image,
+    build_report,
+    main,
+    parse_opcode,
+    resolve_input,
+    stored_pointers,
+)
 
 READER = 0x1000
 CONSTRUCTOR = 0x1100
@@ -16,10 +34,14 @@ EXECUTE = 0x1400
 BASE_EXECUTE = 0x1500
 METHOD = 0x1600
 PLAIN_READER = 0x1700
+SECOND_READER = 0x1740
+TBZ_EXECUTE = 0x1780
 TABLE = 0x3010
 BASE_TABLE = 0x3110
 RET = 0xD65F03C0
 NOP = 0xD503201F
+LDR_X8_X1 = 0xF9400028
+STR_X8_SP = 0xF90003E8
 
 
 def branch(address, target, link=True):
@@ -39,11 +61,14 @@ def library(execute_tail=NOP):
         struct.pack_into(f"<{len(words)}I", code, address - 0x1000, *words)
 
     place(READER, [branch(READER, CONSTRUCTOR), RET])
+    place(SECOND_READER, [NOP, branch(SECOND_READER + 4, CONSTRUCTOR), RET])
     place(CONSTRUCTOR, [branch(CONSTRUCTOR, BASE_CONSTRUCTOR), *install(CONSTRUCTOR + 4, TABLE), RET])
     place(BASE_CONSTRUCTOR, [*install(BASE_CONSTRUCTOR, BASE_TABLE), RET])
     place(INLINE_READER, [*install(INLINE_READER, BASE_TABLE), RET])
     # CBZ jumps past the first RET, so the function continues to a tail call.
     place(EXECUTE, [0xB4000040, RET, execute_tail, branch(EXECUTE + 12, METHOD, link=False)])
+    # TBZ jumps two instructions ahead past an early RET.
+    place(TBZ_EXECUTE, [0x36000040, RET, NOP, RET])
     for address in (BASE_EXECUTE, METHOD, PLAIN_READER):
         place(address, [RET])
     header = struct.pack("<6s10xHHIQQQIHHHHHH", b"\x7fELF\x02\x01", 3, 183, 1, 0, 64, 0, 0, 64, 56, 1, 0, 0, 0)
@@ -54,7 +79,13 @@ def library(execute_tail=NOP):
 def inputs():
     audit = {
         f"{opcode:#06x}": {"rx": {"size": size, "reader": f"{reader:#x}"}}
-        for opcode, size, reader in ((0x041C, 19, READER), (0x0430, 12, INLINE_READER), (0x0500, 4, PLAIN_READER))
+        for opcode, size, reader in (
+            (0x041C, 19, READER),
+            (0x0430, 12, INLINE_READER),
+            (0x043E, 20, READER),
+            (0x043F, 38, SECOND_READER),
+            (0x0500, 4, PLAIN_READER),
+        )
     }
     relocations = {
         f"{target:#x}": [f"{table + EXECUTE_SLOT * 8:#x}"]
@@ -98,6 +129,89 @@ class ClientHandlerAuditTest(unittest.TestCase):
     def test_other_files_are_rejected(self):
         with self.assertRaises(AuditInputError):
             Image(b"not an ELF file")
+
+    def test_oracle_opcode_catalog_covers_expanded_batch_and_names(self):
+        self.assertEqual(ORACLE_OPCODES, tuple(sorted(set(ORACLE_OPCODES))))
+        self.assertTrue(all(0 <= opcode <= 0xFFFF for opcode in ORACLE_OPCODES))
+        self.assertEqual(set(ORACLE_OPCODES), set(OPCODE_NAMES))
+        self.assertTrue(all(OPCODE_NAMES[opcode] for opcode in ORACLE_OPCODES))
+        expected_batch = {
+            0x03F2,
+            0x03F8,
+            0x03F9,
+            0x03FA,
+            0x0403,
+            0x0409,
+            0x040B,
+            0x0416,
+            0x041A,
+            0x041B,
+            0x0427,
+            0x0428,
+            0x042B,
+            0x042F,
+            0x0435,
+            0x043E,
+            0x043F,
+            0x0441,
+            0x0443,
+            0x0444,
+            0x0445,
+            0x0446,
+            0x0447,
+            0x044B,
+            0x044C,
+            0x044D,
+            0x048A,
+        }
+        self.assertTrue(expected_batch.issubset(set(ORACLE_OPCODES)))
+
+    def test_shared_constructor_opcodes_resolve_to_identical_execute_hash(self):
+        compact, extended = self.handlers(0x043E, 0x043F)
+        self.assertEqual((compact["name"], extended["name"]), ("ApplyBuffCompact", "ApplyBuffExtended"))
+        self.assertNotEqual(compact["reader"], extended["reader"])
+        self.assertNotEqual(compact["reader_sha256"], extended["reader_sha256"])
+        self.assertEqual(
+            (compact["constructor"], compact["vtable"], compact["execute"], compact["execute_sha256"]),
+            (extended["constructor"], extended["vtable"], extended["execute"], extended["execute_sha256"]),
+        )
+
+    def test_stack_spills_and_clobbered_registers_are_not_vtables(self):
+        adrp, add, store_obj = install(CONSTRUCTOR, TABLE)
+        fn = Function(
+            CONSTRUCTOR,
+            (adrp, add, STR_X8_SP, LDR_X8_X1, store_obj, adrp, add, store_obj, RET),
+        )
+        self.assertEqual(stored_pointers(fn), [TABLE])
+
+    def test_tbz_branch_extends_function_past_early_return(self):
+        self.assertEqual(len(Image(library()).function(TBZ_EXECUTE).words), 4)
+
+    def test_resolve_input_precedence_and_opcode_bounds(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            flag_path = root / "flag.bin"
+            env_path = root / "env.bin"
+            default_path = root / "default.bin"
+            for path in (flag_path, env_path, default_path):
+                path.write_bytes(b"ok")
+            with mock.patch.dict(os.environ, {"TEST_AUDIT_PATH": str(env_path)}, clear=False):
+                self.assertEqual(
+                    resolve_input(flag_path, "TEST_AUDIT_PATH", "--lib", default_path), flag_path
+                )
+                self.assertEqual(
+                    resolve_input(None, "TEST_AUDIT_PATH", "--lib", default_path), env_path
+                )
+            with mock.patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(
+                    resolve_input(None, "TEST_AUDIT_PATH", "--lib", default_path), default_path
+                )
+                with self.assertRaises(AuditInputError):
+                    resolve_input(None, "TEST_AUDIT_PATH", "--lib", root / "missing.bin")
+        with self.assertRaises(argparse.ArgumentTypeError):
+            parse_opcode("0x10000")
+        with self.assertRaises(argparse.ArgumentTypeError):
+            parse_opcode("-1")
 
     def test_command_line_writes_identical_reports(self):
         audit, relocations = inputs()
