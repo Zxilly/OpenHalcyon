@@ -185,3 +185,53 @@ async fn tony_first_punch_and_alpha_core_charge_precede_their_dash() {
         }
     }
 }
+
+#[tokio::test]
+async fn deferred_amael_b_after_level_up_keeps_debit_adjacent_to_play_and_moves_dash_after_reveal()
+{
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(EntityTemplate::Amael.as_raw(), 244, 243);
+    let room = shared.lock().unwrap();
+    let dash = ForcedMove {
+        actor: 1500,
+        speed: 20.,
+        destination: [4., 0., 0.],
+        mode: ForcedMoveMode::Dash,
+    }
+    .encode();
+    let other_stop = halcyon_protocol::StopActorBody {
+        actor: 1505,
+        values: [1., 0., 2.],
+        flag: 0,
+    }
+    .encode();
+    let level_up = halcyon_protocol::LevelUpBody {
+        actor: 1500,
+        operand: 1,
+    }
+    .encode();
+    let debit = halcyon_protocol::ResourceChange {
+        actor: 1500,
+        value: -50.0,
+        index: halcyon_protocol::ActorResource::Energy.raw(),
+        set_mode: 0,
+        flags: [1, 0],
+    }
+    .message();
+    let play = Message::ability_point_used(1500, [4., 0., 0.], 1);
+    let reveal = packets::apply_buff(1500, 1500, 9001, BuffDefinition::Revealed, 3.6).unwrap();
+
+    let mut batch = [
+        dash.clone(),
+        other_stop.clone(),
+        level_up.clone(),
+        debit.clone(),
+        play.clone(),
+        reveal.clone(),
+    ];
+    order_dash_plays(&room.world, &mut batch);
+    assert_eq!(
+        batch,
+        [other_stop, level_up, debit, play, reveal, dash],
+        "0x0403 dash must move after play+reveal rather than splitting 0x041D from 0x0416"
+    );
+}

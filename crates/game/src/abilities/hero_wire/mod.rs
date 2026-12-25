@@ -910,7 +910,58 @@ fn self_reveal(message: &Message, actor: u32) -> bool {
                 && b.prefix.definition == BuffDefinition::Revealed.as_raw())
 }
 
+fn is_actor_energy_debit(message: &Message, actor: u32) -> bool {
+    halcyon_protocol::ResourceChange::read(message).is_some_and(|rc| {
+        rc.actor == actor
+            && rc.resource() == halcyon_protocol::ActorResource::Energy
+            && rc.set_mode == 0
+            && rc.value < 0.0
+    })
+}
+
+fn has_cast_debit_before_play(batch: &[Message], actor: u32, dash: usize, play: usize) -> bool {
+    let mut cursor = play;
+    if cursor > dash + 1
+        && batch[cursor - 1].is(crate::Opcode::MoveToCorrection)
+        && halcyon_protocol::PositionBody::read_body(&batch[cursor - 1].body)
+            .is_ok_and(|pos| pos.actor == actor)
+    {
+        cursor -= 1;
+    }
+    if cursor > dash + 1
+        && batch[cursor - 1].is(crate::Opcode::StopActor)
+        && halcyon_protocol::StopActorBody::read_exact_or_padded(&batch[cursor - 1].body)
+            .is_ok_and(|stop| stop.actor == actor)
+    {
+        cursor -= 1;
+    }
+    cursor > dash + 1 && is_actor_energy_debit(&batch[cursor - 1], actor)
+}
+
+fn has_actor_level_up_between(batch: &[Message], actor: u32, dash: usize, play: usize) -> bool {
+    batch[dash + 1..play].iter().any(|m| {
+        m.is(crate::Opcode::LevelUp)
+            && halcyon_protocol::LevelUpBody::read_exact_or_padded(&m.body)
+                .is_ok_and(|lvl| lvl.actor == actor)
+    })
+}
+
 fn play_before_dash(batch: &mut [Message], actor: u32, dash: usize, play: usize) {
+    // When `play` is preceded by its own cast energy debit (or was deferred
+    // past a same-tick `0x0434 LevelUp` for the same actor), swapping `play`
+    // ahead of `dash` would split `0x041D -> play` or move the cast back
+    // ahead of `LevelUp`. Move `0x0403` after `play` (+ optional reveal) instead.
+    if has_cast_debit_before_play(batch, actor, dash, play)
+        || has_actor_level_up_between(batch, actor, dash, play)
+    {
+        let end = if batch.get(play + 1).is_some_and(|m| self_reveal(m, actor)) {
+            play + 1
+        } else {
+            play
+        };
+        batch[dash..=end].rotate_left(1);
+        return;
+    }
     batch.swap(dash, play);
     if batch.get(play + 1).is_some_and(|m| self_reveal(m, actor)) {
         // Keep the reveal with its play, preserving intervening messages in order.
@@ -1059,6 +1110,25 @@ pub(crate) fn order_dash_plays(world: &World, batch: &mut [Message]) {
             if play.selector == SonicZoomAction::Dash as u8
                 || play.selector == SonicZoomAction::DashWithTarget as u8
             {
+                let cast_start = primary.unwrap_or(j);
+                if has_cast_debit_before_play(batch, motion.actor, i, cast_start)
+                    || has_actor_level_up_between(batch, motion.actor, i, cast_start)
+                {
+                    let end = if world.is_aral_lane()
+                        && batch
+                            .get(j + 1)
+                            .is_some_and(|m| m.is(Opcode::MoveToCorrection))
+                        && batch
+                            .get(j + 2)
+                            .is_some_and(|m| self_reveal(m, motion.actor))
+                    {
+                        j + 2
+                    } else {
+                        j
+                    };
+                    batch[i..=end].rotate_left(1);
+                    break;
+                }
                 if world.is_aral_lane() && vox::order_dash(batch, motion.actor, i, j) {
                     break;
                 }

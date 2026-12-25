@@ -654,6 +654,8 @@ impl Room<'_> {
                     self.aral_energy_regen(i, parts, events);
                     continue;
                 }
+            } else if self.is_5v5_enabled() && self.will_level_on_periodic_income(i, split) {
+                self.flush_5v5_hp_regen_before_income(i, events);
             }
             let cur_gold = self.entities.gold(i);
             if split {

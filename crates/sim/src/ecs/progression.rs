@@ -204,13 +204,33 @@ impl Room<'_> {
         }
     }
 
-    /// In 5v5 Rise, passive HP/energy regen accrues into `vitals` on every
-    /// 20 Hz tick while buffering its wire delta for the 1 Hz report. When a
-    /// hero levels up in `SpawnersAndEconomy` before `ActorTurns`, flush the
-    /// buffered regen (and the current 1 Hz tick's slice at the old level)
-    /// before `apply_level_up` so the client scales the exact same pool.
-    fn flush_5v5_regen_before_level_up(&mut self, i: usize, events: &mut Vec<Event>) {
-        const MIN_NON_REPORT_FLUSH: f32 = 0.2;
+    /// Minimum buffered passive regen to flush early on a non-1 Hz Varya pulse level-up.
+    const MIN_NON_REPORT_5V5_REGEN_FLUSH: f32 = 0.2;
+
+    /// Returns whether hero `i` is eligible to level up on the current periodic
+    /// income payment, using the pre-payment XP balance (matching `award_xp_from`
+    /// and `settle_split_xp`).
+    pub(super) fn will_level_on_periodic_income(&self, i: usize, split: bool) -> bool {
+        let level = self.entities.level(i);
+        if level >= 12 {
+            return false;
+        }
+        let Some(need) = self.native_xp_required(level) else {
+            return false;
+        };
+        if split {
+            let before = self.state.scores[i]
+                .pulse_balance
+                .unwrap_or(f64::from(self.entities.xp(i)));
+            before >= f64::from(need)
+        } else {
+            self.entities.xp(i) >= need
+        }
+    }
+
+    /// Accrues the current 1 Hz tick's passive HP/energy regen slice at the
+    /// hero's pre-level stats once per tick so both bars match before `0x0434`.
+    fn accrue_5v5_regen_slice_before_level_up(&mut self, i: usize) {
         let tick = self.state.tick;
         let report = tick > 0 && tick.is_multiple_of(crate::TICK_HZ);
         let id = self.entities[i].id;
@@ -261,9 +281,52 @@ impl Room<'_> {
             );
             self.entities.combat_clock_mut(i).passive_regen_tick = tick;
         }
+    }
+
+    /// In 5v5 Rise, retail emits natural HP regen (`0x041D/0`) *before* the
+    /// passive gold/XP payment (`0x041D/6`, `0x041D/8`), while energy regen
+    /// (`0x041D/2`) sits between XP and `0x0434 LevelUp`. Flush pending HP
+    /// regen ahead of the payment when this hero is about to level up.
+    pub(super) fn flush_5v5_hp_regen_before_income(&mut self, i: usize, events: &mut Vec<Event>) {
+        self.accrue_5v5_regen_slice_before_level_up(i);
+        let tick = self.state.tick;
+        let report = tick > 0 && tick.is_multiple_of(crate::TICK_HZ);
+        let id = self.entities[i].id;
         let hp_delta = {
             let pending = &mut self.entities.combat_clock_mut(i).pending_hp_regen;
-            if *pending > 0. && (report || *pending >= MIN_NON_REPORT_FLUSH) {
+            if *pending > 0. && (report || *pending >= Self::MIN_NON_REPORT_5V5_REGEN_FLUSH) {
+                std::mem::take(pending)
+            } else {
+                0.
+            }
+        };
+        if hp_delta > 0. {
+            events.push(
+                ProgressionEvent::HealthRegenerated {
+                    id,
+                    delta: hp_delta,
+                }
+                .into(),
+            );
+        }
+    }
+
+    /// In 5v5 Rise, passive HP/energy regen accrues into `vitals` on every
+    /// 20 Hz tick while buffering its wire delta for the 1 Hz report. When a
+    /// hero levels up in `SpawnersAndEconomy` before `ActorTurns`, flush any
+    /// remaining buffered regen before `apply_level_up` so the client scales
+    /// the exact same pool. For periodic-income level-ups, HP regen was
+    /// already flushed ahead of gold/XP so only energy regen (`0x041D/2`)
+    /// appears between XP (`0x041D/8`) and `0x0434 LevelUp`.
+    fn flush_5v5_regen_before_level_up(&mut self, i: usize, events: &mut Vec<Event>) {
+        self.accrue_5v5_regen_slice_before_level_up(i);
+        let tick = self.state.tick;
+        let report = tick > 0 && tick.is_multiple_of(crate::TICK_HZ);
+        let id = self.entities[i].id;
+        let energy_after = self.entities.energy(i);
+        let hp_delta = {
+            let pending = &mut self.entities.combat_clock_mut(i).pending_hp_regen;
+            if *pending > 0. && (report || *pending >= Self::MIN_NON_REPORT_5V5_REGEN_FLUSH) {
                 std::mem::take(pending)
             } else {
                 0.
@@ -280,7 +343,7 @@ impl Room<'_> {
         }
         let energy_delta = {
             let pending = &mut self.entities.combat_clock_mut(i).pending_energy_regen;
-            if *pending > 0. && (report || *pending >= MIN_NON_REPORT_FLUSH) {
+            if *pending > 0. && (report || *pending >= Self::MIN_NON_REPORT_5V5_REGEN_FLUSH) {
                 std::mem::take(pending)
             } else {
                 0.
@@ -291,7 +354,7 @@ impl Room<'_> {
                 ProgressionEvent::EnergyRestored {
                     id,
                     amount: energy_delta,
-                    energy: vitals.energy,
+                    energy: energy_after,
                 }
                 .into(),
             );

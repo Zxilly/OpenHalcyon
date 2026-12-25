@@ -3245,6 +3245,26 @@ mod tests {
         world.entities.set_xp(0, need);
 
         let events = world.step();
+        let gold_pos = events
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    Event::Progression(crate::ProgressionEvent::GoldAward { id: who, .. })
+                        if *who == id
+                )
+            })
+            .expect("hero 0 should receive passive gold on 1 Hz PeriodicIncome");
+        let xp_pos = events
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    Event::Progression(crate::ProgressionEvent::XpGain { id: who, .. })
+                        if *who == id
+                )
+            })
+            .expect("hero 0 should receive passive XP on 1 Hz PeriodicIncome");
         let level_pos = events
             .iter()
             .position(|e| {
@@ -3275,8 +3295,12 @@ mod tests {
             })
             .expect("5v5 level-up tick must flush pending energy regen");
         assert!(
-            hp_regen_pos < level_pos && en_regen_pos < level_pos,
-            "pending regen must precede 0x0434 LevelUp (hp={hp_regen_pos}, en={en_regen_pos}, lvl={level_pos})"
+            hp_regen_pos < gold_pos
+                && gold_pos < xp_pos
+                && xp_pos < en_regen_pos
+                && en_regen_pos < level_pos,
+            "5v5 level-up order must match retail HP -> gold -> XP -> energy -> LevelUp \
+             (hp={hp_regen_pos}, gold={gold_pos}, xp={xp_pos}, en={en_regen_pos}, lvl={level_pos})"
         );
         assert_eq!(world.entities.pending_hp_regen(0), 0.0);
         assert_eq!(world.entities.pending_energy_regen(0), 0.0);
