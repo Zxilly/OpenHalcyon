@@ -810,23 +810,20 @@ impl KitEffect {
                 }
                 let mut ctx = HeroKitContext::new(world, events, owner_idx);
                 for i in 0..ctx.room.entities.len() {
-                    if ctx.room.entities[i].kind != Kind::Hero || ctx.room.entities.hp(i) <= 0.0 {
+                    if ctx.room.entities[i].kind != Kind::Hero || (initial && i != owner_idx) {
                         continue;
                     }
                     let origin = ctx.room.entities.position(i);
                     let actor = ctx.room.entities[i].id;
-                    if initial {
-                        if i != owner_idx {
-                            continue;
-                        }
-                    } else {
-                        // HERO_ABILITY_LYRA_C_DESC: anyone already on this
-                        // gate when it forms must leave it before entering.
-                        // The lockout expires by distance, not on cooldown.
-                        if origin.dist(self.position) > *radius {
-                            initial_occupants.retain(|id| *id != actor);
-                            continue;
-                        }
+                    // Death ends the opening lockout even if the hero respawns
+                    // inside this gate. Only the caster's first transit ignores range.
+                    if ctx.room.entities.hp(i) <= 0.0
+                        || (!initial && origin.dist(self.position) > *radius)
+                    {
+                        initial_occupants.retain(|id| *id != actor);
+                        continue;
+                    }
+                    if !initial {
                         if tick == *opens_at {
                             initial_occupants.push(actor);
                         }

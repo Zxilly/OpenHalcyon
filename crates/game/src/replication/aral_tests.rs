@@ -43,10 +43,42 @@ pub(super) fn connect(room: &mut Room, seat: usize) -> mpsc::Receiver<Delivery> 
     rx
 }
 
+fn spend_boomstick_in_fog(room: &mut Room, source: u32, target: u32, team: u8) {
+    use halcyon_sim::{Command, TICK_HZ};
+
+    assert!(room.world.gwen_boomstick_ready(source));
+    room.world.command(source, Command::Attack(target)).unwrap();
+    for _ in 0..2 * TICK_HZ {
+        let events = room.world.step();
+        room.replicate(&events);
+        assert!(!room.visible[usize::from(team)].contains(&source));
+        if !room.world.gwen_boomstick_ready(source) {
+            room.world.command(source, Command::Stop).unwrap();
+            return;
+        }
+    }
+    panic!("Gwen did not spend Boomstick");
+}
+
+fn attack_overrides(batch: &[Message], actor: u32) -> Vec<(u32, Option<u32>)> {
+    batch
+        .iter()
+        .filter_map(|m| match m.fields() {
+            Ok(halcyon_protocol::Fields::AbilityOverride {
+                actor: owner,
+                key,
+                replacement,
+                ..
+            }) if owner == actor => Some((key, replacement)),
+            _ => None,
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn boomstick_reconciles_masked_sight_and_hidden_attacks_once_per_grant() {
     use halcyon_protocol::{BuffChange, BuffDefinition, Fields};
-    use halcyon_sim::{Command, TICK_HZ};
+    use halcyon_sim::TICK_HZ;
 
     let shared = room_with_six_seats();
     let mut room = shared.lock().unwrap();
@@ -94,20 +126,7 @@ async fn boomstick_reconciles_masked_sight_and_hidden_attacks_once_per_grant() {
             })
             .collect::<Vec<_>>()
     };
-    let overrides = |batch: &[Message]| {
-        batch
-            .iter()
-            .filter_map(|m| match m.fields() {
-                Ok(Fields::AbilityOverride {
-                    actor: owner,
-                    key,
-                    replacement,
-                    ..
-                }) if owner == actor => Some((key, replacement)),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
+    let overrides = |batch: &[Message]| attack_overrides(batch, actor);
     let applied = [8, 9, 10].map(|key| (key, Some(0)));
     let cancelled = |batch: &[Message], instance| {
         batch
@@ -115,19 +134,7 @@ async fn boomstick_reconciles_masked_sight_and_hidden_attacks_once_per_grant() {
             .filter_map(Message::buff_mutation)
             .any(|b| b.target == actor && b.instance == instance && b.change == BuffChange::Cancel)
     };
-    let spend = |room: &mut Room| {
-        room.world.command(source, Command::Attack(target)).unwrap();
-        for _ in 0..2 * TICK_HZ {
-            let events = room.world.step();
-            room.replicate(&events);
-            assert!(!room.visible[usize::from(team)].contains(&source));
-            if !room.world.gwen_boomstick_ready(source) {
-                room.world.command(source, Command::Stop).unwrap();
-                return;
-            }
-        }
-        panic!("Gwen did not spend Boomstick");
-    };
+    let spend = |room: &mut Room| spend_boomstick_in_fog(room, source, target, team);
     room.world.tick = 30 * TICK_HZ;
     room.replicate(&[]);
     assert!(
@@ -196,6 +203,77 @@ async fn boomstick_reconciles_masked_sight_and_hidden_attacks_once_per_grant() {
     let unchanged = drain();
     assert!(grants(&unchanged).is_empty());
     assert!(overrides(&unchanged).is_empty());
+}
+
+#[tokio::test]
+async fn boomstick_clears_witnessed_overrides_on_fog_death_before_an_unready_reveal() {
+    use halcyon_sim::TICK_HZ;
+
+    let shared = room_with_six_seats();
+    let mut room = shared.lock().unwrap();
+    room.phase(crate::RoomPhase::Running);
+    room.world
+        .select_hero(3, "Gwen", halcyon_data::GameData::builtin())
+        .unwrap();
+    room.world.enable_builtin_hero_kits();
+    let id = room.world.entities[3].id;
+    let actor = u32::from(wire_id(id));
+    let team = room.world.entities[0].team;
+    let far = room.world.entities.position(0);
+    let pad = room.world.aral_hero_pad(id).unwrap();
+    let mut rx = connect(&mut room, 0);
+    let opening = aral::opening(&mut room, 0, Some(team));
+    room.scene_views[0].declarations(&opening);
+    let mut drain = || {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .collect::<Batch>()
+    };
+    room.world.tick = 30 * TICK_HZ;
+    room.world.entities.set_position(0, pad);
+    room.replicate(&[]);
+    assert_eq!(
+        attack_overrides(&drain(), actor),
+        [8, 9, 10].map(|key| (key, Some(0)))
+    );
+    assert!(
+        room.scene_views[0]
+            .mirror
+            .get(id)
+            .unwrap()
+            .gwen_boomstick
+            .is_some()
+    );
+
+    room.world.entities.set_position(0, far);
+    room.replicate(&[]);
+    assert!(!room.visible[usize::from(team)].contains(&id));
+    let killer = room.world.entities[0].id;
+    let respawn = room.world.tick + 2 * TICK_HZ;
+    room.world.entities.set_hp(3, 0.);
+    room.world.entities.set_respawn(3, respawn);
+    room.replicate(&[LifecycleEvent::Death { id, killer }.into()]);
+    let death = drain();
+    assert!(death.iter().any(|m| m.is(Opcode::ActorDeath)));
+    assert_eq!(
+        attack_overrides(&death, actor),
+        [0, 8, 9, 10].map(|key| (key, None))
+    );
+
+    room.world.tick = respawn - 1;
+    let events = room.world.step();
+    assert!(events.contains(&Event::Lifecycle(LifecycleEvent::Respawn {
+        id,
+        position: pad
+    })));
+    room.replicate(&events);
+    let target = room.world.practice_spawn_dummy(pad);
+    spend_boomstick_in_fog(&mut room, id, target, team);
+    assert!(attack_overrides(&drain(), actor).is_empty());
+    room.world.entities.set_position(0, pad);
+    room.replicate(&[]);
+    assert!(room.visible[usize::from(team)].contains(&id));
+    assert!(attack_overrides(&drain(), actor).is_empty());
 }
 
 #[tokio::test]

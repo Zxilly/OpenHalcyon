@@ -4972,14 +4972,21 @@ pub(crate) fn route_aral(
             if let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = *event
                 && id != actor.id
                 && let Some(sent) = view.mirror.get(id)
-                && (sent.malene_dark_form.is_some() || sent.malene_attack.is_some())
             {
-                room.ability_wire.reconcile_malene(
-                    id,
-                    sent,
-                    room.world.tick,
-                    &mut seat.phase5_cleanup_clock,
-                );
+                if sent.gwen_boomstick.is_some() {
+                    // ActorDeath removes the ready buff but leaves the attack
+                    // slots installed on clients that witnessed the grant.
+                    EmpoweredAaOverride::boomstick(u32::from(wire_id(id)))
+                        .emit_clear(&mut seat.phase5_cleanup_clock);
+                }
+                if sent.malene_dark_form.is_some() || sent.malene_attack.is_some() {
+                    room.ability_wire.reconcile_malene(
+                        id,
+                        sent,
+                        room.world.tick,
+                        &mut seat.phase5_cleanup_clock,
+                    );
+                }
             }
         }
         contacts.place(

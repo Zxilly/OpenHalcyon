@@ -7053,6 +7053,52 @@ mod mage_mechanics {
     }
 
     #[test]
+    fn lyra_portal_accepts_an_opening_occupant_after_respawn_inside_the_gate() {
+        let (mut world, lyra, enemy) = matchup("Lyra");
+        let hero = &world.entities[enemy];
+        let id = hero.id;
+        let home = world.layout.home(id, hero.team, hero.kind);
+        let exit = Position {
+            x: home.x - 6.,
+            ..home
+        };
+        world.entities.set_position(0, home);
+        world.entities.set_position(enemy, home);
+        release(&mut world, AbilitySlot::C, CastTarget::Point(exit));
+        step_ticks(&mut world, TICK_HZ as usize);
+        let gate = world
+            .active_combat_children()
+            .find(|child| child.template == Child::LyraPortal && child.position == home)
+            .unwrap();
+        assert!(world.lyra_portal_access(gate.id).unwrap().0.contains(&id));
+
+        world.apply_damage(
+            lyra,
+            world.entities[0].team,
+            enemy,
+            10000.,
+            (crate::DamageSchool::True, crate::ImpactEffect::Standard),
+            &mut Vec::new(),
+        );
+        assert_eq!(world.entities.hp(enemy), 0.);
+        // Blitz Revamp returns the hero before Arcane Passage expires.
+        let respawn = world.tick + 4 * TICK_HZ;
+        world.entities.set_respawn(enemy, respawn);
+        let events = step_ticks(&mut world, 4 * TICK_HZ as usize + 1);
+        assert!(
+            events.contains(&Event::Lifecycle(crate::LifecycleEvent::Respawn {
+                id,
+                position: home,
+            }))
+        );
+        assert!(events.iter().any(|event| matches!(event,
+            Event::Combat(CombatEvent::ForcedMove {
+                actor, kind: crate::ForcedMoveKind::Portal, origin, destination, ..
+            }) if *actor == id && *origin == home && *destination == exit
+        )));
+    }
+
+    #[test]
     fn lyra_bulwark_blocks_enemy_dash_and_blink() {
         let (mut world, _, enemy) = matchup("Lyra");
         let start = Position { x: 31.0, y: 0.0 };
