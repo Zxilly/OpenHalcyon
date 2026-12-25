@@ -2287,7 +2287,7 @@ class StatefulInvariantTests(unittest.TestCase):
                     renewed = self.grant(6.05, 7, definition=333, actor=actor)
                     check = self.audit(banner, death, renewed, mode=b"*GameMode_5v5_SoloBots*", strict=True)[name]
                     self.assertTrue(check["pass"], check)
-                for actor, definition in [(self.ACTOR, 1061), (1501, 333)]:
+                for actor, definition in [(self.ACTOR, 61), (1501, 333)]:
                     first = self.grant(5.0, 7, definition=definition, actor=actor)
                     again = self.grant(6.05, 7, definition=definition, actor=actor)
                     check = self.audit(first, death, again, mode=b"*GameMode_5v5_SoloBots*", strict=True)[name]
@@ -2315,8 +2315,10 @@ class StatefulInvariantTests(unittest.TestCase):
 
         tree = audit.Tree(Path(__file__).resolve().parent.parent)
         cleared = audit.parse_cleared_by_death(tree)
-        ids = {raw for name, raw, _ in audit.parse_buff_enum(tree) if name in cleared}
-        self.assertEqual(ids, BUFF_DEFS_CLEARED_BY_DEATH)
+        named = {raw: name for name, raw, _ in audit.parse_buff_enum(tree)}
+        ids = {raw for raw, name in named.items() if name in cleared}
+        # The verifier also knows native definitions the Rust enum does not name.
+        self.assertEqual(ids, BUFF_DEFS_CLEARED_BY_DEATH & named.keys())
 
     def test_same_tick_respawn_grants_survive_pending_death_cleanup(self):
         respawn = frame(6.0, OP_ACTOR_RESPAWN, struct.pack(">Ifff", self.ACTOR, 1., 1.3, 2.))

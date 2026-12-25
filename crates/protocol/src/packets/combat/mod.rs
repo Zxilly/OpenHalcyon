@@ -1,6 +1,7 @@
 //! In-match combat, movement, lifecycle, buff, zone/orbit, ability, and item wire codecs.
 
 mod abilities;
+mod buff_flags;
 mod buffs;
 mod impacts;
 mod inventory;
@@ -17,6 +18,10 @@ pub use abilities::{
     PlayPfxAtLocation, PlayPointAbilityBody, PlayTargetAbilityBody, ProjectileAction,
     ProjectileFire, RequestCancelAbilityBody, RequestPointAbilityBody, RequestTargetAbilityBody,
     RequestUpgradeAbilityBody, TalentSelection, TreantOrbSelector,
+};
+pub use buff_flags::{
+    FLAG_CLIENT_EXPIRES_ON_TIMEOUT, FLAG_HITS_UNTARGETABLE, FLAG_SURVIVES_DEATH, NATIVE_BUFF_COUNT,
+    NATIVE_BUFF_FLAGS, NativeBuffFlags,
 };
 pub use buffs::{
     BuffApplication, BuffChange, BuffDefinition, BuffExtras, BuffMutation, BuffPrefix, BuffStack,

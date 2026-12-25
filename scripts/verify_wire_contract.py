@@ -99,6 +99,7 @@ from functools import cache
 import json
 import math
 from pathlib import Path
+import re
 import struct
 from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
@@ -176,12 +177,32 @@ VISIBILITY_BUFF_DEFS = {61, 62, 65, 66, 67, 68, 69, 70}
 ATTACK_REVEAL_DEFS = {61, 66}
 ATTACK_REVEAL_DURATION_BITS = 0x4066
 BUFF_PREFIX = struct.Struct(">IIHIH")
-# Native f2c=0 definitions, matching abilities::hero_wire::cleared_by_death.
-BUFF_DEFS_CLEARED_BY_DEATH = frozenset({
-    21, 22, 28, 35, 46, 259, 274, 278, 280, 281, 282, 333, 335, 347,
-    380, 396, 520, 572, 589, 601, 656, 691, 704, 810, 827, 857, 858, 968,
-    1066, 1161, 1162, 1164, 1165, 1363, 1364, 1365, 1366, 1372,
-})
+NATIVE_BUFF_FLAGS_SOURCE = (
+    Path(__file__).resolve().parent.parent / "crates/protocol/src/packets/combat/buff_flags.rs"
+)
+NATIVE_FLAG_SURVIVES_DEATH = 0x02
+
+
+def native_buffs_cleared_by_death(path=NATIVE_BUFF_FLAGS_SOURCE):
+    """Native f2c=0 definitions from the table compiled into the server."""
+    try:
+        source = path.read_text(encoding="utf-8")
+    except OSError:
+        # A standalone copy of this script has no Rust tree beside it.
+        return None
+    match = re.search(r"\bNATIVE_BUFF_FLAGS\s*:[^=]*=\s*\[([^\]]*)\]", source)
+    if not match:
+        raise ValueError(f"no NATIVE_BUFF_FLAGS in {path}")
+    flags = [int(value, 0) for value in re.findall(r"0x[\da-fA-F]+", match[1])]
+    return frozenset(raw for raw, flag in enumerate(flags) if not flag & NATIVE_FLAG_SURVIVES_DEATH)
+
+
+# Without the table only the generic crowd-control definitions are known to clear.
+STANDALONE_CLEARED_BY_DEATH = frozenset({21, 22, 28, 35, 46})
+_NATIVE_CLEARED_BY_DEATH = native_buffs_cleared_by_death()
+BUFF_DEFS_CLEARED_BY_DEATH = (
+    STANDALONE_CLEARED_BY_DEATH if _NATIVE_CLEARED_BY_DEATH is None else _NATIVE_CLEARED_BY_DEATH
+)
 # Sprint Boots, Stormguard Banner and Stormcrown also have inventory controllers.
 DEATH_CLEAR_INVENTORY_DEFS = frozenset({274, 333, 335})
 INFINITE_DURATION_BITS = 0xBC00

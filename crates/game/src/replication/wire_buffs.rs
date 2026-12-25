@@ -8,7 +8,7 @@
 //! instances.
 
 use crate::modes::scene::hero_passives;
-use halcyon_protocol::{BuffChange, BuffDefinition, Fields, Message, Opcode};
+use halcyon_protocol::{BuffChange, BuffDefinition, BuffPrefix, Fields, Message, Opcode};
 use halcyon_sim::TICK_HZ;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -405,8 +405,23 @@ impl WireBuffInstances {
         };
         let cleared = BuffDefinition::from_raw(buff.prefix.definition)
             .is_some_and(crate::abilities::hero_wire::cleared_by_death)
-            && !hero_passives::persists_through_death(buff.prefix);
+            && !Self::outlives_native_clear(buff.prefix);
         (expires, cleared)
+    }
+
+    /// Grants the captures keep across a death although the native table
+    /// clears their definition. Their wire handles must stay stable.
+    fn outlives_native_clear(prefix: BuffPrefix) -> bool {
+        hero_passives::persists_through_death(prefix)
+            || crate::abilities::hero_wire::idris::permanent_paths(prefix).is_some()
+            || crate::replication::rise_map::survives_death(prefix)
+            || (prefix.target == prefix.source
+                && matches!(
+                    BuffDefinition::from_raw(prefix.definition),
+                    Some(
+                        BuffDefinition::RebootCooldown | BuffDefinition::GlaiveAbilityPerkBloodsong
+                    )
+                ))
     }
 
     fn reserve(
@@ -934,10 +949,10 @@ mod tests {
     fn death_retires_only_local_death_grants_and_preserves_earlier_checkpoints() {
         let table = SharedWireBuffInstances::default();
         let banner = BuffDefinition::ItemStormguardBanner.as_raw();
-        let boots = BuffDefinition::ItemTravelBoots.as_raw();
+        let revealed = BuffDefinition::Revealed.as_raw();
         let batch = [
             application(1500, 7100, banner, PERMANENT),
-            application(1500, 7101, boots, PERMANENT),
+            application(1500, 7101, revealed, PERMANENT),
             application(1501, 7100, banner, PERMANENT),
         ];
         let before = send(&table, &batch);

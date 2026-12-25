@@ -135,76 +135,8 @@ impl ActiveWireBuff {
                     }
                     _ => false,
                 })
-            || survives_native_death(definition)
+            || definition.native_flags().survives_death()
     }
-}
-
-/// Known definitions with f2c=1 in kindred_buffs_table.json. All other
-/// known effects (including Stunned and IdrisABarrier) clear locally.
-fn survives_native_death(definition: BuffDefinition) -> bool {
-    use BuffDefinition as Buff;
-    matches!(
-        definition,
-        Buff::AttachCamera
-            | Buff::Invulnerable
-            | Buff::Revealed
-            | Buff::BlitzGloballyVisible
-            | Buff::BlitzTurretStats
-            | Buff::ShopGrantStoreAccessLevelDefaultStore
-            | Buff::ShopGrantStoreAccess5v5Base
-            | Buff::NexusLifeTimePfx
-            | Buff::NexusHitReactKraken
-            | Buff::TurretDamageAmp
-            | Buff::TurretShredsMinions
-            | Buff::TurretAttackableTarget
-            | Buff::TurretBackdoorBarrier
-            | Buff::TurretBackdoorBarrier5v5
-            | Buff::TurretDamageReduction5v5
-            | Buff::TurretGainPowerOverTime5v5
-            | Buff::TurretGainPowerPayload5v5
-            | Buff::TurretHitReactKraken
-            | Buff::TurretInvulnerable
-            | Buff::TurretInvulnerableFlyout
-            | Buff::VainNodeBackdoorBarrier
-            | Buff::ItemBonesawArmorShred
-            | Buff::ItemTeleportBootsStructureBarrier
-            | Buff::ItemSpellfireDamage
-            | Buff::AdagioArcaneFire
-            | Buff::GlaiveCritPfx
-            | Buff::KrulSpectralSmiteDebuff
-            | Buff::SkaarfBurn
-            | Buff::VoxResonanceProc
-            | Buff::VoxHitBySoundwave
-            | Buff::VoxEchoChamberBounce
-            | Buff::SkyeLockedOnTarget
-            | Buff::SkyeHardLockIndicator
-            | Buff::SkyeMissileHit
-            | Buff::BlackfeatherAImpactEffect
-            | Buff::BlackfeatherHeartThrob
-            | Buff::ReimFrostDoT
-            | Buff::KestrelTrapDamage
-            | Buff::LyraSpiritFlameHarm
-            | Buff::LanceGuardImpact
-            | Buff::LanceAutoAttackImpact
-            | Buff::LanceCritAttackImpact
-            | Buff::LanceEmpoweredAutoAttackImpact
-            | Buff::LanceBImpact
-            | Buff::BaptisteBTetherTarget
-            | Buff::BaptisteUltimateDot
-            | Buff::LyraBulwarkImmunity
-            | Buff::MaleneShadowBurst
-            | Buff::VaryaBeamDamage
-            | Buff::VaryaBeamFx
-            | Buff::VaryaChainBeamPrimary
-            | Buff::VaryaChainBeamSecondary
-            | Buff::VaryaSpearImpact
-            | Buff::VaryaSpearBeam
-            | Buff::VaryaBDamageBeam
-            | Buff::MagnusPerkProcDamagePfx
-            | Buff::MagnusCDamagePfx
-            | Buff::AnkaADaggerMark
-            | Buff::CaineCDamage
-    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1053,15 +985,15 @@ impl SplitMix64 {
 }
 
 /// One seat of one seeded room, seen through its connection.
-struct Client {
+pub(super) struct Client {
     queue: KnownQueue,
     rooms: Rooms,
-    room: Shared,
+    pub(super) room: Shared,
     player: Uuid,
     generation: u64,
     rx: mpsc::Receiver<Delivery>,
     model: WireClientModel,
-    history: Vec<(u64, Batch)>,
+    pub(super) history: Vec<(u64, Batch)>,
 }
 
 impl Client {
@@ -1079,7 +1011,7 @@ impl Client {
         Self::from_room(queue, rooms, room)
     }
 
-    fn from_room(queue: KnownQueue, rooms: Rooms, room: Shared) -> Self {
+    pub(super) fn from_room(queue: KnownQueue, rooms: Rooms, room: Shared) -> Self {
         let player = {
             let mut room = room.lock().unwrap();
             if let Some(generation) = room.seats[0].gameplay_peer().map(|peer| peer.generation) {
@@ -1181,7 +1113,7 @@ impl Client {
         self.rx = mpsc::channel(1).1;
     }
 
-    fn step(&mut self, orders: &[(u32, Command)]) {
+    pub(super) fn step(&mut self, orders: &[(u32, Command)]) {
         let mut room = self.room.lock().unwrap();
         let mut learned = Vec::new();
         for &(actor, order) in orders {
@@ -1209,7 +1141,7 @@ impl Client {
         self.drain(tick);
     }
 
-    fn drain(&mut self, tick: u64) {
+    pub(super) fn drain(&mut self, tick: u64) {
         let mut batch = Batch::new();
         while let Ok(delivery) = self.rx.try_recv() {
             let messages = delivery.messages();
@@ -1247,6 +1179,14 @@ const HEROES: [&str; 10] = [
 ];
 
 fn aral_room(seed: u64) -> (Rooms, Shared) {
+    // Consecutive seeds rotate every hero through the observed seat.
+    aral_room_with_heroes(
+        seed,
+        std::array::from_fn(|seat| HEROES[(seed as usize + seat * 3) % HEROES.len()]),
+    )
+}
+
+pub(super) fn aral_room_with_heroes(seed: u64, heroes: [&str; 6]) -> (Rooms, Shared) {
     let data = GameData::builtin();
     let rooms = Rooms::new(
         "127.0.0.1".parse().unwrap(),
@@ -1271,9 +1211,7 @@ fn aral_room(seed: u64) -> (Rooms, Shared) {
     {
         let mut room = shared.lock().unwrap();
         room.admitted = true;
-        for seat in 0..6 {
-            // Consecutive seeds rotate every hero through the observed seat.
-            let hero = HEROES[(seed as usize + seat * 3) % HEROES.len()];
+        for (seat, hero) in heroes.into_iter().enumerate() {
             room.world.select_hero(seat, hero, data).unwrap();
             room.picks[seat].name = hero.into();
         }

@@ -22,6 +22,17 @@ SCHEMA_VERSION = 1
 SEVERITIES = ("error", "warn", "info")
 
 BUFF_ENUM = Path("crates/protocol/src/packets/combat/buffs.rs")
+BUFF_FLAGS = BUFF_ENUM.with_name("buff_flags.rs")
+NATIVE_BUFF_COUNT = 1381
+# Native columns packed into each NATIVE_BUFF_FLAGS byte, lowest bit first.
+FLAG_CLIENT_EXPIRES_ON_TIMEOUT = 0x01
+FLAG_SURVIVES_DEATH = 0x02
+FLAG_HITS_UNTARGETABLE = 0x04
+FLAG_COLUMNS = (
+    ("f24", FLAG_CLIENT_EXPIRES_ON_TIMEOUT),
+    ("f2c", FLAG_SURVIVES_DEATH),
+    ("f2d", FLAG_HITS_UNTARGETABLE),
+)
 GAME_SOURCE = Path("crates/game/src")
 HERO_WIRE = GAME_SOURCE / "abilities/hero_wire"
 PACKETS = HERO_WIRE / "packets.rs"
@@ -286,14 +297,109 @@ def variants_in(source: str, anchor: str, opener: str, path: Path) -> tuple[dict
     }, source[start:end]
 
 
+def pack_flags(row: dict) -> int:
+    for column, _ in FLAG_COLUMNS:
+        if row[column] not in (0, 1):
+            raise AuditInputError(f"buff {row['id']} has a non-boolean {column}: {row[column]!r}")
+    return sum(bit for column, bit in FLAG_COLUMNS if row[column])
+
+
+def packed_table(rows: Iterable[dict]) -> list[int]:
+    """Pack the native table, which must cover every ID exactly once."""
+    rows = sorted(rows, key=lambda row: row["id"])
+    if [row["id"] for row in rows] != list(range(NATIVE_BUFF_COUNT)):
+        raise AuditInputError(f"the native buff table must hold IDs 0..{NATIVE_BUFF_COUNT - 1} exactly once")
+    return [pack_flags(row) for row in rows]
+
+
+def parse_buff_flags(tree: Tree) -> list[int]:
+    source = tree.read(BUFF_FLAGS)
+    match = re.search(r"\bNATIVE_BUFF_FLAGS\s*:[^=]*=\s*\[", source)
+    if not match:
+        raise AuditInputError(f"no `NATIVE_BUFF_FLAGS` in {BUFF_FLAGS.as_posix()}")
+    body = source[match.end():closing(source, match.end() - 1)]
+    return [int(item, 0) for item in re.findall(r"0x[\da-fA-F]+|\d+", body)]
+
+
+def render_buff_flags(source: str, flags: list[int]) -> str:
+    """Replace the array body, leaving the handwritten accessors alone."""
+    rows = "".join(
+        "    " + " ".join(f"0x{flag:02x}," for flag in flags[start:start + 16]) + "\n"
+        for start in range(0, len(flags), 16)
+    )
+    pattern = r"(\bNATIVE_BUFF_FLAGS\s*:[^=]*=\s*\[)[^\]]*(\];)"
+    rendered, count = re.subn(pattern, lambda match: f"{match[1]}\n{rows}{match[2]}", source)
+    if count != 1:
+        raise AuditInputError(f"expected one `NATIVE_BUFF_FLAGS` array in {BUFF_FLAGS.as_posix()}")
+    return rendered
+
+
+def audit_buff_flags(tree: Tree, table: dict[int, dict]) -> tuple[list[Finding], dict]:
+    expected = packed_table(table.values())
+    actual = parse_buff_flags(tree)
+    where = (BUFF_FLAGS.as_posix(), line_at(tree.read(BUFF_FLAGS), tree.read(BUFF_FLAGS).index("NATIVE_BUFF_FLAGS")))
+    findings = []
+    if len(actual) != len(expected):
+        findings.append(Finding("native_buff_flags_length", "error", "NATIVE_BUFF_FLAGS", *where,
+                                f"{len(expected)} entries", f"{len(actual)} entries"))
+    matched = 0
+    for raw, (want, got) in enumerate(zip(expected, actual)):
+        if want == got:
+            matched += 1
+            continue
+        findings.append(Finding("native_buff_flags_drift", "error", f"{table[raw]['name']} ({raw})", *where,
+                                f"0x{want:02x}", f"0x{got:02x}", {"id": raw}))
+    return findings, {"native_buff_flags_matched": matched, "native_buff_flags_total": len(expected)}
+
+
+def table_driven(tree: Tree, path: Path, function: str) -> bool:
+    """Whether a Rust predicate falls back to the packed native table."""
+    source = tree.read(path)
+    match = re.search(rf"fn\s+{function}\s*\([^)]*\)[^{{]*", source)
+    if not match:
+        return False
+    start = source.index("{", match.end())
+    return "native_flags()" in source[start:closing(source, start)]
+
+
+def override_arms(tree: Tree, path: Path, function: str) -> dict[str, tuple[bool, int]]:
+    """Read explicit `BuffDefinition::X | ... => true|false` arms of a predicate."""
+    source = tree.read(path)
+    match = re.search(rf"fn\s+{function}\s*\([^)]*\)[^{{]*", source)
+    start = source.index("{", match.end())
+    arms = {}
+    arm = re.compile(r"((?:\|?\s*BuffDefinition::\w+\s*)+)=>\s*(true|false)")
+    for item in arm.finditer(source, start, closing(source, start)):
+        for variant in re.finditer(r"BuffDefinition::(\w+)", item[1]):
+            arms[variant[1]] = (item[2] == "true", line_at(source, item.start(1) + variant.start()))
+    return arms
+
+
+def table_predicate(tree: Tree, path: Path, function: str, bit: int) -> dict[str, int]:
+    """Variants for which `!flag`, after explicit overrides, is true."""
+    flags = parse_buff_flags(tree)
+    arms = override_arms(tree, path, function)
+    source = tree.read(path)
+    line = line_at(source, re.search(rf"fn\s+{function}\b", source).start())
+    return {
+        variant: arms.get(variant, (True, line))[1]
+        for variant, raw, _ in parse_buff_enum(tree)
+        if arms.get(variant, (raw < len(flags) and not flags[raw] & bit, line))[0]
+    }
+
+
 def parse_cancel_sets(tree: Tree) -> tuple[dict[str, int], dict[str, int], bool]:
     source = tree.read(PACKETS)
     cancels, body = variants_in(source, r"fn\s+requires_cancel_on_timeout\s*\([^)]*\)[^{]*", "{", PACKETS)
+    if table_driven(tree, PACKETS, "requires_cancel_on_timeout"):
+        cancels = table_predicate(tree, PACKETS, "requires_cancel_on_timeout", FLAG_CLIENT_EXPIRES_ON_TIMEOUT)
     marks, _ = variants_in(source, r"fn\s+is_kit_mark\s*\([^)]*\)[^{]*", "{", PACKETS)
     return cancels, marks, bool(re.search(r"\bis_kit_mark\s*\(", body))
 
 
 def parse_cleared_by_death(tree: Tree) -> dict[str, int]:
+    if table_driven(tree, HERO_WIRE_MOD, "cleared_by_death"):
+        return table_predicate(tree, HERO_WIRE_MOD, "cleared_by_death", FLAG_SURVIVES_DEATH)
     source = tree.read(HERO_WIRE_MOD)
     helper = r"fn\s+cleared_by_death\s*\([^)]*\)[^{]*"
     if re.search(helper, source):
@@ -848,6 +954,11 @@ def build_report(root: Path, buffs: Path, abilities: Path, units: Optional[Path]
     table = {row["id"]: row for row in load_rows(buffs, {"id", "name", "f24", "f2c", "f2d"})}
     heroes = load_rows(abilities, {"hero_id", "abilities"})
     buff_findings, buff_stats = audit_buffs(tree, table)
+    # Small synthetic trees have no packed table. The real tree always does.
+    if (root / BUFF_FLAGS).is_file():
+        flag_findings, flag_stats = audit_buff_flags(tree, table)
+        buff_findings += flag_findings
+        buff_stats.update(flag_stats)
     ability_findings, ability_stats = audit_abilities(tree, heroes)
     inputs = {"kindred_buffs": buffs.name, "abilities": abilities.name}
     stats = {**buff_stats, "native_buffs": len(table), **ability_stats}
@@ -940,6 +1051,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--buffs-table", "--kindred-buffs", type=Path, help="kindred_buffs_table.json")
     parser.add_argument("--abilities-json", type=Path, help="abilities.json")
+    parser.add_argument("--write-buff-flags", "--generate-buff-flags", action="store_true",
+                        help=f"regenerate {BUFF_FLAGS.as_posix()} from the native buff table and exit")
     parser.add_argument("--units-json", type=Path, help="optional units_full.json")
     parser.add_argument("--md-out", "--out-md", type=Path)
     parser.add_argument("--json-out", "--out-json", type=Path)
@@ -947,9 +1060,18 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parser.parse_args(argv)
     try:
         root = args.repo_root
+        buffs = resolve_input(args.buffs_table, "HALCYON_KINDRED_BUFFS_JSON", root / BUFFS_FALLBACK, "native buff table")
+        if args.write_buff_flags:
+            flags = packed_table(load_rows(buffs, {"id", "name", "f24", "f2c", "f2d"}))
+            path = root / BUFF_FLAGS
+            rendered = render_buff_flags(path.read_text(encoding="utf-8"), flags)
+            with path.open("w", encoding="utf-8", newline="") as output:
+                output.write(rendered)
+            print(f"wrote {len(flags)} buff flags to {BUFF_FLAGS.as_posix()}")
+            return 0
         report = build_report(
             root,
-            resolve_input(args.buffs_table, "HALCYON_KINDRED_BUFFS_JSON", root / BUFFS_FALLBACK, "native buff table"),
+            buffs,
             resolve_input(args.abilities_json, "HALCYON_ABILITIES_JSON", root / ABILITIES_FALLBACK, "ability table"),
             resolve_input(args.units_json, "HALCYON_UNITS_JSON", None, "unit table"),
         )

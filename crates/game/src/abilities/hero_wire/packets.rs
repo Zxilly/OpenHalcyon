@@ -413,24 +413,23 @@ pub(super) fn destroy_entity(actor: u32) -> Message {
     DestroyEntityBody { actor }.encode_padded()
 }
 
-/// Finite grants that need an explicit cancel on expiry (native f24=0).
+/// Finite grants that need an explicit cancel on expiry: native f24=0, plus the
+/// exceptions seen in captures.
 /// Kit marks determine grant ordering independently of expiry.
 pub(super) const fn requires_cancel_on_timeout(def: BuffDefinition) -> bool {
-    matches!(
-        def,
+    match def {
+        BuffDefinition::ItemStormguardBannerHitPfx
+        | BuffDefinition::GlaiveCritPfx
+        | BuffDefinition::RebootCooldown
+        | BuffDefinition::GwenPerkTimer => false,
         BuffDefinition::Untargetable
-            | BuffDefinition::LanceGuardOverdrive
-            | BuffDefinition::RonaWhirlwind
-            | BuffDefinition::RonaWhirlwindFortification
-            | BuffDefinition::TakaHeroicPerkKi
-            | BuffDefinition::IdrisPathHandler
-            | BuffDefinition::IdrisPerkWeaponPath
-            | BuffDefinition::IdrisPerkCrystalPath
-            | BuffDefinition::IdrisPerkHybridPath
-            | BuffDefinition::MaleneDarkForm
-            | BuffDefinition::AmaelACharged
-            | BuffDefinition::YlvaACharged
-    )
+        | BuffDefinition::LanceGuardOverdrive
+        | BuffDefinition::RonaWhirlwind
+        | BuffDefinition::RonaWhirlwindFortification
+        | BuffDefinition::AmaelACharged
+        | BuffDefinition::YlvaACharged => true,
+        _ => !def.native_flags().client_expires_on_timeout(),
+    }
 }
 
 pub(super) const fn is_kit_mark(def: BuffDefinition) -> bool {

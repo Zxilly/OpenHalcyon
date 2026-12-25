@@ -506,47 +506,7 @@ impl ActiveReconnectChild {
 /// The client clears these icons on death (f2c=0 in the native table).
 /// Attribute deltas owned by the grant still need to be reversed.
 pub(crate) const fn cleared_by_death(def: BuffDefinition) -> bool {
-    matches!(
-        def,
-        BuffDefinition::Stunned
-            | BuffDefinition::Slow
-            | BuffDefinition::Untargetable
-            | BuffDefinition::FlatSpeedBoost
-            | BuffDefinition::Taunt
-            | BuffDefinition::ItemHealingFlask
-            | BuffDefinition::ItemSprintBoots
-            | BuffDefinition::ItemSprintBootsSprint
-            | BuffDefinition::ItemJourneyBootsSprint
-            | BuffDefinition::ItemHalcyonChargersSprint
-            | BuffDefinition::ItemWarTreadsSpeed
-            | BuffDefinition::ItemStormguardBanner
-            | BuffDefinition::ItemStormcrown
-            | BuffDefinition::ItemProtectorContractBarrier
-            | BuffDefinition::KoshkaHeroicPerkBloodRush
-            | BuffDefinition::RingoAchillesShotSlow
-            | BuffDefinition::ArdanASlow
-            | BuffDefinition::RonaAttackFasterAfterSecondB
-            | BuffDefinition::BaronASlow
-            | BuffDefinition::SkyeLockedOnSkye
-            | BuffDefinition::ReimFrostSlow
-            | BuffDefinition::AlphaASlow
-            | BuffDefinition::LyraPortalRecentlyUsed
-            | BuffDefinition::GwenSlow
-            | BuffDefinition::IdrisABarrier
-            | BuffDefinition::TonyPerkBarrierControl
-            | BuffDefinition::TonyPerkBarrier
-            | BuffDefinition::VaryaQuickSpearAvailable
-            | BuffDefinition::JungleCrystalOrb5v5
-            | BuffDefinition::InaraASlow
-            | BuffDefinition::InaraBIsMarkedHero
-            | BuffDefinition::InaraCHasDashAvailable
-            | BuffDefinition::InaraCSpeedBoost
-            | BuffDefinition::AmaelPowerReady
-            | BuffDefinition::AmaelAChargeControl
-            | BuffDefinition::AmaelACharging
-            | BuffDefinition::AmaelACharged
-            | BuffDefinition::AmaelPowerPoseDamage
-    )
+    def.native_flags().cleared_by_death()
 }
 
 /// Returns `true` for vision/reveal buffs whose simulation timers refresh continuously while

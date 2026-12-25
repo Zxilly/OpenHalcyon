@@ -9666,7 +9666,8 @@ async fn same_tick_despawn_suppresses_only_the_buffs_cleared_by_death() {
         (SimBuffKind::Stun, enemy, BuffDefinition::Stunned, true),
         (SimBuffKind::Slow, enemy, BuffDefinition::Slow, true),
         (SimBuffKind::Slow, alpha, BuffDefinition::AlphaASlow, true),
-        (SimBuffKind::Silence, enemy, BuffDefinition::Silence, false),
+        // Native f2c=0, like the other crowd control above.
+        (SimBuffKind::Silence, enemy, BuffDefinition::Silence, true),
     ];
     // The world drops a dead minion before its buff removals are encoded, so
     // only the death event can tell a kill from any other despawn.
