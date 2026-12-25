@@ -276,9 +276,10 @@ pub(super) fn storm(
     frames: &mut AbilityTickFrames,
 ) {
     use halcyon_sim::AbilitySlot;
-    let Some(actor) = world.entities.iter_views().find(|e| e.id == source) else {
+    let Some(index) = world.entities.iter().position(|e| e.id == source) else {
         return;
     };
+    let actor = world.entities.view(index);
     let Some(selector) = super::catalog::primary_selector(actor.type_id, AbilitySlot::C) else {
         return;
     };
@@ -290,12 +291,23 @@ pub(super) fn storm(
     if cost > 0. {
         out.push(crate::abilities::legacy::energy::payment(source, cost));
     }
+    // ARAL 00 #34553..34555: a moving Varya stops between the energy debit and PlayTargetAbility.
+    let origin = actor.position();
+    if world
+        .entities
+        .movement_step(index, started.saturating_sub(1))
+        .is_some()
+    {
+        out.push(crate::replication::slots::point_move::stop(
+            world, source, origin,
+        ));
+    }
     out.push(Message::ability_target_used(
         wire_id(source).into(),
         u32::MAX,
         selector,
     ));
-    super::field::reveal_cast(source, actor.position(), state, &mut out);
+    super::field::reveal_cast(source, origin, state, &mut out);
     for effect in [Effect::StormCast { started }, Effect::Storm] {
         out.push(Pulse::start(state, started, source, source, effect).live());
     }

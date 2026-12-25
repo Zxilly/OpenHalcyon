@@ -88,11 +88,13 @@ impl Cast {
             // 02 #16560..62 and #27454..56 anchor the cast before the backstep.
             (Some(Hero::Inara), B, CastTarget::Point(_)) => Play(Position, Reveal),
             (Some(Hero::Inara), C, _) => Play(Position, Reveal),
-            // 01 #4050..53 (40/40 Caine A casts) and 02 #6744..46, #14960..63.
+            // 01 #4050..53 (40/40 Caine A casts), #26778..81 (Caine C), #4421..25 (Amael B),
+            // #33535..39 (Reim C), #33665..69 (Reim A), and 02 #6744..46, #14960..63.
             // Only an active walk adds 03FB; every cast anchors position and applies Reveal (61).
-            (Some(Hero::Alpha | Hero::Caine | Hero::Gwen | Hero::Inara), A, _) => {
-                Play(StopAndPosition, Reveal)
-            }
+            (Some(Hero::Alpha | Hero::Gwen | Hero::Inara), A, _)
+            | (Some(Hero::Caine), A | C, _)
+            | (Some(Hero::Amael), B, _)
+            | (Some(Hero::Reim), A | C, _) => Play(StopAndPosition, Reveal),
             // 01 #4001..08 stops an active walk before PlayTargetAbility without adding a post-play anchor.
             (Some(Hero::Amael), A, _) => Play(StopOnly, Reveal),
             (Some(Hero::Alpha), B, _) => Play(StopAndPosition, targeted_sight(recipient)),
@@ -115,11 +117,10 @@ impl Cast {
             // All 50 Foesplitter plays in ARAL 04 have an anchor and 61.
             // Only the 35 hero or structure targets add global sight (66).
             (Some(Hero::Rona), B, _) => Play(Position, targeted_sight(recipient)),
-            (Some(Hero::Rona), A, _)
-            | (Some(Hero::Skaarf), B, _)
-            | (Some(Hero::Reim), A | C, _) => Play(Position, Reveal),
-            // ARAL 00 #9953..9955: a moving Lyra stops between the energy debit and PlayPointAbility.
-            (Some(Hero::Lyra), A, CastTarget::Point(_)) => Play(StopAndPosition, Sight::None),
+            (Some(Hero::Rona), A, _) | (Some(Hero::Skaarf), B, _) => Play(Position, Reveal),
+            // ARAL 00 #9953..9955 (Lyra A) and #38577..38580 (Lyra C): a moving Lyra stops
+            // between the energy debit and PlayPointAbility.
+            (Some(Hero::Lyra), A | C, CastTarget::Point(_)) => Play(StopAndPosition, Sight::None),
             (Some(Hero::Baptiste), A, CastTarget::Point(_)) => Cue::Baptiste,
             (Some(Hero::Karas), _, _) => Cue::Karas,
             (Some(Hero::Magnus), _, _) => Cue::Magnus,

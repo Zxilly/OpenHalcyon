@@ -317,6 +317,13 @@ impl Room<'_> {
                         policy.debit = DebitAt::Start;
                     }
                 }
+                // ARAL 00 #38577..38584 (Lyra C) and ARAL 01 #33535..33588 (Reim C):
+                // both pay, stop an active walk, and play immediately on cast start;
+                // their kits own the post-play portal and warning spawn delays.
+                (Some(Hero::Lyra | Hero::Reim), C) if aral => {
+                    policy.debit = DebitAt::Start;
+                    policy.windup = Windup::Fixed(0.);
+                }
                 _ => {}
             },
         }

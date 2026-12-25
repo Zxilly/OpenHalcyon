@@ -13,9 +13,10 @@ use halcyon_data::{AbilityAction, AbilitySetEntry, EntityTemplate};
 use halcyon_protocol::ce::KnownQueue;
 use halcyon_protocol::{
     ActorBounceBody, ActorResource, AttributeChange, BuyItemBody, ConfirmSceneOwnerBody,
-    EntitySpawnBody, GrantAbilityBody, ImpactBody, ItemAction, ItemGrantBody, LevelUpBody,
-    ModifyCooldownBody, NativeBuffFlags, OverrideAbilityBody, RequestPointAbilityBody,
-    RequestTargetAbilityBody, ResourceChange, TalentSelection, VisibilityBody, ZoneAction,
+    EntitySpawnBody, Fields, GrantAbilityBody, ImpactBody, ItemAction, ItemGrantBody, LevelUpBody,
+    ModifyCooldownBody, NativeBuffFlags, OverrideAbilityBody, ProjectileAction,
+    RequestPointAbilityBody, RequestTargetAbilityBody, ResourceChange, TalentSelection,
+    VisibilityBody, ZoneAction,
 };
 use halcyon_sim::{AbilitySlot, BasicItem, CastTarget, Command, Event, Kind, Position, TICK_HZ};
 use serde::{Deserialize, Deserializer, de::Error as _};
@@ -74,6 +75,13 @@ const ALPHA_TERMINATION_CHARGE_BUFF: u16 = 686;
 const ALPHA_TERMINATION_BARRIER_BUFF: u16 = 687;
 const YLVA_BINDING_MINE_TEMPLATE: u32 = 437;
 const INARA_DANCE_SLOW_BUFF: u16 = 1161;
+const VARYA_ARC_CHARGE_BUFF: u16 = 977;
+const VARYA_STORM_WARNING_BUFF: u16 = 982;
+const LYRA_PORTAL_TEMPLATE: u32 = 270;
+const ALPHA_PRIME_DIRECTIVE_SCAN_BUFF: u16 = 692;
+const ALPHA_THRUSTER_PFX_BUFF: u16 = 693;
+const REIM_VALKYRIE_WARNING_TEMPLATE: u32 = 383;
+const RINGO_HELLFIRE_OPERAND: u16 = 94;
 const STUNNED_BUFF: u16 = 22;
 /// Body offsets shared by `0x043E` and `0x043F`.
 const BUFF_INSTANCE_OFFSET: usize = 10;
@@ -226,6 +234,11 @@ enum MicroAction {
         x: f32,
         z: f32,
     },
+    /// Caine C (Lock and Load) fired after opening reload finishes so the 12->11 magazine decrement fires.
+    CastCaineLockAndLoad {
+        x: f32,
+        z: f32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -292,6 +305,9 @@ enum PacketConstraint {
     },
     EntitySpawn {
         template: u32,
+    },
+    Projectile {
+        operand: u16,
     },
 }
 
@@ -372,6 +388,9 @@ enum PacketDetail {
     },
     EntitySpawn {
         template: u32,
+    },
+    Projectile {
+        operand: u16,
     },
 }
 
@@ -488,6 +507,9 @@ impl PacketConstraint {
             }
             (Self::EntitySpawn { template }, PacketDetail::EntitySpawn { template: actual }) => {
                 template == actual
+            }
+            (Self::Projectile { operand }, PacketDetail::Projectile { operand: actual }) => {
+                operand == actual
             }
             _ => false,
         }
@@ -788,6 +810,7 @@ impl Replay {
             MicroAction::CastLyraSigilOnAllies { .. }
             | MicroAction::TonyJawbreakerPunch
             | MicroAction::CastCaineQuickDraw { .. } => Some((0, 1)),
+            MicroAction::CastCaineLockAndLoad { .. } => Some((2, 1)),
             _ => None,
         };
         if let Some((slot, ranks)) = learned {
@@ -910,7 +933,10 @@ impl Replay {
                 );
             }
         }
-        if matches!(fixture.action, MicroAction::CastCaineQuickDraw { .. }) {
+        if matches!(
+            fixture.action,
+            MicroAction::CastCaineQuickDraw { .. } | MicroAction::CastCaineLockAndLoad { .. }
+        ) {
             self.command(Command::Learn(AbilitySlot::B));
             // Wait for Caine's opening ARAL reload (2.0 s) so Quick Draw starts at 12 rounds.
             for _ in 0..50 {
@@ -1557,6 +1583,16 @@ impl Replay {
                     },
                 );
             }
+            MicroAction::CastCaineLockAndLoad { x, z } => {
+                let origin = self.subject_position();
+                self.request_point_cast(
+                    AbilitySlot::C,
+                    Position {
+                        x: origin.x + x,
+                        y: origin.y + z,
+                    },
+                );
+            }
             MicroAction::AdvanceToRespawn => {
                 self.kill(f32::MAX);
                 for _ in 0..RESPAWN_LIMIT_TICKS {
@@ -1778,6 +1814,14 @@ fn decode(message: &Message, definitions: &mut BTreeMap<u32, u16>) -> PacketDeta
                     }
                 })
             }
+            Some(Opcode::FireProjectile) => match message.fields() {
+                Ok(Fields::Projectile(ProjectileAction::FireTracked(fire))) => {
+                    Some(PacketDetail::Projectile {
+                        operand: fire.operand,
+                    })
+                }
+                _ => None,
+            },
             _ => None,
         };
     detail.unwrap_or(PacketDetail::Opaque)
@@ -2986,6 +3030,212 @@ async fn micro_trace_rise_solo_inara_a_dance_of_leaves() {
         })
         .count();
     assert_eq!(slows, 1, "Dance of Leaves must apply slow buff 1161 once");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_varya_b_arc_recursion() {
+    let actual = checked_replay("aral_cast_varya_b_arc_recursion");
+    let arc_charge = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(VARYA_ARC_CHARGE_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        arc_charge, 1,
+        "Arc Recursion must grant charge buff 977 once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_varya_c_anvils_hammer() {
+    let actual = checked_replay("aral_cast_varya_c_anvils_hammer");
+    let stops = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::StopActor
+        })
+        .count();
+    assert_eq!(
+        stops, 1,
+        "moving Anvil's Hammer cast must stop the walk once"
+    );
+    for role in [ActorRoleOnWire::Target, ActorRoleOnWire::Target2] {
+        let warnings = actual
+            .iter()
+            .filter(|packet| {
+                packet.actor == role
+                    && packet.opcode == Opcode::ApplyBuffCompact
+                    && packet.detail
+                        == PacketDetail::Buff {
+                            definition: Some(VARYA_STORM_WARNING_BUFF),
+                        }
+            })
+            .count();
+        assert_eq!(
+            warnings, 1,
+            "{role:?} must receive Anvil's Hammer warning 982 once"
+        );
+    }
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_lyra_c_arcane_passage() {
+    let actual = checked_replay("aral_cast_lyra_c_arcane_passage");
+    let portals = actual
+        .iter()
+        .filter(|packet| {
+            packet.opcode == Opcode::EntitySpawn
+                && packet.detail
+                    == PacketDetail::EntitySpawn {
+                        template: LYRA_PORTAL_TEMPLATE,
+                    }
+        })
+        .count();
+    assert_eq!(
+        portals, 2,
+        "Arcane Passage must spawn both portal endpoints (270)"
+    );
+    let teleports = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::TeleportTo
+        })
+        .count();
+    assert_eq!(
+        teleports, 1,
+        "Arcane Passage must teleport Lyra through the portal once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_alpha_a_prime_directive() {
+    let actual = checked_replay("aral_cast_alpha_a_prime_directive");
+    let scans = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(ALPHA_PRIME_DIRECTIVE_SCAN_BUFF),
+                    }
+        })
+        .count();
+    let cancels = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::CancelBuff
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(ALPHA_PRIME_DIRECTIVE_SCAN_BUFF),
+                    }
+        })
+        .count();
+    let thrusters = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(ALPHA_THRUSTER_PFX_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        (scans, cancels, thrusters),
+        (1, 1, 1),
+        "Prime Directive must grant scan 692, cancel it on lock, and apply thruster 693 once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_reim_c_valkyrie() {
+    let actual = checked_replay("aral_cast_reim_c_valkyrie");
+    let warnings = actual
+        .iter()
+        .filter(|packet| {
+            packet.opcode == Opcode::EntitySpawn
+                && packet.detail
+                    == PacketDetail::EntitySpawn {
+                        template: REIM_VALKYRIE_WARNING_TEMPLATE,
+                    }
+        })
+        .count();
+    assert_eq!(
+        warnings, 1,
+        "Valkyrie must spawn one warning entity (template 383)"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_caine_c_lock_and_load() {
+    let actual = checked_replay("aral_cast_caine_c_lock_and_load");
+    let shots = actual
+        .iter()
+        .filter(|packet| packet.opcode == Opcode::FirePointProjectile)
+        .count();
+    let stacks = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ModifyBuffStack
+                && packet.detail == PacketDetail::BuffStack { count: 11 }
+        })
+        .count();
+    assert_eq!(
+        (shots, stacks),
+        (1, 1),
+        "Lock and Load must fire 1 bullet and decrement Double Bullets magazine to 11 once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_dash_amael_b_point_dash() {
+    let actual = checked_replay("aral_dash_amael_b_point_dash");
+    let stops = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::StopActor
+        })
+        .count();
+    let dashes = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::AutoMoveTo
+        })
+        .count();
+    assert_eq!(
+        (stops, dashes),
+        (1, 1),
+        "moving Amael B must emit one StopActor and one AutoMoveTo dash"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_ringo_c_hellfire_brew() {
+    let actual = checked_replay("aral_cast_ringo_c_hellfire_brew");
+    let fireballs = actual
+        .iter()
+        .filter(|packet| {
+            packet.opcode == Opcode::FireProjectile
+                && packet.detail
+                    == PacketDetail::Projectile {
+                        operand: RINGO_HELLFIRE_OPERAND,
+                    }
+        })
+        .count();
+    assert_eq!(
+        fireballs, 1,
+        "Hellfire Brew must launch one operand-94 fireball after channel"
+    );
 }
 
 #[tokio::test]

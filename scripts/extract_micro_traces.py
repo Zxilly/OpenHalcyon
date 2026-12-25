@@ -84,6 +84,7 @@ ORBIT_CENTER_OFFSET = 12
 ZONE_SOURCE_OFFSET = 4
 ZONE_RADIUS_OFFSET = 12
 ZONE_FLAG_OFFSET = 24
+PROJECTILE_OPERAND_OFFSET = 12
 
 HEALTH = 0
 ENERGY = 2
@@ -137,6 +138,8 @@ class Slice(NamedTuple):
     next_target_opcodes: tuple[int, ...] = ()
     # Sources kept for HealthImpact targeting the subject when unrelated hits occur.
     self_impact_sources: Optional[frozenset[int]] = None
+    # Projectile operands kept for 0x040D FireProjectile when unrelated shots occur.
+    projectile_operands: Optional[frozenset[int]] = None
 
 
 def state(**changes) -> dict:
@@ -469,6 +472,64 @@ SLICES = (
           {"kind": "cast_self_ability", "slot": 0, "rank": 1}, 6,
           buffs=frozenset({61, 1161}), target=0x05F2, target_opcodes=(APPLY_BUFF_COMPACT,),
           resources=frozenset({(ENERGY, -1)})),
+    # Varya B (Arc Recursion) pays energy, plays self selector 4, and stacks Reveal (61) plus the arc buffs 969/970/973/977.
+    Slice("aral_cast_varya_b_arc_recursion", ARAL, (26807, 26814), 0x05E0,
+          (MODIFY_RESOURCE, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, APPLY_BUFF_EXTENDED),
+          "aral", "Varya", 1, state(position=[0.0, 0.0]),
+          {"kind": "cast_self_ability", "slot": 1, "rank": 1}, 2,
+          viewer="enemy", resources=frozenset({(ENERGY, -1)})),
+    # Varya C (Anvil's Hammer) pays energy, stops an active walk, plays selector 8, applies 61/980/979, and warns enemies (982).
+    Slice("aral_cast_varya_c_anvils_hammer", ARAL, (34553, 34562), 0x05E0,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, APPLY_BUFF_EXTENDED),
+          "aral", "Varya", 6,
+          state(position=[0.0, 0.0], target_hero="Idris", target_position=[4.0, 0.0],
+                target2_hero="Alpha", target2_position=[6.0, 0.0]),
+          {"kind": "cast_self_ability", "slot": 2, "rank": 1}, 4,
+          buffs=frozenset({61, 979, 980, 982}), viewer="enemy",
+          target=0x05DC, second_target=0x05DD, target_opcodes=(APPLY_BUFF_COMPACT,),
+          resources=frozenset({(ENERGY, -1)})),
+    # Lyra C (Arcane Passage) pays energy, stops an active walk, plays point selector 3, spawns both portals (270), teleports (0x0409), and grants 704/706/707.
+    Slice("aral_cast_lyra_c_arcane_passage", ARAL, (38577, 38655), 0x05DE,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_POINT_ABILITY, ENTITY_SPAWN, TELEPORT_TO, APPLY_BUFF_COMPACT),
+          "aral", "Lyra", 6, state(position=[0.0, 0.0]),
+          {"kind": "cast_point_ability", "slot": 2, "x": 6.0, "z": 0.0}, 15,
+          buffs=frozenset({704, 706, 707}), viewer="enemy", resources=frozenset({(ENERGY, -1)})),
+    # Alpha A (Prime Directive) stops walk, scans with directed projectile + 692, locks target (sel=3, 61/66), cancels 692, detonates scan, and lunges via 693 + 0x0403.
+    Slice("aral_cast_alpha_a_prime_directive", ARAL, (10653, 10794), 0x05DD,
+          (STOP_ACTOR, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, FIRE_DIRECTED_PROJECTILE,
+           PLAY_TARGET_ABILITY, CANCEL_BUFF, DETONATE_PROJECTILE, AUTO_MOVE_TO),
+          "aral", "Alpha", 1,
+          state(position=[-6.0, 0.0], target_hero="Lance", target_position=[0.0, 0.0]),
+          {"kind": "cast_point_ability", "slot": 0, "x": 6.0, "z": 0.0}, 35,
+          buffs=frozenset({61, 66, 692, 693}), viewer="teammate", target=0x05E1),
+    # Reim C (Valkyrie) pays energy, stops an active walk, plays point selector 2 + Reveal (61), and spawns the Valkyrie warning entity (383).
+    Slice("aral_cast_reim_c_valkyrie", ARAL_8033, (33535, 33588), 0x05E1,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, ENTITY_SPAWN),
+          "aral", "Reim", 6, state(position=[0.0, 0.0]),
+          {"kind": "cast_point_ability", "slot": 2, "x": 4.0, "z": 0.0}, 20,
+          buffs=frozenset({61}), viewer="teammate", resources=frozenset({(ENERGY, -1)})),
+    # Caine C (Lock and Load) stops walk, plays point selector 2 + Reveal (61), fires bullet (0x040E), decrements Double Bullets magazine (11) + 1205, and hits Reim.
+    Slice("aral_cast_caine_c_lock_and_load", ARAL_8033, (26778, 26832), 0x05DC,
+          (STOP_ACTOR, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, FIRE_POINT_PROJECTILE,
+           MODIFY_BUFF_STACK, HEALTH_IMPACT),
+          "aral", "Caine", 6,
+          state(position=[0.0, 0.0], target_hero="Reim", target_position=[4.8, 0.0], talent_slot=2),
+          {"kind": "cast_caine_lock_and_load", "x": 6.0, "z": 0.0}, 25,
+          buffs=frozenset({61, 1205}), viewer="enemy", target=0x05E1),
+    # Amael B (Thump) pays energy, stops an active walk, plays point selector 1 + Reveal (61), and dashes via 0x0403 AutoMoveTo.
+    Slice("aral_dash_amael_b_point_dash", ARAL_8033, (4421, 4426), 0x05E0,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, AUTO_MOVE_TO),
+          "aral", "Amael", 1, state(position=[0.0, 0.0]),
+          {"kind": "cast_point_ability", "slot": 1, "x": 4.0, "z": 0.0}, 6,
+          buffs=frozenset({61}), viewer="enemy", resources=frozenset({(ENERGY, -1)})),
+    # Ringo C (Hellfire Brew) pays energy, stops walk, plays target selector 2, channels 1.8s, launches fireball (operand 94), and reveals Ringo (61).
+    Slice("aral_cast_ringo_c_hellfire_brew", ARAL_B98D, (18992, 19234), 0x05E1,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_TARGET_ABILITY, FIRE_PROJECTILE, APPLY_BUFF_COMPACT),
+          "aral", "Ringo", 6,
+          state(position=[0.0, 0.0], target_hero="Glaive", target_position=[6.0, 0.0]),
+          {"kind": "cast_target_ability", "slot": 2}, 45,
+          buffs=frozenset({61}), viewer="enemy", target=0x05E0,
+          resources=frozenset({(ENERGY, -1)}), projectile_operands=frozenset({94})),
 )
 
 
@@ -589,7 +650,15 @@ def actor_role(
     return None
 
 
-def constraint(opcode: int, actor: int, body: bytes, granted: dict[tuple[int, int], int]) -> dict:
+def constraint(
+    opcode: int,
+    actor: int,
+    body: bytes,
+    granted: dict[tuple[int, int], int],
+    projectile_operands: Optional[frozenset[int]] = None,
+) -> dict:
+    if opcode == FIRE_PROJECTILE and projectile_operands is not None:
+        return {"kind": "projectile", "operand": struct.unpack_from(">H", body, PROJECTILE_OPERAND_OFFSET)[0]}
     if opcode == MODIFY_RESOURCE:
         value, index = struct.unpack_from(">fB", body, 4)
         exact = number(value) if index == GOLD else None
@@ -655,7 +724,9 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
         role = actor_role(spec, opcode, actor, packet[2:], directed_projectiles, orbit_children, zones)
         if role is None:
             continue
-        matcher = constraint(opcode, actor, packet[2:], granted)
+        matcher = constraint(opcode, actor, packet[2:], granted, spec.projectile_operands)
+        if matcher["kind"] == "projectile" and matcher["operand"] not in spec.projectile_operands:
+            continue
         if matcher["kind"] == "buff" and spec.buffs is not None and matcher["definition"] not in spec.buffs:
             continue
         if (matcher["kind"] == "resource" and spec.resources is not None
