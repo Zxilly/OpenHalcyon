@@ -2099,23 +2099,6 @@ impl Room<'_> {
         bonus
     }
 
-    /// Report continuous Rise gains with the next one-second regeneration
-    /// pulse. The map must be in place, since Alpha's meter depends on it.
-    pub(crate) fn credit_5v5_regen(&mut self, index: usize, hp: f32, energy: f32) {
-        // Only hero kits flush these totals.
-        if !self.is_5v5_enabled() || !self.hero_kit_enabled() {
-            return;
-        }
-        let primary_energy = self
-            .actor_secondary_resource(self.entities[index].id)
-            .is_none();
-        let clock = self.entities.combat_clock_mut(index);
-        clock.pending_hp_regen += hp.max(0.);
-        if primary_energy {
-            clock.pending_energy_regen += energy.max(0.);
-        }
-    }
-
     pub(crate) fn advance_5v5(&mut self, events: &mut Vec<Event>) {
         self.advance_recalls(events);
         let tick = self.tick;

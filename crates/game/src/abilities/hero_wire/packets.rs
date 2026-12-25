@@ -414,7 +414,8 @@ pub(super) fn destroy_entity(actor: u32) -> Message {
 }
 
 /// Finite grants that need an explicit cancel on expiry: native f24=0, plus the
-/// exceptions seen in captures.
+/// capture-verified overrides (4 f24=0 defs that expire without 0x0445 and 6 f24=1
+/// defs that still emit 0x0445 on timeout).
 /// Kit marks determine grant ordering independently of expiry.
 pub(super) const fn requires_cancel_on_timeout(def: BuffDefinition) -> bool {
     match def {
@@ -814,6 +815,72 @@ mod tests {
         assert!(end_buff(1500, 9001, true).is_none());
         let cancelled = end_buff(1500, 9001, false).expect("early cancel emits 0x0445");
         assert!(cancelled.is(Opcode::CancelBuff));
+    }
+
+    #[test]
+    fn requires_cancel_on_timeout_exceptions_match_native_table_diff() {
+        let mut forced_false = Vec::new();
+        let mut forced_true = Vec::new();
+        for raw in 0..=halcyon_protocol::MAX_KINDRED_BUFF_DEF_ID {
+            let Some(def) = BuffDefinition::from_raw(raw) else {
+                continue;
+            };
+            let table = !def.native_flags().client_expires_on_timeout();
+            let actual = requires_cancel_on_timeout(def);
+            if actual != table {
+                if actual {
+                    forced_true.push(def);
+                } else {
+                    forced_false.push(def);
+                }
+            }
+        }
+        assert_eq!(
+            forced_false,
+            vec![
+                BuffDefinition::ItemStormguardBannerHitPfx,
+                BuffDefinition::GlaiveCritPfx,
+                BuffDefinition::RebootCooldown,
+                BuffDefinition::GwenPerkTimer,
+            ]
+        );
+        assert_eq!(
+            forced_true,
+            vec![
+                BuffDefinition::Untargetable,
+                BuffDefinition::RonaWhirlwind,
+                BuffDefinition::RonaWhirlwindFortification,
+                BuffDefinition::LanceGuardOverdrive,
+                BuffDefinition::YlvaACharged,
+                BuffDefinition::AmaelACharged,
+            ]
+        );
+    }
+
+    #[test]
+    fn cleared_by_death_matches_native_table_and_covers_actor_death_sim_buffs() {
+        for raw in 0..=halcyon_protocol::MAX_KINDRED_BUFF_DEF_ID {
+            let Some(def) = BuffDefinition::from_raw(raw) else {
+                continue;
+            };
+            assert_eq!(
+                super::super::cleared_by_death(def),
+                def.native_flags().cleared_by_death(),
+                "{def:?}"
+            );
+        }
+        for def in [
+            BuffDefinition::IdrisAEmpoweredAttackAvailable,
+            BuffDefinition::IdrisRangedEmpoweredAttackAvailable,
+            BuffDefinition::AlphaCoreOverloadStacksBuff,
+            BuffDefinition::AlphaCoreOverloadStacksDebuff,
+            BuffDefinition::GlaiveAfterburnKnockbackWindUp,
+        ] {
+            assert!(
+                super::super::cleared_by_death(def),
+                "{def:?} must remain f2c=0 for ActorDeath sim_buffs suppression"
+            );
+        }
     }
 
     #[test]

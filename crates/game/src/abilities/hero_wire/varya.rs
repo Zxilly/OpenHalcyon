@@ -466,7 +466,7 @@ pub(super) fn take_quick_spear(state: &mut AbilityWireState, source: u32) -> Opt
     Some(state.varya_pulses.remove(pos).prefix)
 }
 
-/// Only these seven beam and impact definitions survive ActorDeath on their target.
+/// Native Varya beam and impact definitions with f2c=1 survive ActorDeath on their target.
 pub(super) fn clear_on_death(
     state: &mut AbilityWireState,
     frames: &mut AbilityTickFrames,
@@ -474,16 +474,8 @@ pub(super) fn clear_on_death(
 ) {
     let survives = |pulse: &Pulse| {
         pulse.target != victim
-            || matches!(
-                pulse.effect,
-                Effect::Damage
-                    | Effect::Beam
-                    | Effect::Primary
-                    | Effect::Secondary { .. }
-                    | Effect::SpearBeam { .. }
-                    | Effect::ArcBeam
-                    | Effect::Impact
-            )
+            || halcyon_protocol::NativeBuffFlags::from_raw(pulse.prefix.definition)
+                .is_some_and(halcyon_protocol::NativeBuffFlags::survives_death)
     };
     state.varya_pulses.retain(survives);
     // Observers receive these launches after ActorDeath has already cleared the victim.
@@ -756,5 +748,59 @@ mod tests {
             }));
             assert_eq!(&actual.body[..], expected);
         }
+    }
+
+    #[test]
+    fn clear_on_death_matches_native_survives_death_for_all_pulse_effects() {
+        let effects = [
+            Effect::Damage,
+            Effect::Beam,
+            Effect::Primary,
+            Effect::Secondary { previous: 2 },
+            Effect::SpearBeam { previous: 2 },
+            Effect::ArcBeam,
+            Effect::Barrier { amount: 100.0 },
+            Effect::Watch { quick: false },
+            Effect::Impact,
+            Effect::StormCast { started: 0 },
+            Effect::Storm,
+            Effect::EnemyWarning,
+            Effect::Windup,
+            Effect::StrikeHit(Def::VaryaStrikeHitA),
+            Effect::StrikeHit(Def::VaryaStrikeHitB),
+            Effect::StrikeHit(Def::VaryaStrikeHitC),
+            Effect::StrikeHit(Def::VaryaStrikeHitTalent),
+            Effect::QuickSpear,
+            Effect::Speed { cooldown: None },
+        ];
+        let mut state = AbilityWireState::default();
+        let mut frames = AbilityTickFrames::default();
+        for effect in effects {
+            let pulse = Pulse::start(&mut state, 0, 1, 2, effect);
+            frames.observer_beams.push(pulse);
+        }
+        clear_on_death(&mut state, &mut frames, 2);
+
+        let expected = vec![
+            Def::VaryaBeamDamage.as_raw(),
+            Def::VaryaBeamFx.as_raw(),
+            Def::VaryaChainBeamPrimary.as_raw(),
+            Def::VaryaChainBeamSecondary.as_raw(),
+            Def::VaryaSpearBeam.as_raw(),
+            Def::VaryaBDamageBeam.as_raw(),
+            Def::VaryaSpearImpact.as_raw(),
+        ];
+        let actual_pulses: Vec<u16> = state
+            .varya_pulses
+            .iter()
+            .map(|p| p.prefix.definition)
+            .collect();
+        let actual_beams: Vec<u16> = frames
+            .observer_beams
+            .iter()
+            .map(|p| p.prefix.definition)
+            .collect();
+        assert_eq!(actual_pulses, expected);
+        assert_eq!(actual_beams, expected);
     }
 }

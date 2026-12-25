@@ -352,8 +352,39 @@ impl Room<'_> {
         self.apply_5v5_energy_regen_pulse(i, events);
     }
 
+    /// Flushes any accumulated per-tick passive regen (Halcyon Fold / SoloMid /
+    /// non-Standard Blitz) before `apply_level_up` scales the hero's pools.
+    fn flush_pending_regen_before_level_up(&mut self, i: usize, events: &mut Vec<Event>) {
+        let hp_delta = std::mem::take(&mut self.entities.combat_clock_mut(i).pending_hp_regen);
+        let en_delta = std::mem::take(&mut self.entities.combat_clock_mut(i).pending_energy_regen);
+        if !self.hero_kit_enabled() || self.entities.hp(i) <= 0. || self.entities.is_rebooting(i) {
+            return;
+        }
+        let id = self.entities[i].id;
+        if hp_delta > 0. {
+            events.push(
+                ProgressionEvent::HealthRegenerated {
+                    id,
+                    delta: hp_delta,
+                }
+                .into(),
+            );
+        }
+        let vitals = self.entities.vitals(i);
+        if en_delta > 0. && vitals.max_energy > 1.0 && self.actor_secondary_resource(id).is_none() {
+            events.push(
+                ProgressionEvent::EnergyRestored {
+                    id,
+                    amount: en_delta,
+                    energy: vitals.energy,
+                }
+                .into(),
+            );
+        }
+    }
+
     pub(super) fn apply_earned_levels(&mut self, i: usize, events: &mut Vec<Event>) {
-        if self.is_5v5_enabled() && self.entities[i].kind == Kind::Hero {
+        if self.entities[i].kind == Kind::Hero {
             let prog = self.entities.progression(i);
             let need = self
                 .state
@@ -361,7 +392,11 @@ impl Room<'_> {
                 .native_xp_required(prog.level)
                 .unwrap_or_else(|| 90. + 8. * f32::from(prog.level - 1));
             if prog.level < 12 && prog.xp >= need {
-                self.flush_5v5_regen_before_level_up(i, events);
+                if self.is_5v5_enabled() {
+                    self.flush_5v5_regen_before_level_up(i, events);
+                } else {
+                    self.flush_pending_regen_before_level_up(i, events);
+                }
             }
         }
         let layout = &self.state.layout;

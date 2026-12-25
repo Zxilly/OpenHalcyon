@@ -1151,19 +1151,19 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
 
         // Ironguard Contract ambient health & energy regen.
         // On 5v5 Rise, Ironguard HP/energy regen is folded into the 1 Hz pulse
-        // so every point is replicated without sub-threshold drops.
-        if !room.is_5v5_enabled() && room.entities[i].has_item(BasicItem::IronguardContract) {
-            let mut v = room.entities.vitals(i);
-            let energy_before = v.energy;
-            v.energy = (v.energy + rules.ironguard_energy_regen * dt).min(v.max_energy);
-            room.entities.set_vitals_accounted(
-                i,
-                v,
-                crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
-            );
-            room.credit_5v5_regen(i, 0., v.energy - energy_before);
+        // so every point is replicated without sub-threshold drops. Elsewhere
+        // pulse at 1 Hz as well so both bars exceed the wire delta thresholds.
+        if !room.is_5v5_enabled()
+            && tick > 0
+            && tick.is_multiple_of(TICK_HZ)
+            && room.entities[i].has_item(BasicItem::IronguardContract)
+        {
+            if let Some(ev) = room.restore_energy(i, rules.ironguard_energy_regen) {
+                events.push(ev);
+            }
+            let v = room.entities.vitals(i);
             if v.hp < v.max_hp {
-                room.heal_regeneration(i, rules.ironguard_hp_regen * dt, events);
+                room.heal_regeneration(i, rules.ironguard_hp_regen, events);
             }
         }
 

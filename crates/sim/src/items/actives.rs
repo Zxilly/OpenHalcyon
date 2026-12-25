@@ -1926,9 +1926,12 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                 let step_hp =
                     hot.heal_per_tick * hot.amp * mw * room.entities.recovery_multiplier(i);
                 let rebooting = room.entities.is_rebooting(i);
+                // Off Rise there is no one-second pulse to fold this into, so
+                // every tick of potion energy carries its own receipt.
+                if let Some(ev) = room.restore_energy(i, hot.energy_per_tick) {
+                    events.push(ev);
+                }
                 let mut v = room.entities.vitals(i);
-                let energy_before = v.energy;
-                v.energy = (v.energy + hot.energy_per_tick).min(v.max_energy);
                 let mut heal_ev = None;
                 if step_hp > 0. && !rebooting {
                     let before = v.hp;
@@ -1948,7 +1951,6 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                     v,
                     crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
                 );
-                room.credit_5v5_regen(i, 0., v.energy - energy_before);
                 if let Some(ev) = heal_ev {
                     events.push(ev);
                 }

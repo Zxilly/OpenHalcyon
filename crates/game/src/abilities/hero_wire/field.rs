@@ -409,10 +409,7 @@ pub(super) struct Contact {
 impl Contact {
     /// Native field grants with f2c=1 keep their original timers on a dead hero.
     pub(super) fn survives_death(&self) -> bool {
-        matches!(
-            self.timed.definition,
-            BuffDefinition::LyraBulwarkImmunity | BuffDefinition::ReimFrostDoT
-        )
+        self.timed.definition.native_flags().survives_death()
     }
 
     pub(super) fn movement_key(&self, tick: u64) -> Option<(u32, u32)> {
@@ -915,5 +912,60 @@ pub(super) fn contacts(
             frames.impact_and_cleanup.push((contact.delivery(), batch));
             state.field_contacts.push(contact);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn field_contact_survives_death_matches_native_table() {
+        use BuffDefinition as Def;
+        const ALL_FIELD_CONTACT_DEFS: [Def; 20] = [
+            Def::ArdanArenaStunned,
+            Def::ArdanArenaImmunity,
+            Def::ReimFrostDoT,
+            Def::ReimFrostSlow,
+            Def::KarasGustSlow,
+            Def::GwenSlow,
+            Def::VoxSoundwaveSlow,
+            Def::ReimImmobilize,
+            Def::CelesteStarHit,
+            Def::CelesteCoreHit,
+            Def::SkaarfBurningGoopSlow,
+            Def::SkaarfGoopPoolSlow,
+            Def::LorelaiSplashdownSlow,
+            Def::LorelaiSplashdownSpeedBoost,
+            Def::RonaRupturedGroundFortifiedHealth,
+            Def::LyraBulwarkSlow,
+            Def::LyraBulwarkImmunity,
+            Def::LyraPortalRecentlyUsed,
+            Def::RonaStandingOnRupturedGround,
+            Def::ReimCSlow,
+        ];
+        let surviving: Vec<Def> = ALL_FIELD_CONTACT_DEFS
+            .into_iter()
+            .filter(|&definition| {
+                let contact = Contact {
+                    source: 1,
+                    target: 2,
+                    mobile_wall: None,
+                    timed: Timed {
+                        definition,
+                        instance: 1,
+                        source: 1500,
+                        until: 100,
+                    },
+                    stacks: 1,
+                    extra_value: None,
+                    applied_at: 0,
+                    duration: 1.0,
+                    movement_instance: None,
+                };
+                contact.survives_death()
+            })
+            .collect();
+        assert_eq!(surviving, vec![Def::ReimFrostDoT, Def::LyraBulwarkImmunity]);
     }
 }

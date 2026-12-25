@@ -1284,4 +1284,59 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn outlives_native_clear_exceptions_match_native_table_diff() {
+        let mut finite_self_overrides = Vec::new();
+        for raw in 0..=halcyon_protocol::MAX_KINDRED_BUFF_DEF_ID {
+            let Some(def) = BuffDefinition::from_raw(raw) else {
+                continue;
+            };
+            let msg = halcyon_protocol::BuffApplication {
+                prefix: BuffPrefix {
+                    target: 1500,
+                    source: 1500,
+                    instance: 9_001,
+                    definition: raw,
+                    duration_bits: THREE_SECONDS,
+                },
+                extras: None,
+                suffix: &[],
+            }
+            .to_message()
+            .expect("encode compact self buff");
+            let (_, cleared) = WireBuffInstances::application_lifetime(0, &msg);
+            let table = def.native_flags().cleared_by_death();
+            assert!(
+                !cleared || table,
+                "{def:?} cannot be cleared when native f2c=1"
+            );
+            if cleared != table {
+                finite_self_overrides.push(def);
+            }
+        }
+        assert_eq!(
+            finite_self_overrides,
+            vec![
+                BuffDefinition::GlaiveAbilityPerkBloodsong,
+                BuffDefinition::RebootCooldown,
+                BuffDefinition::CaineAmmoPerk,
+                BuffDefinition::CaineAmmoPerkTalent,
+            ]
+        );
+        // Permanent Idris path and Rise river survival overrides must also still be f2c=0
+        // in the native table (not stale overrides of definitions that already have f2c=1).
+        for def in [
+            BuffDefinition::RiverAuraChecker,
+            BuffDefinition::RiverCombatLockout,
+            BuffDefinition::IdrisPerkWeaponPath,
+            BuffDefinition::IdrisPerkCrystalPath,
+            BuffDefinition::IdrisPerkHybridPath,
+        ] {
+            assert!(
+                def.native_flags().cleared_by_death(),
+                "{def:?} already survives death in NATIVE_BUFF_FLAGS"
+            );
+        }
+    }
 }

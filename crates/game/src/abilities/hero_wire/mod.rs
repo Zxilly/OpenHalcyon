@@ -7517,10 +7517,7 @@ fn collect_event_frames(
                     .collect();
                 for key in dead_sim_buff_keys {
                     if let Some(active) = state.sim_buffs.remove(&key) {
-                        if !idris::is_attack_window(active.definition)
-                            && !alpha::is_overload(active.definition)
-                            && active.definition != BuffDefinition::GlaiveAfterburnKnockbackWindUp
-                            && !cleared_by_death(active.definition)
+                        if !cleared_by_death(active.definition)
                             && let Some(m) =
                                 packets::end_buff(active.target_wire, active.wire_instance, false)
                         {

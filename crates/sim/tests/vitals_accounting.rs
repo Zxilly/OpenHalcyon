@@ -117,6 +117,82 @@ const ACTOR_STAT_OWNERS: [&str; 13] = [
     "maps/sovereigns_5v5.rs",
     "maps/sovereigns_5v5/auras.rs",
 ];
+/// Actor respawn timer mutations (`Actors::set_respawn` / `ActorViewMut::set_respawn`).
+const RESPAWN_CALLS: [&str; 1] = [".set_respawn("];
+const RESPAWN_OWNERS: [&str; 3] = [
+    "ecs/progression/damage.rs",
+    "ecs/progression/defeat.rs",
+    "ecs/rules.rs",
+];
+/// Pending 1 Hz passive regen accumulators on `ActorCombatClock`.
+const PENDING_REGEN_FIELDS: [&str; 2] = [".pending_hp_regen", ".pending_energy_regen"];
+const PENDING_REGEN_OWNERS: [&str; 3] = ["ecs/components.rs", "ecs/progression.rs", "ecs/world.rs"];
+/// Level-up / tier growth helpers that mutate max HP, max energy, and stats directly.
+const GROWTH_CALLS: [&str; 4] = [
+    ".apply_growth(",
+    ".apply_level_up(",
+    ".apply_aral_level(",
+    ".apply_growth_with_hp_override(",
+];
+const GROWTH_OWNERS: [&str; 6] = [
+    "ecs/ace.rs",
+    "ecs/progression.rs",
+    "ecs/rules.rs",
+    "ecs/world.rs",
+    "maps/aral/turrets.rs",
+    "maps/blitz.rs",
+];
+/// Direct writes to ability slot cooldown deadlines (`cooldown_mut` or `rt.cooldown[slot] = ...`).
+const COOLDOWN_OWNERS: [&str; 13] = [
+    "combat/casting.rs",
+    "combat/casting/cooldown.rs",
+    "combat/casting/legacy.rs",
+    "ecs/rules.rs",
+    "heroes/engine/context.rs",
+    "heroes/engine/context/commit.rs",
+    "heroes/kits/blood_for_blood.rs",
+    "heroes/kits/red_mist.rs",
+    "heroes/kits/shimmer_strike.rs",
+    "heroes/native/reboot.rs",
+    "heroes/native/sigil.rs",
+    "heroes/native/skedaddle.rs",
+    "items/clockwork.rs",
+];
+/// Direct crowd-control and slow mutations on `Status`.
+const CONTROL_STATUS_CALLS: [&str; 15] = [
+    ".stun.apply(",
+    ".stun.grant(",
+    ".stun.clear(",
+    ".stun.expire(",
+    ".stun.set_unattributed(",
+    ".root.apply(",
+    ".root.clear(",
+    ".silence.apply(",
+    ".silence.clear(",
+    ".slow_from(",
+    ".slow_from_crystal(",
+    ".clear_slow(",
+    ".cleanse_controls(",
+    ".clear_movement_impairments(",
+    ".ability_slows.push(",
+];
+const CONTROL_STATUS_OWNERS: [&str; 15] = [
+    "combat/mod.rs",
+    "combat/status.rs",
+    "ecs/buffs.rs",
+    "ecs/control.rs",
+    "ecs/world.rs",
+    "heroes/engine/context.rs",
+    "heroes/engine/effects.rs",
+    "heroes/native/arcane_fire.rs",
+    "heroes/native/bulwark.rs",
+    "heroes/native/catherine.rs",
+    "heroes/native/lorelai.rs",
+    "heroes/native/skedaddle.rs",
+    "heroes/native/yates.rs",
+    "items/actives.rs",
+    "maps/sovereigns_5v5.rs",
+];
 const TEST_ATTRIBUTES: [&str; 2] = ["#[cfg(test)]", "#[test]"];
 /// The only file allowed to touch the vitals component directly.
 const VITALS_OWNER: &str = "ecs/actors.rs";
@@ -399,6 +475,92 @@ fn actor_stat_writes(source: &str) -> Vec<Violation> {
             text: line.trim().to_owned(),
         })
         .collect()
+}
+
+/// Whether a line mutates `pending_hp_regen` or `pending_energy_regen` directly
+/// (either via assignment or `&mut ...pending_*` such as `std::mem::take`).
+fn writes_pending_regen(line: &str) -> bool {
+    PENDING_REGEN_FIELDS.iter().any(|field| {
+        line.match_indices(field).any(|(at, _)| {
+            let rest = &line[at + field.len()..];
+            if rest.starts_with(|next: char| next.is_alphanumeric() || next == '_' || next == '(') {
+                return false;
+            }
+            starts_with_assignment(rest) || line[..at].contains("&mut")
+        })
+    })
+}
+
+fn pending_regen_writes(source: &str) -> Vec<Violation> {
+    let (code, _) = strip_test_items(&blank_non_code(source));
+    code.lines()
+        .enumerate()
+        .filter(|(_, line)| writes_pending_regen(line))
+        .map(|(index, line)| Violation {
+            line: index + 1,
+            text: line.trim().to_owned(),
+        })
+        .collect()
+}
+
+/// Whether a line mutates ability cooldown deadlines via `.cooldown_mut(` or `.cooldown[...] =`.
+fn writes_cooldown(line: &str) -> bool {
+    if line.contains(".cooldown_mut(") {
+        return true;
+    }
+    line.match_indices(".cooldown[").any(|(at, _)| {
+        let after = &line[at + ".cooldown[".len()..];
+        let Some(close) = after.find(']') else {
+            return false;
+        };
+        starts_with_assignment(&after[close + 1..])
+    })
+}
+
+fn cooldown_writes(source: &str) -> Vec<Violation> {
+    let (code, _) = strip_test_items(&blank_non_code(source));
+    code.lines()
+        .enumerate()
+        .filter(|(_, line)| writes_cooldown(line))
+        .map(|(index, line)| Violation {
+            line: index + 1,
+            text: line.trim().to_owned(),
+        })
+        .collect()
+}
+
+fn assert_known_owners(
+    owners: &[&str],
+    skip_vitals_owner: bool,
+    scan: impl Fn(&str) -> Vec<Violation>,
+    message: &str,
+) {
+    let mut report = Vec::new();
+    let mut idle_owners = owners.to_vec();
+    idle_owners.retain(|owner| *owner != VITALS_OWNER);
+    for (relative, source) in production_sources() {
+        if skip_vitals_owner && relative == VITALS_OWNER {
+            continue;
+        }
+        let writes = scan(&source);
+        if owners.contains(&relative.as_str()) {
+            if !writes.is_empty() {
+                idle_owners.retain(|owner| *owner != relative);
+            }
+            continue;
+        }
+        for write in writes {
+            report.push(format!(
+                "crates/sim/src/{relative}:{}: {}",
+                write.line, write.text
+            ));
+        }
+    }
+    assert!(report.is_empty(), "{message}:\n{}", report.join("\n"));
+    assert!(
+        idle_owners.is_empty(),
+        "audited owners that no longer write ({message}): {idle_owners:?}"
+    );
 }
 
 fn rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
@@ -700,6 +862,97 @@ fn the_scan_ignores_tests_comments_and_strings_but_not_code_after_them() {
     let source = "// a.set_hp(0, 1.)\nconst A: &str = \".set_vitals(\";\n#[cfg(test)]\nmod tests {\n    fn b() { a.set_hp(0, 1.); }\n}\n#[test]\nfn standalone_test() { a.set_hp(0, 1.); }\nfn c() { a.set_vitals(0, v); }\n";
     let lines: Vec<usize> = violations(source).iter().map(|found| found.line).collect();
     assert_eq!(lines, [9]);
+}
+
+#[test]
+fn production_respawn_writes_have_known_owners() {
+    assert_known_owners(
+        &RESPAWN_OWNERS,
+        true,
+        |source| call_violations(source, &RESPAWN_CALLS),
+        "respawn timer written outside audited owners; emit LifecycleEvent::Death or \
+         ProgressionEvent::RespawnTimer and register the owner",
+    );
+}
+
+#[test]
+fn production_pending_regen_writes_have_known_owners() {
+    assert_known_owners(
+        &PENDING_REGEN_OWNERS,
+        false,
+        pending_regen_writes,
+        "pending_hp_regen / pending_energy_regen written outside audited owners; \
+         ensure every accumulated point flushes on the 1 Hz pulse and before level-up",
+    );
+}
+
+#[test]
+fn the_pending_regen_scan_reports_writes_and_ignores_reads() {
+    let source = [
+        "clock.pending_hp_regen += 1.5;",
+        "clock.pending_energy_regen = 0.;",
+        "std::mem::take(&mut clock.pending_hp_regen);",
+        "let x = clock.pending_hp_regen;",
+        "let y = world.entities.pending_hp_regen(0);",
+        "if clock.pending_energy_regen == 0. {}",
+    ]
+    .join("\n");
+    let lines: Vec<usize> = pending_regen_writes(&source)
+        .iter()
+        .map(|found| found.line)
+        .collect();
+    assert_eq!(lines, [1, 2, 3]);
+}
+
+#[test]
+fn production_growth_calls_have_known_owners() {
+    assert_known_owners(
+        &GROWTH_OWNERS,
+        true,
+        |source| call_violations(source, &GROWTH_CALLS),
+        "actor growth helper called outside audited owners; emit ProgressionEvent::Level \
+         (or the matching tier/setup event) and register the owner",
+    );
+}
+
+#[test]
+fn production_cooldown_writes_have_known_owners() {
+    assert_known_owners(
+        &COOLDOWN_OWNERS,
+        true,
+        cooldown_writes,
+        "ability cooldown written outside audited owners; ensure the cast or cooldown \
+         reduction event replicates the deadline change and register the owner",
+    );
+}
+
+#[test]
+fn the_cooldown_scan_reports_writes_and_ignores_reads() {
+    let source = [
+        "self.entities.cooldown_mut(i)[0] = tick;",
+        "rt.cooldown[slot.idx()] = ready;",
+        "rt.cooldown[0] -= cut;",
+        "if self.tick < rt.cooldown[slot.idx()] {}",
+        "let rem = rt.cooldown[0].saturating_sub(tick);",
+        "self.cooldown = cooldown;",
+    ]
+    .join("\n");
+    let lines: Vec<usize> = cooldown_writes(&source)
+        .iter()
+        .map(|found| found.line)
+        .collect();
+    assert_eq!(lines, [1, 2, 3]);
+}
+
+#[test]
+fn production_control_status_writes_have_known_owners() {
+    assert_known_owners(
+        &CONTROL_STATUS_OWNERS,
+        true,
+        |source| call_violations(source, &CONTROL_STATUS_CALLS),
+        "crowd-control / slow status written outside audited owners; ensure ecs/buffs.rs \
+         or a dedicated event replicates the effect and register the owner",
+    );
 }
 
 const SUBJECT: usize = 0;

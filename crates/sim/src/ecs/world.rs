@@ -3975,9 +3975,9 @@ impl Room<'_> {
             {
                 let before = vitals.hp;
                 vitals.hp = (vitals.hp + regen / TICK_HZ as f32).min(vitals.max_hp);
-                // In 3v3 Halcyon Fold (with hero kits), publish an aggregated
-                // 1 Hz HealthRegenerated event so live TCP clients reflect
-                // passive HP regen without altering per-tick HP math.
+                // In 3v3 Halcyon Fold and SoloMid (with hero kits), accumulate
+                // exact per-tick passive HP gains and publish them at 1 Hz so
+                // live TCP clients never drift on mid-second damage or top-offs.
                 if is_hero
                     && self.hero_kit_enabled()
                     && matches!(
@@ -3987,14 +3987,16 @@ impl Room<'_> {
                     && regen > 0.
                 {
                     let id = e.id;
-                    let report = self.state.tick > 0 && self.state.tick.is_multiple_of(TICK_HZ);
-                    let delta = if report && before < vitals.max_hp {
-                        regen.min(vitals.max_hp - before)
-                    } else {
-                        0.
-                    };
-                    if delta > 0. {
-                        events.push(ProgressionEvent::HealthRegenerated { id, delta }.into());
+                    let gained = (vitals.hp - before).max(0.);
+                    if gained > 0. {
+                        self.entities.combat_clock_mut(i).pending_hp_regen += gained;
+                    }
+                    if self.state.tick > 0 && self.state.tick.is_multiple_of(TICK_HZ) {
+                        let delta =
+                            std::mem::take(&mut self.entities.combat_clock_mut(i).pending_hp_regen);
+                        if delta > 0. {
+                            events.push(ProgressionEvent::HealthRegenerated { id, delta }.into());
+                        }
                     }
                 }
             }
@@ -4084,12 +4086,20 @@ impl Room<'_> {
                     && self.actor_secondary_resource(e.id).is_none()
                 {
                     let id = e.id;
+                    let gained = (vitals.energy - energy_before).max(0.);
                     let delta = if standard_blitz {
-                        vitals.energy - energy_before
-                    } else if report {
-                        energy_regen_per_sec.min(vitals.max_energy - energy_before)
+                        gained
                     } else {
-                        0.
+                        if gained > 0. {
+                            self.entities.combat_clock_mut(i).pending_energy_regen += gained;
+                        }
+                        if report {
+                            std::mem::take(
+                                &mut self.entities.combat_clock_mut(i).pending_energy_regen,
+                            )
+                        } else {
+                            0.
+                        }
                     };
                     if delta > 0. {
                         events.push(
