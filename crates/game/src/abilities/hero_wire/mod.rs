@@ -1088,7 +1088,7 @@ impl Default for AbilityWireState {
             projectile_ids: Default::default(),
             reservations: Default::default(),
             next_child_actor_id: 40_000,
-            next_child_slot: 200,
+            next_child_slot: crate::replication::slots::actor_slots::FIRST_CHILD_SLOT,
             next_zone_id: 20_000,
             next_buff_instance: 30_000,
             last_tick: 0,
@@ -1907,9 +1907,16 @@ impl AbilityWireState {
 
     fn alloc_child_slot(&mut self) -> Option<u8> {
         // Long-lived TreantObservers survive several passes through the child slot pool.
-        for _ in 200..=250 {
+        use crate::replication::slots::actor_slots::{
+            CHILD_SLOT_RANGE, FIRST_CHILD_SLOT, LAST_CHILD_SLOT,
+        };
+        for _ in CHILD_SLOT_RANGE {
             let slot = self.next_child_slot;
-            self.next_child_slot = if slot >= 250 { 200 } else { slot + 1 };
+            self.next_child_slot = if slot >= LAST_CHILD_SLOT {
+                FIRST_CHILD_SLOT
+            } else {
+                slot + 1
+            };
             if !self.inara_observers.values().any(|o| o.slot == slot)
                 && !self.treant_fields.iter().any(|f| f.slot() == slot)
                 && !self.lyra_portals.iter().any(|pair| pair.uses_slot(slot))

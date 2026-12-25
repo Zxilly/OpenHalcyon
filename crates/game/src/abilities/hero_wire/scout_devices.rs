@@ -684,7 +684,7 @@ pub(crate) fn recordable(spawn: &EntitySpawnBody) -> bool {
         && spawn.actor > 0
         && spawn.stat_mask() == EntityStatMask::Pristine
         && (1..=2).contains(&spawn.team_index)
-        && (1..=250).contains(&spawn.slot)
+        && (1..crate::replication::slots::actor_slots::ACTOR_SLOTS).contains(&spawn.slot)
         && spawn
             .position
             .into_iter()
@@ -1036,5 +1036,17 @@ mod tests {
         assert!(!expiry[0].iter().any(|m| m.is(Opcode::ActorDeath)));
         assert!(expiry[1].is_empty());
         assert!(state.scouts.is_empty());
+    }
+
+    #[test]
+    fn recorder_accepts_devices_only_inside_the_client_actor_table() {
+        let mut spawn =
+            EntitySpawnBody::new(FLARE_GUN, EntitySpawnBody::FLARE_GUN_SKIN, 40_000, 150, 1);
+        spawn.set_stat_mask(EntityStatMask::Pristine);
+        spawn.set_owner_actor(Some(1500));
+        for (slot, accepted) in [(150, true), (199, true), (200, false), (250, false)] {
+            spawn.slot = slot;
+            assert_eq!(recordable(&spawn), accepted, "slot {slot}");
+        }
     }
 }

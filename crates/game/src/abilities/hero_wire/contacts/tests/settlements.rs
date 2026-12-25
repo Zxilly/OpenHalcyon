@@ -45,7 +45,7 @@ fn sequence(events: &[Event], expected: &[usize]) {
     world.select_hero(0, "Lyra", GameData::builtin()).unwrap();
     let mut state = AbilityWireState::default();
     let mut scene = Vec::new();
-    for child in [sigil_child(41, 40000, 203), sigil_child(42, 40001, 204)] {
+    for child in [sigil_child(41, 40000, 153), sigil_child(42, 40001, 154)] {
         child.declaration(&world, &mut scene);
         state.active_children.push(child);
     }

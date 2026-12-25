@@ -309,7 +309,7 @@ fn sigil_feedback_requires_one_simulation_handle_and_the_current_child_slot() {
     world.entities.set_ability_ranks(1, [1, 0, 0]);
     world.entities.set_hp(0, 0.);
     let mut state = AbilityWireState::default();
-    let first = sigil_child(41, 40000, 203);
+    let first = sigil_child(41, 40000, 153);
     let mut known = roster(None);
     let mut scene = Vec::new();
     first.declaration(&world, &mut scene);
@@ -317,7 +317,7 @@ fn sigil_feedback_requires_one_simulation_handle_and_the_current_child_slot() {
     let mut reused = roster(None);
     reused.mirror.observe_child_lifecycle(&scene);
     scene.clear();
-    sigil_child(42, 40001, 203).declaration(&world, &mut scene);
+    sigil_child(42, 40001, 153).declaration(&world, &mut scene);
     reused.mirror.observe_child_lifecycle(&scene);
     state.active_children.push(first);
     let harm = |field| {
@@ -389,7 +389,7 @@ fn sigil_feedback_requires_one_simulation_handle_and_the_current_child_slot() {
         let plan = Plan::for_events(&world, &mut state, &single, true, &[]);
         assert_eq!(project_at(&plan, &world, &mut known, 1, &[1]).len(), count);
     }
-    state.active_children.push(sigil_child(42, 40001, 204));
+    state.active_children.push(sigil_child(42, 40001, 154));
     for (field, count) in [(None, 0), (Some(42), 0), (Some(41), 2)] {
         let pair = [harm(field), payment(field)];
         let plan = Plan::for_events(&world, &mut state, &pair, true, &[]);

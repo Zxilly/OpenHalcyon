@@ -233,7 +233,7 @@ async fn replication_defers_unregistered_actors_until_a_slot_is_free() {
     let minion_idx = room.world.entities.gameplay_index(id).unwrap();
     room.world.entities.set_position(minion_idx, position);
     let move_event = Event::Lifecycle(LifecycleEvent::Move { id, position });
-    for slot in FIRST_MINION_SLOT..ACTOR_SLOTS {
+    for slot in FIRST_MINION_SLOT..FIRST_CHILD_SLOT {
         assert_eq!(room.solo_slots.minion(1000 + u32::from(slot)), Some(slot));
     }
     room.replicate(std::slice::from_ref(&move_event));
@@ -286,7 +286,7 @@ async fn replication_defers_unregistered_actors_until_a_slot_is_free() {
 #[test]
 fn stable_indices_and_explicit_exhaustion() {
     let mut slots = ActorSlots::from_roster(&halcyon_sim::Actors::default());
-    for slot in FIRST_MINION_SLOT..ACTOR_SLOTS {
+    for slot in FIRST_MINION_SLOT..FIRST_CHILD_SLOT {
         assert_eq!(slots.minion(u32::from(slot) + 1000), Some(slot));
     }
     assert_eq!(slots.minion(9999), None);
@@ -399,4 +399,30 @@ async fn fog_and_disconnected_solo_deaths_recycle_minion_slots_without_exhaustio
         killer: 1,
     })]);
     assert_eq!(room.solo_slots.minion(90_003), Some(recycled));
+}
+
+#[test]
+fn every_roster_leaves_the_child_slots_free() {
+    let rise = halcyon_sim::World::new(7, 1);
+    let mut blitz = halcyon_sim::World::new(7, 6);
+    blitz.use_six_human_roster().unwrap();
+    blitz.assign_teams(&[]).unwrap();
+    for mut slots in [
+        ActorSlots::from_roster(&rise.entities),
+        ActorSlots::from_roster(&blitz.entities),
+        ActorSlots::from_aral_roster(&blitz.entities),
+    ] {
+        assert!(
+            slots
+                .heroes
+                .iter()
+                .flatten()
+                .all(|s| *s < FIRST_MINION_SLOT)
+        );
+        let issued: Vec<_> = (0..u32::from(u8::MAX))
+            .map_while(|id| slots.minion(10_000 + id))
+            .collect();
+        assert_eq!(issued.len(), 98);
+        assert!(issued.iter().all(|slot| !CHILD_SLOT_RANGE.contains(slot)));
+    }
 }

@@ -152,7 +152,7 @@ pub(crate) fn recordable(body: &EntitySpawnBody) -> bool {
     };
     let [dx, _, dz] = body.forward;
     if !(40_000..u32::from(u16::MAX)).contains(&body.actor)
-        || !(200..=250).contains(&body.slot)
+        || !crate::replication::slots::actor_slots::CHILD_SLOT_RANGE.contains(&body.slot)
         || !body
             .position
             .into_iter()
@@ -419,8 +419,15 @@ mod tests {
     #[test]
     fn recorder_requires_neutral_owner_pristine_body_and_the_cast_plane() {
         let point = [1., f32::from_bits(EntitySpawnBody::GROUND_HEIGHT_BITS), 2.];
-        let mut body = birth(40000, 200, 9208, point, (0., 1.));
-        assert!(is_recordable_message(body.encode()));
+        let mut body = birth(40000, 150, 9208, point, (0., 1.));
+        for (slot, accepted) in [(149, false), (200, false), (199, true), (150, true)] {
+            body.slot = slot;
+            assert_eq!(
+                is_recordable_message(body.encode()),
+                accepted,
+                "slot {slot}"
+            );
+        }
         for owner in [None, Some(1500), Some(40_001)] {
             body.set_owner_actor(owner);
             assert!(!is_recordable_message(body.encode()));

@@ -243,7 +243,9 @@ pub(super) fn pristine_lane_hp(template: EntityTemplate) -> Option<f32> {
 pub(super) fn minion(entity: ActorView<'_>, slot: u8, fresh: bool) -> Option<Message> {
     if entity.kind != Kind::Minion
         || entity.team > 1
-        || !(52..200).contains(&slot)
+        || !(super::slots::actor_slots::FIRST_MINION_SLOT
+            ..super::slots::actor_slots::FIRST_CHILD_SLOT)
+            .contains(&slot)
         || !(1..=u32::from(u16::MAX) - 1500).contains(&entity.id)
         || !entity.position().x.is_finite()
         || !entity.position().y.is_finite()

@@ -78,7 +78,9 @@ fn scenery_body(slot: u8) -> Option<EntitySpawnBody> {
 }
 
 const FIRST_WAVE_SLOT: usize = 22;
-const WAVE_SLOTS: usize = 200 - FIRST_WAVE_SLOT;
+/// Presentation children own every slot from here up.
+const WAVE_SLOT_END: u8 = crate::replication::slots::actor_slots::FIRST_CHILD_SLOT;
+const WAVE_SLOTS: usize = WAVE_SLOT_END as usize - FIRST_WAVE_SLOT;
 
 /// A running lane unit keeps ARAL's team-based lane index on both
 /// scene re-entry and recording boundaries.
@@ -88,7 +90,7 @@ pub(crate) fn lane_snapshot(entity: ActorView<'_>, slot: u8) -> Option<EntitySpa
         entity,
         EntitySpawnBody::MINION_SKIN,
         FIRST_WAVE_SLOT as u8,
-        200,
+        WAVE_SLOT_END,
         None,
         Some(entity.team),
     )
@@ -153,7 +155,7 @@ impl WaveSlots {
                 entity,
                 skin,
                 FIRST_WAVE_SLOT as u8,
-                200,
+                WAVE_SLOT_END,
                 None,
                 None,
             )
@@ -625,5 +627,16 @@ pub(crate) mod tests {
             .declaration(&world, world.entities.view(first_idx), &[], None, 0, true)
             .unwrap();
         assert_eq!(after_both_teams.body[116], 22);
+    }
+
+    #[test]
+    fn exhausted_wave_slots_never_reach_the_child_slots() {
+        use crate::replication::slots::actor_slots::CHILD_SLOT_RANGE;
+        let mut slots = WaveSlots::default();
+        let issued: Vec<_> = (0..u32::from(u8::MAX))
+            .map_while(|id| slots.dynamic_slot(10_000 + id, 0))
+            .collect();
+        assert_eq!(issued.len(), WAVE_SLOTS);
+        assert!(issued.iter().all(|slot| !CHILD_SLOT_RANGE.contains(slot)));
     }
 }

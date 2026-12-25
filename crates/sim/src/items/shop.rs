@@ -1674,7 +1674,9 @@ impl Room<'_> {
     }
     pub fn purchase(&mut self, actor: u32, item: BasicItem) -> Result<Purchase, &'static str> {
         let i = self.index(actor).ok_or("unknown actor")?;
-        self.buy(i, item)
+        let purchase = self.buy(i, item)?;
+        self.record_interaction(i);
+        Ok(purchase)
     }
     /// A valid shop order can be declined for insufficient gold or inventory space.
     /// A decline leaves both the inventory and the next item instance untouched.
@@ -1684,7 +1686,11 @@ impl Room<'_> {
         item: BasicItem,
     ) -> Result<Option<Purchase>, &'static str> {
         let i = self.index(actor).ok_or("unknown actor")?;
-        self.try_buy_at(i, item)
+        let purchase = self.try_buy_at(i, item)?;
+        if purchase.is_some() {
+            self.record_interaction(i);
+        }
+        Ok(purchase)
     }
     pub(crate) fn buy(&mut self, i: usize, item: BasicItem) -> Result<Purchase, &'static str> {
         self.try_buy_at(i, item)?.ok_or("cannot purchase")
@@ -2136,6 +2142,7 @@ impl Room<'_> {
         self.entities.set_gold(index, balance);
         crate::items::passives::sync_after_inventory_change(self, index, None);
         apply_item_delta(self, index, delta);
+        self.record_interaction(index);
         let sale = ItemSale {
             actor,
             sold,

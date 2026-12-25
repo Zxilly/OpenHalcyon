@@ -460,7 +460,7 @@ mod tests {
             u32::from(template.as_raw()),
             template.default_skin_hash(),
             actor,
-            205,
+            155,
             2,
         );
         body.position = [7., f32::from_bits(EntitySpawnBody::GROUND_HEIGHT_BITS), 2.];
@@ -594,7 +594,7 @@ mod tests {
         effects.observe(snapshot.tick, &replacement);
         assert!(!effects.buffs.contains_key(&(actor, prefix.instance)));
         let [current] = declarations(&snapshot.render(&effects)).try_into().unwrap();
-        assert_eq!((current.actor, current.slot), (40_006, 205));
+        assert_eq!((current.actor, current.slot), (40_006, 155));
     }
 
     #[test]
@@ -707,7 +707,7 @@ mod tests {
         let [body] = declarations(&output).try_into().unwrap();
         assert_eq!(
             (body.actor, body.slot, body.skin),
-            (40_005, 205, 0x5b65_dad4)
+            (40_005, 155, 0x5b65_dad4)
         );
         let spawn_index = output
             .iter()
@@ -772,7 +772,7 @@ mod tests {
         );
 
         // The separate Inara projector owns this slot now.
-        let inara = EntitySpawnBody::new(442, 0xbc89_7dce, 40_007, 205, 2).encode();
+        let inara = EntitySpawnBody::new(442, 0xbc89_7dce, 40_007, 155, 2).encode();
         effects.observe(3, std::slice::from_ref(&inara));
         snapshot.actors.push(inara);
         snapshot.visible.insert(40_007);

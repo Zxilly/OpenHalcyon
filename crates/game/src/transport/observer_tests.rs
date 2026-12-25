@@ -865,7 +865,7 @@ async fn solo_shop_observer_retries_only_a_missing_river_slot_and_rejoins_once()
             .collect::<Vec<_>>()
     };
     assert_eq!(shops(&batch), [(6530, 36), (6531, 37)]);
-    for id in 10_000..10_147 {
+    for id in 10_000..10_097 {
         assert!(slots.alloc_dynamic(id).is_some());
     }
     let (tx, mut rx) = mpsc::channel(4);
@@ -890,7 +890,7 @@ async fn solo_shop_observer_retries_only_a_missing_river_slot_and_rejoins_once()
     );
     room.world.tick += 1;
     room.tick_observers(&[]);
-    assert_eq!(shops(&rx.try_recv().unwrap()), [(6532, 199)]);
+    assert_eq!(shops(&rx.try_recv().unwrap()), [(6532, 149)]);
     let observer = room.observers.get_mut(&grant).unwrap();
     let Some(tower_aggro::ObserverScene::Solo(slots)) = &mut observer.scene else {
         panic!()
@@ -923,7 +923,7 @@ async fn solo_shop_observer_retries_only_a_missing_river_slot_and_rejoins_once()
     }
     assert_eq!(
         shops(&batch),
-        [(6530, 36), (6531, 37), (6532, 199), (6533, 52)]
+        [(6530, 36), (6531, 37), (6532, 149), (6533, 52)]
     );
 }
 

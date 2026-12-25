@@ -6,14 +6,20 @@ use crate::replication::{compact, messages};
 
 pub(crate) const FIRST_MINION_SLOT: u8 = 52;
 pub(crate) const ACTOR_SLOTS: u8 = 200;
+/// Minions and neutrals use 52..150. Presentation children take the rest of
+/// the client's actor table, which ends at slot 199.
+pub(crate) const FIRST_CHILD_SLOT: u8 = 150;
+pub(crate) const LAST_CHILD_SLOT: u8 = ACTOR_SLOTS - 1;
+pub(crate) const CHILD_SLOT_RANGE: std::ops::RangeInclusive<u8> =
+    FIRST_CHILD_SLOT..=LAST_CHILD_SLOT;
 
 const RIVER_LEFT_SLOT_KEY: u32 = u32::MAX - 1;
 const RIVER_RIGHT_SLOT_KEY: u32 = u32::MAX;
 
 pub(crate) struct ActorSlots {
     heroes: [Option<u8>; 10],
-    minions: [Option<u32>; (ACTOR_SLOTS - FIRST_MINION_SLOT) as usize],
-    awaiting_destroy: [bool; (ACTOR_SLOTS - FIRST_MINION_SLOT) as usize],
+    minions: [Option<u32>; (FIRST_CHILD_SLOT - FIRST_MINION_SLOT) as usize],
+    awaiting_destroy: [bool; (FIRST_CHILD_SLOT - FIRST_MINION_SLOT) as usize],
     reported_full: bool,
 }
 
@@ -48,8 +54,8 @@ impl ActorSlots {
     fn with_heroes(heroes: [Option<u8>; 10]) -> Self {
         Self {
             heroes,
-            minions: [None; (ACTOR_SLOTS - FIRST_MINION_SLOT) as usize],
-            awaiting_destroy: [false; (ACTOR_SLOTS - FIRST_MINION_SLOT) as usize],
+            minions: [None; (FIRST_CHILD_SLOT - FIRST_MINION_SLOT) as usize],
+            awaiting_destroy: [false; (FIRST_CHILD_SLOT - FIRST_MINION_SLOT) as usize],
             reported_full: false,
         }
     }
@@ -156,7 +162,7 @@ impl ActorSlots {
                         entity,
                         skin,
                         FIRST_MINION_SLOT,
-                        ACTOR_SLOTS,
+                        FIRST_CHILD_SLOT,
                         None,
                         None,
                     )

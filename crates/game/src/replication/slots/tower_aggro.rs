@@ -305,14 +305,15 @@ impl View {
                 }
                 _ => continue,
             };
-            // The mirror also owns presentation children (slots 200..250).
+            // The mirror also owns presentation children (slots 150..=199).
             // They must survive a snapshot, without entering actor targeting.
             let id = wire.checked_sub(1499);
-            let already_seen = slot <= 199 && id.is_some_and(&registered);
+            let is_child = super::actor_slots::CHILD_SLOT_RANGE.contains(&slot);
+            let already_seen = !is_child && id.is_some_and(&registered);
             if !already_seen {
                 self.mirror.observe_sent(m, tick);
             }
-            if slot > 199 {
+            if is_child || slot >= super::actor_slots::ACTOR_SLOTS {
                 continue;
             }
             // Full declarations may use zero as an unset slot. Only the Solo

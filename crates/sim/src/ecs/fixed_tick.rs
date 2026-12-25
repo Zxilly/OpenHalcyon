@@ -250,6 +250,7 @@ fn tick_clock(mut frame: ResMut<Frame>) {
 
 fn advance_devices(ecs: &mut Ecs) {
     with_room(ecs, |room, _, _| {
+        room.tally_alive_ticks();
         room.advance_devices();
         room.state.nav_budget = 6;
     });

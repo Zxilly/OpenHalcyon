@@ -85,7 +85,7 @@ pub(crate) fn snapshot(world: &World) -> io::Result<Message> {
             counter_jungle_farm: 0,
             scout_cam_uses: u8::try_from(score.scout_cam_uses).unwrap_or(u8::MAX),
             smurf_score: 0.,
-            average_interactions_per_minute_alive: 0.,
+            average_interactions_per_minute_alive: score.average_interactions_per_minute_alive(),
             item_build: build as u8,
             items,
         });
@@ -393,6 +393,78 @@ mod tests {
     }
 
     #[test]
+    fn interaction_rate_is_zero_until_a_hero_acts() {
+        use halcyon_sim::{Command, Position, TICK_HZ};
+        let mut world = World::new(17, 1);
+        let rates = |world: &World| {
+            let msg = snapshot(world).unwrap();
+            let Fields::MatchStatistics(report) = msg.fields().unwrap() else {
+                panic!("expected match statistics");
+            };
+            assert_eq!(report.auxiliary_words(), [0; 19]);
+            std::array::from_fn::<_, 10, _>(|i| {
+                report
+                    .slot(i)
+                    .unwrap()
+                    .average_interactions_per_minute_alive
+            })
+        };
+        for _ in 0..30 * TICK_HZ {
+            world.step();
+        }
+        assert_eq!(rates(&world), [0.; 10]);
+
+        let id = world.entities[0].id;
+        // Holding the current order is not an interaction.
+        let standing = world.entities.view(0).order();
+        world.command(id, standing).unwrap();
+        assert_eq!(rates(&world), [0.; 10]);
+
+        let from = world.entities.position(0);
+        let order = Command::MoveTo(Position {
+            x: from.x + 1.,
+            y: from.y,
+        });
+        world.command(id, order).unwrap();
+        world.command(id, order).unwrap();
+        // One action in half a minute alive.
+        let active: Vec<_> = rates(&world).into_iter().filter(|r| *r != 0.).collect();
+        assert_eq!(active, [2.]);
+    }
+
+    #[tokio::test]
+    async fn bots_report_actions_not_planner_ticks_and_an_afk_seat_reports_zero() {
+        use halcyon_sim::TICK_HZ;
+        let (_rooms, _, shared, _rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        room.seats[0].peers = Default::default();
+        for _ in 0..90 * TICK_HZ {
+            room.tick();
+        }
+        let rates: Vec<_> = room
+            .world
+            .entities
+            .iter()
+            .filter(|e| e.kind == Kind::Hero)
+            .map(|e| {
+                let score = room.world.player_score(e.id).unwrap();
+                (e.bot, score.average_interactions_per_minute_alive())
+            })
+            .collect();
+        assert!(rates.iter().any(|(bot, _)| !bot), "{rates:?}");
+        // The planner resubmits an order several times a second.
+        assert!(
+            rates.iter().all(|&(bot, rate)| if bot {
+                rate > 0. && rate < 120.
+            } else {
+                rate == 0.
+            }),
+            "{rates:?}"
+        );
+    }
+
+    #[test]
     fn completed_match_reports_its_actual_damage_and_crystal_loss() {
         // The bots can leave all tower damage to minions. Order one hero
         // to hit the opposing tower before handing the seat back to the AI.
@@ -467,5 +539,12 @@ mod tests {
             truth.first_enemy_outer_tower_kill_seconds.unwrap_or(0.) as f32
         );
         assert!((0..10).any(|i| report.slot(i).unwrap().damage_to_heroes > 0.));
+        assert!((0..10).any(|i| {
+            report
+                .slot(i)
+                .unwrap()
+                .average_interactions_per_minute_alive
+                > 0.
+        }));
     }
 }

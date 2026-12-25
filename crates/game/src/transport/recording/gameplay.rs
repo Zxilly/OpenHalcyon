@@ -40,7 +40,7 @@ fn combat_child_spawn(spawn: &EntitySpawnBody, template: CombatChildTemplate) ->
     let [x, height, z] = spawn.position;
     let [dx, _, dz] = spawn.forward;
     if !((FIRST_COMBAT_CHILD..u32::from(u16::MAX)).contains(&spawn.actor) || aral_mine(spawn))
-        || !(200..=250).contains(&spawn.slot)
+        || !crate::replication::slots::actor_slots::CHILD_SLOT_RANGE.contains(&spawn.slot)
         || !matches!(spawn.owner_actor(), Some(1500..=1509))
         || !matches!(spawn.team_index, 1 | 2)
         || ![x, height, z, dx, dz].into_iter().all(f32::is_finite)

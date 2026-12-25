@@ -1069,7 +1069,7 @@ impl ClientActorMirror {
 
     fn observe_child_birth(&mut self, m: &Message) {
         if let Ok(spawn) = EntitySpawnBody::read_body(&m.body)
-            && spawn.slot > 199
+            && crate::replication::slots::actor_slots::CHILD_SLOT_RANGE.contains(&spawn.slot)
         {
             self.child_slots.insert(spawn.slot, spawn.actor);
         }
@@ -1173,8 +1173,11 @@ impl ClientActorMirror {
                 let Ok(spawn) = EntitySpawnBody::read_body(&message.body) else {
                     return;
                 };
-                if spawn.slot > 199 {
+                if crate::replication::slots::actor_slots::CHILD_SLOT_RANGE.contains(&spawn.slot) {
                     self.child_slots.insert(spawn.slot, spawn.actor);
+                    return;
+                }
+                if spawn.slot >= crate::replication::slots::actor_slots::ACTOR_SLOTS {
                     return;
                 }
                 if spawn.slot == 0 && spawn.actor != 2000 {

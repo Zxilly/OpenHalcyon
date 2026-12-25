@@ -237,6 +237,12 @@ pub struct PlayerScore {
     /// inventory, but it cannot undo the purchase already in the report.
     #[serde(skip)]
     completed_items: [Option<BasicItem>; 10],
+    /// Accepted orders, purchases and item uses while alive.
+    #[serde(skip)]
+    pub interactions: u32,
+    /// Match ticks spent alive, the denominator of the 048D interaction rate.
+    #[serde(skip)]
+    pub alive_ticks: u64,
     pub turret_deaths: u32,
     #[serde(skip_serializing_if = "is_zero")]
     pub scout_cam_uses: u32,
@@ -261,6 +267,15 @@ fn is_zero(value: &u32) -> bool {
 }
 
 impl PlayerScore {
+    /// The 048D interaction rate. A seat that never acts reports zero.
+    pub fn average_interactions_per_minute_alive(&self) -> f32 {
+        if self.alive_ticks == 0 {
+            return 0.;
+        }
+        let minutes_alive = self.alive_ticks as f32 / (TICK_HZ as f32 * 60.);
+        self.interactions as f32 / minutes_alive
+    }
+
     pub fn completed_items(&self) -> impl Iterator<Item = BasicItem> + '_ {
         self.completed_items.iter().copied().flatten()
     }
@@ -740,6 +755,40 @@ mod tests {
     use crate::World;
     use crate::combat::SpellEffect;
     use crate::ecs::world::base;
+    #[test]
+    fn interactions_count_each_action_once_and_only_while_alive() {
+        let mut w = World::new(17, 1);
+        let count = |w: &World| w.player_score(1).unwrap().interactions;
+        w.step();
+        assert_eq!(w.player_score(1).unwrap().alive_ticks, 1);
+        assert_eq!(count(&w), 0);
+
+        w.entities.set_gold(0, 0);
+        assert!(w.try_purchase(1, BasicItem::MinionsFoot).unwrap().is_none());
+        assert_eq!(count(&w), 0);
+        w.entities.set_gold(0, 5_000);
+        let held = w.purchase(1, BasicItem::MinionsFoot).unwrap().granted;
+        assert_eq!(count(&w), 1);
+        let instance = held.instance;
+        w.command(1, crate::Command::Sell { instance }).unwrap();
+        assert_eq!(count(&w), 2);
+        w.command(1, crate::Command::Buy(BasicItem::MinionsFoot))
+            .unwrap();
+        assert_eq!(count(&w), 3);
+        assert!(w.command(1, crate::Command::Attack(u32::MAX)).is_err());
+        assert_eq!(count(&w), 3);
+
+        w.entities.set_hp(0, 0.);
+        w.purchase(1, BasicItem::MinionsFoot).unwrap();
+        w.tally_alive_ticks();
+        let score = w.player_score(1).unwrap();
+        assert_eq!((score.interactions, score.alive_ticks), (3, 1));
+        assert_eq!(
+            PlayerScore::default().average_interactions_per_minute_alive(),
+            0.
+        );
+    }
+
     #[test]
     fn uncredited_deaths_leave_the_bounty_intact_until_a_credited_kill() {
         let mut scores = [PlayerScore::default(); 10];

@@ -26,7 +26,7 @@ fn declaration(sample: &Message) -> EntitySpawnBody {
     let (mut body, _) = EntitySpawnBody::read_padded(&sample.body).unwrap();
     // Local child slots and the deterministic visibility requirement
     // replace the original allocator's slot and opaque initial bytes.
-    body.slot = 203;
+    body.slot = 153;
     body.visibility_required = EntitySpawnBody::VISIBILITY_ALL_REQUIRED;
     body.forward[1] = 0.;
     body
@@ -88,7 +88,8 @@ fn only_pristine_world_allocated_mines_are_recordable() {
         assert!(!is_recordable_message(padded));
         for change in [
             |m: &mut EntitySpawnBody| m.actor = 2083,
-            |m: &mut EntitySpawnBody| m.slot = 199,
+            |m: &mut EntitySpawnBody| m.slot = 149,
+            |m: &mut EntitySpawnBody| m.slot = 200,
             |m: &mut EntitySpawnBody| m.set_owner_actor(Some(1506)),
             |m: &mut EntitySpawnBody| m.skin ^= 1,
             |m: &mut EntitySpawnBody| m.hp = 60.,

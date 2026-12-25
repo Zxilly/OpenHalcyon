@@ -453,7 +453,7 @@ mod tests {
                     template,
                     40_001,
                     1500,
-                    200,
+                    150,
                     0,
                     position,
                     (3., -4.),

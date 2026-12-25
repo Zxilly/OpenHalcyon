@@ -5787,14 +5787,14 @@ fn combat_child_recording_accepts_only_known_births_in_the_child_pool() {
         )
     };
     for template in CombatChildTemplate::ALL {
-        for (actor, owner, slot, team) in [(40_000, 1500, 200, 0), (65_534, 1509, 250, 1)] {
+        for (actor, owner, slot, team) in [(40_000, 1500, 150, 0), (65_534, 1509, 199, 1)] {
             let birth = spawn(template, actor, owner, slot, team);
             assert!(is_recordable_message(birth), "{template:?}, slot {slot}");
             assert!(is_recordable_message(packets::destroy_entity(actor)));
         }
     }
 
-    let mut warning = spawn(CombatChildTemplate::WarhawkCWarning, 40_005, 1505, 205, 1);
+    let mut warning = spawn(CombatChildTemplate::WarhawkCWarning, 40_005, 1505, 155, 1);
     let body = EntitySpawnBody::read_body(&warning.body).unwrap();
     let rejected = |mutate: fn(&mut EntitySpawnBody)| {
         let mut bad = body.clone();
@@ -5808,8 +5808,8 @@ fn combat_child_recording_accepts_only_known_births_in_the_child_pool() {
     rejected(|b| b.skin = CombatChildTemplate::BaronAWarning.default_skin_hash());
     rejected(|b| b.actor = 39_999);
     rejected(|b| b.actor = 65_535);
-    rejected(|b| b.slot = 199);
-    rejected(|b| b.slot = 251);
+    rejected(|b| b.slot = 149);
+    rejected(|b| b.slot = 200);
     rejected(|b| b.team_index = 0);
     rejected(|b| b.set_owner_actor(None));
     rejected(|b| b.set_owner_actor(Some(1510)));

@@ -3064,7 +3064,9 @@ impl Room<'_> {
         if !height.is_finite() {
             return Err("invalid cast target");
         }
-        self.issue_cast(i, slot, target, Some(height))
+        self.issue_cast(i, slot, target, Some(height))?;
+        self.record_interaction(i);
+        Ok(())
     }
 
     fn issue_cast(
@@ -3101,7 +3103,41 @@ impl Room<'_> {
         visibility_grace: Option<u64>,
     ) -> Result<(), &'static str> {
         let i = self.command_actor(id)?;
-        self.order_with_visibility_grace(i, cmd, visibility_grace)
+        // Bot planners resubmit their standing order every few ticks. Holding
+        // an order is not a new interaction.
+        let standing = matches!(cmd, Command::MoveTo(_) | Command::Attack(_) | Command::Stop)
+            && self.entities.order(i) == cmd;
+        self.order_with_visibility_grace(i, cmd, visibility_grace)?;
+        // `sell_item` counts its own sales, including those sent directly.
+        if !standing && !matches!(cmd, Command::Sell { .. }) {
+            self.record_interaction(i);
+        }
+        Ok(())
+    }
+
+    /// Count one accepted player action. Dead heroes can still shop, but the
+    /// 048D rate covers only time alive.
+    pub(crate) fn record_interaction(&mut self, i: usize) {
+        if self.entities[i].kind != Kind::Hero || self.entities.hp(i) <= 0. {
+            return;
+        }
+        let seat = (self.entities[i].id as usize).wrapping_sub(1);
+        if let Some(score) = self.state.scores.get_mut(seat) {
+            score.interactions = score.interactions.saturating_add(1);
+        }
+    }
+
+    /// Advance the 048D time-alive denominator by one match tick.
+    pub(crate) fn tally_alive_ticks(&mut self) {
+        for i in 0..self.entities.len() {
+            if self.entities[i].kind != Kind::Hero || self.entities.hp(i) <= 0. {
+                continue;
+            }
+            let seat = (self.entities[i].id as usize).wrapping_sub(1);
+            if let Some(score) = self.state.scores.get_mut(seat) {
+                score.alive_ticks += 1;
+            }
+        }
     }
 
     pub(crate) fn command_actor(&self, id: u32) -> Result<usize, &'static str> {

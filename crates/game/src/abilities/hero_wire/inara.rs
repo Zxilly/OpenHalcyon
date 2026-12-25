@@ -515,7 +515,7 @@ pub(crate) fn recordable(m: &Message) -> bool {
             let facing = (b.forward[0], b.forward[2]);
             child(b.actor)
                 && hero(b.word112)
-                && (200..=250).contains(&b.slot)
+                && crate::replication::slots::actor_slots::CHILD_SLOT_RANGE.contains(&b.slot)
                 && matches!(b.team_index, 1 | 2)
                 && in_bounds(pos)
                 && (facing.0.hypot(facing.1) - 1.).abs() < 1e-3
@@ -614,6 +614,45 @@ mod tests {
     }
 
     #[test]
+    fn children_use_and_reuse_only_slots_150_through_199() {
+        use crate::replication::slots::actor_slots::CHILD_SLOT_RANGE;
+        let mut state = AbilityWireState::default();
+        let passes: Vec<_> = (0..100).filter_map(|_| state.alloc_child_slot()).collect();
+        let expected: Vec<_> = CHILD_SLOT_RANGE.chain(CHILD_SLOT_RANGE).collect();
+        assert_eq!(passes, expected);
+
+        for treant in 0..50 {
+            let mut child = recorded_observer();
+            child.slot = state.alloc_child_slot().unwrap();
+            state.inara_observers.insert((child.owner, treant), child);
+        }
+        assert_eq!(state.alloc_child_slot(), None);
+        let freed = state
+            .inara_observers
+            .remove(&(recorded_observer().owner, 7))
+            .unwrap();
+        assert_eq!(state.alloc_child_slot(), Some(freed.slot));
+    }
+
+    #[test]
+    fn child_slots_are_recordable_and_tracked_apart_from_actors() {
+        for (slot, is_child) in [(149, false), (150, true), (199, true), (200, false)] {
+            let mut child = recorded_observer();
+            child.owner = 1;
+            child.actor = 40_000;
+            child.slot = slot;
+            let birth = child.body(child.anchor).encode();
+            assert_eq!(recordable(&birth), is_child, "slot {slot}");
+            let mut mirror = crate::replication::mirror::ClientActorMirror::default();
+            mirror.observe_child_lifecycle(std::slice::from_ref(&birth));
+            assert_eq!(mirror.knows_child(slot, child.actor), is_child);
+            let mut mirror = crate::replication::mirror::ClientActorMirror::default();
+            mirror.observe_declaration(&birth, 0, true);
+            assert_eq!(mirror.knows_child(slot, child.actor), is_child);
+        }
+    }
+
+    #[test]
     fn c65272bb_treant_9205_birth_checkpoint_and_death() {
         // Independent c65272bb bodies at 44.402s / 81.368s, without transport alignment.
         let observer = recorded_observer();
@@ -680,8 +719,8 @@ mod tests {
                 crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
             let mut room = shared.lock().unwrap();
             let mut child = recorded_observer();
-            // The local presentation slot pool starts at 200.
-            child.slot = 203;
+            // The local presentation slot pool starts at 150.
+            child.slot = 153;
             let id = child.treant;
             let key = (child.owner, id);
             room.scene_views[0].declarations(&[EntitySpawnBody::new(
