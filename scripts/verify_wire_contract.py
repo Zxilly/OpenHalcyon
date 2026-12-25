@@ -2327,7 +2327,8 @@ def aral_pad_reveals(records):
 
 RESOURCE_BARRIER = 4
 RESOURCE_FORTIFIED = 5
-HERO_FORTIFIED_OFFSET = 342
+# 0x03F3 body offsets: 338=barrier, 342=max_barrier, 346=fortified_health.
+HERO_FORTIFIED_OFFSET = 346
 HERO_ELEVATION_OFFSET = 22
 SHIELD_TOLERANCE = 1.0
 BUFF_INSTANCE_ADVISORY = 1 << 16
@@ -2381,7 +2382,8 @@ def shield_balance_check(records):
     for ci, t, op, body, snapshot in snapshot_rows(records):
         if op == OP_HERO_SPAWN and len(body) >= HERO_FORTIFIED_OFFSET + 4:
             actor = struct.unpack_from(">I", body, HERO_ACTOR_OFFSET)[0]
-            barrier, fortified = struct.unpack_from(">ff", body, HERO_BARRIER_OFFSET)
+            barrier = struct.unpack_from(">f", body, HERO_BARRIER_OFFSET)[0]
+            fortified = struct.unpack_from(">f", body, HERO_FORTIFIED_OFFSET)[0]
             pools[actor] = {RESOURCE_BARRIER: barrier, RESOURCE_FORTIFIED: fortified}
         elif op == OP_ACTOR_DEATH and len(body) >= 4:
             actor = struct.unpack_from(">I", body)[0]

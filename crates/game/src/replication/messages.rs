@@ -1077,11 +1077,9 @@ impl ShieldWrite {
                 let (value, set_mode, flags) = match self {
                     Self::Set => (new, 1, [0, 0]),
                     Self::Delta if new == old => continue,
-                    // Clients apply decay and expiry locally. A withheld 041E
-                    // is reconciled separately at the damage event.
-                    Self::Delta if resource == ActorResource::FortifiedHealth && new < old => {
-                        continue;
-                    }
+                    // Both Barrier (res=4) and FortifiedHealth (res=5) emit signed
+                    // deltas for gains, decay, and expiry (Vainglory.exe 0x858230/0x858a70,
+                    // libGameKindred.so 0xc7fa78/0xc7f9ec); the native client has no local decay.
                     Self::Delta => (new - old, 0, [1, 0]),
                 };
                 out.push(
@@ -2105,14 +2103,29 @@ mod combat_tests {
         let mut out = Vec::new();
         prepare_shield_impact(&mut out, &mut cached, &event, |_| true);
         append_combat(&mut out, &world, &event, |_| true);
-        // The client runs the fortified decay itself.
-        assert_eq!(out.len(), 2);
-        let row = ResourceChange::read(&out[0]).unwrap();
+        // Both expired Barrier and expired FortifiedHealth are debited before 0x041E.
+        assert_eq!(out.len(), 3);
+        let barrier_row = ResourceChange::read(&out[0]).unwrap();
         assert_eq!(
-            (row.resource(), row.value, row.set_mode, row.flags),
+            (
+                barrier_row.resource(),
+                barrier_row.value,
+                barrier_row.set_mode,
+                barrier_row.flags,
+            ),
             (ActorResource::Barrier, -50.0, 0, [1, 0])
         );
-        let body = halcyon_protocol::ImpactBody::read_body(&out[1].body).unwrap();
+        let fortified_row = ResourceChange::read(&out[1]).unwrap();
+        assert_eq!(
+            (
+                fortified_row.resource(),
+                fortified_row.value,
+                fortified_row.set_mode,
+                fortified_row.flags,
+            ),
+            (ActorResource::FortifiedHealth, -10.0, 0, [1, 0])
+        );
+        let body = halcyon_protocol::ImpactBody::read_body(&out[2].body).unwrap();
         assert_eq!(body.impact_type(), HealthImpactType::Weapon);
         assert_eq!(body.flag, 1);
         assert_eq!(body.operand, -21.5);

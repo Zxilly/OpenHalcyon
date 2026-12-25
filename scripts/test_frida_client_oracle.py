@@ -326,6 +326,61 @@ class ModelTests(unittest.TestCase):
         ).heroes[HERO]
         self.assertEqual((hero.hp, hero.fortified), (0.0, 90.0))
 
+    def test_fortified_health_decays_only_on_signed_wire_deltas_and_prevents_phantom_absorption(self):
+        # Native client holds fortified health unchanged across elapsed time until
+        # an explicit signed negative 0x041D res=5 or 0x041E damage arrives.
+        model = model_of(
+            (0.0, wire.OP_HERO_SPAWN, hero_spawn(hp=800.0, max_hp=1000.0)),
+            (1.0, wire.OP_MOD_RES, resource(120.0, oracle.ResourceIndex.FORTIFIED)),
+            # 10 seconds pass with no res=5 packet -> still 120.0 (no local decay).
+            (11.0, wire.OP_HEALTH_IMPACT, impact(-100.0)),
+        )
+        mid = model.heroes[HERO]
+        # 50% of 100 = 50 absorbed by fortified; 50 reaches HP -> (750, 70).
+        self.assertEqual((mid.hp, mid.fortified), (750.0, 70.0))
+        # Server decays fortified via signed negative 0x041D res=5 (-30, then -40 expiry).
+        model.apply(12.0, wire.OP_MOD_RES, resource(-30.0, oracle.ResourceIndex.FORTIFIED))
+        self.assertEqual(model.heroes[HERO].fortified, 40.0)
+        model.apply(13.0, wire.OP_MOD_RES, resource(-50.0, oracle.ResourceIndex.FORTIFIED))
+        self.assertEqual(model.heroes[HERO].fortified, 0.0)
+        # Subsequent 0x041E hits HP in full with zero phantom fortified absorption.
+        model.apply(13.0, wire.OP_HEALTH_IMPACT, impact(-100.0))
+        after = model.heroes[HERO]
+        self.assertEqual((after.hp, after.fortified), (650.0, 0.0))
+
+    def test_fortified_health_vgr_snapshot_comparison_tracks_signed_decay(self):
+        with tempfile.TemporaryDirectory() as folder:
+            vgr_path = Path(folder) / "fortified.vgr"
+            vgr_path.write_bytes(
+                record(0.0, wire.OP_HERO_SPAWN, hero_spawn(hp=800.0, max_hp=1000.0))
+                + record(1.0, wire.OP_MOD_RES, resource(100.0, oracle.ResourceIndex.FORTIFIED))
+                + record(2.0, wire.OP_HEALTH_IMPACT, impact(-80.0))
+                + record(4.0, wire.OP_MOD_RES, resource(-60.0, oracle.ResourceIndex.FORTIFIED))
+                + record(5.0, wire.OP_HEALTH_IMPACT, impact(-100.0))
+            )
+            model = oracle.load_vgr(vgr_path)
+            fixture = Path(__file__).parent / "fixtures" / "oracle_state.jsonl"
+            base = json.loads(fixture.read_text(encoding="utf-8"))
+
+            def snap(at, hp, fortified):
+                row = json.loads(json.dumps(base))
+                row.update(time_s=at, tick=round(at * 20))
+                row["actors"][0].update(hp=hp, barrier=0.0, fortified=fortified, buff_defs=[])
+                return oracle.StateSnapshot(
+                    at, tuple(oracle.ClientActor.from_row(a) for a in row["actors"]), row["tick"]
+                )
+
+            server = [
+                snap(1.0, 800.0, 100.0),
+                snap(2.0, 760.0, 60.0),
+                snap(3.5, 760.0, 60.0),
+                snap(4.0, 760.0, 0.0),
+                snap(5.0, 660.0, 0.0),
+            ]
+            report = oracle.compare_server_vs_client_snapshots(server, model)
+            self.assertTrue(report["passed"], report)
+            self.assertEqual(report["violations"], 0)
+
     def test_health_impact_heal_clamps_and_zero_hp_ignores_impacts_and_deltas(self):
         healed = self.after((1.0, wire.OP_HEALTH_IMPACT, impact(500.0)))
         self.assertEqual((healed.hp, healed.barrier), (1000.0, 50.0))

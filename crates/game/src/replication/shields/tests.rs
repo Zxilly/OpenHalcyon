@@ -82,10 +82,12 @@ fn original_aral_barrier_and_fortification_are_signed_additions() {
     }
 }
 
-/// 8033dd36 has 204 Fortified Health gains on Reim and no reduction. The
-/// client runs the decay. Varya's barrier in ff8a37e1 does expire on the wire.
+/// Both Barrier (res=4) and Fortified Health (res=5) emit signed deltas for
+/// gains, decay, and expiry (Vainglory.exe 0x858230/0x858a70, libGameKindred.so
+/// 0xc7fa78/0xc7f9ec). Retail 8033dd36 Reim had 0 negative rows only because
+/// Talent_Reim_LongWinter (+30s delay) prevented decay before combat hits.
 #[test]
-fn fortified_health_deltas_only_report_gains() {
+fn fortified_health_deltas_report_both_gains_and_decay() {
     let empty = ActorShieldState::default();
     // #3587, #3654 and #44916.
     for (bits, body) in [
@@ -104,13 +106,24 @@ fn fortified_health_deltas_only_report_gains() {
     ] {
         let gain = f32::from_bits(bits);
         let full = state(0., gain);
+        let half = state(0., gain * 0.5);
         let mut out = Vec::new();
         ShieldWrite::Delta.append(&mut out, 6, empty, full);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].body, body);
-        ShieldWrite::Delta.append(&mut out, 6, full, state(0., gain * 0.5));
-        ShieldWrite::Delta.append(&mut out, 6, state(0., gain * 0.5), empty);
-        assert_eq!(out.len(), 1);
+        ShieldWrite::Delta.append(&mut out, 6, full, half);
+        ShieldWrite::Delta.append(&mut out, 6, half, empty);
+        assert_eq!(out.len(), 3);
+        for (message, expected_delta) in [
+            (&out[1], half.fortified_health - gain),
+            (&out[2], -half.fortified_health),
+        ] {
+            let row = ResourceChange::read(message).unwrap();
+            assert_eq!(
+                (row.resource(), row.value, row.set_mode, row.flags),
+                (ActorResource::FortifiedHealth, expected_delta, 0, [1, 0])
+            );
+        }
     }
 
     let both = state(90., 40.);
@@ -126,7 +139,10 @@ fn fortified_health_deltas_only_report_gains() {
     };
     assert_eq!(
         rows(ShieldWrite::Delta),
-        [(ActorResource::Barrier, -90., 0, [1, 0])]
+        [
+            (ActorResource::Barrier, -90., 0, [1, 0]),
+            (ActorResource::FortifiedHealth, -40., 0, [1, 0]),
+        ]
     );
     assert_eq!(
         rows(ShieldWrite::Set),
@@ -138,7 +154,7 @@ fn fortified_health_deltas_only_report_gains() {
 }
 
 #[tokio::test]
-async fn casual_aral_keeps_the_fortified_balance_after_a_silent_decay_or_death() {
+async fn casual_aral_keeps_the_fortified_balance_after_decay_or_death() {
     use halcyon_sim::LifecycleEvent;
     let shared = room_with_six_seats();
     let mut room = shared.lock().unwrap();
@@ -152,7 +168,7 @@ async fn casual_aral_keeps_the_fortified_balance_after_a_silent_decay_or_death()
     room.scene_views[0].declarations(&[spawn.encode()]);
     room.visible[0].insert(1);
     let mut rx = connect(&mut room, 0);
-    // Later gains are measured from the decayed balance, not the last row.
+    // Decay and expiry emit signed negative deltas; later gains measure from the decayed balance.
     for (current, expected) in [
         (
             state(90., 40.),
@@ -161,8 +177,14 @@ async fn casual_aral_keeps_the_fortified_balance_after_a_silent_decay_or_death()
                 (ActorResource::FortifiedHealth, 40.),
             ][..],
         ),
-        (state(90., 15.), &[]),
-        (state(0., 0.), &[(ActorResource::Barrier, -90.)]),
+        (state(90., 15.), &[(ActorResource::FortifiedHealth, -25.)]),
+        (
+            state(0., 0.),
+            &[
+                (ActorResource::Barrier, -90.),
+                (ActorResource::FortifiedHealth, -15.),
+            ],
+        ),
         (state(0., 25.), &[(ActorResource::FortifiedHealth, 25.)]),
     ] {
         replicate(&mut room, current, &[]);
@@ -359,8 +381,8 @@ async fn aral_only_corrects_fortification_for_the_seat_that_missed_the_impact() 
     room.scene_views[0].remember_projectile(projectile, 1);
     room.scene_views[1].remember_projectile(projectile, 0);
     room.world.entities.set_hp(3, 0.);
-    // Decay before and after the hit is local. Only the 10 spent by damage
-    // needs a wire correction when the current connection missed the launch.
+    // Witness receives pre-hit decay (-5), 0x041E (-10 absorbed), and post-hit
+    // decay (-5); the late seat that missed the launch receives a single -20 delta.
     let hit = projectile_hit(
         damage(4, state(0., 35.), state(0., 25.), 10.),
         projectile,
@@ -368,13 +390,23 @@ async fn aral_only_corrects_fortification_for_the_seat_that_missed_the_impact() 
     );
     replicate(&mut room, state(0., 20.), &[hit]);
     let seen = collect(&mut witness);
-    assert_eq!(seen.len(), 1);
-    assert!(seen[0].is(Opcode::HealthImpact));
+    assert_eq!(seen.len(), 3);
+    let pre = ResourceChange::read(&seen[0]).unwrap();
+    assert_eq!(
+        (pre.resource(), pre.value, pre.set_mode, pre.flags),
+        (ActorResource::FortifiedHealth, -5., 0, [1, 0])
+    );
+    assert!(seen[1].is(Opcode::HealthImpact));
+    let post = ResourceChange::read(&seen[2]).unwrap();
+    assert_eq!(
+        (post.resource(), post.value, post.set_mode, post.flags),
+        (ActorResource::FortifiedHealth, -5., 0, [1, 0])
+    );
     let missed = collect(&mut late);
     assert_eq!(missed.len(), 1);
     let row = ResourceChange::read(&missed[0]).unwrap();
     assert_eq!(row.resource(), ActorResource::FortifiedHealth);
-    assert_eq!((row.value, row.set_mode, row.flags), (-10., 0, [1, 0]));
+    assert_eq!((row.value, row.set_mode, row.flags), (-20., 0, [1, 0]));
     for seat in [0, 1] {
         assert_eq!(
             room.scene_views[seat].mirror.get(1).unwrap().shields,
@@ -389,8 +421,15 @@ async fn aral_only_corrects_fortification_for_the_seat_that_missed_the_impact() 
         assert_eq!(ResourceChange::read(&batch[0]).unwrap().value, 3.);
     }
     replicate(&mut room, state(0., 0.), &[]);
-    assert!(collect(&mut witness).is_empty());
-    assert!(collect(&mut late).is_empty());
+    for rx in [&mut witness, &mut late] {
+        let batch = collect(rx);
+        assert_eq!(batch.len(), 1);
+        let row = ResourceChange::read(&batch[0]).unwrap();
+        assert_eq!(
+            (row.resource(), row.value, row.set_mode, row.flags),
+            (ActorResource::FortifiedHealth, -23., 0, [1, 0])
+        );
+    }
 }
 
 #[tokio::test]
@@ -531,7 +570,7 @@ async fn casual_aral_accounts_for_reflex_per_recipient_before_a_private_impact()
             .filter_map(ResourceChange::read)
             .map(|c| (c.index, c.set_mode, c.value))
             .collect::<Vec<_>>(),
-        [(4, 0, -2.)]
+        [(4, 0, -2.), (5, 0, -7.)]
     );
 }
 
@@ -582,7 +621,10 @@ async fn solo_aral_credits_reflex_and_reim_once_before_the_final_delta() {
     replicate(&mut room, state(0., 0.), &[]);
     assert_eq!(
         shield_rows(&collect(&mut rx)),
-        [(ActorResource::Barrier, 0, -100.)]
+        [
+            (ActorResource::Barrier, 0, -100.),
+            (ActorResource::FortifiedHealth, 0, -25.),
+        ]
     );
 }
 
@@ -746,7 +788,10 @@ async fn partial_declaration_keeps_expired_fortification_at_zero() {
         room.scene_views[1].mirror.get(1).unwrap().shields,
         state(0., 0.)
     );
-    assert!(shield_rows(&collect(&mut existing)).is_empty());
+    assert_eq!(
+        shield_rows(&collect(&mut existing)),
+        [(ActorResource::FortifiedHealth, 0, -40.)]
+    );
 }
 
 #[tokio::test]
@@ -770,11 +815,13 @@ async fn blitz_and_solo_aral_use_signed_additions() {
             ],
             "{mode}"
         );
-        // The client runs the fortified decay itself.
         for (value, change) in [(50., -40.), (0., -50.)] {
             assert_eq!(
                 step(value),
-                [(ActorResource::Barrier, change, 0, [1, 0])],
+                [
+                    (ActorResource::Barrier, change, 0, [1, 0]),
+                    (ActorResource::FortifiedHealth, change, 0, [1, 0]),
+                ],
                 "{mode}"
             );
         }
@@ -865,8 +912,8 @@ async fn sight_entry_restores_fortification_spent_by_a_hidden_hit() {
     assert_eq!(
         rows,
         [
-            (ActorResource::FortifiedHealth, 25., 1),
-            (ActorResource::Barrier, -12., 0)
+            (ActorResource::Barrier, -12., 0),
+            (ActorResource::FortifiedHealth, -15., 0),
         ]
     );
     assert_eq!(room.scene_views[3].mirror.get(1).unwrap().shields, after);

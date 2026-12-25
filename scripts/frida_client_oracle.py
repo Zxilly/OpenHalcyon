@@ -870,7 +870,9 @@ class WireHeroModel(Authority):
         elif index == ResourceIndex.BARRIER:
             hero = replace(hero, barrier=changed(hero.barrier, math.inf))
         elif index == ResourceIndex.FORTIFIED:
-            # Fortified health (resource 5) is lower-clamped at 0 and never upper-clamped.
+            # Binary RE (Vainglory.exe 0x841f00/0x858230/0x858a70, libGameKindred.so
+            # 0xd34c48/0xc7fa78/0xc7f9ec): the native client has no local fortified decay;
+            # decay/expiry arrives as signed negative 0x041D res=5 deltas. Lower-clamped at 0.
             hero = replace(hero, fortified=changed(hero.fortified, math.inf))
         elif index == ResourceIndex.GOLD:
             hero = replace(hero, gold=changed(hero.gold, math.inf))

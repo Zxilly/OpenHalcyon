@@ -1,10 +1,6 @@
 //! Track live hero shields against each seat’s own declaration and grants.
 //! A Reflex grant can already have reached only some of the declared seats.
-use super::{
-    Batch, SeatTickFrame,
-    messages::{self, ShieldWrite},
-    slots::tower_aggro::View,
-};
+use super::{Batch, SeatTickFrame, messages::ShieldWrite, slots::tower_aggro::View};
 use halcyon_sim::{ActorShieldState, DamagePresentation, Kind, World};
 
 #[cfg(test)]
@@ -27,19 +23,10 @@ impl HeroShields {
         shielded.then_some(Self { target })
     }
 
-    /// A hidden hit never reached this viewer. Set the remaining fortified
-    /// balance on return so local decay is not subtracted a second time.
-    /// Barrier changes still go through the ordinary signed delta path.
-    pub(super) fn reveal(self, out: &mut Batch, view: &mut View, current: ActorShieldState) {
-        let Some(actor) = view.mirror.get_mut(self.target) else {
-            return;
-        };
-        if current.fortified_health < actor.shields.fortified_health {
-            let before = actor.shields;
-            actor.shields.fortified_health = current.fortified_health;
-            ShieldWrite::Set.append(out, self.target, before, actor.shields);
-        }
-    }
+    /// Both Barrier and Fortified Health reconcile through the ordinary signed
+    /// delta path in phase 4 (before any visible impact or in the sight-entry
+    /// pass), because the native client never runs local fortified decay.
+    pub(super) fn reveal(self, _out: &mut Batch, _view: &mut View, _current: ActorShieldState) {}
 
     pub(super) fn change(self, before: ActorShieldState, after: ActorShieldState) -> Change {
         Change {
@@ -106,26 +93,8 @@ impl Change {
         actor.shields = self.after;
     }
 
-    pub(super) fn append_missed_impact(self, out: &mut Batch, view: &mut View) {
-        // Barriers already have signed reductions in the final pass, even
-        // without a 041E.
-        let Some(actor) = view.mirror.get_mut(self.hero.target) else {
-            return;
-        };
-        // Exclude decay before the hit and never debit an unsent gain.
-        let before = self
-            .before
-            .fortified_health
-            .min(actor.shields.fortified_health);
-        let after = self.after.fortified_health;
-        if after < before {
-            messages::append_fortified_delta(
-                out,
-                &mut actor.shields,
-                self.hero.target,
-                after - before,
-                after,
-            );
-        }
+    pub(super) fn append_missed_impact(self, _out: &mut Batch, _view: &mut View) {
+        // Both Barrier and Fortified Health emit signed reductions in the next
+        // visible impact or final pass, even without a 0x041E.
     }
 }

@@ -2201,10 +2201,10 @@ class StatefulInvariantTests(unittest.TestCase):
             ]))
             return verify_replay(path, strict_advisories=strict)["checks"]
 
-    def spawn(self, t, height, barrier=0.0, fortified=0.0):
+    def spawn(self, t, height, barrier=0.0, fortified=0.0, max_barrier=None):
         body = bytearray(hero(257, self.ACTOR, 1, 16))
         struct.pack_into(">fff", body, 18, 1.0, height, 2.0)
-        struct.pack_into(">ff", body, 338, barrier, fortified)
+        struct.pack_into(">fff", body, 338, barrier, barrier if max_barrier is None else max_barrier, fortified)
         return frame(t, 0x03F3, bytes(body))
 
     def resource(self, t, value, index=4, mode=0):
@@ -2248,6 +2248,13 @@ class StatefulInvariantTests(unittest.TestCase):
                 start = self.spawn(5.0, 1.3, barrier, fortified)
                 self.assertTrue(self.audit(start, hit, self.resource(7.0, -left, index=5))[name]["pass"])
                 self.assertFalse(self.audit(start, hit, self.resource(7.0, -left - 2, index=5))[name]["pass"])
+
+    def test_hero_spawn_fortified_reads_offset_346_not_max_barrier_342(self):
+        name = "barrier_fortified_delta_conservation"
+        # Offset 338=barrier (0.0), 342=max_barrier (0.0), 346=fortified (61.5).
+        checkpoint = self.spawn(10.0, 1.3, barrier=0.0, max_barrier=0.0, fortified=61.5)
+        self.assertTrue(self.audit(checkpoint, self.resource(11.0, -61.5, index=5))[name]["pass"])
+        self.assertFalse(self.audit(checkpoint, self.resource(11.0, -64.0, index=5))[name]["pass"])
 
     def test_live_instances_are_global_until_cancel_destroy_or_expiry(self):
         name = "buff_instance_lifecycle_valid"
