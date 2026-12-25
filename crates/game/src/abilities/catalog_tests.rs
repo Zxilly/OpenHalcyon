@@ -1172,3 +1172,98 @@ async fn modern_passive_ranks_send_their_stat_right_after_the_grant() {
         }
     }
 }
+
+#[test]
+fn aral_ground_projected_casts_use_flat_ground_plane_while_surface_casts_keep_height() {
+    use halcyon_data::EntityTemplate;
+    use halcyon_protocol::PlayPointAbilityBody;
+
+    let mut world = halcyon_sim::World::new(19, 6);
+    world.use_six_human_roster().unwrap();
+    world.use_aral_lane().unwrap();
+    world
+        .install_native_navigation(halcyon_data::GameData::builtin().native_maps().unwrap())
+        .unwrap();
+
+    let aim = Position { x: 4.5, y: 2.0 };
+    let expected_surface = surface_point(&world, aim);
+    assert_ne!(
+        expected_surface[1], 0.0,
+        "ARAL lane aim point should have non-zero surface elevation"
+    );
+
+    // Flat ground-plane casts verified in official ARAL captures (`ff8a37e1`, `8033dd36`).
+    for (hero, slot) in [
+        (EntityTemplate::Varya, AbilitySlot::A),
+        (EntityTemplate::Caine, AbilitySlot::A),
+        (EntityTemplate::Celeste, AbilitySlot::A),
+        (EntityTemplate::Celeste, AbilitySlot::B),
+        (EntityTemplate::Celeste, AbilitySlot::C),
+    ] {
+        world.entities[0].type_id = hero.as_raw();
+        let msg = cast_message_with_selector(
+            &world,
+            1,
+            hero.as_raw(),
+            slot,
+            None,
+            CastTarget::Point(aim),
+        )
+        .unwrap();
+        let body = PlayPointAbilityBody::read_body(&msg.body).unwrap();
+        assert_eq!(
+            body.coordinates,
+            [aim.x, 0.0, aim.y],
+            "{hero:?} {slot:?} should emit flat y=0.0 in ARAL"
+        );
+    }
+
+    // Explicit client `0x0412` height still overrides the flat default.
+    world.entities[0].type_id = EntityTemplate::Varya.as_raw();
+    let explicit = resolved_cast_message(
+        &world,
+        1,
+        EntityTemplate::Varya.as_raw(),
+        AbilitySlot::A,
+        None,
+        CastTarget::Point(aim),
+        Some(0.25),
+    )
+    .unwrap();
+    let explicit_body = PlayPointAbilityBody::read_body(&explicit.body).unwrap();
+    assert_eq!(explicit_body.coordinates, [aim.x, 0.25, aim.y]);
+
+    // Non-flat casts keep `surface_point` height at their resolved coordinates.
+    for (hero, slot) in [
+        (EntityTemplate::Baptiste, AbilitySlot::A),
+        (EntityTemplate::Lance, AbilitySlot::A),
+        (EntityTemplate::Caine, AbilitySlot::B),
+    ] {
+        world.entities[0].type_id = hero.as_raw();
+        let msg = cast_message_with_selector(
+            &world,
+            1,
+            hero.as_raw(),
+            slot,
+            None,
+            CastTarget::Point(aim),
+        )
+        .unwrap();
+        let body = PlayPointAbilityBody::read_body(&msg.body).unwrap();
+        let resolved_surface = surface_point(
+            &world,
+            Position {
+                x: body.coordinates[0],
+                y: body.coordinates[2],
+            },
+        );
+        assert_ne!(
+            body.coordinates[1], 0.0,
+            "{hero:?} {slot:?} should not be flat"
+        );
+        assert_eq!(
+            body.coordinates[1], resolved_surface[1],
+            "{hero:?} {slot:?} should retain surface elevation"
+        );
+    }
+}

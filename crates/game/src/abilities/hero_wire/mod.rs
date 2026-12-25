@@ -1079,6 +1079,8 @@ pub(crate) struct AbilityWireState {
     lance_strafing: BTreeMap<u32, lance::Strafe>,
     rona_whirlwinds: BTreeMap<u32, RonaWhirlwindWire>,
     recasts: Vec<ActiveRecast>,
+    global_reveal_until: BTreeMap<u32, u64>,
+    global_true_sight_until: BTreeMap<u32, u64>,
 }
 
 impl Default for AbilityWireState {
@@ -1156,7 +1158,51 @@ impl Default for AbilityWireState {
             lance_strafing: BTreeMap::new(),
             rona_whirlwinds: BTreeMap::new(),
             recasts: Vec::new(),
+            global_reveal_until: BTreeMap::new(),
+            global_true_sight_until: BTreeMap::new(),
         }
+    }
+}
+
+impl AbilityWireState {
+    /// Records an active `BuffDefinition::GloballyVisible` (`def = 66`) window for `actor`
+    /// so non-team `0x042B` viewer rows (`0, 3..=7`) carry `VISIBILITY_BIT_NORMAL` (`0x01`)
+    /// alongside attack reveal (`0x02`).
+    pub(crate) fn record_global_reveal(&mut self, actor: u32, until: u64) {
+        self.global_reveal_until
+            .entry(actor)
+            .and_modify(|prev| *prev = (*prev).max(until))
+            .or_insert(until);
+    }
+
+    /// Records an active `BuffDefinition::GloballyVisibleTrueSight` (`def = 67`) window for
+    /// `actor` so non-team `0x042B` viewer rows (`0, 3..=7`) carry `MASK_TRUE_SIGHT` (`0x07`).
+    pub(crate) fn record_global_true_sight(&mut self, actor: u32, until: u64) {
+        self.global_true_sight_until
+            .entry(actor)
+            .and_modify(|prev| *prev = (*prev).max(until))
+            .or_insert(until);
+    }
+
+    /// Returns whether `actor` currently holds a live `GloballyVisible` reveal window at `tick`.
+    pub(crate) fn has_global_reveal(&self, actor: u32, tick: u64) -> bool {
+        self.global_reveal_until
+            .get(&actor)
+            .is_some_and(|&until| until > tick)
+    }
+
+    /// Returns whether `actor` currently holds a live `GloballyVisibleTrueSight` reveal window
+    /// at `tick`.
+    pub(crate) fn has_global_true_sight(&self, actor: u32, tick: u64) -> bool {
+        self.global_true_sight_until
+            .get(&actor)
+            .is_some_and(|&until| until > tick)
+    }
+
+    /// Clears tracked global reveal windows when `actor` dies or is removed from the scene.
+    pub(crate) fn clear_global_reveals(&mut self, actor: u32) {
+        self.global_reveal_until.remove(&actor);
+        self.global_true_sight_until.remove(&actor);
     }
 }
 

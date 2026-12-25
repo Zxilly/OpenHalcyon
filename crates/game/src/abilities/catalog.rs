@@ -1130,6 +1130,19 @@ pub(super) fn cast_message_with_selector(
     )
 }
 
+/// Official ARAL captures (`ff8a37e1`, `8033dd36`) emit `y = 0.0` (flat ground plane) on
+/// `0x0416 PlayPointAbility` for these directional/ground-projected casts (Varya A `0..=2`:
+/// 90/98 exact `0.0`, Caine A `0`: 39/40 exact `0.0`, Celeste A/B/C `0..=2`: 28/56 exact `0.0`)
+/// when no explicit client `0x0412` height overrides it.
+const fn aral_flat_point_aim(type_id: u16, selector: u8) -> bool {
+    use halcyon_data::EntityTemplate;
+    match EntityTemplate::from_raw(type_id) {
+        Some(EntityTemplate::Varya | EntityTemplate::Celeste) => matches!(selector, 0..=2),
+        Some(EntityTemplate::Caine) => selector == 0,
+        _ => false,
+    }
+}
+
 pub(super) fn resolved_cast_message(
     world: &halcyon_sim::World,
     source: u32,
@@ -1139,12 +1152,6 @@ pub(super) fn resolved_cast_message(
     target: CastTarget,
     aim_height: Option<f32>,
 ) -> Option<Message> {
-    let coordinates = |point: Position| {
-        aim_height.map_or_else(
-            || surface_point(world, point),
-            |height| [point.x, height, point.y],
-        )
-    };
     let profile = hero_profile(type_id)?;
     let selector = selector_override.unwrap_or_else(|| {
         if type_id == halcyon_data::EntityTemplate::Idris.as_raw()
@@ -1156,6 +1163,18 @@ pub(super) fn resolved_cast_message(
             profile.learn_slots[slot_index(slot)]
         }
     });
+    let coordinates = |point: Position| {
+        aim_height.map_or_else(
+            || {
+                if world.is_aral_lane() && aral_flat_point_aim(type_id, selector) {
+                    [point.x, 0.0, point.y]
+                } else {
+                    surface_point(world, point)
+                }
+            },
+            |height| [point.x, height, point.y],
+        )
+    };
     let actor_wire = u32::from(wire_id(source));
     let caster = world.entities.iter_views().find(|e| e.id == source);
     let caster_pos = caster.map_or(Position::default(), |e| e.position());

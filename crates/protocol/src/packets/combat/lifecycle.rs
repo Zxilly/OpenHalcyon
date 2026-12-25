@@ -98,6 +98,49 @@ impl VisibilityBody {
     pub const fn is_visible_to(state: u8, mask: u8) -> bool {
         (mask & state) == state
     }
+
+    /// Returns whether a viewer holding dual-layer `0x042B` `masks = [mask_a, mask_b]` satisfies
+    /// all visibility bits required by `state`.
+    ///
+    /// Official ARAL captures (`ff8a37e1`, `8033dd36`, `b98d3255`) encode scout-camera vision in
+    /// `masks[1]` (`0x01` open ground, `0x07` brush) while `masks[0]` independently carries unit
+    /// sight (`0x01`), attack/brush reveal (`0x02`), and true-sight (`0x04`), so tuples such as
+    /// `state = 1, masks = [4, 1]` and `state = 3, masks = [0, 7]` remain visible to that team.
+    #[must_use]
+    pub const fn is_visible_with_masks(state: u8, masks: [u8; 2]) -> bool {
+        ((masks[0] | masks[1]) & state) == state
+    }
+
+    /// Composes the auxiliary `0x042B` vision-device mask byte (`masks[1]`) for a viewer team
+    /// whose scout camera covers the actor: `MASK_TRUE_SIGHT` (`0x07`) in brush, `MASK_NORMAL`
+    /// (`0x01`) on open ground, and `MASK_HIDDEN` (`0`) otherwise.
+    #[must_use]
+    pub const fn aux_mask_from_flags(has_scout_cam_sight: bool, in_brush: bool) -> u8 {
+        if !has_scout_cam_sight {
+            MASK_HIDDEN
+        } else if in_brush {
+            MASK_TRUE_SIGHT
+        } else {
+            MASK_NORMAL
+        }
+    }
+
+    /// Composes the `0x042B` visibility mask for non-team viewer slots (`0, 3..=7`) from
+    /// independent global visibility (`0x01`, `BuffDefinition::GloballyVisible`), attack reveal
+    /// (`0x02`, `BuffDefinition::Revealed`), and global true-sight reveal (`0x07`,
+    /// `BuffDefinition::GloballyVisibleTrueSight`).
+    #[must_use]
+    pub const fn aux_viewer_mask(
+        globally_visible: bool,
+        attack_revealed: bool,
+        global_true_sight: bool,
+    ) -> u8 {
+        if global_true_sight {
+            MASK_TRUE_SIGHT
+        } else {
+            Self::mask_from_flags(globally_visible, attack_revealed, false)
+        }
+    }
 }
 
 /// Observed `0x042C` camp minimap state byte (`(populated << 1) | visible`).
@@ -470,6 +513,62 @@ mod tests {
             VISIBILITY_BIT_BRUSH
         ));
         assert!(VisibilityBody::is_visible_to(MASK_TRUE_SIGHT, MASK_FULL));
+
+        // Dual-layer `masks = [mask_a, mask_b]` checks (ARAL ScoutCam open-ground & brush sight).
+        assert_eq!(
+            VisibilityBody::aux_mask_from_flags(false, false),
+            MASK_HIDDEN
+        );
+        assert_eq!(
+            VisibilityBody::aux_mask_from_flags(false, true),
+            MASK_HIDDEN
+        );
+        assert_eq!(
+            VisibilityBody::aux_mask_from_flags(true, false),
+            MASK_NORMAL
+        );
+        assert_eq!(
+            VisibilityBody::aux_mask_from_flags(true, true),
+            MASK_TRUE_SIGHT
+        );
+        assert!(VisibilityBody::is_visible_with_masks(
+            VISIBILITY_BIT_NORMAL,
+            [VISIBILITY_BIT_STEALTH, MASK_NORMAL]
+        ));
+        assert!(VisibilityBody::is_visible_with_masks(
+            MASK_BRUSH,
+            [MASK_HIDDEN, MASK_TRUE_SIGHT]
+        ));
+        assert!(!VisibilityBody::is_visible_with_masks(
+            MASK_TRUE_SIGHT,
+            [MASK_BRUSH, MASK_HIDDEN]
+        ));
+
+        // Non-team aux-viewer (`0, 3..=7`) global / attack / true-sight mask composition.
+        assert_eq!(
+            VisibilityBody::aux_viewer_mask(false, false, false),
+            MASK_HIDDEN
+        );
+        assert_eq!(
+            VisibilityBody::aux_viewer_mask(true, false, false),
+            MASK_NORMAL
+        );
+        assert_eq!(
+            VisibilityBody::aux_viewer_mask(false, true, false),
+            VISIBILITY_BIT_BRUSH
+        );
+        assert_eq!(
+            VisibilityBody::aux_viewer_mask(true, true, false),
+            MASK_BRUSH
+        );
+        assert_eq!(
+            VisibilityBody::aux_viewer_mask(false, false, true),
+            MASK_TRUE_SIGHT
+        );
+        assert_eq!(
+            VisibilityBody::aux_viewer_mask(true, true, true),
+            MASK_TRUE_SIGHT
+        );
     }
 
     #[test]

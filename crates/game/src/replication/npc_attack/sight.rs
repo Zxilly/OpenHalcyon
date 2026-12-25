@@ -156,14 +156,23 @@ impl Room {
                 } else {
                     None
                 };
-                reveals.push(AttackReveal {
-                    actor,
-                    instance: self.allocate_combat_buff_instance(),
-                    release: attack.map(|(event, global)| AttackReleaseEffects {
+                let release = attack.map(|(event, global)| {
+                    if global {
+                        self.ability_wire.record_global_reveal(
+                            actor,
+                            self.world.tick + halcyon_sim::ATTACK_REVEAL_TICKS,
+                        );
+                    }
+                    AttackReleaseEffects {
                         event,
                         global: global.then(|| self.allocate_combat_buff_instance()),
                         baron_charge: baron.then(|| self.allocate_combat_buff_instance()),
-                    }),
+                    }
+                });
+                reveals.push(AttackReveal {
+                    actor,
+                    instance: self.allocate_combat_buff_instance(),
+                    release,
                 });
             }
         }

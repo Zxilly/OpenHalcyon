@@ -380,6 +380,7 @@ impl ScoutDevice {
                     target,
                     duration_ticks,
                 }) if device == self.device.id => {
+                    state.record_global_true_sight(target, world.tick + duration_ticks);
                     for definition in [
                         BuffDefinition::GloballyVisibleTrueSight,
                         BuffDefinition::ShowGloballyVisible,

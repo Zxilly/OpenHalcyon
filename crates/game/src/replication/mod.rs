@@ -334,6 +334,7 @@ pub(crate) fn uses_visibility_toggle(viewer_team: u8, entity: &Entity) -> bool {
 pub(crate) struct VisibilityRow {
     state: u8,
     mask: u8,
+    aux: u8,
 }
 
 impl VisibilityRow {
@@ -346,7 +347,7 @@ impl VisibilityRow {
             u32::from(wire_id(actor_id)),
             index,
             self.state,
-            [self.mask, 0],
+            [self.mask, self.aux],
         )
     }
 }
@@ -374,6 +375,7 @@ fn blitz_unit_rows(
         VisibilityRow {
             state: VISIBILITY_BIT_NORMAL,
             mask,
+            aux: MASK_HIDDEN,
         }
     })
 }
@@ -382,6 +384,7 @@ pub(crate) fn actor_visibility_message(actor_id: u32, viewer_team: u8, visible: 
     VisibilityRow {
         state: VISIBILITY_BIT_NORMAL,
         mask: if visible { MASK_NORMAL } else { MASK_HIDDEN },
+        aux: MASK_HIDDEN,
     }
     .message(actor_id, viewer_team)
 }
@@ -394,18 +397,27 @@ const HERO_AUX_VIEWER_CACHE_KEY: u8 = u8::MAX;
 const DEFAULT_HERO_AUX_ROW: VisibilityRow = VisibilityRow {
     state: VISIBILITY_BIT_NORMAL,
     mask: MASK_HIDDEN,
+    aux: MASK_HIDDEN,
 };
 
-fn hero_aux_visibility_row(world: &World, actor: ActorView<'_>) -> VisibilityRow {
+fn hero_aux_visibility_row(
+    world: &World,
+    wire: &crate::abilities::AbilityWireState,
+    actor: ActorView<'_>,
+) -> VisibilityRow {
     let flags = actor.visibility_state();
     let in_brush = world.in_brush(actor.position());
     let state = VisibilityBody::state_from_flags(in_brush, flags.stealthed);
-    let mask = if flags.attack_revealed_mask != 0 {
-        VISIBILITY_BIT_BRUSH
-    } else {
-        MASK_HIDDEN
-    };
-    VisibilityRow { state, mask }
+    let globally_visible = wire.has_global_reveal(actor.id, world.tick);
+    let global_true_sight = wire.has_global_true_sight(actor.id, world.tick);
+    let attack_revealed = flags.attack_revealed_mask != 0;
+    let mask =
+        VisibilityBody::aux_viewer_mask(globally_visible, attack_revealed, global_true_sight);
+    VisibilityRow {
+        state,
+        mask,
+        aux: MASK_HIDDEN,
+    }
 }
 
 fn update_hero_aux_cache(
@@ -464,44 +476,80 @@ pub(crate) fn actor_visibility_rows(
     visible: bool,
 ) -> (VisibilityRow, Option<VisibilityRow>) {
     let flags = actor.visibility_state();
-    let in_brush = world.in_brush(actor.position());
+    let pos = actor.position();
+    let in_brush = world.in_brush(pos);
     // ARAL 00 #65471 and #65478, 07 #41704 and #41719; Solo Rise c65272bb.
     // Normal sight (0x01), brush / attack reveal (0x02), and true sight / stealth
     // detection (0x04) compose as independent bitflags: open-ground true sight
     // without brush or attack reveal produces 0x05 (`MASK_NORMAL_STEALTH`),
     // while adding brush or attack reveal produces 0x07 (`MASK_TRUE_SIGHT`).
+    // In ARAL (`ff8a37e1` #5659/#5905/#6405, `8033dd36`, `b98d3255`), scout-camera
+    // vision additionally sets `masks[1]` (`0x01` open ground, `0x07` brush) while
+    // `masks[0]` tracks unit sight independently (`4/5/6/7` open ground, `0/3/7` brush).
     let state = VisibilityBody::state_from_flags(in_brush, flags.stealthed);
-    let team_mask = |team: u8, team_sees: bool| {
+    let team_row = |team: u8, team_sees: bool| {
         let attack_revealed = actor.kind == Kind::Hero
             && (world.is_aral_lane() || world.is_solo_rise())
             && flags.attack_revealed_mask & (1 << team) != 0;
+        let scout_cam_sight = world.is_aral_lane() && world.has_scout_cam_sight(team, pos);
+        let aux = VisibilityBody::aux_mask_from_flags(scout_cam_sight, in_brush);
         if !team_sees {
-            return if attack_revealed && world.is_solo_rise() {
+            let mask = if attack_revealed && world.is_solo_rise() {
                 VISIBILITY_BIT_BRUSH
             } else {
                 MASK_HIDDEN
             };
+            return VisibilityRow { state, mask, aux };
+        }
+        if scout_cam_sight {
+            const BRUSH_UNIT_SIGHT_RADIUS: f32 = 13.0;
+            let unit_sees = if in_brush {
+                world.any_ally_within_sight(team, pos)
+                    && world.entities.iter_views().any(|ally| {
+                        ally.team == team
+                            && ally.hp() > 0.0
+                            && world.in_brush(ally.position())
+                            && (ally.position().x - pos.x).hypot(ally.position().y - pos.y)
+                                <= BRUSH_UNIT_SIGHT_RADIUS
+                    })
+            } else {
+                world.any_ally_within_sight(team, pos)
+            };
+            let stealth = flags.stealthed || flags.true_sight_mask & (1 << team) != 0;
+            let mask = if in_brush {
+                VisibilityBody::mask_from_flags(unit_sees, attack_revealed || unit_sees, stealth)
+            } else {
+                VisibilityBody::mask_from_flags(unit_sees, attack_revealed, true)
+            };
+            return VisibilityRow { state, mask, aux };
         }
         let brush = in_brush || attack_revealed;
         let stealth = flags.stealthed || flags.true_sight_mask & (1 << team) != 0;
-        VisibilityBody::mask_from_flags(true, brush, stealth)
+        VisibilityRow {
+            state,
+            mask: VisibilityBody::mask_from_flags(true, brush, stealth),
+            aux: MASK_HIDDEN,
+        }
     };
     if actor.team == viewer {
         let enemy_team = 1 - viewer;
-        let enemy_mask = team_mask(enemy_team, world.visible_index(enemy_team, idx));
+        let enemy_row = team_row(enemy_team, world.visible_index(enemy_team, idx));
+        let owner_aux =
+            if world.is_aral_lane() && in_brush && world.has_scout_cam_sight(viewer, pos) {
+                VisibilityBody::aux_mask_from_flags(true, true)
+            } else {
+                MASK_HIDDEN
+            };
         return (
             VisibilityRow {
                 state,
                 mask: MASK_FULL,
+                aux: owner_aux,
             },
-            Some(VisibilityRow {
-                state,
-                mask: enemy_mask,
-            }),
+            Some(enemy_row),
         );
     }
-    let mask = team_mask(viewer, visible);
-    (VisibilityRow { state, mask }, None)
+    (team_row(viewer, visible), None)
 }
 
 /// Special hero visibility needs explicit rows even when the actor is already declared.
@@ -1431,6 +1479,7 @@ impl Room {
                 self.visibility_rows[team].remove(&(actor_id, viewer_team));
                 self.visibility_rows[team].remove(&(actor_id, 1 - viewer_team));
                 self.visibility_rows[team].remove(&(actor_id, HERO_AUX_VIEWER_CACHE_KEY));
+                self.ability_wire.clear_global_reveals(actor_id);
                 continue;
             }
             let was_visible = self.visible[team].contains(&actor_id);
@@ -1441,7 +1490,7 @@ impl Room {
                     && !newly_declared.contains(&actor_id)
                     && {
                         let e = self.world.entities.view(idx);
-                        let aux = hero_aux_visibility_row(&self.world, e);
+                        let aux = hero_aux_visibility_row(&self.world, &self.ability_wire, e);
                         let prev = self.visibility_rows[team]
                             .get(&(actor_id, HERO_AUX_VIEWER_CACHE_KEY))
                             .copied()
@@ -1496,7 +1545,7 @@ impl Room {
                 let enemy_key = (actor_id, 1 - viewer_team);
                 let aux = {
                     let e = self.world.entities.view(idx);
-                    hero_aux_visibility_row(&self.world, e)
+                    hero_aux_visibility_row(&self.world, &self.ability_wire, e)
                 };
                 let aux_changed =
                     update_hero_aux_cache(&mut self.visibility_rows[team], actor_id, aux);
@@ -1507,7 +1556,9 @@ impl Room {
                     || vis_flags.attack_revealed_mask & (1 << enemy_key.1) != 0
                     || self.visibility_rows[team]
                         .get(&enemy_key)
-                        .is_some_and(|row| (row.mask & VISIBILITY_BIT_BRUSH) != 0)
+                        .is_some_and(|row| {
+                            (row.mask & VISIBILITY_BIT_BRUSH) != 0 || row.aux != MASK_HIDDEN
+                        })
                 {
                     let (_, enemy_row) = {
                         let e = self.world.entities.view(idx);
@@ -1566,7 +1617,7 @@ impl Room {
             let aux_row = if kind == Kind::Hero && (ally_hero || now_visible || full_broadcast) {
                 let aux = {
                     let e = self.world.entities.view(idx);
-                    hero_aux_visibility_row(&self.world, e)
+                    hero_aux_visibility_row(&self.world, &self.ability_wire, e)
                 };
                 update_hero_aux_cache(&mut self.visibility_rows[team], actor_id, aux).then_some(aux)
             } else {
@@ -1594,6 +1645,8 @@ impl Room {
             }
             if ally_hero
                 && row.state == VISIBILITY_BIT_NORMAL
+                && row.aux == MASK_HIDDEN
+                && enemy_row.is_none_or(|e| e.aux == MASK_HIDDEN)
                 && vis_flags.true_sight_mask == 0
                 && vis_flags.attack_revealed_mask == 0
             {
@@ -4523,9 +4576,36 @@ mod tests {
             revealed_enemy.map(|row| row.mask),
             Some(halcyon_protocol::MASK_TRUE_SIGHT)
         );
-        let aux = hero_aux_visibility_row(&room.world, room.world.entities.view(hero_idx));
+        let aux = hero_aux_visibility_row(
+            &room.world,
+            &room.ability_wire,
+            room.world.entities.view(hero_idx),
+        );
         assert_eq!(aux.state, VISIBILITY_BIT_NORMAL);
         assert_eq!(aux.mask, VISIBILITY_BIT_BRUSH);
+
+        // Recording a `GloballyVisible` attack reveal raises non-team viewers to `MASK_BRUSH` (0x03).
+        let tick = room.world.tick;
+        room.ability_wire
+            .record_global_reveal(hero_id, tick + halcyon_sim::ATTACK_REVEAL_TICKS);
+        let global_aux = hero_aux_visibility_row(
+            &room.world,
+            &room.ability_wire,
+            room.world.entities.view(hero_idx),
+        );
+        assert_eq!(global_aux.state, VISIBILITY_BIT_NORMAL);
+        assert_eq!(global_aux.mask, halcyon_protocol::MASK_BRUSH);
+
+        // Recording a `GloballyVisibleTrueSight` reveal raises non-team viewers to `MASK_TRUE_SIGHT` (0x07).
+        room.ability_wire
+            .record_global_true_sight(hero_id, tick + 20);
+        let true_sight_aux = hero_aux_visibility_row(
+            &room.world,
+            &room.ability_wire,
+            room.world.entities.view(hero_idx),
+        );
+        assert_eq!(true_sight_aux.mask, halcyon_protocol::MASK_TRUE_SIGHT);
+        room.ability_wire.clear_global_reveals(hero_id);
 
         // Hidden enemy hero under Solo Rise attack reveal keeps VISIBILITY_BIT_BRUSH (0x02)
         // without VISIBILITY_BIT_NORMAL (0x01), matching c65272bb `[3, 2, 15, 2, 2, 2, 2, 2]`.
@@ -4554,15 +4634,18 @@ mod tests {
                 VisibilityRow {
                     state: halcyon_protocol::MASK_BRUSH,
                     mask: MASK_FULL,
+                    aux: MASK_HIDDEN,
                 },
                 Some(VisibilityRow {
                     state: halcyon_protocol::MASK_BRUSH,
                     mask: MASK_HIDDEN,
+                    aux: MASK_HIDDEN,
                 }),
             ));
             let aux_row = Some(VisibilityRow {
                 state: halcyon_protocol::MASK_BRUSH,
                 mask: MASK_HIDDEN,
+                aux: MASK_HIDDEN,
             });
             append_hero_visibility_rows(&mut out, hero_id, viewer_team, team_rows, aux_row);
             let parsed: Vec<_> = out
@@ -4643,5 +4726,266 @@ mod tests {
         let exited_indices: Vec<u8> = exited.iter().map(|row| row.index).collect();
         assert_eq!(exited_indices, [0, 1, 2, 3, 4, 5, 6, 7]);
         assert!(exited.iter().all(|row| row.state == VISIBILITY_BIT_NORMAL));
+    }
+
+    #[test]
+    fn aral_scout_cam_visibility_emits_dual_layer_aux_and_independent_unit_sight_masks() {
+        use halcyon_sim::{AralStarter, Command};
+
+        let mut world = World::new(19, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        world
+            .install_native_navigation(halcyon_data::GameData::builtin().native_maps().unwrap())
+            .unwrap();
+        let world = &mut world;
+
+        let open_pos = Position { x: 0.0, y: 5.0 };
+        assert!(!world.in_brush(open_pos));
+        let brush_pos = (-25..=25)
+            .flat_map(|x| {
+                (0..=20).map(move |y| Position {
+                    x: x as f32,
+                    y: y as f32,
+                })
+            })
+            .find(|&p| world.in_brush(p))
+            .expect("ARAL lane has brush");
+
+        // Park all team-0 heroes far away after deploying ScoutCams at `open_pos` and `brush_pos`.
+        let team0_seats: Vec<usize> = (0..6).filter(|&i| world.entities[i].team == 0).collect();
+        let enemy_idx = (0..6).find(|&i| world.entities[i].team == 1).unwrap();
+        let far_team0 = Position { x: -45.0, y: 0.0 };
+        world.entities.set_position(team0_seats[0], open_pos);
+        world
+            .command(
+                world.entities[team0_seats[0]].id,
+                Command::DeployVisionTotem {
+                    point: open_pos,
+                    instance: AralStarter::VisionTotem.grant().instance,
+                },
+            )
+            .unwrap();
+        world.entities.set_position(team0_seats[1], brush_pos);
+        world
+            .command(
+                world.entities[team0_seats[1]].id,
+                Command::DeployVisionTotem {
+                    point: brush_pos,
+                    instance: AralStarter::VisionTotem.grant().instance,
+                },
+            )
+            .unwrap();
+        // Move all team-0 heroes out of unit sight range of both positions.
+        for &seat in &team0_seats {
+            world.entities.set_position(seat, far_team0);
+        }
+        assert!(world.has_scout_cam_sight(0, brush_pos));
+
+        // Enemy hero (team 1) inside open-ground ScoutCam, outside unit sight.
+        world.entities.set_position(enemy_idx, open_pos);
+        assert!(world.has_scout_cam_sight(0, open_pos));
+        assert!(!world.any_ally_within_sight(0, open_pos));
+
+        let (cam_only, _) =
+            actor_visibility_rows(world, enemy_idx, world.entities.view(enemy_idx), 0, true);
+        assert_eq!((cam_only.state, cam_only.mask, cam_only.aux), (1, 4, 1));
+        assert!(VisibilityBody::is_visible_with_masks(
+            cam_only.state,
+            [cam_only.mask, cam_only.aux]
+        ));
+
+        // Add attack reveal without unit sight -> (1, 6, 1).
+        let mut enemy_vis = world.entities.view(enemy_idx).visibility_state();
+        enemy_vis.attack_revealed_mask = 1 << 0;
+        world.entities.set_visibility_state(enemy_idx, enemy_vis);
+        let (cam_attack, _) =
+            actor_visibility_rows(world, enemy_idx, world.entities.view(enemy_idx), 0, true);
+        assert_eq!(
+            (cam_attack.state, cam_attack.mask, cam_attack.aux),
+            (1, 6, 1)
+        );
+
+        // Move a team-0 hero into unit sight range -> (1, 7, 1) with attack reveal, (1, 5, 1) without.
+        world.entities.set_position(0, Position { x: 2.0, y: 5.0 });
+        let (cam_unit_attack, _) =
+            actor_visibility_rows(world, enemy_idx, world.entities.view(enemy_idx), 0, true);
+        assert_eq!(
+            (
+                cam_unit_attack.state,
+                cam_unit_attack.mask,
+                cam_unit_attack.aux
+            ),
+            (1, 7, 1)
+        );
+        enemy_vis.attack_revealed_mask = 0;
+        world.entities.set_visibility_state(enemy_idx, enemy_vis);
+        let (cam_unit, _) =
+            actor_visibility_rows(world, enemy_idx, world.entities.view(enemy_idx), 0, true);
+        assert_eq!((cam_unit.state, cam_unit.mask, cam_unit.aux), (1, 5, 1));
+
+        // Enemy hero in brush covered by team-0 ScoutCam, no team-0 unit in brush -> (3, 0, 7).
+        world.entities.set_position(0, far_team0);
+        world.entities.set_position(enemy_idx, brush_pos);
+        let (brush_cam_only, _) =
+            actor_visibility_rows(world, enemy_idx, world.entities.view(enemy_idx), 0, true);
+        assert_eq!(
+            (
+                brush_cam_only.state,
+                brush_cam_only.mask,
+                brush_cam_only.aux
+            ),
+            (3, 0, 7)
+        );
+        assert!(VisibilityBody::is_visible_with_masks(
+            brush_cam_only.state,
+            [brush_cam_only.mask, brush_cam_only.aux]
+        ));
+
+        // Own-team hero in brush covered by own ScoutCam -> (3, 15, 7); on open ground -> (1, 15, 0).
+        world.entities.set_position(0, brush_pos);
+        let (own_brush, _) = actor_visibility_rows(world, 0, world.entities.view(0), 0, true);
+        assert_eq!(
+            (own_brush.state, own_brush.mask, own_brush.aux),
+            (3, MASK_FULL, 7)
+        );
+        let (brush_cam_and_unit, _) =
+            actor_visibility_rows(world, enemy_idx, world.entities.view(enemy_idx), 0, true);
+        assert_eq!(
+            (
+                brush_cam_and_unit.state,
+                brush_cam_and_unit.mask,
+                brush_cam_and_unit.aux
+            ),
+            (3, 3, 7)
+        );
+        world.entities.set_position(0, open_pos);
+        let (own_open, _) = actor_visibility_rows(world, 0, world.entities.view(0), 0, true);
+        assert_eq!(
+            (own_open.state, own_open.mask, own_open.aux),
+            (1, MASK_FULL, 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn hero_global_attack_reveal_sets_aux_viewers_to_mask_brush_in_open_and_brush() {
+        use halcyon_sim::{Command, TICK_HZ};
+
+        let shared = aral_tests::room_with_six_seats();
+        let mut room = shared.lock().unwrap();
+        room.phase(crate::RoomPhase::Running);
+        room.world
+            .install_native_navigation(halcyon_data::GameData::builtin().native_maps().unwrap())
+            .unwrap();
+        room.world.tick = 400;
+
+        let hero_idx = 0;
+        let hero_id = room.world.entities[hero_idx].id;
+        let enemy_idx = 3;
+        let enemy_hero_id = room.world.entities[enemy_idx].id;
+        let brush_pos = (-25..=25)
+            .flat_map(|x| {
+                (0..=20).map(move |y| Position {
+                    x: x as f32,
+                    y: y as f32,
+                })
+            })
+            .find(|&p| {
+                if !room.world.in_brush(p) || room.world.ground_height(p).is_none() {
+                    return false;
+                }
+                room.world.entities.set_position(hero_idx, p);
+                room.world.sees_position(0, p)
+            })
+            .expect("ARAL lane has walkable visible brush");
+        room.world.entities.set_position(hero_idx, brush_pos);
+
+        // Step until an enemy team-1 lane minion exists so attacking it sets
+        // `attack_revealed_mask` for team 1 without triggering `GloballyVisible`.
+        let mut minion_idx = None;
+        for _ in 0..30 * TICK_HZ {
+            let _ = room.world.step();
+            if let Some(idx) = room
+                .world
+                .entities
+                .iter()
+                .position(|e| e.kind == halcyon_sim::Kind::Minion && e.team == 1)
+            {
+                minion_idx = Some(idx);
+                break;
+            }
+        }
+        let minion_idx = minion_idx.expect("ARAL spawns enemy lane minions");
+        let minion_id = room.world.entities[minion_idx].id;
+
+        room.world.entities.set_position(hero_idx, brush_pos);
+        room.world.entities.set_position(minion_idx, brush_pos);
+        // Hero-vs-minion attack emits only `Revealed` (not `GloballyVisible`) -> aux stays 0x02.
+        room.world
+            .command(hero_id, Command::Attack(minion_id))
+            .unwrap();
+        let mut minion_events = Vec::new();
+        for _ in 0..2 * TICK_HZ {
+            let events = room.world.step();
+            if events.iter().any(|ev| {
+                matches!(
+                    ev,
+                    halcyon_sim::Event::Combat(halcyon_sim::CombatEvent::Attack {
+                        source,
+                        target,
+                        ..
+                    }) if *source == hero_id && *target == minion_id
+                )
+            }) {
+                minion_events = events;
+                break;
+            }
+        }
+        assert!(!minion_events.is_empty(), "hero must attack enemy minion");
+        let _ = room.next_attack_reveals(&minion_events);
+        room.world.entities.set_position(hero_idx, brush_pos);
+        let minion_aux = hero_aux_visibility_row(
+            &room.world,
+            &room.ability_wire,
+            room.world.entities.view(hero_idx),
+        );
+        assert_eq!(minion_aux.state, halcyon_protocol::MASK_BRUSH);
+        assert_eq!(minion_aux.mask, VISIBILITY_BIT_BRUSH);
+
+        // Hero-vs-hero attack emits `GloballyVisible` -> aux viewers rise to `MASK_BRUSH` (0x03)
+        // in both brush (`0/3/3/0`) and open ground (`0/1/3/0`).
+        room.world.entities.set_position(hero_idx, brush_pos);
+        room.world.entities.set_position(enemy_idx, brush_pos);
+        room.world
+            .command(hero_id, Command::Attack(enemy_hero_id))
+            .unwrap();
+        let mut hero_events = Vec::new();
+        for _ in 0..2 * TICK_HZ {
+            let events = room.world.step();
+            if events.iter().any(|ev| {
+                matches!(
+                    ev,
+                    halcyon_sim::Event::Combat(halcyon_sim::CombatEvent::Attack {
+                        source,
+                        target,
+                        ..
+                    }) if *source == hero_id && *target == enemy_hero_id
+                )
+            }) {
+                hero_events = events;
+                break;
+            }
+        }
+        assert!(!hero_events.is_empty(), "hero must attack enemy hero");
+        let _ = room.next_attack_reveals(&hero_events);
+        room.world.entities.set_position(hero_idx, brush_pos);
+        let brush_aux = hero_aux_visibility_row(
+            &room.world,
+            &room.ability_wire,
+            room.world.entities.view(hero_idx),
+        );
+        assert_eq!(brush_aux.state, halcyon_protocol::MASK_BRUSH);
+        assert_eq!(brush_aux.mask, halcyon_protocol::MASK_BRUSH);
+        assert_eq!(brush_aux.aux, MASK_HIDDEN);
     }
 }
