@@ -11,10 +11,10 @@ pub use announcements::{AnnouncementBody, AnnouncementKey, KickPlayerBody};
 pub use clock_end::{
     ClockSyncBody, CrystalShatteredBody, EndMatchBody, EndMatchReason, MAX_PLAYBACK_SPEED,
     MIN_PLAYBACK_SPEED, ModifyGameModeVarBody, PauseCommand, PauseTutorialBody,
-    REPLAY_FORMAT_VERSION, REPLAY_MANIFEST_FILE, ReplayChunkMetadata, ReplayManifest,
-    ReplayParticipantSummary, SetPlayerAsSpectatorBody, SetSimulationSpeedBody, SpectatorSeekUnit,
-    SpectatorTimelineControl, StartMatchBody, VGR_HEADER_EXTENSION_OPCODE, VgrHeaderFrame,
-    WorldClockBody,
+    PlayerSpectatorState, REPLAY_FORMAT_VERSION, REPLAY_MANIFEST_FILE, ReplayChunkMetadata,
+    ReplayManifest, ReplayParticipantSummary, SetPlayerAsSpectatorBody, SetSimulationSpeedBody,
+    SpectatorSeekUnit, SpectatorTimelineControl, StartMatchBody, VGR_HEADER_EXTENSION_OPCODE,
+    VgrHeaderFrame, WorldClockBody,
 };
 pub use flyout::{Flyout, FlyoutText};
 pub use hud::{HudQuickMessage, HudQuickSelector, MapPing, MapPingSelector};

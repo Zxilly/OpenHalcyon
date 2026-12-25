@@ -2,6 +2,7 @@
 
 mod abilities;
 mod buff_flags;
+mod buff_limits;
 mod buffs;
 mod impacts;
 mod inventory;
@@ -12,17 +13,19 @@ mod zones_orbits;
 
 pub(crate) use abilities::RequestEquipTalentWire;
 pub use abilities::{
-    CancelAbilityBody, ClearAbilityOverrideBody, CooldownMode, EquippedTalent, GrantAbilityBody,
-    InitCooldownBody, InitCooldownPayload, LaneBasicSwing, MAX_PROJECTILE_DEF_IDX,
-    ModifyAbilityChargesBody, ModifyCooldownBody, NeutralPointAbility, OverrideAbilityBody,
-    PlayPfxAtLocation, PlayPointAbilityBody, PlayTargetAbilityBody, ProjectileAction,
-    ProjectileFire, RequestCancelAbilityBody, RequestPointAbilityBody, RequestTargetAbilityBody,
-    RequestUpgradeAbilityBody, TalentSelection, TreantOrbSelector,
+    CancelAbilityBody, ClearAbilityOverrideBody, CooldownMode, DowngradeAbilityBody,
+    EquippedTalent, GrantAbilityBody, InitCooldownBody, InitCooldownPayload, InvalidateTalentBody,
+    LaneBasicSwing, MAX_PROJECTILE_DEF_IDX, ModifyAbilityChargesBody, ModifyCooldownBody,
+    NeutralPointAbility, OverrideAbilityBody, PlayPfxAtLocation, PlayPointAbilityBody,
+    PlayTargetAbilityBody, ProjectileAction, ProjectileFire, RequestCancelAbilityBody,
+    RequestPointAbilityBody, RequestTargetAbilityBody, RequestUpgradeAbilityBody, TalentSelection,
+    TreantOrbSelector, UnequipTalentBody,
 };
 pub use buff_flags::{
     FLAG_CLIENT_EXPIRES_ON_TIMEOUT, FLAG_HITS_UNTARGETABLE, FLAG_SURVIVES_DEATH, NATIVE_BUFF_COUNT,
     NATIVE_BUFF_FLAGS, NativeBuffFlags,
 };
+pub use buff_limits::ModifyBuffMaxStacksBody;
 pub use buffs::{
     BuffApplication, BuffChange, BuffDefinition, BuffExtras, BuffMutation, BuffPrefix, BuffStack,
     DecrementBuffStackBody, MAX_KINDRED_BUFF_DEF_ID,

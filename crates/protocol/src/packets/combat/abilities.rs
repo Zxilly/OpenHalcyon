@@ -650,6 +650,43 @@ pub struct EquippedTalent {
 }
 fixed_packet!(EquippedTalent, Opcode::EquipTalent, 6);
 
+/// `0x043B DowngradeAbility`: actor and ability slot, both big-endian words (8 bytes).
+///
+/// Native receiver `0x82ba64`, handler `0xc01370`. The client lowers a non-zero rank
+/// by one. The skill-point refund (`stat[29]`) is behind `IsServer()` (`0xbeab48`), so
+/// a server must send it as a separate attribute change. The handler does not check
+/// its actor lookup, so `actor` must name an actor the client has declared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BinRead, BinWrite)]
+#[brw(big)]
+pub struct DowngradeAbilityBody {
+    pub actor: u32,
+    pub ability_slot: u32,
+}
+fixed_packet!(DowngradeAbilityBody, Opcode::DowngradeAbility, 8);
+
+/// `0x0482 UnequipTalent`: big-endian actor (4 bytes).
+///
+/// Native receiver `0x82d690`, handler `0xc07ec4 -> 0xc7b938`. Clears the talent
+/// handle, id and level. Removing the talent's buffs is server-only, so the client
+/// keeps them until their own cancellation arrives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BinRead, BinWrite)]
+#[brw(big)]
+pub struct UnequipTalentBody {
+    pub actor: u32,
+}
+fixed_packet!(UnequipTalentBody, Opcode::UnequipTalent, 4);
+
+/// `0x0483 InvalidateTalent`: big-endian actor (4 bytes).
+///
+/// Native receiver `0x82d920`, handler `0xc019d0 -> 0xc7b9f0`. Only disables the
+/// talent effect; the talent and its level stay equipped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BinRead, BinWrite)]
+#[brw(big)]
+pub struct InvalidateTalentBody {
+    pub actor: u32,
+}
+fixed_packet!(InvalidateTalentBody, Opcode::InvalidateTalent, 4);
+
 impl EquippedTalent {
     pub fn message(self) -> io::Result<Message> {
         if self.selection == TalentSelection::NoTalent && self.level != 0 {
@@ -717,6 +754,35 @@ impl Message {
             unknown_word: wire.unknown_word,
             padding,
         })
+    }
+}
+
+#[cfg(test)]
+mod talent_and_rank_tests {
+    use super::*;
+
+    #[test]
+    fn downgrade_and_talent_state_bodies_match_the_native_receivers() {
+        let downgrade = DowngradeAbilityBody {
+            actor: 1500,
+            ability_slot: 2,
+        };
+        let message = downgrade.encode();
+        assert!(message.is(Opcode::DowngradeAbility));
+        assert_eq!(message.body, [0, 0, 0x05, 0xdc, 0, 0, 0, 2]);
+        assert_eq!(
+            DowngradeAbilityBody::read_exact(&message.body).unwrap(),
+            downgrade
+        );
+
+        let unequip = UnequipTalentBody { actor: 1500 }.encode();
+        let invalidate = InvalidateTalentBody { actor: 1500 }.encode();
+        assert!(unequip.is(Opcode::UnequipTalent));
+        assert!(invalidate.is(Opcode::InvalidateTalent));
+        assert_eq!(unequip.body, [0, 0, 0x05, 0xdc]);
+        assert_eq!(invalidate.body, unequip.body);
+        assert!(UnequipTalentBody::read_exact(&[0; 3]).is_err());
+        assert!(InvalidateTalentBody::read_exact(&[0; 5]).is_err());
     }
 }
 

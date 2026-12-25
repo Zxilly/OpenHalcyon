@@ -373,6 +373,27 @@ class TimedGrant(NamedTuple):
     refreshed_at: Optional[float] = None
 
 
+class BuffStacks(NamedTuple):
+    """Stacks of one held buff. ``None`` means not known."""
+
+    count: Optional[int] = None
+    # From 0x0442 ModifyBuffMaxStacks.
+    limit: Optional[int] = None
+
+    def write(self, count: Optional[int]) -> "BuffStacks":
+        # The native setter (0xc67518) clamps every write to the stored limit.
+        if count is not None and self.limit is not None:
+            count = min(count, self.limit)
+        return self._replace(count=count)
+
+
+class Talent(NamedTuple):
+    selection: int
+    level: int
+    # 0x0483 InvalidateTalent clears this and leaves the talent equipped.
+    enabled: bool = True
+
+
 @dataclass(frozen=True)
 class ActorState:
     """One actor as the server's packets define it. ``None`` means not known."""
@@ -405,6 +426,9 @@ class ActorState:
     rebooting: bool = False
     team: Optional[int] = None
     visible_to_viewer: bool = True
+    # Last 0x0401 FaceDir the client applied. Movement also turns an actor.
+    facing: Optional[Position] = None
+    talent: Optional[Talent] = None
 
 
 class LevelGrowth(NamedTuple):
@@ -511,7 +535,12 @@ MATCH_SETTINGS_MODE_OFFSET = 32
 MATCH_SETTINGS_MODE_END = 100
 ARAL_CASUAL_MODE = b"*GameMode_Aral_Casual*"
 OP_ACTOR_UNDEAD = 0x042F
+OP_MODIFY_BUFF_MAX_STACKS = 0x0442
 OP_MODIFY_BUFF_STACK = 0x0443
+OP_EQUIP_TALENT = 0x0481
+OP_UNEQUIP_TALENT = 0x0482
+OP_INVALIDATE_TALENT = 0x0483
+NO_TALENT = 0xFF
 MAX_HERO_LEVEL = 12
 TELEPORT_RESPAWN_APPROACH = 1
 IMPACT_FORTIFIED_SHARE = 0.5
@@ -600,6 +629,8 @@ class WireHeroModel(Authority):
         self.viewer_team: Optional[int] = None
         self.fog_masked: bool = False
         self._visibility_seen: set = set()
+        # (actor, instance) -> stacks. Only entries of held buffs are meaningful.
+        self.buff_stacks: Dict[Tuple[int, int], BuffStacks] = {}
         self._handlers = {
             wire.OP_MATCH_SETTINGS: self._match_settings,
             wire.OP_HERO_SPAWN: self._hero_spawn,
@@ -627,6 +658,11 @@ class WireHeroModel(Authority):
             wire.OP_CANCEL_BUFF: self._cancel_buff,
             wire.OP_TIMEOUT_BUFF: self._timeout_buff,
             OP_MODIFY_BUFF_STACK: self._modify_buff_stack,
+            OP_MODIFY_BUFF_MAX_STACKS: self._modify_buff_max_stacks,
+            wire.OP_FACE_DIR: self._face_direction,
+            OP_EQUIP_TALENT: self._equip_talent,
+            OP_UNEQUIP_TALENT: self._unequip_talent,
+            OP_INVALIDATE_TALENT: self._invalidate_talent,
         }
 
     def apply(self, at: float, opcode: int, body: bytes) -> None:
@@ -738,7 +774,38 @@ class WireHeroModel(Authority):
             settled_at=(at if visible else None) if known is None else known.settled_at,
             persistent_buffs=() if known is None else known.persistent_buffs,
             timed_grants=() if known is None else known.timed_grants,
+            facing=None if known is None else known.facing,
+            talent=None if known is None else known.talent,
         ))
+
+    def _face_direction(self, at: float, body: bytes) -> None:
+        actor, x, y, z = F32_ACTOR.unpack_from(body)
+        hero = self.heroes.get(actor)
+        # Native 0xc02954 returns early for LifeState 3 (dying) and 4 (dead).
+        if hero is not None and hero.life is LifeState.ALIVE:
+            self._commit(at, replace(hero, facing=Position(x, y, z)))
+
+    # Talents
+
+    def _equip_talent(self, at: float, body: bytes) -> None:
+        actor, selection, level = struct.unpack_from(">IBB", body)
+        hero = self.heroes.get(actor)
+        if hero is not None:
+            talent = None if selection == NO_TALENT else Talent(selection, level)
+            self._commit(at, replace(hero, talent=talent))
+
+    def _unequip_talent(self, at: float, body: bytes) -> None:
+        # 0xc7b938 clears the handle, id and level. Removing the talent's buffs is
+        # server-only, so they stay until their own cancellation arrives.
+        hero = self.heroes.get(struct.unpack_from(">I", body)[0])
+        if hero is not None:
+            self._commit(at, replace(hero, talent=None))
+
+    def _invalidate_talent(self, at: float, body: bytes) -> None:
+        # 0xc7b9f0 only clears the effect's enabled byte.
+        hero = self.heroes.get(struct.unpack_from(">I", body)[0])
+        if hero is not None and hero.talent is not None:
+            self._commit(at, replace(hero, talent=hero.talent._replace(enabled=False)))
 
     def _move_by_slot(self, at: float, body: bytes) -> None:
         self._start_moving(at, self.slots.get(body[0]), dashing=False)
@@ -1040,9 +1107,30 @@ class WireHeroModel(Authority):
 
     def _compact_buff(self, at: float, body: bytes) -> None:
         self._apply_buff(at, body, extended=False)
+        self._record_stacks(body, 1)
 
     def _extended_buff(self, at: float, body: bytes) -> None:
         self._apply_buff(at, body, extended=True)
+        # Some captures hold only the prefix of an extended grant.
+        extras = body[wire.BUFF_PREFIX.size:]
+        self._record_stacks(body, struct.unpack_from(">H", extras)[0] if len(extras) >= 2 else None)
+
+    def _held_buff(self, target: int, instance: int):
+        hero = self.heroes.get(target)
+        held = () if hero is None else hero.persistent_buffs + hero.timed_grants
+        return next((buff for buff in held if buff.instance == instance), None)
+
+    def _record_stacks(self, body: bytes, count: Optional[int]) -> None:
+        target, source, _duration, instance, definition = wire.BUFF_PREFIX.unpack_from(body)
+        if self._held_buff(target, instance) is not None:
+            self.buff_stacks[target, instance] = BuffStacks(count)
+            return
+        # The grant went into an older handle. Its count then depends on the
+        # definition's reapply rule, which this model does not have.
+        for (actor, handle), stacks in list(self.buff_stacks.items()):
+            buff = self._held_buff(actor, handle)
+            if actor == target and buff is not None and (buff.definition, buff.source) == (definition, source):
+                self.buff_stacks[actor, handle] = stacks.write(None)
 
     def _apply_buff(self, at: float, body: bytes, extended: bool) -> None:
         target, source, duration_bits, instance, definition = wire.BUFF_PREFIX.unpack_from(body)
@@ -1168,10 +1256,33 @@ class WireHeroModel(Authority):
     def _modify_buff_stack(self, at: float, body: bytes) -> None:
         target, instance, count = struct.unpack_from(">III", body)
         hero = self.heroes.get(target)
+        if self._held_buff(target, instance) is not None:
+            stacks = self.buff_stacks.get((target, instance), BuffStacks())
+            written: Optional[int] = count
+            if body[12:13] == b"\0":
+                # The mode byte after the count: zero adds a signed amount.
+                signed = struct.unpack_from(">i", body, 8)[0]
+                written = None if stacks.count is None else max(stacks.count + signed, 0)
+            self.buff_stacks[target, instance] = stacks.write(written)
         if hero is not None and count == 0 and any(
             b.instance == instance and b.definition in CAINE_AMMO_DEFS for b in hero.persistent_buffs
         ):
             self._drop_buffs(at, hero, (instance,))
+
+    def _modify_buff_max_stacks(self, at: float, body: bytes) -> None:
+        # Native 0xc047cc -> 0xc67c30 stores the low 16 bits of the limit and lowers
+        # the current stacks to it through 0xc67218. It never raises them.
+        target, instance, max_stacks = struct.unpack_from(">III", body)
+        buff = self._held_buff(target, instance)
+        if buff is None:
+            return
+        limit = max_stacks & 0xFFFF
+        before = self.buff_stacks.get((target, instance), BuffStacks())
+        self.buff_stacks[target, instance] = before._replace(limit=limit).write(before.count)
+        # At zero, definition byte +0x2e decides whether the buff ends. The model only
+        # knows that about Caine's ammunition, as for 0x0443.
+        if limit == 0 and before.count and buff.definition in CAINE_AMMO_DEFS:
+            self._drop_buffs(at, self.heroes[target], (instance,))
 
 
 def load_vgr(path: Path) -> WireHeroModel:

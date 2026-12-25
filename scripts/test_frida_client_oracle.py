@@ -600,6 +600,69 @@ class ModelTests(unittest.TestCase):
                 ended = self.after((1.0, apply, grant(1)), (2.0, op, struct.pack(">II", HERO, 1) + tail))
                 self.assertEqual(ended.persistent_buffs, ())
 
+    def test_lower_stack_limit_truncates_to_16_bits_and_caps_later_writes(self):
+        def stacks(count, *tail):
+            return struct.pack(">III", HERO, 1, count) + bytes(tail)
+
+        extended = grant(1) + struct.pack(">H4I", 8, 0, 0, 0, 0)
+        model = model_of(
+            (0.0, wire.OP_HERO_SPAWN, hero_spawn()), (1.0, wire.OP_APPLY_BUFF_EXTENDED, extended),
+        )
+        self.assertEqual(model.buff_stacks[HERO, 1], (8, None))
+        for op, body, expected in (
+            (oracle.OP_MODIFY_BUFF_MAX_STACKS, stacks(10), (8, 10)),
+            (oracle.OP_MODIFY_BUFF_MAX_STACKS, stacks(0x10003), (3, 3)),
+            (oracle.OP_MODIFY_BUFF_STACK, stacks(7), (3, 3)),
+            (oracle.OP_MODIFY_BUFF_STACK, stacks(1), (1, 3)),
+            (oracle.OP_MODIFY_BUFF_STACK, stacks(1, 0, 0), (2, 3)),
+            (oracle.OP_MODIFY_BUFF_STACK, stacks(9, 0, 0), (3, 3)),
+        ):
+            model.apply(2.0, op, body)
+            self.assertEqual(model.buff_stacks[HERO, 1], expected)
+        self.assertEqual(len(model.heroes[HERO].persistent_buffs), 1)
+
+    def test_zero_stack_limit_ends_caine_ammunition(self):
+        ammo = grant(1, min(oracle.CAINE_AMMO_DEFS))
+        hero = self.after(
+            (1.0, wire.OP_APPLY_BUFF_COMPACT, ammo),
+            (2.0, oracle.OP_MODIFY_BUFF_MAX_STACKS, struct.pack(">III", HERO, 1, 0)),
+        )
+        self.assertEqual(hero.persistent_buffs, ())
+
+    def test_dying_or_dead_hero_ignores_face_dir(self):
+        def face(x):
+            return struct.pack(">I3f", HERO, x, 0.0, 0.0)
+
+        model = model_of((0.0, wire.OP_HERO_SPAWN, hero_spawn()), (1.0, wire.OP_FACE_DIR, face(1.0)))
+        self.assertEqual(model.heroes[HERO].facing, (1, 0, 0))
+        for op, body in (
+            (wire.OP_ACTOR_DEATH, struct.pack(">II", HERO, ENEMY)),
+            (wire.OP_ACTOR_DEAD, struct.pack(">I", HERO)),
+        ):
+            model.apply(2.0, op, body)
+            model.apply(2.0, wire.OP_FACE_DIR, face(2.0))
+            self.assertFalse(model.heroes[HERO].alive)
+            self.assertEqual(model.heroes[HERO].facing, (1, 0, 0))
+
+    def test_unequip_clears_a_talent_and_invalidate_only_disables_it(self):
+        actor = struct.pack(">I", HERO)
+        equip = (1.0, oracle.OP_EQUIP_TALENT, actor + bytes((1, 4)))
+        buff = (1.0, wire.OP_APPLY_BUFF_COMPACT, grant(1))
+        unequip = (2.0, oracle.OP_UNEQUIP_TALENT, actor)
+        invalidate = (2.0, oracle.OP_INVALIDATE_TALENT, actor)
+        none = (3.0, oracle.OP_EQUIP_TALENT, actor + bytes((oracle.NO_TALENT, 0)))
+        for records, expected in (
+            ((equip,), (1, 4, True)),
+            ((equip, invalidate), (1, 4, False)),
+            ((equip, invalidate, equip), (1, 4, True)),
+            ((equip, unequip), None),
+            ((equip, unequip, invalidate), None),
+            ((equip, none), None),
+        ):
+            hero = self.after(buff, *records)
+            self.assertEqual(hero.talent, expected)
+            self.assertEqual(len(hero.persistent_buffs), 1)
+
     def test_truncated_record_is_an_error(self):
         with self.assertRaisesRegex(ValueError, "0x041D"):
             self.after((1.0, wire.OP_MOD_RES, b"\0\0"))

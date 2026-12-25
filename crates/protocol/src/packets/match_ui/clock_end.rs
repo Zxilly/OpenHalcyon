@@ -253,7 +253,27 @@ impl SpectatorSeekUnit {
     }
 }
 
-/// `0x0477 SetPlayerAsSpectator`: 5-byte spectator timeline seek/state packet (6 bytes Blowfish-padded).
+/// Native server-to-client `0x0477 SetPlayerAsSpectator`: actor word and flag byte (5 bytes).
+///
+/// Receiver `0x82d654`, handler `0xc06eb8`: when `actor` is the local player
+/// (`0xbed270`), the client enters or leaves spectator mode (`0xbeab70`). The stock
+/// client has no sender for this opcode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BinRead, BinWrite)]
+#[brw(big)]
+pub struct PlayerSpectatorState {
+    pub actor: u32,
+    /// The client treats every non-zero byte as `true`.
+    #[br(map = |raw: u8| raw != 0)]
+    #[bw(map = |flag: &bool| u8::from(*flag))]
+    pub is_spectator: bool,
+}
+fixed_packet!(PlayerSpectatorState, Opcode::SetPlayerAsSpectator, 5);
+
+/// `OpenHalcyon` client-to-server timeline seek that reuses `0x0477` (5 bytes, 6 padded).
+///
+/// Accepted only from observer and playback connections. Never send it to a stock
+/// client, which reads the same bytes as [`PlayerSpectatorState`]: `target` becomes an
+/// actor id and any `mode` other than ticks turns that player into a spectator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BinRead, BinWrite)]
 #[brw(big)]
 pub struct SetPlayerAsSpectatorBody {
@@ -580,6 +600,44 @@ mod tests {
             CrystalShatteredBody::read_exact(&[]).ok(),
             Some(CrystalShatteredBody)
         );
+    }
+
+    #[test]
+    fn native_spectator_state_is_an_actor_and_a_flag() {
+        for (is_spectator, flag) in [(false, 0), (true, 1)] {
+            let state = PlayerSpectatorState {
+                actor: 1500,
+                is_spectator,
+            };
+            let message = state.encode();
+            assert!(message.is(Opcode::SetPlayerAsSpectator));
+            assert_eq!(message.body, [0, 0, 0x05, 0xdc, flag]);
+            assert_eq!(
+                PlayerSpectatorState::read_exact(&message.body).unwrap(),
+                state
+            );
+        }
+        // The native receiver compares the byte with zero, not with one.
+        let state = PlayerSpectatorState::read_exact(&[0, 0, 0x05, 0xdc, 0x80]).unwrap();
+        assert!(state.is_spectator);
+    }
+
+    #[test]
+    fn a_seek_sent_to_a_stock_client_would_be_a_spectator_toggle() {
+        let native = |seek: SetPlayerAsSpectatorBody| {
+            PlayerSpectatorState::read_exact(&seek.encode().body).unwrap()
+        };
+        assert_eq!(
+            native(SetPlayerAsSpectatorBody {
+                target: 1500,
+                mode: SpectatorSeekUnit::Milliseconds.to_wire(),
+            }),
+            PlayerSpectatorState {
+                actor: 1500,
+                is_spectator: true,
+            }
+        );
+        assert!(!native(SetPlayerAsSpectatorBody::seek_tick(1500)).is_spectator);
     }
 
     #[test]

@@ -15,14 +15,15 @@ use halcyon_protocol::{
     ActorBounceBody, ActorDeadBody, ActorResource, ActorRespawnBody, AttributeChange,
     BuffApplication, BuffChange, BuffDefinition, BuffExtras, BuffPrefix, CampVisibilityBody,
     CampVisibilityState, CancelAbilityBody, ClearAbilityOverrideBody, ConsumeItemBody, DeathBody,
-    DecrementBuffStackBody, DestroyEntityBody, EntitySpawnBody, EquippedTalent, Fields, ForcedMove,
-    GrantAbilityBody, HeroDeathState, HeroSpawnBody, ImpactBody, InitCooldownBody, ItemGrantBody,
-    ItemStack, ItemStacks, LevelUpBody, MatchSettingsBody, MinimapSpawnPhase,
-    ModifyAbilityChargesBody, ModifyCooldownBody, ModifyGameModeVarBody, ModifyVisibilityBody,
+    DecrementBuffStackBody, DestroyEntityBody, DowngradeAbilityBody, EntitySpawnBody,
+    EquippedTalent, FaceDirBody, Fields, ForcedMove, GrantAbilityBody, HeroDeathState,
+    HeroSpawnBody, ImpactBody, InitCooldownBody, InvalidateTalentBody, ItemGrantBody, ItemStack,
+    ItemStacks, LevelUpBody, MatchSettingsBody, MinimapSpawnPhase, ModifyAbilityChargesBody,
+    ModifyBuffMaxStacksBody, ModifyCooldownBody, ModifyGameModeVarBody, ModifyVisibilityBody,
     MoveAndFaceBody, MoveToBody, OrbitAction, OverrideAbilityBody, PlayPointAbilityBody,
     PlayTargetAbilityBody, PositionBody, ProjectileAction, ResourceChange, RespawnTimerBody,
     SendAggroStateBody, ServerMoveBody, SetMinimapSpawnPhaseBody, StopActorBody, TalentSelection,
-    TeleportToBody, ZoneAction,
+    TeleportToBody, UnequipTalentBody, ZoneAction,
 };
 use halcyon_sim::{
     AbilitySlot, CainePerk, CastTarget, CombatEvent, Command, Kind, NativeItemStat, Position,
@@ -100,6 +101,8 @@ struct ActiveWireBuff {
     expires: Option<u64>,
     /// A Core Charge renewal and its increment can arrive in separate deliveries.
     refreshed_at: Option<u64>,
+    /// Limit from `0x0442 ModifyBuffMaxStacks`. `None` until that packet arrives.
+    max_stacks: Option<u16>,
     /// Granted for at most `BRIEF_SECONDS`.
     brief: bool,
 }
@@ -365,6 +368,11 @@ struct WireActorView {
     active_cast: Option<WireActiveCast>,
     /// Equipped ARAL/Blitz talent from `0x0481 EquipTalent`.
     equipped_talent: Option<(TalentSelection, u8)>,
+    /// `0x0483 InvalidateTalent` switched the effect off. The talent stays equipped.
+    talent_disabled: bool,
+    /// Last direction from `0x0401 FaceDir` that the client applied. [`compare`] does
+    /// not check it, because movement also turns an actor.
+    facing: Option<[f32; 3]>,
     /// Current target actor from `0x048C SendAggroState`.
     aggro_target: Option<u32>,
     /// Regeneration stops at these maxima. Only a hero declaration has them.
@@ -483,6 +491,15 @@ impl WireActorView {
         *self.ability_ranks.entry(operand).or_default() += 1;
         self.skill_points = (self.skill_points - 1.).max(0.);
         true
+    }
+
+    /// Native `0x043B DowngradeAbility` (`0xc01370`): lowers a non-zero rank by one.
+    /// The `stat[29]` refund is behind `IsServer()` (`0xbeab48`), so the client's skill
+    /// points change only through a separate attribute packet.
+    fn downgrade_ability(&mut self, slot: u32) {
+        if let Some(rank) = self.ability_ranks.get_mut(&slot) {
+            *rank = rank.saturating_sub(1);
+        }
     }
 
     fn non_zero_ability_ranks(&self) -> BTreeMap<u32, u32> {
@@ -820,6 +837,8 @@ impl WireClientModel {
                     orbit: None,
                     active_cast: None,
                     equipped_talent: None,
+                    talent_disabled: false,
+                    facing: None,
                     aggro_target: None,
                     pools: Some(PoolLayers {
                         health: StatLayers([
@@ -886,6 +905,8 @@ impl WireClientModel {
                     orbit: None,
                     active_cast: None,
                     equipped_talent: None,
+                    talent_disabled: false,
+                    facing: None,
                     aggro_target: None,
                     pools: None,
                     pulse: Resources::default(),
@@ -1220,6 +1241,21 @@ impl WireClientModel {
             if let Some(actor) = self.actors.get_mut(&grant.actor) {
                 actor.grant_ability(grant.operand);
             }
+        } else if message.is(Opcode::DowngradeAbility) {
+            // The native handler dereferences its actor lookup unchecked, so an
+            // undeclared actor would crash a stock client. The model ignores it.
+            let downgrade = DowngradeAbilityBody::read_exact_or_padded(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&downgrade.actor) {
+                actor.downgrade_ability(downgrade.ability_slot);
+            }
+        } else if message.is(Opcode::FaceDir) {
+            // Native `0xc02954` returns early for `LifeState` 3 (dying) and 4 (dead).
+            let face = FaceDirBody::read_exact_or_padded(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&face.actor)
+                && actor.life.is_alive()
+            {
+                actor.facing = Some(face.direction);
+            }
         } else if message.is(Opcode::CancelAbility) {
             let cancel = CancelAbilityBody::read_exact_or_padded(body).unwrap();
             if let Some(actor) = self.actors.get_mut(&cancel.actor)
@@ -1243,6 +1279,21 @@ impl WireClientModel {
             if let Some(actor) = self.actors.get_mut(&talent.actor) {
                 actor.equipped_talent = (talent.selection != TalentSelection::NoTalent)
                     .then_some((talent.selection, talent.level));
+                actor.talent_disabled = false;
+            }
+        } else if message.is(Opcode::UnequipTalent) {
+            // `0xc07ec4 -> 0xc7b938` clears the talent's handle, id and level. Buff
+            // removal is server-only, so its buffs wait for their own cancellation.
+            let unequip = UnequipTalentBody::read_exact_or_padded(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&unequip.actor) {
+                actor.equipped_talent = None;
+                actor.talent_disabled = false;
+            }
+        } else if message.is(Opcode::InvalidateTalent) {
+            // `0xc019d0 -> 0xc7b9f0` only clears the effect's enabled byte.
+            let invalidate = InvalidateTalentBody::read_exact_or_padded(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&invalidate.actor) {
+                actor.talent_disabled = actor.equipped_talent.is_some();
             }
         } else if message.is(Opcode::LevelUp) {
             let level = LevelUpBody::read_exact_or_padded(body).unwrap();
@@ -1469,11 +1520,35 @@ impl WireClientModel {
             {
                 if stack.count == 0 && caine_ammo_capacity(buff.prefix.definition).is_some() {
                     actor.buffs.remove(&stack.instance);
-                } else if stack.suffix.first() == Some(&0) {
-                    // The native mode byte follows the count. Zero adds.
-                    buff.stacks = buff.stacks.saturating_add_signed(stack.count as i32);
                 } else {
-                    buff.stacks = stack.count;
+                    let requested = if stack.suffix.first() == Some(&0) {
+                        // The native mode byte follows the count. Zero adds.
+                        buff.stacks.saturating_add_signed(stack.count as i32)
+                    } else {
+                        stack.count
+                    };
+                    // The setter `0xc67518` clamps every write to the stored limit.
+                    buff.stacks = buff
+                        .max_stacks
+                        .map_or(requested, |max| requested.min(max.into()));
+                }
+            }
+        } else if message.is(Opcode::ModifyBuffMaxStacks) {
+            // Native `0xc047cc -> 0xc67c30` keeps the low 16 bits of the limit and lowers
+            // the current stacks to it through `0xc67218`. It never raises them.
+            let limit = ModifyBuffMaxStacksBody::read_exact_or_padded(&message.body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&limit.target)
+                && let Some(buff) = actor.buffs.get_mut(&limit.instance)
+            {
+                buff.max_stacks = Some(limit.native_max_stacks());
+                let max = u32::from(limit.native_max_stacks());
+                if buff.stacks > max {
+                    buff.stacks = max;
+                    // At zero, definition byte `+0x2e` decides whether the buff ends. The
+                    // model only knows that about Caine's ammunition, as for `0x0443`.
+                    if max == 0 && caine_ammo_capacity(buff.prefix.definition).is_some() {
+                        actor.buffs.remove(&limit.instance);
+                    }
                 }
             }
         } else if message.is(Opcode::DecrementBuffStack) {
@@ -1627,6 +1702,7 @@ impl WireClientModel {
                     stacks,
                     expires,
                     refreshed_at: None,
+                    max_stacks: None,
                     brief: (0. ..=BRIEF_SECONDS).contains(&prefix.duration()),
                 },
             );
@@ -4272,6 +4348,163 @@ async fn sync_equivalence_repro_ability_overrides() {
         FIRST_SEED + 2,
         Field::AbilityOverrides,
     );
+}
+
+#[test]
+fn a_lower_stack_limit_truncates_to_sixteen_bits_and_caps_later_writes() {
+    const INSTANCE: u32 = 2000;
+    let extras = |stacks| {
+        Some(BuffExtras {
+            stacks,
+            words: [0; 4],
+        })
+    };
+    let limit = |max_stacks| {
+        ModifyBuffMaxStacksBody {
+            target: FIRST_HERO_ACTOR,
+            instance: INSTANCE,
+            max_stacks,
+        }
+        .encode()
+    };
+    let write = |count: u32, suffix: &[u8]| {
+        halcyon_protocol::BuffStack {
+            target: FIRST_HERO_ACTOR,
+            instance: INSTANCE,
+            count,
+            suffix,
+        }
+        .to_message()
+        .unwrap()
+    };
+    let stacks = |model: &WireClientModel| {
+        let buff = model.actors[&FIRST_HERO_ACTOR].buffs[&INSTANCE];
+        (buff.stacks, buff.max_stacks)
+    };
+    let mut model = declared_hero();
+    let definition = BuffDefinition::SkyeLockedOnTarget;
+    model.ingest(
+        &[grant_with_extras(definition, INSTANCE, -1., extras(8))],
+        0,
+    );
+    assert_eq!(stacks(&model), (8, None));
+    // A higher limit never raises the current count.
+    model.ingest(&[limit(10)], 1);
+    assert_eq!(stacks(&model), (8, Some(10)));
+    // The client keeps only the low half of the word.
+    model.ingest(&[limit(0x0001_0003)], 2);
+    assert_eq!(stacks(&model), (3, Some(3)));
+    model.ingest(&[write(7, &[])], 3);
+    assert_eq!(stacks(&model), (3, Some(3)));
+    model.ingest(&[write(1, &[]), write(1, &[0, 0])], 4);
+    assert_eq!(stacks(&model), (2, Some(3)));
+    model.ingest(&[write(9, &[0, 0])], 5);
+    assert_eq!(stacks(&model), (3, Some(3)));
+
+    // An emptied Caine magazine ends its buff, as it does for `0x0443`.
+    let mut model = declared_hero();
+    let ammo = grant_with_extras(BuffDefinition::CaineAmmoPerk, INSTANCE, -1., extras(6));
+    model.ingest(&[ammo, limit(0)], 0);
+    assert!(model.actors[&FIRST_HERO_ACTOR].buffs.is_empty());
+}
+
+#[test]
+fn a_dying_or_dead_actor_ignores_face_dir() {
+    let face = |x| {
+        FaceDirBody {
+            actor: FIRST_HERO_ACTOR,
+            direction: [x, 0., 0.],
+        }
+        .encode()
+    };
+    let facing = |model: &WireClientModel| {
+        let actor = &model.actors[&FIRST_HERO_ACTOR];
+        (actor.life, actor.facing.map(|direction| direction[0]))
+    };
+    let mut death = [0; DeathBody::BODY_LEN];
+    DeathBody {
+        victim: FIRST_HERO_ACTOR,
+        source: FIRST_HERO_ACTOR + 1,
+    }
+    .write_body(&mut death)
+    .unwrap();
+    let dead = ActorDeadBody {
+        actor: FIRST_HERO_ACTOR,
+    };
+    let respawn = ActorRespawnBody {
+        actor: FIRST_HERO_ACTOR,
+        position: [1., 0., 2.],
+    };
+    let mut model = declared_hero();
+    model.ingest(&[face(1.)], 0);
+    assert_eq!(facing(&model), (ClientLifeState::Alive, Some(1.)));
+    model.ingest(&[Message::known(Opcode::ActorDeath, death), face(2.)], 1);
+    assert_eq!(facing(&model), (ClientLifeState::Dying, Some(1.)));
+    model.ingest(&[dead.encode_padded(), face(3.)], 2);
+    assert_eq!(facing(&model), (ClientLifeState::Dead, Some(1.)));
+    model.ingest(&[respawn.encode_padded(), face(4.)], 3);
+    assert_eq!(facing(&model), (ClientLifeState::Alive, Some(4.)));
+}
+
+#[test]
+fn a_downgrade_lowers_the_rank_without_a_client_side_refund() {
+    const SLOT: u32 = 1;
+    let mut spawn = HeroSpawnBody::new(
+        EntityTemplate::Idris.as_raw().into(),
+        0,
+        FIRST_HERO_ACTOR,
+        1,
+        16,
+    );
+    spawn.ability_slots = [SLOT, 2, 3];
+    spawn.ability_levels = [1, 0, 0];
+    spawn.ability_count = 3;
+    spawn.skill_points = 2.;
+    let downgrade = DowngradeAbilityBody {
+        actor: FIRST_HERO_ACTOR,
+        ability_slot: SLOT,
+    }
+    .encode();
+    let mut model = WireClientModel::default();
+    model.ingest(&[spawn.encode()], 0);
+    // The second packet meets rank zero, which the client leaves alone.
+    for _ in 0..2 {
+        model.ingest(std::slice::from_ref(&downgrade), 1);
+        let actor = &model.actors[&FIRST_HERO_ACTOR];
+        assert_eq!(actor.ability_ranks[&SLOT], 0);
+        assert_eq!(actor.skill_points, 2.);
+    }
+}
+
+#[test]
+fn unequip_clears_a_talent_while_invalidate_only_disables_it() {
+    const INSTANCE: u32 = 2000;
+    let actor = FIRST_HERO_ACTOR;
+    let selection = TalentSelection::Slot1;
+    let equip = EquippedTalent {
+        actor,
+        selection,
+        level: 4,
+    }
+    .encode();
+    let talent = |model: &WireClientModel| {
+        let view = &model.actors[&FIRST_HERO_ACTOR];
+        assert!(view.buffs.contains_key(&INSTANCE));
+        (view.equipped_talent, view.talent_disabled)
+    };
+    let mut model = declared_hero();
+    let buff = grant(BuffDefinition::SkyeLockedOnTarget, INSTANCE, -1.);
+    model.ingest(&[buff, equip.clone()], 0);
+    assert_eq!(talent(&model), (Some((selection, 4)), false));
+    model.ingest(&[InvalidateTalentBody { actor }.encode()], 1);
+    assert_eq!(talent(&model), (Some((selection, 4)), true));
+    model.ingest(&[equip], 2);
+    assert_eq!(talent(&model), (Some((selection, 4)), false));
+    // The talent's buffs stay until the server cancels them.
+    model.ingest(&[UnequipTalentBody { actor }.encode()], 3);
+    assert_eq!(talent(&model), (None, false));
+    model.ingest(&[InvalidateTalentBody { actor }.encode()], 4);
+    assert_eq!(talent(&model), (None, false));
 }
 
 mod handler_rules;
