@@ -265,6 +265,11 @@ INTERVENTION_GUARD_BITS = 0x3F33  # binary16 1.8 s
 INTERVENTION_RELEASE_TICKS = 35
 GRACE_PASSIVE_REDUCTION = 0.08
 GRACE_GUARD_REDUCTION = 0.4
+CATHERINE_STORMGUARD = 373
+STORMGUARD_THRESHOLD = .075  # Ability__Catherine__B Base_Health_Threshold
+HERO_BASE_HP_OFFSET = 46
+HERO_ITEM_COUNT_OFFSET = 350
+HERO_ITEM_TABLE = struct.Struct(">11I")  # count, ten item templates
 TONY_TEMPLATE = 397
 HERO_BARRIER_OFFSET = 338
 TONY_PERK_BARRIER = 858
@@ -347,7 +352,7 @@ VAIN_CRYSTALS = {292, 293, 295, 296}
 CATHERINE_TEMPLATE = 242
 RINGO_TEMPLATE = 243
 RINGO_ACHILLES = 380
-GRUMPJAW_EATEN = 848
+GRUMPJAW_EATING, GRUMPJAW_EATEN = 847, 848
 BARON_MORTAR = 589
 SKYE_BARRAGE = 608
 ALPHA_SCAN = 691
@@ -898,6 +903,8 @@ class TurretEvidence:
     def __init__(self):
         self.armor = defaultdict(list)
         self.grace = set()
+        self.living_grace = set()
+        self.allied_guards = defaultdict(list)
         self.guards = defaultdict(list)
         self.guard_instances = {}
         self.interventions = {}
@@ -958,7 +965,7 @@ class TurretEvidence:
             return None
         return loss + changes[0] * 100 / (100 + armor)
 
-    def allied_guard(self, rows, i, target, source, instance):
+    def allied_guard(self, rows, i, target, source, instance, slots, templates):
         """Divine Intervention grants Guard to both heroes again on release."""
         ci, t, op, body = rows[i]
         tick = simulation_tick(t)
@@ -967,7 +974,19 @@ class TurretEvidence:
                 or grant[2] != INTERVENTION_GUARD_BITS or i + 1 >= len(rows)):
             return False
         key = source, target
-        after = rows[i+1]
+        j = i + 1
+        # An independent Forward Barrage shot can land between the two
+        # grant pairs. ARAL 08 #7250/7267/7278 identify its 040F layout.
+        if rows[j][:3] == (ci, t, OP_FIRE_DIR_PROJ):
+            shot = rows[j][3]
+            if (not zero_padded(shot, 44) or not aral_actor(shot)
+                    or shot[4:8] != bytes.fromhex("259fd523")
+                    or struct.unpack_from(">H", shot, 40)[0] != FORWARD_BARRAGE_PROJECTILE
+                    or shot[42] != shot[43] or templates.get(slots.get(shot[42])) != SKYE_TEMPLATE
+                    or j + 1 >= len(rows)):
+                return False
+            j += 1
+        after = rows[j]
         if after[:3] != (ci, t, op):
             return False
         other = aral_grant(after[3])
@@ -975,22 +994,22 @@ class TurretEvidence:
             return False
         if other[:3] == (source, source, grant[2]) and other[4] == GRACE_GUARD_OMNI:
             release, prior = self.interventions.pop(key, (None, None))
-            return (tick == release and prior != instance
+            return (j == i + 1 and tick == release and prior != instance
                     and (target, prior) in self.guard_instances)
-        if (i < 2 or i+2 >= len(rows) or other[:2] != (target, target)
+        if (i < 2 or j+1 >= len(rows) or other[:2] != (target, target)
                 or other[4] != TALENT_BONUS_DEFENSE
-                or rows[i+2][:3] != (ci, t, op)
+                or rows[j+1][:3] != (ci, t, op)
                 or rows[i-2][:3] != (ci, t, OP_PLAY_TGT_ABILITY)
                 or rows[i-1][:3] != (ci, t, op)):
             return False
         play = rows[i-2][3]
         cast = aral_grant(rows[i-1][3])
-        own = aral_grant(rows[i+2][3])
+        own = aral_grant(rows[j+1][3])
         if (not zero_padded(play, 9) or play[:9] != struct.pack(">IIB", source, target, 2)
                 or not cast or cast[:3] != (source, source, grant[2])
                 or cast[4] != GRACE_INTERVENTION or not own or own[:2] != (source, source)
                 or own[4] != GRACE_GUARD_OMNI or other[2] != own[2]
-                or struct.unpack(">e", rows[i+2][3][8:10])[0] * REPLAY_TICK_HZ != INTERVENTION_RELEASE_TICKS
+                or struct.unpack(">e", rows[j+1][3][8:10])[0] * REPLAY_TICK_HZ != INTERVENTION_RELEASE_TICKS
                 or not cast[3] or not own[3] or len({instance, cast[3], own[3], other[3]}) != 4):
             return False
         self.interventions[key] = tick + INTERVENTION_RELEASE_TICKS, instance
@@ -1008,13 +1027,20 @@ class TurretEvidence:
         opening = self.reduction(hero, start)
         armor = self.armor_at(hero, start)
         # ff8a37e1 #83706/84116/86328 and b98d3255 #18119/18670/18880
-        # establish the unmitigated sequence. For an ally require a fourth
-        # hit at cap and verify each contact against its own Guard lifetime.
+        # reach the cap on shot three. For a short allied burst require
+        # one uninterrupted GuardOmni (Kindred 923) over both ramp steps.
         ally = hero not in self.grace
-        if ((ally and (opening != 0. or len(burst) < 4))
+        if ((ally and (opening != 0. or len(burst) < 3))
                 or (not ally and opening != GRACE_PASSIVE_REDUCTION) or armor is None
                 or not any(self.reduction(hero, t) > opening for t, _ in burst[1:])):
             return None
+        if ally and len(burst) == 3:
+            if not any(start < left <= burst[1][0] and end < right
+                       and not any(left <= t <= end for t in self.invalidated[source])
+                       for source, (left, right) in self.allied_guards[hero]):
+                return None
+            if any(self.armor_at(hero, t) != armor for t, _ in burst[1:]):
+                return None
         chain = [s for s in shots if start - 1.0 <= s[0] < end]
         if ally and (len(chain) != len(burst) or any(target != hero for _, _, target in chain)):
             return None
@@ -1072,6 +1098,82 @@ class TurretEvidence:
             if target == hero:
                 peak = max(peak, damage * (1 - opening) / fraction)
         return peak
+
+    def stormguard_peak(self, rows, tower, hero, burst, shots, hits, resets):
+        """Prove both +.625 tower layers even when Stormguard clips the HP losses."""
+        if len(burst) != 3:
+            return None
+        (start, first), (middle, second), (end, third) = burst
+        chain = [s for s in shots if start - 1 <= s[0] < end]
+        if (len(chain) != 3 or len({pid for _, pid, _ in chain}) != 3
+                or any(chain[0][0] <= t <= end for t in resets)
+                or [(t, a, d) for t, a, d in hits if chain[0][0] <= t <= end]
+                != [(t, hero, d) for t, d in burst]):
+            return None
+        armor = self.armor_at(hero, start)
+        if armor is None:
+            return None
+        for (fired, _, target), (when, _) in zip(chain, burst):
+            tick = simulation_tick(fired)
+            if (tick is None or target != hero or not 0 < when - fired <= 1
+                    or self.windups[tower].get(tick - TURRET_WINDUP_TICKS) != hero
+                    or (tower, hero, when) in self.barrier_at_impact):
+                return None
+        ramp = TurretRamp()
+        handles = set()
+        base = guard = cast = None
+        layers = []
+        armor_bonus = 0.
+        for i, (ci, t, op, b) in enumerate(rows):
+            if t > end:
+                break
+            if t < start - REPLAY_CHUNK_SECONDS:
+                continue
+            if op == OP_HERO_SPAWN and len(b) > HERO_SLOT_OFFSET and aral_actor(b[HERO_ACTOR_OFFSET:]) == hero:
+                if t > start:
+                    return None
+                base = struct.unpack_from(">f", b, HERO_BASE_HP_OFFSET)[0]
+            elif (start <= t and op in (OP_LEVEL_UP, OP_ACTOR_DEATH, OP_ACTOR_DEAD, OP_ACTOR_RESPAWN)
+                  and aral_actor(b) == hero):
+                return None
+            elif start <= t and op == OP_MOD_ATTR and len(b) >= 13 and aral_actor(b) == tower:
+                if b[12] == WEAPON_POWER:
+                    return None
+                if b[12] in TURRET_DAMAGE_MODIFIERS:
+                    layers.append((t, b[12]))
+            elif start <= t and op == OP_MOD_ATTR and len(b) >= 13 and aral_actor(b) == hero and b[12] in (0, 7, 40):
+                # Captain of the Guard can add a flat armor layer on the approach.
+                if not zero_padded(b, 16) or b[:16] != struct.pack(">IIfBBH", hero, 0xffffffff, 2., 7, 1, 0):
+                    return None
+                armor_bonus += 2.
+            elif op == OP_PLAY_TGT_ABILITY and zero_padded(b, 9) and b[:9] == struct.pack(">IIB", hero, 0xffffffff, 2):
+                cast = ci, t
+            elif op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF, OP_MOD_BUFF_DURATION) and len(b) >= 8:
+                if struct.unpack_from(">II", b) in handles:
+                    return None
+            elif op == OP_APPLY_BUFF_COMPACT and (g := aral_grant(b)) and g[0] == g[1]:
+                if g[0] == hero and g[4] == CATHERINE_STORMGUARD:
+                    if (guard or not g[3] or g[2] != 0x4400 or cast != (ci, t)
+                            or not start < t <= middle or end >= t + 4):
+                        return None
+                    guard = t
+                    handles.add((hero, g[3]))
+                if g[0] == tower and g[4] == TURRET_DAMAGE_AMP and t >= start:
+                    if ((tower, g[3]) in handles or t not in (start, middle, end)
+                            or not aral_turret_amp(rows, i, {hero}, ramp if ramp.starts else None)):
+                        return None
+                    handles.add((tower, g[3]))
+                    ramp.apply(t, g[3], 4.)
+        if (not base or not guard or len(handles) != 4 or ramp.starts != [start]
+                or ramp.layers != 3
+                or layers != [(t, stat) for t in (start, middle) for stat in sorted(TURRET_DAMAGE_MODIFIERS)]):
+            return None
+        cap = binary32(base * binary32(STORMGUARD_THRESHOLD))
+        lower_bound = first * 1.625 * (100 + armor) / (100 + armor + armor_bonus)
+        if not 0 < cap < min(first, lower_bound) or not all(math.isclose(v, cap, abs_tol=.001) for v in (second, third)):
+            return None
+        # aral_turret_amp verified the two +.625 increments on both stats.
+        return first * (1 + (ramp.layers - 1) * .625)
 
     def shielded_opener(self, tower, target, t, loss, hero, burst):
         """Use the first shield loss to predict each later impact independently."""
@@ -1614,6 +1716,11 @@ class SkyeVolleys:
     ACTIVATE_TICKS = 12 * REPLAY_TICK_HZ // 10
     PULSE_TICKS = REPLAY_TICK_HZ // 10
     IMPACT = struct.pack(">HBB", 394, 1, 0)
+    SPELLFIRE = 522
+    MORTAL_WOUND = 29
+    VOLLEY_HIT = 618
+    BURN_STEP = REPLAY_TICK_HZ // 2
+    BURN_PULSES = 6
 
     def __init__(self):
         self.casts = {}
@@ -1645,6 +1752,62 @@ class SkyeVolleys:
         start, end = self.windows[source]
         tick = simulation_tick(t)
         return tick is not None and start < tick <= end and (tick - start) % self.PULSE_TICKS == 0
+
+    def spellfire_tail(self, rows, i, source, target, death):
+        # Mortal Wounds 07 #51114.. and 04 #74576..75352 establish six
+        # half-second payments. Fold uses standard crystal item impacts,
+        # not ARAL's word 16. Require the owned zone, its final 618/35
+        # contact, the item's wound and the entire equal-damage prefix.
+        ci, when, _, hit = rows[i]
+        tick = simulation_tick(when)
+        start, end = self.windows.get(source, (None, None))
+        if (tick is None or start is None or not zero_padded(hit, 16)
+                or hit[12:16] != struct.pack(">HBB", BASIC_ATTACK_IMPACT_WORD, 1, 0)
+                or not -math.inf < struct.unpack_from(">f", hit, 8)[0] < 0
+                or not 3 * self.BURN_STEP <= tick - end <= self.BURN_PULSES * self.BURN_STEP
+                or (tick - end) % self.BURN_STEP):
+            return False
+        due = tick
+        contact = wound = False
+        for j in range(i, -1, -1):
+            chunk, t, op, b = rows[j]
+            if chunk != ci:
+                break
+            if (op == OP_HERO_SPAWN and len(b) >= HERO_ITEM_COUNT_OFFSET + HERO_ITEM_TABLE.size
+                    and aral_actor(b[HERO_ACTOR_OFFSET:]) == source):
+                count, *items = HERO_ITEM_TABLE.unpack_from(b, HERO_ITEM_COUNT_OFFSET)
+                return (contact and wound and due == end and t < death
+                        and 0 < count <= len(items) and self.SPELLFIRE in items[:count])
+            if op == OP_CONSUME_ITEM and aral_actor(b) == source:
+                return False
+            if b[:8] != hit[:8]:
+                continue
+            step = simulation_tick(t)
+            if step is None:
+                return False
+            if op == OP_HEALTH_IMPACT and step > end:
+                if step != due or b != hit:
+                    return False
+                due -= self.BURN_STEP
+            elif op == OP_HEALTH_IMPACT and step == end and j >= 2:
+                mark, slow = rows[j-2:j]
+                if mark[:3] != slow[:3] or mark[:3] != (ci, t, OP_APPLY_BUFF_COMPACT):
+                    return False
+                m, s = aral_grant(mark[3]), aral_grant(slow[3])
+                contact = (t > death and self.lingers(source, t, b)
+                           and -math.inf < struct.unpack_from(">f", b, 8)[0] < 0 and m and s
+                           and m[:3] == s[:3] == (target, source, 0x2e66)
+                           and 0 < m[3] != s[3] > 0 and (m[4], s[4]) == (self.VOLLEY_HIT, 35))
+            elif (op == OP_APPLY_BUFF_COMPACT and start < step <= end and t > death
+                  and end - step < self.BURN_PULSES * self.BURN_STEP
+                  and (grant := aral_grant(b)) and grant[4] == self.MORTAL_WOUND
+                  and grant[2] == 0x4200 and grant[3] and j >= 2):
+                for _, at, code, impact in rows[j-2:j]:
+                    if (at == t and code == OP_HEALTH_IMPACT and impact[:8] == hit[:8]
+                            and self.lingers(source, at, impact)
+                            and -math.inf < struct.unpack_from(">f", impact, 8)[0] < 0):
+                        wound = True
+        return False
 
 
 class BarrageEvidence:
@@ -3659,6 +3822,66 @@ class AralEvidence:
             return True
         return False
 
+    def binding_mine_wave(self, rows, i, source, death):
+        # ARAL 01 #15082..15121, 07 #50142..50157: root all
+        # contacts first, then deal damage in the same target order.
+        # Ability__Ylva__C RootDuration is 1.6 + .2 per rank.
+        ci, t = rows[i][:2]
+        if simulation_tick(t) is None:
+            return False
+
+        def grant(j):
+            if 0 <= j < len(rows) and rows[j][:3] == (ci, t, OP_APPLY_BUFF_COMPACT):
+                return aral_grant(rows[j][3])
+
+        for first in range(i - 1, -1, -1):
+            if rows[first][:2] != (ci, t):
+                break
+            initial = grant(first)
+            if not initial or initial[4] != MINE_ROOT or initial[2] not in (0x3e66, 0x3f33, 0x4000):
+                continue
+            if (prior := grant(first-1)) and prior[4] == MINE_OWNER:
+                continue
+            targets, handles = [], set()
+            j = first
+            while (root := grant(j)) and root[4] == MINE_ROOT:
+                owner = grant(j+2)
+                if (root[1:3] != (source, initial[2]) or root[0] in targets
+                        or not owner or owner[:3] != (source, source, 0x4200) or owner[4] != MINE_OWNER
+                        or rows[j+1][:3] != (ci, t, OP_MOVE_CORR) or not zero_padded(rows[j+1][3], 12)
+                        or aral_actor(rows[j+1][3]) != root[0]):
+                    return False
+                targets.append(root[0])
+                handles.update((root[3], owner[3]))
+                j += 3
+            if len(targets) < 2:
+                continue
+            witnessed = False
+            for target in targets:
+                mark = grant(j)
+                if not mark or mark[:3] != (target, source, 0x2e66) or mark[4] != MINE_MARK:
+                    return False
+                handles.add(mark[3])
+                j += 1
+                sight = grant(j)
+                if sight and sight[:3] == (target, source, 0x3e00) and sight[4] == 62:
+                    j += 1
+                if (j >= len(rows) or rows[j][:3] != (ci, t, OP_HEALTH_IMPACT)
+                        or not zero_padded(rows[j][3], ARAL_IMPACT.size)):
+                    return False
+                a, s, loss, word, school, flags = ARAL_IMPACT.unpack_from(rows[j][3])
+                if (a, s, word, school, flags) != (target, source, 0x040A, 1, 0) or not -math.inf < loss < 0:
+                    return False
+                witnessed |= j == i
+                j += 1
+            aftermath = grant(j)
+            if (witnessed and len(handles) == 3 * len(targets) and 0 not in handles
+                    and aftermath and aftermath[0] == aftermath[1] and aftermath[2] == 0x4500
+                    and aftermath[4] == 1054 and aftermath[3] and aftermath[3] not in handles):
+                owner, template, born = self.children.get(aftermath[0], (None, None, None))
+                return (owner, template) == (source, ARAL_BINDING_MINE) and born < death
+        return False
+
     def marked_hit(self, records, i, death):
         ci, t, _, b = records[i]
         if not zero_padded(b, 16):
@@ -3698,6 +3921,8 @@ class AralEvidence:
             }.get((tpl, df, bits, word))
             # Binding Mine and Shattered Fang share the contact marker.
             # The base mine also applies its root and owner grant at contact.
+            if child == ARAL_MINE and death is not None and self.binding_mine_wave(records, i, source, death):
+                return True
             binding = (child == ARAL_MINE and j >= 3
                        and records[j-1][:3] == (ci, t, OP_APPLY_BUFF_COMPACT)
                        and records[j-2][:3] == (ci, t, OP_MOVE_CORR)
@@ -3924,9 +4149,16 @@ class AralEvidence:
                 grants[g[3]] = g
                 if g[0] == actor and g[4] in (WAR_TREADS_SPEED, JOURNEY_SPEED):
                     history.append((*action, list(grants.values())))
-                    action = None
+                    if g[4] == JOURNEY_SPEED:
+                        action = None
+                elif (history and history[-1][:2] == action and g[4] == WAR_TREADS_SPEED
+                      and g[2] == 0x4200):
+                    # The caster can precede the other two heroes in a team
+                    # activation. Keep the handles in the owner's wire order.
+                    history[-1][2].append(g)
             elif not (action and action[0] == t and op == OP_MOVE_TO
-                      and zero_padded(b, 9) and b[0] == slot and not grants):
+                      and zero_padded(b, 9) and b[0] == slot
+                      and (not grants or len(grants) == 1 and next(iter(grants.values()))[4] == 61)):
                 action = None
         history[:] = [
             (t, handle, group) for t, handle, group in history
@@ -3959,6 +4191,9 @@ class AralEvidence:
                     or not any(self.sides.get(g[0]) == self.sides[actor] for g in group[1:-1])
                     or any(g[2] != 0x4200 or g[4] != WAR_TREADS_SPEED for g in group[1:])):
                 continue
+            if group[-1][0] != actor:
+                self.recover_team_sprint(path, rows, i, actor, start, group[1:])
+                continue
             # A partial sprint must reappear with the original handles and
             # the exact remaining duration before the visibility change.
             restored = {}
@@ -3986,6 +4221,45 @@ class AralEvidence:
             for recipient, *_ in group[1:]:
                 if self.sides.get(recipient) == self.sides[actor]:
                     self.sprint_intervals[recipient].add((start, at, WAR_TREADS_SPEED))
+
+    def recover_team_sprint(self, path, rows, i, actor, start, group):
+        # 8454884c #94356..64 includes creeps. Some are dead by re-entry.
+        # Require all three heroes, each ally's independent seat grant,
+        # and the identical surviving handles on the viewer's connection.
+        ci, at = rows[i][:2]
+        grants = {g[3]: g for g in group}
+        heroes = {g[0] for g in group if self.sides.get(g[0]) == self.sides[actor]}
+        if len(heroes) != 3 or actor not in heroes:
+            return
+        remaining = int.from_bytes(struct.pack(">e", start + WAR_TREADS_SECONDS - at), "big")
+        seen = set()
+        for chunk, t, op, b in rows[i+1:i+len(group)+3]:
+            if (chunk, t) != (ci, at):
+                return
+            if op == OP_MOD_VIS and zero_padded(b, 8) and aral_actor(b) == actor:
+                team, state, mask, aux = b[4:8]
+                if team != self.viewer_team or not state or (mask | aux) & state != state:
+                    return
+                break
+            if op == OP_SRV_MOVE and zero_padded(b, 14) and heroes <= seen:
+                continue
+            g = aral_grant(b) if op == OP_APPLY_BUFF_COMPACT else None
+            if (not g or g[0] in seen or g[2] != remaining
+                    or grants.get(g[3]) != (*g[:2], 0x4200, *g[3:])):
+                return
+            seen.add(g[0])
+        else:
+            return
+        if not heroes <= seen:
+            return
+        for target in heroes - {actor}:
+            data = self.owner_stream(path, target)
+            grant = next(g for g in group if g[0] == target)
+            if not data or not any(t == start and op == OP_APPLY_BUFF_COMPACT and aral_grant(b) == grant
+                                   for t, op, b in vgr_records(data)):
+                return
+        for target in heroes:
+            self.sprint_intervals[target].add((start, at, WAR_TREADS_SPEED))
 
     def sprint_distance(self, actor, start, end):
         return max((max(0., min(end, b) - max(start, a)) * ActionBoosts.SPRINT[df]
@@ -4044,6 +4318,50 @@ class AralEvidence:
                 and play[:4] == b[:4] and grant is not None
                 and grant[:3] == (a, a, 0x4066) and grant[4] == 61
                 and all(map(math.isfinite, struct.unpack_from(">3f", play, 4))))
+
+    def devour_arrival(self, rows, i, positions):
+        """The first carried stop must coincide with Grumpjaw's own anchor."""
+        ci, t, _, stop = rows[i]
+        tick = simulation_tick(t)
+        if not i or tick is None or not zero_padded(stop, 17) or stop[16]:
+            return False
+        target, x, _, z = struct.unpack_from(">Ifff", stop)
+        play = rows[i-1][3]
+        if rows[i-1][:3] != (ci, t, OP_PLAY_TGT_ABILITY) or not zero_padded(play, 9):
+            return False
+        source = aral_actor(play)
+        if (self.templates.get(source) != GRUMPJAW_TEMPLATE or source == target
+                or self.sides.get(source) not in ARAL_PADS or self.sides.get(target) != 3 - self.sides[source]
+                or play[4:9] != struct.pack(">IB", target, 2) or source not in positions):
+            return False
+        anchor, cx, cz, _ = positions[source]
+        if not 0 < t - anchor <= 1. or (cx, cz) != (x, z):
+            return False
+        # Kindred 847/848 are the paired eating/eaten timers. Require
+        # the targeted Devour and both halves on the preceding tick.
+        paired = False
+        ended = set()
+        for j in range(i-2, -1, -1):
+            chunk, at, op, body = rows[j]
+            if (chunk, at, op) == (ci, t, OP_MOD_RES) and aral_actor(body) == source:
+                continue
+            if chunk != ci or simulation_tick(at) != tick - 1:
+                return False
+            if op in (OP_ACTOR_DEATH, OP_ACTOR_DEAD, OP_ACTOR_RESPAWN) and aral_actor(body) in (source, target):
+                return False
+            if op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF, OP_MOD_BUFF_DURATION) and len(body) >= 8:
+                ended.add(struct.unpack_from(">II", body))
+            if op == OP_PLAY_TGT_ABILITY and zero_padded(body, 9) and body[:8] == play[:8]:
+                return paired and body[8] == 3
+            if op == OP_APPLY_BUFF_COMPACT and j and (g := aral_grant(body)) and g[4] == GRUMPJAW_EATEN:
+                own = aral_grant(rows[j-1][3])
+                if (rows[j-1][:3] != (ci, at, op) or not own or own[4] != GRUMPJAW_EATING
+                        or own[:3] != (source, source, 0x4200) or g[:3] != (target, source, 0x4200)
+                        or not 0 < own[3] != g[3] > 0 or paired
+                        or (source, own[3]) in ended or (target, g[3]) in ended):
+                    return False
+                paired = True
+        return False
 
     def sight_anchor(self, records, i):
         # Re-entry corrects a hidden path before applying the visibility
@@ -5439,6 +5757,15 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             turret_evidence.levels[struct.unpack_from(">I", body)[0]].append(t)
         if op in (OP_ACTOR_DEATH, OP_ACTOR_RESPAWN) and len(body) >= 4:
             turret_evidence.invalidated[struct.unpack_from(">I", body)[0]].append(t)
+        if op in (OP_ACTOR_DEATH, OP_ACTOR_DEAD, OP_ACTOR_RESPAWN) and len(body) >= 4:
+            actor = struct.unpack_from(">I", body)[0]
+            if actor in turret_evidence.grace:
+                if op == OP_ACTOR_RESPAWN:
+                    turret_evidence.living_grace.add(actor)
+                else:
+                    turret_evidence.living_grace.discard(actor)
+                    if op == OP_ACTOR_DEAD:
+                        turret_evidence.invalidated[actor].append(t)
         if (turret_evidence.guard_instances and len(body) >= 8
                 and op in (OP_MOD_BUFF_DURATION, OP_CANCEL_BUFF, OP_TIMEOUT_BUFF)):
             guard = turret_evidence.guard_instances.pop(struct.unpack_from(">II", body), None)
@@ -5563,6 +5890,12 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 bonus_hp = struct.unpack_from(">f", body, HERO_BONUS_HP_OFFSET)[0]
                 tony_stats[a] = (t, level, bonus_hp)
             death_state_03f3 = struct.unpack_from(">I", body, HERO_DEATH_STATE_OFFSET)[0]
+            if a in turret_evidence.grace:
+                if death_state_03f3:
+                    turret_evidence.living_grace.discard(a)
+                    turret_evidence.invalidated[a].append(t)
+                else:
+                    turret_evidence.living_grace.add(a)
             # Both Room::tick_inner and offline recording capture the local
             # keyframe before stepping its labelled tick. Timestamp the sample
             # on that previous f32 tick at either end of a walk segment.
@@ -5901,7 +6234,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 stop_hero_per_tick_actor[(ci, round(t, 4), a)] += 1
                 forced.discard(a)
                 update_known_pos(a, t, x, z, "03FB")
-                auth_pts[a].append((t, x, z, "03FB", eff_ms(a)))
+                carried_stop = aral.enabled and aral.devour_arrival(records, record_index, last_known_pos)
+                auth_pts[a].append((t, x, z, "03FB carried" if carried_stop else "03FB", eff_ms(a)))
                 hero_sim[a] = [x, z, t, x, z, False, eff_ms(a), t]
                 if 0.0 < (t - hero_last_03f9_t[a]) <= 0.20 and not aral.attack_stop(
                         records, record_index, blitz=standard_blitz, rise=ci in rise_scene_chunks):
@@ -6055,12 +6389,16 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             if df == GRACE_GUARD_OMNI and src in turret_evidence.grace and not is_chunk_kf_buff:
                 duration = struct.unpack_from(">e", body, 8)[0]
                 if ((src == tgt and duration == 3.) or
-                        (fold and src != tgt and tgt in hero_set and tgt not in turret_evidence.grace
+                        (fold and src in turret_evidence.living_grace and src not in hero_dead_since
+                         and src != tgt and tgt in hero_set and tgt not in turret_evidence.grace
                          and hero_meta[src]["team"] == hero_meta[tgt]["team"]
-                         and turret_evidence.allied_guard(records, record_index, tgt, src, inst))):
+                         and turret_evidence.allied_guard(records, record_index, tgt, src, inst,
+                                                          dyn_slot_to_actor, entity_tpl))):
                     guard = [t, t + duration]
                     turret_evidence.guards[tgt].append(guard)
                     turret_evidence.guard_instances[(tgt, inst)] = guard
+                    if src != tgt:
+                        turret_evidence.allied_guards[tgt].append((src, guard))
             if df == TONY_PERK_BARRIER:
                 pending_tony_grants.pop(tgt, None)
             if df == HERO_BARRIER:
@@ -6670,7 +7008,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 if (dt_d > DEAD_HERO_HIT_WINDOW and not (ci in rise_scene_chunks and record_index in sigil_hits)
                         and not child_hit and not burns.lingers(src, tgt, t, body)
                         and not adagio_fires.lingers(src, tgt, t, body)
-                        and not volleys.lingers(src, t, body)):
+                        and not volleys.lingers(src, t, body)
+                        and not (fold and volleys.spellfire_tail(records, record_index, src, tgt, hero_dead_since[src]))):
                     dead_hero_impacts.append({
                         "actor": src,
                         "hero": hero_meta[src]["name"],
@@ -6697,7 +7036,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             t1, x1, z1, op1, ms1 = pts[i + 1]
             # The pad is public registration data. The first visible fix
             # starts the next ordinary walk at its actual coordinates.
-            if op1 == "042E reveal":
+            if op1 in ("042E reveal", "03FB carried"):
                 continue
             seg_ms = max(ms0, ms1)
             dt = t1 - t0
@@ -6712,7 +7051,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             if any(b0 - 0.2 <= t1 and b1 + 0.2 >= t0 for b0, b1 in local_spd_list):
                 continue
             walk_t0 = t0
-            if op0 in ("03FB", "042E", "042E reveal"):
+            if op0 in ("03FB", "03FB carried", "042E", "042E reveal"):
                 first_move, command = next(((mt, action) for mt, action, *_ in mv_list
                                             if t0 <= mt <= t1), (None, None))
                 if first_move is not None and first_move > t0:
@@ -7190,6 +7529,11 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 peak = turret_evidence.guarded_peak(
                     turret_a, hero_a, b, shots, all_t_hits, resets, hero_barriers
                 )
+                if (peak is None and source_kind == "manifest:5v5_bots_solo"
+                        and hero_meta[hero_a]["template"] == CATHERINE_TEMPLATE):
+                    peak = turret_evidence.stormguard_peak(
+                        records, turret_a, hero_a, b, shots, all_t_hits, resets
+                    )
                 if peak is not None:
                     ratio_b = peak / first_d
                     entry.update(observed_ratio=entry["ratio"], unguarded_peak=round(peak, 3),

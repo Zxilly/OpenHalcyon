@@ -641,6 +641,47 @@ class AralWireTests(unittest.TestCase):
         e.viewer_team = 2
         self.assertFalse(e.masked_spawn(body))
 
+    def test_war_treads_caster_before_allies_requires_three_matching_seats(self):
+        from verify_wire_contract import AralEvidence, ARAL_MODE, MATCH_VIEWER, OP_MATCH_SETTINGS
+        # Team grants in 8454884c #94356..64. In 1105a105 a creep is gone
+        # when the owner is revealed, but all three hero handles survive.
+        for change in ("", "slot", "duration", "wrong owner", "visibility", "handle",
+                       "ally seat", "missing", "cancel", "item"):
+            ev = AralEvidence([self.scene], {})
+            ev.viewer, ev.viewer_team = 1504, 2
+            ev.sides.update({1500: 1, 1501: 1, 1502: 1, 1504: 2})
+            ev.hidden.add(1502)
+            ev.lost_sight[1502] = 1.
+            ev.equipment[1502][2006] = 499 if change == "item" else 497
+            owner = frame(0., OP_MATCH_SETTINGS, MATCH_VIEWER.pack(1502, ARAL_MODE, 1))
+            owner += frame(0., 0x3f3, hero(406, 1502, 1, 18))
+            owner += frame(2., 0x44c, struct.pack(">III8xH", 1502, 2006, 0xffffffff, 0x0200))
+            owner += frame(2., 0x43e, self.grant(1502, 1502, 61, 2.2, 14))
+            owner += frame(2., 0x3f8, struct.pack(">Bff", 17 if change == "slot" else 18, 1., 2.))
+            owner += frame(2., 0x43e, self.grant(3402, 1502, 282, 3., 15))
+            streams = {}
+            for actor in (1502, 1501, 1500):
+                g = self.grant(actor, 1502, 282, 3., actor+10)
+                streams[actor] = frame(2., 0x43e, g)
+                owner += streams[actor]
+            if change == "cancel":
+                owner += frame(3., 0x445, struct.pack(">II", 1501, 1511))
+            streams[1502] = owner
+            if change == "ally seat":
+                streams.pop(1500)
+            rows = [(0, 4., 0x42e, struct.pack(">Iff", 1502, 1., 2.))]
+            for actor in (1500, 1501, 1502):
+                if change == "missing" and actor == 1501:
+                    continue
+                rows.append((0, 4., 0x43e, self.grant(actor, 1501 if change == "wrong owner" else 1502,
+                                                      282, .95 if change == "duration" else 1.,
+                                                      actor+10+(change == "handle"))))
+            rows.append((0, 4., 0x42b, struct.pack(">I4B", 1502, 2, 1, change != "visibility", 0)))
+            with patch.object(ev, "owner_stream", side_effect=lambda path, a: streams.get(a)):
+                ev.recover_sprint(None, rows, 0)
+            for actor in (1500, 1501, 1502):
+                self.assertEqual(ev.sprint_distance(actor, 2., 4.), 0. if change else 6., change)
+
     def test_checkpoint_preserves_only_the_matching_live_timer_and_mine(self):
         from verify_wire_contract import AralEvidence
         for owner, seconds, valid in [(1500, 1.5, True), (1501, 2., False)]:
@@ -660,6 +701,59 @@ class AralWireTests(unittest.TestCase):
             self.assertEqual(e.marked_hit(rows, len(rows)-1, 9.), valid)
             rows[-4] = (1, 11., 0x42e, struct.pack(">Iff", 1500, 1., 2.))
             self.assertFalse(e.marked_hit(rows, len(rows)-1, 9.))
+
+    def test_binding_mine_roots_every_victim_before_its_damage_wave(self):
+        from verify_wire_contract import AralEvidence
+        # Retail ARAL 01 #15082..15121, 07 #50142..50157. Kindred
+        # 1054 on the original trap closes the whole group.
+        for change in ("", "owner", "born", "other child", "root", "anchor", "order",
+                       "reaction", "mark", "instance", "word", "aftermath"):
+            rows = [self.scene, (0, 10. if change == "born" else 8., 0x3f2,
+                                 self.spawn(437, 1501 if change == "owner" else 1500))]
+            for i, target in enumerate((3402, 1501)):
+                rows.extend([
+                    (0, 11., 0x43e, self.grant(target, 1500, 1055, 1.5 if change == "root" else 1.6, 10+i)),
+                    (0, 11., 0x42e, struct.pack(">Iff", 1500 if change == "anchor" else target, 1., 2.)),
+                    (0, 11., 0x43e, self.grant(1500, 1500, 1057, 2. if change == "reaction" else 3., 20+i)),
+                ])
+            impacts = []
+            for i, target in enumerate((1501, 3402) if change == "order" else (3402, 1501)):
+                rows.append((0, 11., 0x43e, self.grant(target, 1500, 1056, .2 if change == "mark" else .1,
+                                                       20 if change == "instance" else 30+i)))
+                if target == 1501:
+                    rows.append((0, 11., 0x43e, self.grant(target, 1500, 62, 1.5, 40)))
+                impacts.append(len(rows))
+                rows.append((0, 11., 0x41e, self.hit(target, 1500, -50., 10 if change == "word" else 0x40a)))
+            mine = 4001 if change == "other child" else 4000
+            rows.append((0, 11., 0x43e, self.grant(mine, mine, 1054, 4. if change == "aftermath" else 5., 50)))
+            e = AralEvidence(rows, {1500: 436})
+            for j in range(len(rows)):
+                e.observe(rows, j)
+            for j in impacts:
+                self.assertEqual(e.marked_hit(rows, j, 9.), not change, change)
+
+    def test_carried_stop_needs_the_grumpjaw_pair_and_same_position(self):
+        from verify_wire_contract import AralEvidence
+        # Kindred 847/848, 1104a104 Grumpjaw carries Tony on the next tick.
+        for change in ("", "actor", "source", "cast", "pair", "duration", "handle",
+                       "late", "position", "stale", "ally", "cancel", "death"):
+            tick = struct.unpack(">f", struct.pack(">f", 3.1 if change == "late" else 3.05))[0]
+            rows = [self.scene,
+                    (0, 3., 0x415, struct.pack(">IIB", 1504, 1505, 1 if change == "cast" else 3)),
+                    (0, 3., 0x43e, self.grant(1504, 1504, 846 if change == "pair" else 847, 3., 55)),
+                    (0, 3., 0x43e, self.grant(1505, 1503 if change == "source" else 1504, 848,
+                                             2. if change == "duration" else 3., 55 if change == "handle" else 56)),
+                    (0, tick, 0x41d, struct.pack(">IfBB4x", 1504, -50., 2, 0)),
+                    (0, tick, 0x415, struct.pack(">IIB", 1504, 1505, 2)),
+                    (0, tick, 0x3fb, struct.pack(">IfffB", 1505, 1., .037, 2., 0))]
+            if change == "cancel":
+                rows.insert(-3, (0, 3., 0x445, struct.pack(">II", 1505, 56)))
+            if change == "death":
+                rows.insert(-3, (0, 3., 0x430, struct.pack(">II6x", 1504, 1505)))
+            e = AralEvidence(rows, {1504: 397 if change == "actor" else 396})
+            e.sides = {1504: 1, 1505: 1 if change == "ally" else 2}
+            positions = {1504: (2. if change == "stale" else 2.5, 1., 3. if change == "position" else 2., "042E")}
+            self.assertEqual(e.devour_arrival(rows, len(rows)-1, positions), not change, change)
 
     def test_crystal_item_and_split_sigil_heals_need_matched_payments(self):
         for word, expected in [(1, True), (5, False)]:
@@ -1959,6 +2053,39 @@ class ForcedMinionTests(unittest.TestCase):
 
 
 class SkyeVolleyTests(unittest.TestCase):
+    def test_fold_spellfire_needs_the_entire_pulse_prefix_after_the_last_volley(self):
+        # Fold fb73eff7, 962.65..969.35. Compare the payment cadence with
+        # mortal_wounds.tsv 07 #51114 and the Kindred 615/618 definitions.
+        for change in ("", "item", "owner", "zone", "wound", "marker", "slow", "gap",
+                       "amount", "word", "target", "late", "sale", "heal"):
+            caster = bytearray(hero(265, 1502, 1, 19))
+            struct.pack_into(">II", caster, 350, 1, 521 if change == "item" else 522)
+            grant = AralWireTests.grant
+            hit = AralWireTests.hit
+            rows = [
+                (960., 0x3f3, caster), (960., 0x3f3, hero(406, 1505, 2, 22)),
+                (962.65, 0x416, struct.pack(">I3fB", 1502, 1., 0., 2., 4)),
+                (962.65, 0x3f2, AralWireTests.spawn(385, 1505 if change == "owner" else 1502)),
+                (963.85, 0x43e, grant(4000, 1502, 613 if change == "zone" else 615, 3., 1)),
+                (965.25, 0x430, struct.pack(">II6x", 1502, 1505)),
+                (966.35, 0x41e, hit(1505, 1502, -14.609, 394)),
+                (966.35, 0x43e, grant(1505, 1502, 28 if change == "wound" else 29, 3., 2)),
+                (966.85, 0x43e, grant(1505, 1502, 619 if change == "marker" else 618, .1, 3)),
+                (966.85, 0x43e, grant(1505, 1502, 35, .2 if change == "slow" else .1, 4)),
+                (966.85, 0x41e, hit(1505, 1502, 14.609 if change == "heal" else -14.609, 394)),
+            ]
+            if change == "sale":
+                rows.append((967., 0x44b, struct.pack(">IIH", 1502, 1, 1)))
+            for j in range(1, 6):
+                if change == "gap" and j == 2:
+                    continue
+                t = 966.85 + j * .5 + (.05 if change == "late" and j == 5 else 0.)
+                rows.append((t, 0x41e, hit(1505 if change != "target" or j != 3 else 1501, 1502,
+                                           -9. if change == "amount" and j == 5 else -9.28638,
+                                           10 if change == "word" else 5)))
+            result = replay_chunks(b"".join(frame(*r) for r in rows), source="manifest:standard_bots_solo")
+            self.assertEqual(result["checks"]["no_dead_hero_actions"]["pass"], not change, change)
+
     def passes(self, hit, *, cast=1099.95, died=1100.05, selector=4, template=265,
                child=384, owner=1501, zone=613, duration=3., impact="018a0100"):
         # Round 10 very_easy, 1501 -> child 40222. The zone starts after death.
@@ -2979,6 +3106,95 @@ class BlitzBoostTests(unittest.TestCase):
 
 
 class TurretBarrierTests(unittest.TestCase):
+    def test_rise_stormguard_cap_needs_both_native_amp_layers(self):
+        # 2011 -> Catherine in the snipers roster. 1486.2 base HP,
+        # excluding 200 item HP, sets a 111.465 Stormguard threshold.
+        for change in ("", "base", "absent", "cast", "cancel", "wrong cap", "amp",
+                       "layer", "duplicate", "windup", "expired", "extra layer", "weapon"):
+            tower = bytearray(120)
+            struct.pack_into(">III", tower, 0, 340, 0, 2102)
+            tower[116] = 32
+            victim = bytearray(hero(242, 1506, 1, 17))
+            struct.pack_into(">ff", victim, 46, 1485. if change == "base" else 1486.2, 200.)
+            struct.pack_into(">ff", victim, 190, 58.64, 40.)
+            struct.pack_into(">f", victim, 294, 6.)
+            rows = [(310., 0x3f2, tower), (310., 0x3f3, victim)]
+            grant = AralWireTests.grant
+            cast = 315. if change == "expired" else 317.6
+            if change != "absent":
+                rows.extend([(cast, 0x415, struct.pack(">IIB", 1506, 0xffffffff, 1 if change == "cast" else 2)),
+                             (cast, 0x43e, grant(1506, 1506, 373, 4., 10))])
+            if change == "cancel":
+                rows.append((319., 0x445, struct.pack(">II", 1506, 10)))
+            if change in ("extra layer", "weapon"):
+                stat = 4 if change == "weapon" else 13
+                rows.append((319., 0x41c, struct.pack(">IIfBBH", 2102, 0xffffffff, .625, stat, 1, 0)))
+            for j, (launch, t) in enumerate([(314.25, 314.95), (318.25, 318.55), (319.25, 319.75)]):
+                if change != "windup" or j != 1:
+                    rows.append((launch-.2, 0x415, struct.pack(">IIB", 2102, 1506, 0)))
+                rows.append((launch, *self.shot(100+j)))
+                damage = 120.82158 if not j else (111.475 if change == "wrong cap" else 111.465)
+                rows.append((t, 0x41e, AralWireTests.hit(1506, 2102, -damage, 0, 3)))
+                if change != "amp" or j != 2:
+                    rows.append((t, 0x43e, grant(2102, 2102, 193, 4., 20 if change == "duplicate" else 20+j)))
+                if j < 2:
+                    for stat in (13, 14):
+                        value = .624 if change == "layer" and j == 1 and stat == 14 else .625
+                        rows.append((t, 0x41c, struct.pack(">IIfBBH", 2102, 0xffffffff, value, stat, 1, 0)))
+            rows.extend([(319.8, 0x42e, struct.pack(">Iff", 1506, 0., 0.))] * 2)
+            data = b"".join(frame(*r) for r in sorted(rows, key=lambda r: r[0]))
+            result = replay_chunks(data)
+            self.assertEqual(result["checks"]["turret_damage_ramps_on_heroes"]["pass"], not change, change)
+
+    def test_fold_three_hits_need_one_live_allied_guard_and_both_exact_ramp_steps(self):
+        # Fold fb73eff7, 2005 -> Lance. The retail b98d3255 tower 2005
+        # (#18119/18670/18880) reaches 2.25x before GuardOmni mitigation.
+        for change in ("", "barrage", "wrong shooter", "projectile", "absent", "enemy", "template", "dead", "dies", "cancel",
+                       "duration", "definition", "expired", "second", "third", "windup"):
+            tower = bytearray(120)
+            struct.pack_into(">III", tower, 0, 369, 0, 2102)
+            tower[116] = 32
+            lance = bytearray(hero(275, 1506, 2, 17))
+            struct.pack_into(">f", lance, 294, 11.)
+            struct.pack_into(">ff", lance, 190, 82.28003, 65.)
+            grace = hero(258 if change == "template" else 406, 1505, 1 if change == "enemy" else 2, 22)
+            events = [(700., 0x3f2, tower), (700., 0x3f3, lance), (700., 0x3f3, grace)]
+            events.append((700., 0x3f3, hero(265, 1502, 1, 19)))
+            grant = AralWireTests.grant
+            cast = 705.25 if change == "expired" else 705.5
+            if change != "absent":
+                events.extend([
+                    (cast, 0x415, struct.pack(">IIB", 1505, 1506, 2)),
+                    (cast, 0x43e, grant(1505, 1505, 931, 1.8, 18122)),
+                    (cast, 0x43e, grant(1506, 1505, 921 if change == "definition" else 923,
+                                        3. if change == "duration" else 1.8, 18123)),
+                    (cast, 0x43e, grant(1506, 1506, 2, 1.75, 18124)),
+                    (cast, 0x43e, grant(1505, 1505, 923, 1.75, 18125)),
+                ])
+                if change in ("barrage", "wrong shooter", "projectile"):
+                    shot = bytearray.fromhex(
+                        "000017f6259fd523c2423de93be7a8f840a58dba3f53f20ebf0f945e3f53f20ebf0f945e00000000006e1313")
+                    if change == "wrong shooter":
+                        shot[42:] = bytes((22, 22))
+                    if change == "projectile":
+                        shot[41] += 1
+                    events.insert(-2, (cast, 0x40f, shot))
+            if change in ("dead", "dies"):
+                events.append((705. if change == "dead" else 706.5, 0x430, struct.pack(">II6x", 1505, 2102)))
+            if change == "cancel":
+                events.append((706.5, 0x445, struct.pack(">II", 1506, 18123)))
+            for j, (impact, damage) in enumerate([(704.9, 121.319946), (706.1, 118.286949), (707.1, 163.781937)]):
+                if j != 1 or change != "windup":
+                    events.append((704.1 + j, 0x415, struct.pack(">IIB", 2102, 1506, 0)))
+                events.append((704.4 + j, *self.shot(6114 + j)))
+                if (j, change) in ((1, "second"), (2, "third")):
+                    damage += .01
+                events.append((impact, *self.hit(damage)))
+            data = b"".join(frame(*row) for row in sorted(events, key=lambda r: r[0]))
+            result = replay_chunks(data, source="manifest:standard_bots_solo")
+            self.assertEqual(result["checks"]["turret_damage_ramps_on_heroes"]["pass"],
+                             change in ("", "barrage"), change)
+
     def test_fold_intervention_requires_both_guard_windows_and_every_turret_hit(self):
         # Fold, 379.95..383.85. The 1.625 and 2.25 shots follow the
         # ff8a37e1 #83706/84116/86328 ramp before mitigation.
