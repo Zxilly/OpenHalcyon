@@ -313,6 +313,19 @@ impl ActiveSimBuffWire {
     ) -> Option<(TargetedDelivery, Vec<Message>)> {
         let changed = stacks.filter(|n| *n != self.last_sent_stacks);
         let change = self.timer.change(tick, duration, changed.is_some());
+        // ARAL wolf bites renew BLEED_DURATION on the existing 557 handle.
+        // Native 0443 (0xc048bc) carries only the count. Pair it with 0441
+        // (0xc04628) even when this top-up falls outside the renewal window.
+        let change = match (change, duration) {
+            (Change::Quiet, Some(seconds))
+                if aral
+                    && self.definition == BuffDefinition::FortressBleeding
+                    && changed.is_some_and(|n| n > self.last_sent_stacks) =>
+            {
+                Change::Duration(seconds)
+            }
+            _ => change,
+        };
         let mut batch = Vec::new();
         let mut source = None;
         let mut count = changed;
