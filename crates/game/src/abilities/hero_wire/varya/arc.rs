@@ -151,7 +151,16 @@ pub(in crate::abilities::hero_wire) fn split_shield(
         .rev()
         .find_map(|(i, m)| barrier(m).map(|c| (i, c)))
     {
-        let split = change.set_mode == 0 && change.value + 0.001 >= amount;
+        // Rise: a projectile can hit Varya between arc damage and the
+        // barrier grant. Keep the original delta after that impact so
+        // the new barrier cannot retroactively absorb it.
+        let split = change.set_mode == 0
+            && change.value + 0.001 >= amount
+            && !super::super::dash_projectile::crosses_shield_dependency(
+                &out[after..after + offset],
+                actor,
+                ActorResource::Barrier,
+            );
         if split {
             change.value -= amount;
             if change.value.abs() < 0.001 {
@@ -175,6 +184,29 @@ pub(in crate::abilities::hero_wire) fn split_shield(
 mod tests {
     use super::super::super::{AbilityTickFrames, BuffDefinition, TargetedDelivery, reveal};
     use super::*;
+
+    #[test]
+    fn arc_reward_does_not_shield_an_intervening_hit() {
+        let actor = 1508;
+        let grant = ResourceChange {
+            actor,
+            value: 93.12,
+            index: ActorResource::Barrier.raw(),
+            set_mode: 0,
+            flags: [1, 0],
+        };
+        let hit = Message::health_impact(actor, 1503, -475.4, 10, 1, 0);
+        let energy = ResourceChange {
+            index: ActorResource::Energy.raw(),
+            value: 125.,
+            ..grant
+        }
+        .message();
+        let mut out = vec![hit.clone(), grant.message()];
+        let rewards = split_shield(&mut out, &[energy.clone(), grant.message()], actor, 0);
+        assert_eq!(rewards, [energy]);
+        assert_eq!(out, [hit, grant.message()]);
+    }
 
     /// Offline `easy` Rise: one dash refunded four contacts, three of which had
     /// already died. Seats and observers both need the energy of every contact.

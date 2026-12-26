@@ -324,6 +324,9 @@ impl Room {
         crate::replication::caine::collect_markers(self, &mut seat_frames);
         aral::announcements::collect_into_frames(self, &announcements, &mut seat_frames);
         stage_pre_cast_flask_energy(&events, &mut seat_frames);
+        if self.world.is_5v5_enabled() {
+            stage_pre_level_cast_energy(&events, &mut seat_frames);
+        }
         defer_post_level_energy_sets(&self.world, &mut seat_frames);
         self.flush_seat_frames(seat_frames);
         if legacy {
@@ -1194,6 +1197,46 @@ fn stage_pre_cast_flask_energy(
     }
 }
 
+/// A virtual player can pay on admission before the economy step, then
+/// release after a level-up. In that case both regen and the proportional
+/// level gain must see the already debited pool.
+fn stage_pre_level_cast_energy(events: &[Event], frames: &mut [crate::replication::SeatTickFrame]) {
+    use halcyon_protocol::{ActorResource, LevelUpBody, ResourceChange};
+    use halcyon_sim::{CombatEvent, ProgressionEvent};
+
+    for (index, event) in events.iter().enumerate() {
+        let Event::Progression(ProgressionEvent::Level { id, .. }) = *event else {
+            continue;
+        };
+        if !events[..index].iter().any(|event| {
+            matches!(event,
+                Event::Combat(CombatEvent::CastStarted { source, energy_spent: Some(cost), .. })
+                if *source == id && *cost > 0.
+            )
+        }) {
+            continue;
+        }
+        let actor = u32::from(crate::replication::messages::wire_id(id));
+        for frame in &mut *frames {
+            let progress = &mut frame.phase2b_pre_cast_progress;
+            if progress.iter().any(|m| {
+                m.is(crate::Opcode::LevelUp)
+                    && LevelUpBody::read_exact_or_padded(&m.body)
+                        .is_ok_and(|level| level.actor == actor)
+            }) && let Some(at) = frame.phase3_cast_launch.iter().position(|m| {
+                ResourceChange::read(m).is_some_and(|c| {
+                    c.actor == actor
+                        && c.resource() == ActorResource::Energy
+                        && c.set_mode == 0
+                        && c.value < 0.
+                })
+            }) {
+                progress.insert(0, frame.phase3_cast_launch.remove(at));
+            }
+        }
+    }
+}
+
 /// Move Phase 3 absolute Energy sets (`0x041D`, `set_mode != 0`) after any same-tick
 /// Phase 4 `0x0434 LevelUp` for the same actor.
 ///
@@ -1745,6 +1788,63 @@ mod surrender_tail_tests {
                 .unwrap()
                 .resource(),
             ActorResource::Hp
+        );
+    }
+
+    #[test]
+    fn rise_start_payment_precedes_regen_and_level_growth_even_when_release_follows() {
+        use halcyon_protocol::{ActorResource, LevelUpBody, ResourceChange};
+        use halcyon_sim::{AbilitySlot, CastTarget, CombatEvent, ProgressionEvent};
+
+        let actor = u32::from(crate::replication::messages::wire_id(1));
+        let energy = |value| {
+            ResourceChange {
+                actor,
+                value,
+                index: ActorResource::Energy.raw(),
+                set_mode: 0,
+                flags: [1, 0],
+            }
+            .message()
+        };
+        let level = LevelUpBody { actor, operand: 1 }.encode_padded();
+        let start = Event::Combat(CombatEvent::CastStarted {
+            source: 1,
+            slot: AbilitySlot::A,
+            selector_override: None,
+            target: CastTarget::SelfCast,
+            windup_ticks: 0,
+            aim_height: None,
+            energy_spent: Some(20.),
+        });
+        let growth = Event::Progression(ProgressionEvent::Level { id: 1, level: 4 });
+        let release = Event::Combat(CombatEvent::CastReleased {
+            source: 1,
+            slot: AbilitySlot::A,
+            target: CastTarget::SelfCast,
+            energy_spent: None,
+        });
+        let project = |events: &[Event]| {
+            let mut frames = [crate::replication::SeatTickFrame {
+                phase2b_pre_cast_progress: vec![energy(3.97), level.clone()],
+                phase3_cast_launch: vec![energy(-20.)],
+                ..Default::default()
+            }];
+            stage_pre_level_cast_energy(events, &mut frames);
+            let [mut frame] = frames;
+            frame
+                .phase2b_pre_cast_progress
+                .append(&mut frame.phase3_cast_launch);
+            frame.phase2b_pre_cast_progress
+        };
+        // Kinetic at 240s: (134.88 - 20 + 3.97) * 229 / 209 = 130.2232.
+        assert_eq!(
+            project(&[start.clone(), growth.clone(), release.clone()]),
+            [energy(-20.), energy(3.97), level.clone()]
+        );
+        assert_eq!(
+            project(&[growth, start, release]),
+            [energy(3.97), level.clone(), energy(-20.)]
         );
     }
 
