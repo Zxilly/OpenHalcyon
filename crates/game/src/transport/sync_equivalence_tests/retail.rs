@@ -966,3 +966,6 @@ mod delivery_edges;
 
 #[path = "interruptions.rs"]
 mod interruptions;
+
+#[path = "visibility_and_progress.rs"]
+mod visibility_and_progress;

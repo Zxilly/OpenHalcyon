@@ -450,9 +450,11 @@ impl WireActorView {
         let Some(pools) = &mut self.pools else {
             return;
         };
-        for (layers, current, growth) in [
-            (&mut pools.health, &mut self.hp, growth.hp),
-            (&mut pools.energy, &mut self.energy, growth.energy),
+        // ActorUndead repurposes the displayed HP for the reboot body.
+        // LevelUp still grows the primary capacity used after recovery.
+        for (layers, current, growth, resize_current) in [
+            (&mut pools.health, &mut self.hp, growth.hp, !self.rebooting),
+            (&mut pools.energy, &mut self.energy, growth.energy, true),
         ] {
             let old_maximum = layers.maximum();
             let share = if old_maximum > 0. {
@@ -462,7 +464,9 @@ impl WireActorView {
             };
             let amplification = layers.0[StatLayers::AMPLIFICATION];
             layers.0[StatLayers::BASE] += growth * gained;
-            *current += growth * (1. + amplification) * share * gained;
+            if resize_current {
+                *current += growth * (1. + amplification) * share * gained;
+            }
         }
     }
 

@@ -12,6 +12,15 @@ struct Duel {
 
 impl Duel {
     fn new(queue: KnownQueue, hero: &str, distance: f32) -> Self {
+        Self::with_setup(queue, hero, distance, |_| {}).0
+    }
+
+    fn with_setup<T>(
+        queue: KnownQueue,
+        hero: &str,
+        distance: f32,
+        setup: impl FnOnce(&mut halcyon_sim::World) -> T,
+    ) -> (Self, T) {
         let roster = [hero, "Baptiste", "Ardan", "Lance", "Lyra", "Ringo"];
         let (rooms, room) = if queue == CasualAral {
             aral_room_with_heroes(FIRST_SEED, roster)
@@ -20,8 +29,9 @@ impl Duel {
                 confirm_seeded_solo_room(queue.as_str(), Some(roster), None, Some(FIRST_SEED));
             (rooms, room)
         };
-        let (source, victim, enemy) = {
+        let (source, victim, enemy, result) = {
             let mut r = room.lock().unwrap();
+            let result = setup(&mut r.world);
             r.world.tick = 35 * TICK_HZ;
             let enemy = heroes(&r)
                 .find(|&i| r.world.entities[i].team != r.world.entities[0].team)
@@ -36,16 +46,19 @@ impl Duel {
             actors.set_position(0, Position { x: 0., y: 0. });
             actors.set_position(enemy, Position { x: distance, y: 0. });
             actors.set_ability_ranks(0, [1, 1, 1]);
-            (actors[0].id, actors[enemy].id, enemy)
+            (actors[0].id, actors[enemy].id, enemy, result)
         };
         let mut seat = Client::from_room(queue, rooms, room);
         seat.step(&[]);
-        Self {
-            seat,
-            source,
-            victim,
-            enemy,
-        }
+        (
+            Self {
+                seat,
+                source,
+                victim,
+                enemy,
+            },
+            result,
+        )
     }
 
     fn tick(&self) -> u64 {

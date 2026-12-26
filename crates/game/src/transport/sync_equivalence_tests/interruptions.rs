@@ -8,7 +8,7 @@ fn rejoin(c: &mut Client) {
     c.connect();
 }
 
-fn rise(hero: &str) -> Duel {
+pub(super) fn rise(hero: &str) -> Duel {
     let (rooms, _, room, _, _) =
         confirm_seeded_solo_room(SoloBots.as_str(), None, None, Some(FIRST_SEED));
     {
