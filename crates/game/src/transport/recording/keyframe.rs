@@ -881,6 +881,33 @@ struct ActiveBuff {
 }
 
 impl ActiveBuff {
+    /// Public map rules and equipped talents survive death and fog.
+    /// Other controllers can use the same extra words as a talent.
+    fn roster_rule(&self) -> bool {
+        static TALENTS: std::sync::LazyLock<BTreeSet<u16>> = std::sync::LazyLock::new(|| {
+            halcyon_data::GameData::builtin()
+                .talents()
+                .filter_map(|t| halcyon_data::talent_buff_definition(&t.id))
+                .collect()
+        });
+        self.prefix.target == self.prefix.source
+            && self.prefix.duration_bits == BuffApplication::INFINITE_DURATION_BITS
+            && self.end.is_none()
+            && (matches!(
+                BuffDefinition::from_raw(self.prefix.definition),
+                Some(
+                    BuffDefinition::Standard3v3ScoutCamAdjust
+                        | BuffDefinition::AralHeroStats
+                        | BuffDefinition::AralHeroRegen
+                        | BuffDefinition::BlitzRegeneration
+                        | BuffDefinition::ItemTravel
+                )
+            ) || (matches!(self.extras, Some(BuffExtras {
+                stacks: 1, words: [0, 0, level, 0]
+            }) if level != 0 && u8::try_from(level).is_ok())
+                && TALENTS.contains(&self.prefix.definition)))
+    }
+
     fn persistent_controller(&self) -> bool {
         // Phinn has both a scene passive and a compact simulation grant.
         // Only the passive spans death. Respawn redeclares the simulation
@@ -892,7 +919,7 @@ impl ActiveBuff {
         {
             return false;
         }
-        scene::hero_passives::persists_through_death(self.prefix)
+        self.roster_rule() || scene::hero_passives::persists_through_death(self.prefix)
     }
 
     fn active_at(&self, now: f64) -> bool {
@@ -1509,8 +1536,14 @@ impl Effects {
             let meter = buff.bloodsong()
                 || NativeBuffFlags::from_raw(buff.prefix.definition)
                     .is_some_and(|flags| !flags.ends_on_zero_stacks());
-            let masked =
-                masked_blitz.contains(&buff.prefix.target) && blitz::observed_controller(buff);
+            // A hidden living hero still has its public map rules. A corpse
+            // declaration omits scene passives until the hero returns.
+            let roster_rule = roster_hp.get(&buff.prefix.target).is_some_and(|&hp| {
+                buff.roster_rule()
+                    && (hp > 0. || !scene::hero_passives::persists_through_death(buff.prefix))
+            });
+            let masked = roster_rule
+                || (masked_blitz.contains(&buff.prefix.target) && blitz::observed_controller(buff));
             // ARAL retains hidden roster slots. A witnessed Bright Bulwark
             // immunity survives both loss of sight and death. Restore its
             // remaining time only on an actually declared recipient.
@@ -4904,6 +4937,63 @@ mod tests {
             );
             assert!(checkpoint(&effects, 6).is_empty());
         }
+    }
+
+    #[test]
+    fn seek_retains_permanent_map_rules_only_for_declared_heroes() {
+        let grant = |target, duration| {
+            BuffApplication {
+                prefix: BuffPrefix::timed_self(
+                    target,
+                    2010,
+                    BuffDefinition::Standard3v3ScoutCamAdjust,
+                    duration,
+                ),
+                extras: None,
+                suffix: &[],
+            }
+            .to_message()
+            .unwrap()
+        };
+        let mut effects = Effects::default();
+        let travel = BuffApplication {
+            prefix: BuffPrefix::timed_self(1500, 2012, BuffDefinition::ItemTravel, -1.),
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap();
+        let talent = BuffApplication::talent_extended(
+            1500,
+            2011,
+            halcyon_data::talent_buff_definition("Talent_Idris_ShimmerHeal").unwrap(),
+            5,
+        )
+        .to_message()
+        .unwrap();
+        effects.observe(
+            0,
+            &[
+                grant(1500, -1.),
+                grant(1501, -1.),
+                grant(1502, 3.),
+                talent.clone(),
+                travel.clone(),
+            ],
+        );
+        effects.observe(1, &[Message::actor_death(1500, 1501)]);
+        let mut hero = HeroSpawnBody::new(243, 0, 1500, 1, 16);
+        hero.hp = 0.;
+        let mut out = vec![
+            hero.encode(),
+            HeroSpawnBody::new(244, 0, 1502, 2, 18).encode(),
+        ];
+        effects.append(2, &BTreeSet::new(), &mut out);
+        assert_eq!(out[2..], [grant(1500, -1.), talent.clone()]);
+        hero.hp = 500.;
+        let mut out = vec![hero.encode()];
+        effects.append(3, &BTreeSet::new(), &mut out);
+        assert_eq!(out[1..], [grant(1500, -1.), talent, travel]);
     }
 
     #[test]
