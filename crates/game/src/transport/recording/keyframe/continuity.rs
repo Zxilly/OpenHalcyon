@@ -123,6 +123,56 @@ fn icons(batch: &[Message]) -> Vec<u32> {
         .collect()
 }
 
+#[tokio::test]
+async fn aral_preparation_checkpoint_keeps_the_six_public_opening_icons() {
+    let (rooms, room) = aral_room_with_heroes(
+        SEED,
+        ["Idris", "Alpha", "Lyra", "Lorelai", "Varya", "Lance"],
+    );
+    let mut client = Client::from_room(KnownQueue::CasualAral, rooms, room);
+    let boundary = 10 * TICK_HZ;
+    while client.history.last().unwrap().0 < boundary - 1 {
+        client.step(&[]);
+    }
+    let room = client.room.lock().unwrap();
+    let snapshot = Snapshot::capture(&room, 0, boundary);
+    let seek = snapshot.render_timeline(&client.history);
+    // ff8a37e1 #633..685. The original 043F is permanent, even though
+    // the separate permissions expire and the keepers pulse repeatedly.
+    let grants = |batch: &[Message]| {
+        let mut icons = Vec::new();
+        for (i, m) in batch.iter().enumerate() {
+            if let Ok(Fields::BuffApplication(app)) = m.fields()
+                && app.prefix.definition == BuffDefinition::ShopCanShopIcon.as_raw()
+            {
+                let p = app.prefix;
+                assert_eq!(p.duration_bits, 0xbc00);
+                assert_eq!(app.extras.unwrap().stacks, 1);
+                if p.source != p.target {
+                    assert!(batch[..i].iter().any(|row| {
+                        row.is(Opcode::EntitySpawn)
+                            && EntitySpawnBody::read_body(&row.body)
+                                .is_ok_and(|b| b.actor == p.source)
+                    }));
+                }
+                icons.push((p.target, p.source, p.instance));
+            }
+        }
+        icons.sort_unstable();
+        icons
+    };
+    let live = grants(&client.history[0].1);
+    assert_eq!(live.len(), 6);
+    assert_eq!(live.iter().filter(|(t, s, _)| t != s).count(), 2);
+    assert_eq!(
+        live.iter()
+            .filter(|(t, _, _)| !snapshot.visible.contains(t))
+            .count(),
+        3
+    );
+    assert_eq!(grants(&seek), live);
+}
+
 async fn check_shop(rooms: &Rooms, client: &Client, tick: u64, present: bool) {
     // ff8a37e1 #19063..19411 retains the compact 043E through pulse seven.
     let mut live = Vec::new();

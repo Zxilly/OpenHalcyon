@@ -90,6 +90,7 @@ impl Snapshot {
             })
             .collect();
         let mut actors = Vec::new();
+        let mut hidden_shop_icons = Vec::new();
         let mut ability_timers = RiseAbilityTimers::default();
         room.camp_markers
             .append_keyframe(&mut actors, &room.world, viewer.team + 1);
@@ -378,15 +379,16 @@ impl Snapshot {
                     };
                     messages::append_hero_snapshot_for(&mut actors, &room.world, actor, target);
                     fold_blitz::append_blitz_score_snapshot(&mut actors, actor);
-                    // Visible recipients get the recorded effect below. A public
-                    // ARAL respawn also grants 173 without granting sight. Freeze
-                    // the visit before the boundary tick can cancel its handle.
+                    // Visible recipients get their recorded effect below. Freeze
+                    // public opening and respawn visits before a boundary cancel.
                     if aral
                         && !in_sight
                         && actor.hp() > 0.
-                        && let Some(icon) = view.aral_shop.respawn_icon(index, room.world.tick)
+                        && let Some(icon) =
+                            view.aral_shop
+                                .checkpoint_icon(index, u32::from(wire), room.world.tick)
                     {
-                        actors.push(icon);
+                        hidden_shop_icons.push(icon);
                     }
                     if aral && in_sight {
                         // Only the local caster loses its own input history on
@@ -506,6 +508,7 @@ impl Snapshot {
                     actors.push(message);
                 }
             }
+            actors.extend(hidden_shop_icons);
         }
         scouts::append(room, viewer.team, &mut actors, &mut visible);
         // Orient any visible living turret toward its current visible target so seeking to a

@@ -126,9 +126,13 @@ impl State {
 
     /// Use the seat's last public grant, never the masked roster position.
     /// The icon outlasts departure until the final permission lapses.
-    pub(crate) fn respawn_icon(&self, index: usize, tick: u64) -> Option<Message> {
-        let visit = self.witnessed_respawn(index, tick)?;
-        Some(shop_icon(visit.source, visit.source, visit.icon, false))
+    pub(crate) fn checkpoint_icon(&self, index: usize, actor: u32, tick: u64) -> Option<Message> {
+        let visit = self.witnessed(index, tick)?;
+        // The six opening 043F grants are public, including the two
+        // keeper sources. Later walk-ins are private under fog.
+        let opening = visit.opening_pad.is_some() && visit.icon == opening_icon(actor);
+        (opening || visit.kind != VisitKind::Ordinary)
+            .then(|| shop_icon(actor, visit.source, visit.icon, opening))
     }
 
     /// All fifteen 0445s name the first observed 253, including two
