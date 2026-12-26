@@ -83,6 +83,7 @@ class Sweep(NamedTuple):
     tick: int
     origin: tuple
     direction: tuple
+    expected_slow: float | None = None
 
 
 class LandingEvidence:
@@ -125,10 +126,10 @@ class LandingEvidence:
         if (tick := self.tick(time)) is not None:
             self.shots[actor, target].append(Shot(pid, tick, definition))
 
-    def gust_cast(self, actor, time, selector, origin, aim):
+    def gust_cast(self, actor, time, selector, origin, aim, *, expected_slow=None):
         tick = self.tick(time)
         if self.templates.get(actor) == KARAS and selector == GUST_SELECTOR and tick is not None:
-            self.gust_casts[actor, tick] = origin, aim
+            self.gust_casts[actor, tick] = origin, aim, expected_slow
 
     def sweep(self, actor, time, body):
         template = self.templates.get(actor)
@@ -171,7 +172,7 @@ class LandingEvidence:
                     and math.isclose(math.hypot(dx, dz), 1., abs_tol=1e-5)
                     and math.isclose(dx, (ax-x)/math.hypot(length, ay-y), abs_tol=1e-5)
                     and dz * aim_z >= 0):
-                self.sweeps[actor].append(Sweep(pid, tick, (x, z), (aim_x, aim_z)))
+                self.sweeps[actor].append(Sweep(pid, tick, (x, z), (aim_x, aim_z), cast[2]))
             return
         if (tick is not None and (actor, tick) in self.casts and owner == source
                 and definition == LIVING_BLADE and speed == BLADE_SPEED
@@ -254,6 +255,8 @@ class LandingEvidence:
         pulse = self.hz // 10
         step = GUST_SPEED * pulse / self.hz
         for shot in self.sweeps[actor]:
+            if shot.expected_slow is not None and slow != shot.expected_slow:
+                continue
             age = tick - shot.tick
             if age <= 0 or age % pulse or shot.pid in self.ends:
                 continue

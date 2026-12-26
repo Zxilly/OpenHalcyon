@@ -55,9 +55,9 @@ class GlimmershotTests(unittest.TestCase):
 class GustTests(unittest.TestCase):
     def confirms(self, hero=926, selector=0, muzzle=0xB3858017, shot=226, basic=222,
                  speed=0., source=19, launch=6, hit=12, along=7.7, aside=.4,
-                 slow=2.5, school=1, stop=False, duplicate=False, aim=1.):
+                 slow=2.5, school=1, stop=False, duplicate=False, aim=1., expected_slow=None):
         e = LandingEvidence({1503: {"template": hero}}, lambda t: t, 20)
-        e.gust_cast(1503, 0, selector, (0., 0.), (10., 0., 0.))
+        e.gust_cast(1503, 0, selector, (0., 0.), (10., 0., 0.), expected_slow=expected_slow)
         e.sweep(1503, launch, struct.pack(
             ">II8fHBB", 3754, muzzle, 0., 0., 0., 1., 0., aim, 0., speed, shot, 19, source))
         e.hit(1503, 1505, hit, 10, school, (along, aside), slow)
@@ -66,6 +66,12 @@ class GustTests(unittest.TestCase):
         if stop:
             e.detonate(3754, hit, struct.pack(">I3fB", 3754, 6.6, 0., 0., 1))
         return e.confirms(1503, 1505, hit, basic, school)
+
+    def test_gust_rank_follows_the_sweep_to_the_first_contact(self):
+        # 8454884c #5552 and #5618 both carry 0x3f00.
+        self.assertTrue(self.confirms(slow=1.75, expected_slow=1.75))
+        for slow in (None, 1.5, 2., 2.5):
+            self.assertFalse(self.confirms(slow=slow, expected_slow=1.75))
 
     def test_requires_first_pulse_contact_and_no_detonation(self):
         self.assertTrue(self.confirms())

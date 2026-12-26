@@ -2107,6 +2107,7 @@ class FieldContacts:
     POOL_DELAY, POOL_ACTIVE, DELAYED_KILL = 949, 950, 38
     POOL_ARM_TICKS, POOL_LIFE_TICKS = 16, 8 * REPLAY_TICK_HZ
     FISH_FOOD, FISH_PERIOD = 458, REPLAY_TICK_HZ // 5
+    STUN, ZONE_PERIOD = 22, REPLAY_TICK_HZ // 2
     LIGHT_COOLDOWN, STAKE_COOLDOWN = 0x2C5DD12E, 0x5F70E4BF
     ARM_TICKS, LIGHT_CAST_TICKS = 8, 5
     LIGHT_INTERVAL = REPLAY_TICK_HZ // 2
@@ -2122,6 +2123,71 @@ class FieldContacts:
         self.pools = {}
         self.pool_hits = set()
         self.fish_ticks = {}
+        self.pool_arms = {}
+
+    def repeated_pool_hit(self, rows, i, *, blitz=False, death=None):
+        """Prove a repeat on a victim of this pool's original stun and snap.
+
+        ARAL 04 #70700..33 puts the wave's 458 snaps before 950 and
+        equal periodic payments after it. #65614..16 shows that contact
+        can start after activation. A returning minion needs its own
+        original pulse and a second uninterrupted run of identical hits.
+        Blitz uses the shared GroundZone half-second clock and crystal
+        word, so require all three consecutive payments from activation.
+        """
+        _, t, _, body = rows[i]
+        if not self.pools or not zero_padded(body, ARAL_IMPACT.size):
+            return False
+        victim, source, amount, word, school, flags = ARAL_IMPACT.unpack_from(body)
+        tick = simulation_tick(t)
+        expected = CRYSTAL_IMPACT_WORD if blitz else self.FISH_FOOD
+        if (tick is None or not victim or victim == source or not -math.inf < amount < 0
+                or (word, school, flags) != (expected, 1, 0)
+                or not blitz and (death is None or self.templates.get(victim) not in BLITZ_LANE_TEMPLATES)):
+            return False
+        period = self.ZONE_PERIOD if blitz else self.FISH_PERIOD
+        for child, (owner, due, instance) in self.pools.items():
+            start = due - self.POOL_LIFE_TICKS
+            if (owner != source or not instance or not start < tick < due or (tick-start) % period
+                    or not blitz and start >= death * REPLAY_TICK_HZ):
+                continue
+            arm = self.pool_arms[child]
+            first = arm
+            while first and rows[first-1][:2] == rows[arm][:2]:
+                first -= 1
+            stun = snap = False
+            hits = {}
+            for j in range(first, len(rows)):
+                _, when, op, b = rows[j]
+                if when >= binary32(due / REPLAY_TICK_HZ) or when > binary32((tick + 2 * period) / REPLAY_TICK_HZ):
+                    break
+                if (op in (OP_DESTROY_ENTITY, OP_ACTOR_DEATH, OP_ACTOR_DEAD)
+                        and aral_actor(b) in (child, victim)):
+                    break
+                if (op in (OP_TIMEOUT_BUFF, OP_CANCEL_BUFF)
+                        and b[:8] == struct.pack(">II", child, instance)):
+                    break
+                if j < arm and op == OP_APPLY_BUFF_COMPACT and (grant := aral_grant(b)):
+                    if grant[:2] == (victim, source) and grant[3] and grant[4] == self.STUN:
+                        stun = True
+                if op != OP_HEALTH_IMPACT or b[:8] != body[:8] or not zero_padded(b, ARAL_IMPACT.size):
+                    continue
+                step = simulation_tick(when)
+                if step == start and stun and (j > arm) == blitz and b[12:16] == body[12:16]:
+                    snap = -math.inf < ARAL_IMPACT.unpack_from(b)[2] < amount
+                elif j > arm and b[:ARAL_IMPACT.size] == body[:ARAL_IMPACT.size]:
+                    if step is None or step in hits or (step-start) % period:
+                        return False
+                    hits[step] = j
+            if not snap or hits.get(tick) != i:
+                continue
+            if blitz:
+                return tick >= start + 3 * period and all(
+                    step in hits for step in range(start + period, tick + 1, period))
+            if start in hits and start + period in hits:
+                return any(all(step in hits for step in (a, a+period, a+2*period))
+                           for a in (tick-2*period, tick-period, tick))
+        return False
 
     def fish_pulse(self, body, t, death):
         # Fish Food keeps pulsing every 200 ms after Lorelai dies. Require
@@ -2212,6 +2278,7 @@ class FieldContacts:
             return
         if not instance and grant[2] == 0x4800 and grant[4] == self.POOL_ACTIVE:
             self.pools[grant[0]] = owner, due + self.POOL_LIFE_TICKS, grant[3]
+            self.pool_arms[grant[0]] = i
         elif (instance and instance != grant[3] and grant[2] == 0x34cc and grant[4] == self.DELAYED_KILL
               and i+1 < len(rows) and rows[i+1][:3] == (ci, t, OP_HEALTH_IMPACT)
               and zero_padded(rows[i+1][3], ARAL_IMPACT.size)):
@@ -2683,7 +2750,14 @@ def caine_reload(rows, i, actor):
         for slot, row in enumerate(rows[i-3:i], 8))
 
 
-def fold_gust_origin(rows, i, actor):
+# ARAL 04 (8454884c) #5468..5556: rank two spends 65, launches
+# 226 and applies 1.75 s of slow. Fold uses the same A_Slow_Duration
+# with generic slow 35 and publishes the cast cooldown on the caster.
+GUST_COOLDOWN_KEY = 0x6CAED088
+FOLD_GUST_SLOW_BY_COOLDOWN_BITS = {0x41300000: 1.75, 0x40E66666: 2.5}
+
+
+def fold_gust_cast(rows, i, actor):
     # Fold anchors before PlayPointAbility and immediately debits Gust.
     ci, t, _, body = rows[i]
     if not i or i+1 >= len(rows) or not zero_padded(body, 17):
@@ -2691,9 +2765,11 @@ def fold_gust_origin(rows, i, actor):
     anchor, cooldown = rows[i-1], rows[i+1]
     if (anchor[:3] == (ci, t, OP_MOVE_CORR) and zero_padded(anchor[3], 12)
             and aral_actor(anchor[3]) == actor
-            and cooldown[:3] == (ci, t, OP_MOD_COOLDOWN) and zero_padded(cooldown[3], 13)
-            and NOTE_COOLDOWN.unpack_from(cooldown[3]) == (actor, 0x6CAED088, 0x40E66666, 1)):
-        return struct.unpack_from(">ff", anchor[3], 4)
+            and cooldown[:3] == (ci, t, OP_MOD_COOLDOWN) and zero_padded(cooldown[3], 13)):
+        caster, key, bits, mode = NOTE_COOLDOWN.unpack_from(cooldown[3])
+        slow = FOLD_GUST_SLOW_BY_COOLDOWN_BITS.get(bits)
+        if (caster, key, mode) == (actor, GUST_COOLDOWN_KEY, 1) and slow is not None:
+            return struct.unpack_from(">ff", anchor[3], 4), slow
     return None
 
 
@@ -5265,9 +5341,11 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     origin = struct.unpack_from(">ff", records[record_index+1][3], 4)
                     landings.gust_cast(a, t, sel, origin, struct.unpack_from(">3f", body, 4))
                 elif fold and entity_tpl.get(a) == KARAS:
-                    origin = fold_gust_origin(records, record_index, a)
-                    if origin is not None:
-                        landings.gust_cast(a, t, sel, origin, struct.unpack_from(">3f", body, 4))
+                    gust = fold_gust_cast(records, record_index, a)
+                    if gust is not None:
+                        origin, slow = gust
+                        landings.gust_cast(a, t, sel, origin, struct.unpack_from(">3f", body, 4),
+                                           expected_slow=slow)
                 ability_casts[a].append(t)
                 if sel <= 5:
                     hero_last_slot_cast_t[(a, sel)] = t
@@ -6096,6 +6174,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     )
                     beam_hit = (word == CRYSTAL_IMPACT_WORD and ty == 1 and body[15] == 0
                                 and joule.hit(src, t))
+                    if (standard_blitz and unbacked_channel and entity_tpl.get(src) == LORELAI_TEMPLATE):
+                        field_pulse |= fields.repeated_pool_hit(records, record_index, blitz=True)
                     if no_vis_2s or (unbacked_channel and not (beam_hit or field_pulse)):
                         orphan_player_hits.append({
                             "record": record_index,
@@ -6114,6 +6194,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 aral.shockwave_hit(records, record_index)
             if aral.enabled and src in hero_dead_since and entity_tpl.get(src) == LORELAI_TEMPLATE:
                 child_hit |= fields.fish_pulse(body, t, hero_dead_since[src])
+                if not child_hit and t - hero_dead_since[src] > DEAD_HERO_HIT_WINDOW:
+                    child_hit = fields.repeated_pool_hit(records, record_index, death=hero_dead_since[src])
             burns.observe(src, tgt, t, body, hero_dead_since.get(src))
             if src in hero_dead_since and val < 0.0 and tgt != src:
                 dt_d = t - hero_dead_since[src]

@@ -347,6 +347,65 @@ class AralWireTests(unittest.TestCase):
             self.assertEqual(fields.fish_pulse(hit, self.at_tick(160 + (change == "gap")), death),
                              not change, change)
 
+    def test_pool_repeat_needs_the_same_snap_victim_and_payment_clock(self):
+        from verify_wire_contract import FieldContacts
+        # Use the original ARAL 04 stun, snap, active grant and payment
+        # on minion 9573. The later reentry clock is synthetic.
+        fixture = Path(__file__).resolve().parents[1] / "crates/game/src/modes/aral/fixtures/lorelai_contacts.tsv"
+        retail = {}
+        for line in fixture.read_text(encoding="utf-8").splitlines():
+            if line.startswith("4\t"):
+                _, index, op, body = line.split("\t")
+                retail[int(index)] = int(op, 16), bytes.fromhex(body)
+        for blitz in (False, True):
+            for change in ("", "cast", "arm", "stun", "snap", "owner", "victim",
+                           "gap", "value", "word", "cancel", "duplicate", "school"):
+                source, victim = 1502, 1501 if blitz else 9573
+                word = 10 if blitz else 458
+                rows = []
+
+                def add(tick, op, body):
+                    rows.append((0, self.at_tick(tick), op, body))
+
+                add(20, 0x416, struct.pack(">IfffB", source, 0., 0., 0., int(change == "cast")))
+                child, instance = 0x2a90, 0x2aa5
+                spawn = bytearray(self.spawn(410, source))
+                struct.pack_into(">I", spawn, 8, child)
+                add(20, 0x3f2, bytes(spawn))
+                add(20, 0x43e, self.grant(child, child, 61, 2.2))
+                add(20, 0x43e, self.grant(child, source, 949, .8, 43))
+                if blitz:
+                    add(36, 0x43e, self.grant(victim, source, 23 if change == "stun" else 22, .5, 44))
+                    add(36 + (change == "arm"), 0x43e, self.grant(child, source, 950, 8., instance))
+                    add(36, 0x41e, self.hit(victim + (change == "snap"), source, -37.5, word))
+                    payment = self.hit(victim, source, -9.5, word)
+                else:
+                    if change != "stun":
+                        add(36, *retail[70700])
+                    if change != "snap":
+                        add(36, *retail[70725])
+                    add(36 + (change == "arm"), *retail[70729])
+                    payment = retail[70730][1]
+                for step in ([46, 56] if blitz else [36, 40]):
+                    add(step, 0x41e, payment)
+                if change == "cancel":
+                    add(60, 0x445, struct.pack(">II", child, instance))
+                step = 66 if blitz else 180
+                index = len(rows)
+                add(step + (change == "gap"), 0x41e,
+                    self.hit(victim + (change == "victim"), source + (change == "owner"),
+                             -9.5 + (change == "value"), word + (change == "word"), int(change != "school")))
+                if change == "duplicate":
+                    add(step, 0x41e, payment)
+                if not blitz:
+                    for step in (184, 188):
+                        add(step, 0x41e, payment)
+                fields = FieldContacts({source: 409, victim: 245 if blitz else 289})
+                for i in range(index):
+                    fields.observe(rows, i)
+                self.assertEqual(fields.repeated_pool_hit(rows, index, blitz=blitz, death=None if blitz else 4.),
+                                 not change, (blitz, change))
+
     def test_hidden_sprint_needs_the_owner_and_viewer_in_the_same_bundle(self):
         from verify_wire_contract import AralEvidence, MATCH_VIEWER, ARAL_MODE, OP_MATCH_SETTINGS
         ev = AralEvidence([self.scene], {})
@@ -3142,6 +3201,38 @@ class RangedBonusTests(unittest.TestCase):
             result = replay_chunks(data, source="manifest:" + mode)
             self.assertEqual(result["checks"]["no_premature_0ms_ranged_bonus"]["pass"],
                              change is None, change)
+
+    def test_fold_rank_two_gust_requires_its_own_slow_and_debit(self):
+        # 7ffb6f76 at 254.45. Compare ARAL 04 #5470, #5521 and #5552..56.
+        for mutation in ("", "cooldown", "slow", "launch", "target", "late"):
+            rows = [
+                (254.25, 0x42e, "000005dcc087ffbe407363aa"),
+                (254.45, 0x42e, "000005dd4065ed04402c9ff3"),
+                (254.45, 0x416, "000005ddc087ffbe3be7a8f8407363aa00"),
+                (254.45, 0x428, "000005dd6caed088413000000100"),
+                (254.75, 0x40f, "00000cdab38580174065ed043be7a8f8402c9ff3bf7d7e373e0ef4d7bf7d7e373e0ef4d70000000000e21212"),
+                (255.05, 0x415, "000005dd000005dc09"),
+                (255.05, 0x40d, "00000cde33a4ce950000000000de1212110000000000"),
+                (255.05, 0x43e, "000005dc000005dd3f00000028cc0023"),
+                (255.05, 0x41e, "000005dc000005ddc300c083000a0100000000000000"),
+                (255.50, 0x41e, "000005dc000005ddc294e78d00050100000000000000"),
+            ]
+            data = frame(0, 0x3f3, hero(926, 1501, 2, 18)) + frame(0, 0x3f3, hero(245, 1500, 1, 17))
+            for t, op, body in rows:
+                if op == 0x428 and mutation == "cooldown":
+                    body = body.replace("41300000", "40e66666")
+                if op == 0x43e and mutation == "slow":
+                    body = body.replace("3f00", "4100")
+                if op == 0x43e and mutation == "target":
+                    body = body.replace("05dc", "05de")
+                if op == 0x40f and mutation == "launch":
+                    continue
+                if op == 0x40f and mutation == "late":
+                    t += .05
+                data += frame(t, op, bytes.fromhex(body))
+            result = replay_chunks(data, source="manifest:standard_bots_solo")
+            self.assertEqual(result["checks"]["no_premature_0ms_ranged_bonus"]["pass"],
+                             not mutation, mutation)
 
     def test_wait_for_it_shockwave_needs_the_locator_release_and_silence(self):
         from verify_wire_contract import AralEvidence
