@@ -1,0 +1,90 @@
+{
+  "id": "aral_blackfeather_final_guard",
+  "source_capture": "20260404_200352_2f7085e8/packets.bin",
+  "source_lines": [
+    41335,
+    41341
+  ],
+  "mode": "aral",
+  "subject_hero": "Blackfeather",
+  "viewer": "enemy",
+  "level": 9,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "subject_seat": 0,
+    "turret_stacks": null
+  },
+  "action": {
+    "kind": "destroy_last_vain_turret"
+  },
+  "step_ticks": 24,
+  "expected_sequence": [
+    {
+      "opcode": "ActionActorDie",
+      "actor": "target",
+      "matcher": {
+        "kind": "subject_kill"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 11617
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "ally2",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 100.0
+      },
+      "delta_bits": 1120403456
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "ally",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 100.0
+      },
+      "delta_bits": 1120403456
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 100.0
+      },
+      "delta_bits": 1120403456
+    },
+    {
+      "opcode": "ActionDecrementBuffStack",
+      "actor": "next_target",
+      "matcher": {
+        "kind": "buff_stack",
+        "count": 1
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

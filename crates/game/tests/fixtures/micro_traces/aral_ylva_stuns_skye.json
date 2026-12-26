@@ -1,0 +1,245 @@
+{
+  "id": "aral_ylva_stuns_skye",
+  "source_capture": "20260404_200352_2f7085e8/packets.bin",
+  "source_lines": [
+    16467,
+    16486
+  ],
+  "mode": "aral",
+  "subject_hero": "Ylva",
+  "viewer": "teammate",
+  "level": 5,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      461,
+      458,
+      518,
+      469
+    ],
+    "active_buffs": [],
+    "target_hero": "Skye",
+    "target_position": [
+      4.0,
+      0.0
+    ],
+    "target_hp": null,
+    "target_items": [
+      512,
+      475,
+      538
+    ],
+    "talent_slot": 2
+  },
+  "action": {
+    "kind": "cast_ylva_tether_release",
+    "rank": 2
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 22
+      },
+      "duration_bits": 15360,
+      "capture_instance": 6738
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 0,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 1,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 2,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 3,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 4,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 5,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 6,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 7,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 8,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 9,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 10,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 11,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 12,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 13,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 14,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 15,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 2000,
+        "cancel_shared": 0,
+        "is_item": 1
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 2001,
+        "cancel_shared": 0,
+        "is_item": 1
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

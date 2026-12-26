@@ -1,0 +1,77 @@
+{
+  "id": "aral_ringo_sell_salvo",
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    68203,
+    68206
+  ],
+  "mode": "aral",
+  "subject_hero": "Ringo",
+  "viewer": "teammate",
+  "level": 12,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": 1275,
+    "position": null,
+    "items": [
+      490,
+      459,
+      459,
+      465,
+      465,
+      463
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "sell_item",
+    "item_id": 463
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionSellItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      },
+      "item_instance": 2007
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 15,
+        "layer": 1,
+        "exact_delta": -0.2
+      },
+      "delta_bits": 3192704205
+    },
+    {
+      "opcode": "ActionConsumeItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      },
+      "item_instance": 2007
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 1625.0
+      },
+      "delta_bits": 1154162688,
+      "resource_mode": 1
+    }
+  ],
+  "forbidden_opcodes": []
+}

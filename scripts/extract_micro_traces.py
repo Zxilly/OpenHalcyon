@@ -87,9 +87,12 @@ SPAWN_ACTOR_OFFSET = 8
 BUFF_DEFINITION_OFFSET = 14
 REMOVED_INSTANCE_OFFSET = 4
 DEATH_SOURCE_OFFSET = 4
+CANCEL_REFERENCE_OFFSET = 4
 IMPACT_SOURCE_OFFSET = 4
 IMPACT_AMOUNT_OFFSET = 8
 RESOURCE_DELTA_OFFSET = 4
+RESOURCE_MODE_OFFSET = 9
+RESOURCE_SET = 1
 ATTRIBUTE_DELTA_OFFSET = 8
 GRANTED_ITEM_INSTANCE_OFFSET = 8
 HELD_ITEM_INSTANCE_OFFSET = 4
@@ -233,8 +236,10 @@ def aral_unlock(name: str, capture: str, rows: tuple[int, int], actor: int, hero
 def structure_bounty(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str,
                      level: int, seat: int, allies: tuple[int, int], tower: int, behind: int,
                      stacks: int, *, twin: int | None = None, last_guard: bool = False) -> Slice:
-    """All three seat-ordered payments and the protection decrements behind a ramped turret."""
-    if twin is not None:
+    """All three seat-ordered payments and the protection decrements behind a destroyed turret."""
+    if tower in (2007, 2015):
+        action = "destroy_outer_turret"
+    elif twin is not None:
         action = "destroy_last_lane_turret"
     elif tower in (2006, 2014):
         action = "destroy_middle_turret"
@@ -242,9 +247,12 @@ def structure_bounty(name: str, capture: str, rows: tuple[int, int], actor: int,
         action = "destroy_last_vain_turret"
     else:
         action = "destroy_vain_turret"
-    return Slice(name, capture, rows, actor,
-                 (ACTOR_DEATH, MODIFY_ATTRIBUTE, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, DECREMENT_BUFF_STACK),
-                 "aral", hero, level, state(subject_seat=seat, turret_stacks=stacks), {"kind": action}, 24,
+    # Only a ramped tower has a pair of additive damage modifiers to reverse.
+    ops = (ACTOR_DEATH, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, DECREMENT_BUFF_STACK)
+    if stacks:
+        ops += (MODIFY_ATTRIBUTE,)
+    return Slice(name, capture, rows, actor, ops,
+                 "aral", hero, level, state(subject_seat=seat, turret_stacks=stacks or None), {"kind": action}, 24,
                  viewer="enemy", target=tower, second_target=twin, next_target=behind,
                  target_opcodes=(ACTOR_DEATH, MODIFY_ATTRIBUTE, APPLY_BUFF_COMPACT, DECREMENT_BUFF_STACK),
                  next_target_opcodes=(DECREMENT_BUFF_STACK,), check_decrements=True, check_killer=True,
@@ -255,12 +263,16 @@ def structure_bounty(name: str, capture: str, rows: tuple[int, int], actor: int,
 
 def assisted_kill(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str,
                   level: int, target: int, victim: str, ally: int, second: int | None = None,
-                  *, first_blood: bool = False, last_hits: int = 0) -> Slice:
+                  *, first_blood: bool = False, last_hits: int = 0,
+                  prior_victim: str | None = None) -> Slice:
     counters = (GOLD, KILLS, DEATHS, ASSISTS, ASSIST_STREAK)
+    if prior_victim:
+        counters += (TOTAL_CS,)
     return Slice(name, capture, rows, actor,
                  (ACTOR_DEATH, APPLY_BUFF_COMPACT, MODIFY_ATTRIBUTE, MODIFY_RESOURCE),
                  "aral", hero, level, state(position=[0., 0.], target_hero=victim, target_position=[1.5, 0.],
                                             first_blood_taken=not first_blood,
+                                            **({"prior_victim": prior_victim} if prior_victim else {}),
                                             **({"target_last_hits": last_hits} if last_hits else {})),
                  {"kind": "kill_hero_with_two_assists" if second else "kill_hero_with_one_assist"}, 24,
                  viewer="enemy", target=target, check_killer=True,
@@ -289,6 +301,21 @@ def respawn(name: str, capture: str, row: int, actor: int, hero: str, level: int
                  "rise5v5_solo" if capture == RISE else "aral", hero, level, state(),
                  {"kind": "advance_to_respawn"}, 1, viewer=viewer, buffs=frozenset({251, 174, 173}),
                  bind_instances=frozenset({251, 174, 173}), check_grant_durations=True, check_grant_stacks=True)
+
+
+def moving_gust(name: str, rows: tuple[int, int], level: int, rank: int, height: int,
+                victims: tuple[int, int], items: list[int], *, distance: float = 7.9) -> Slice:
+    """A moving cast through two minions. Preserve the recorded aim height and both contacts."""
+    return Slice(name, ARAL_8454, rows, 1504,
+                 (MODIFY_RESOURCE, STOP_ACTOR, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT,
+                  FIRE_DIRECTED_PROJECTILE, HEALTH_IMPACT), "aral", "Karas", level,
+                 state(position=[-4.25, 4.33], items=items, talent_slot=2,
+                       lane_pair=[[2.5, 4.5], [3.5, 4.5]], walk_before_cast=True),
+                 {"kind": "cast_point_ability", "slot": 0, "rank": rank, "x": distance, "z": 0.2, "y_bits": height},
+                 36, viewer="enemy", target=victims[0], second_target=victims[1], point_cast_anchor=True,
+                 buffs=frozenset({61, 1346}), bind_instances=frozenset({61, 1346}), projectile_operands=frozenset({226}),
+                 resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), check_delta_bits=True,
+                 exact_impacts=True, check_cast_fields=True, check_grant_durations=True, check_impact_flags=True)
 
 
 SLICES = (
@@ -2386,6 +2413,116 @@ SLICES = (
           target_opcodes=BUFF_GRANTS, buffs=frozenset({61, 810}), bind_instances=frozenset({61, 810}),
           resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), check_delta_bits=True,
           check_cast_fields=True, exact_impacts=True, check_grant_durations=True, check_impact_flags=True),
+    # The first three outer towers lose a single 0.625 ramp. The later
+    # unamplified kills go straight from death to corpse sight and payment.
+    structure_bounty("aral_varya_outer_ramp", ARAL, (17543, 17550), 1504, "Varya", 5,
+                     2, (1502, 1505), 2007, 2006, 1),
+    structure_bounty("aral_caine_outer_ramp", ARAL_8033, (12741, 12748), 1500, "Caine", 5,
+                     0, (1502, 1504), 2015, 2014, 1),
+    structure_bounty("aral_rona_outer_ramp", ARAL_8454, (51667, 51675), 1501, "Hero016", 10,
+                     0, (1502, 1503), 2007, 2006, 1),
+    structure_bounty("aral_lyra_middle_unlock", ARAL, (34342, 34347), 1502, "Lyra", 7,
+                     0, (1504, 1505), 2006, 2005, 0),
+    structure_bounty("aral_celeste_middle_unlock", ARAL_8033, (22818, 22823), 1502, "Celeste", 6,
+                     2, (1500, 1504), 2014, 2013, 0),
+    structure_bounty("aral_varya_middle_unlock", ARAL_2BEC, (29538, 29544), 1502, "Varya", 6,
+                     2, (1501, 1505), 2006, 2005, 0),
+    structure_bounty("aral_blackfeather_middle_unlock", ARAL_2F70, (17608, 17613), 1501, "Blackfeather", 5,
+                     0, (1503, 1504), 2006, 2005, 0),
+    structure_bounty("aral_ylva_twin_guards", ARAL_2F70, (22711, 22718), 1504, "Ylva", 6,
+                     4, (1503, 1501), 2005, 2003, 0, twin=2004),
+    structure_bounty("aral_blackfeather_final_guard", ARAL_2F70, (41335, 41341), 1501, "Blackfeather", 9,
+                     0, (1503, 1504), 2003, 2001, 0, last_guard=True),
+    # Glaive banks six lane kills (#7865..18589), Idris and Amael seven each.
+    assisted_kill("aral_lance_ringo_split_glaive", ARAL_B98D, (19373, 19389), 1501, "Lance", 6,
+                  1504, "Glaive", 1505, last_hits=6),
+    assisted_kill("aral_varya_split_idris", ARAL, (28068, 28083), 1504, "Varya", 6,
+                  1500, "Idris", 1505, 1502, last_hits=7, prior_victim="ally"),
+    assisted_kill("aral_lance_inara_split_amael", ARAL_B98D, (27778, 27791), 1501, "Lance", 7,
+                  1500, "Amael", 1503, last_hits=7, prior_victim="subject"),
+    assisted_kill("aral_varya_lyra_split_lorelai", ARAL, (70540, 70550), 1504, "Varya", 10,
+                  1503, "Lorelai", 1502),
+    moving_gust("aral_karas_flask_wave", (28328, 28446), 7, 2, 0x35369800,
+                (6161, 6186), [459, 460, 477, 463, 509, 467], distance=7.2),
+    moving_gust("aral_karas_rank_three_backline", (50632, 50843), 10, 3, 0xB3389920,
+                (8312, 8325), [459, 460, 477, 463, 509, 467]),
+    moving_gust("aral_karas_rank_four_wave", (58382, 58462), 11, 4, 0x3BAC04D7,
+                (8970, 8987), [459, 460, 477, 463, 509, 467, 485, 523, 512, 462]),
+    Slice("aral_lorelai_fish_food_six_pulses", ARAL_8454, (38052, 38337), 1502,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT, ENTITY_SPAWN, HEALTH_IMPACT),
+          "aral", "Lorelai", 7, state(position=[0., 0.], child_template=410, items=[505, 461],
+                                     lane_pair=[[5., 0.], [12., 0.]]),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 2, "x": 4., "z": 0., "y_bits": 0x3BA14FB0},
+          40, viewer="teammate", target=6860, point_cast_anchor=True, target_opcodes=BUFF_GRANTS,
+          buffs=frozenset({61, 949, 950, 22}), bind_instances=frozenset({61, 949, 950, 22}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), check_delta_bits=True,
+          exact_impacts=True, check_cast_fields=True, check_grant_durations=True, check_impact_flags=True),
+    # Sales echo the held instance on both 044D and 044B. The gold row is
+    # the new absolute balance, including the half-price refund.
+    Slice("aral_rona_sell_stormcrown", ARAL_8454, (89418, 89425), 1501,
+          (SELL_ITEM, MODIFY_ATTRIBUTE, CANCEL_BUFF, CONSUME_ITEM, MODIFY_RESOURCE), "aral", "Hero016", 12,
+          state(gold=3695, items=[513, 477, 475, 519]), {"kind": "sell_item", "item_id": 519}, 1,
+          viewer="teammate", buffs=frozenset({333, 335}), bind_instances=frozenset({333, 335}),
+          resources=frozenset({(GOLD, 1)}), check_delta_bits=True, check_item_instances=True),
+    Slice("aral_ringo_sell_salvo", ARAL_8454, (68203, 68206), 1503,
+          (SELL_ITEM, MODIFY_ATTRIBUTE, CONSUME_ITEM, MODIFY_RESOURCE), "aral", "Ringo", 12,
+          state(gold=1275, items=[490, 459, 459, 465, 465, 463]), {"kind": "sell_item", "item_id": 463}, 1,
+          viewer="teammate", resources=frozenset({(GOLD, 1)}), check_delta_bits=True, check_item_instances=True),
+    Slice("aral_shin_sell_last_trap", ARAL_2F70, (43258, 43260), 1500,
+          (SELL_ITEM, CONSUME_ITEM, MODIFY_RESOURCE), "aral", "Shin", 7,
+          state(gold=2210, items=[495]), {"kind": "sell_item", "item_id": 495}, 1, viewer="teammate",
+          resources=frozenset({(GOLD, 1)}), check_delta_bits=True, check_item_instances=True),
+    flask_pulses("aral_varya_flask_pulses", ARAL, (26628, 26926), 1504, "Varya", 6, "enemy", [512, 459, 472, 477]),
+    flask_pulses("aral_celeste_flask_pulses", ARAL_8033, (15482, 15637), 1502, "Celeste", 5, "enemy",
+                 [512, 459, 472, 477, 481, 481]),
+    flask_pulses("aral_ringo_flask_pulses", ARAL_B98D, (21146, 21319), 1505, "Ringo", 6, "enemy",
+                 [472, 500, 458, 460, 517]),
+    flask_pulses("aral_vox_flask_pulses", ARAL_36D9, (20649, 20790), 1503, "Vox", 7, "enemy", [490, 499, 459]),
+    flask_pulses("aral_skaarf_flask_pulses", ARAL_2BEC, (10614, 10823), 1501, "Hero010", 5, "enemy", [512, 472, 462]),
+    respawn("rise_solo_idris_respawn", RISE, 11492, 1522, "Idris", 1, "subject"),
+    respawn("rise_solo_alpha_respawn", RISE, 32954, 1520, "Alpha", 2, "subject"),
+    respawn("aral_ringo_respawn", ARAL_B98D, 25400, 1505, "Ringo", 7, "enemy"),
+    respawn("aral_reim_respawn", ARAL_8033, 42938, 1505, "Reim", 9, "teammate"),
+    respawn("aral_saw_respawn", ARAL_36D9, 11678, 1505, "SAW", 5, "teammate"),
+    respawn("aral_skaarf_respawn", ARAL_2BEC, 36883, 1501, "Hero010", 8, "enemy"),
+    Slice("aral_varya_fog_return", ARAL, (96914, 96998), 1500,
+          (MODIFY_VISIBILITY,), "aral", "Idris", 12, state(target_hero="Varya"),
+          {"kind": "reenter_sight"}, 1, target=1504, target_opcodes=(MODIFY_VISIBILITY,)),
+    Slice("aral_saw_fog_return", ARAL_36D9, (15470, 17239), 1504,
+          (MODIFY_VISIBILITY,), "aral", "Petal", 5, state(target_hero="SAW"),
+          {"kind": "reenter_sight"}, 1, target=1505, target_opcodes=(MODIFY_VISIBILITY,)),
+    Slice("aral_varya_shatterglass_current", ARAL, (40342, 40615), 1504,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, ITEM_GRANT, APPLY_BUFF_COMPACT),
+          "aral", "Varya", 7, state(gold=5000, items=[512, 459, 472, 477]),
+          {"kind": "buy_pair", "first": 465, "second": 509}, 8, viewer="enemy",
+          buffs=frozenset({296}), bind_instances=frozenset({296}), check_grant_durations=True,
+          resources=frozenset({(GOLD, -1)}), check_delta_bits=True, check_item_instances=True),
+    Slice("aral_karas_reflex_dragons_eye", ARAL_8454, (51887, 52494), 1504,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, ITEM_GRANT, APPLY_BUFF_COMPACT),
+          "aral", "Karas", 10, state(gold=4000, items=[459, 460, 477, 463, 509, 467]),
+          {"kind": "buy_pair", "first": 485, "second": 523}, 8, viewer="enemy",
+          buffs=frozenset({336, 337}), bind_instances=frozenset({336, 337}), check_grant_durations=True,
+          resources=frozenset({(GOLD, -1)}), check_delta_bits=True, check_item_instances=True),
+    Slice("aral_skaarf_travel_shield", ARAL_2BEC, (34758, 35179), 1501,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, ITEM_GRANT, APPLY_BUFF_COMPACT),
+          "aral", "Hero010", 8, state(gold=2000, items=[512, 472, 462, 465, 486]),
+          {"kind": "buy_pair", "first": 478, "second": 470}, 8, viewer="enemy",
+          buffs=frozenset({275, 273}), bind_instances=frozenset({275, 273}), check_grant_durations=True,
+          resources=frozenset({(GOLD, -1)}), check_delta_bits=True, check_item_instances=True),
+    Slice("aral_ylva_stuns_skye", ARAL_2F70, (16467, 16486), 1504,
+          (APPLY_BUFF_COMPACT, MOVE_TO_CORRECTION, CANCEL_ABILITY), "aral", "Ylva", 5,
+          state(position=[0., 0.], target_hero="Skye", target_position=[4., 0.], target_items=[512, 475, 538],
+                items=[461, 458, 518, 469], talent_slot=2),
+          {"kind": "cast_ylva_tether_release", "rank": 2}, 20, viewer="teammate", target=1502,
+          target_opcodes=(APPLY_BUFF_COMPACT, MOVE_TO_CORRECTION, CANCEL_ABILITY),
+          buffs=frozenset({22}), bind_instances=frozenset({22}), check_grant_durations=True, check_cast_fields=True),
+    Slice("aral_ylva_stuns_celeste", ARAL_8033, (42186, 42201), 1503,
+          (APPLY_BUFF_COMPACT, MOVE_TO_CORRECTION, CANCEL_ABILITY), "aral", "Ylva", 8,
+          state(position=[0., 0.], target_hero="Celeste", target_position=[4., 0.],
+                target_items=[512, 459, 472, 477, 481, 481], items=[505, 500, 460, 463]),
+          {"kind": "cast_ylva_tether_release", "rank": 5}, 20, viewer="teammate", target=1502,
+          target_opcodes=(APPLY_BUFF_COMPACT, MOVE_TO_CORRECTION, CANCEL_ABILITY),
+          buffs=frozenset({22}), bind_instances=frozenset({22}), check_grant_durations=True, check_cast_fields=True),
 )
 
 
@@ -2712,6 +2849,9 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
             check_target_play=spec.check_cast_fields,
             check_impact_words=spec.check_impact_words or spec.exact_impacts,
         )
+        if opcode == CANCEL_ABILITY and spec.check_cast_fields:
+            reference, shared, item = struct.unpack_from(">IBB", body, CANCEL_REFERENCE_OFFSET)
+            matcher = {"kind": "cancel_ability", "reference": reference, "cancel_shared": shared, "is_item": item}
         if opcode == ACTOR_DEATH and spec.check_killer:
             if struct.unpack_from(">I", body, DEATH_SOURCE_OFFSET)[0] != spec.actor:
                 raise CaptureError(f"{spec.id}: row {row} credits another killer")
@@ -2763,7 +2903,12 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
         if spec.check_delta_bits and opcode in (MODIFY_RESOURCE, MODIFY_ATTRIBUTE):
             offset = RESOURCE_DELTA_OFFSET if opcode == MODIFY_RESOURCE else ATTRIBUTE_DELTA_OFFSET
             entry["delta_bits"] = struct.unpack_from(">I", body, offset)[0]
-        if spec.check_item_instances and opcode in (ITEM_ACTIVATED, CONSUME_ITEM, ITEM_GRANT):
+        if opcode == MODIFY_RESOURCE and (spec.pre_state.get("prior_victim")
+                                          or (SELL_ITEM in spec.opcodes and spec.check_item_instances)):
+            entry["resource_mode"] = body[RESOURCE_MODE_OFFSET]
+            if entry["resource_mode"] == RESOURCE_SET and matcher["exact_delta"] == 0:
+                entry["matcher"] = {"kind": "resource_reset", "resource": matcher["resource"]}
+        if spec.check_item_instances and opcode in (ITEM_ACTIVATED, CONSUME_ITEM, ITEM_GRANT, SELL_ITEM):
             offset = GRANTED_ITEM_INSTANCE_OFFSET if opcode == ITEM_GRANT else HELD_ITEM_INSTANCE_OFFSET
             entry["item_instance"] = struct.unpack_from(">I", body, offset)[0]
         if spec.check_grant_durations and opcode in BUFF_GRANTS:

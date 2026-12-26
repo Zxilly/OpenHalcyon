@@ -267,12 +267,21 @@ struct MicroPreState {
     /// The match's first hero kill, which pays extra, already happened.
     #[serde(default)]
     first_blood_taken: bool,
+    prior_victim: Option<PriorVictim>,
     /// Optional ARAL talent slot (0 = Rare, 1 = Epic, 2 = Legendary) equipped before the action.
     #[serde(default)]
     talent_slot: Option<u8>,
     /// Optional seat index when descending-seat iteration places subject above its ally (e.g. War Treads).
     #[serde(default)]
     subject_seat: Option<usize>,
+}
+
+/// The next victim already owns a kill, so their streak must reset on death.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PriorVictim {
+    Ally,
+    Subject,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -562,6 +571,14 @@ enum ActorRole {
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum PacketConstraint {
+    ResourceReset {
+        resource: u8,
+    },
+    CancelAbility {
+        reference: u32,
+        cancel_shared: u8,
+        is_item: u8,
+    },
     SubjectKill,
     Any,
     Impact {
@@ -647,6 +664,7 @@ struct ExpectedPacket {
     capture_instance: Option<u32>,
     delta_bits: Option<u32>,
     item_instance: Option<u32>,
+    resource_mode: Option<u8>,
     duration_bits: Option<u16>,
     grant_stacks: Option<u16>,
 }
@@ -754,6 +772,7 @@ struct ActualPacket {
     detail: PacketDetail,
     buff_source: Option<u32>,
     item_instance: Option<u32>,
+    resource_mode: Option<u8>,
     duration_bits: Option<u16>,
     grant_stacks: Option<u16>,
     instance: Option<u32>,
@@ -789,6 +808,25 @@ impl PacketConstraint {
         };
         match (self, detail) {
             (Self::Any, _) => true,
+            (
+                Self::ResourceReset { resource },
+                PacketDetail::Resource {
+                    resource: index,
+                    value,
+                },
+            ) => resource == index && value.to_bits() == 0,
+            (
+                Self::CancelAbility {
+                    reference,
+                    cancel_shared,
+                    is_item,
+                },
+                PacketDetail::CancelAbility {
+                    reference: actual,
+                    cancel_shared: shared,
+                    is_item: item,
+                },
+            ) => (reference, cancel_shared, is_item) == (actual, shared, item),
             (Self::SubjectKill, PacketDetail::SubjectKill) => true,
             (
                 Self::Impact {
@@ -927,6 +965,9 @@ impl ExpectedPacket {
         actor
             && self.opcode == packet.opcode
             && self.matcher.accepts(packet.detail)
+            && self
+                .resource_mode
+                .is_none_or(|mode| packet.resource_mode == Some(mode))
             && self.delta_bits.is_none_or(|bits| match packet.detail {
                 PacketDetail::Resource { value, .. } | PacketDetail::Attribute { value, .. } => {
                     value.to_bits() == bits
@@ -1254,22 +1295,18 @@ impl Replay {
             self.victim_last_hit();
         }
         if state.first_blood_taken {
-            self.spend_first_blood();
+            let casualty = match state.prior_victim {
+                Some(PriorVictim::Subject) => SUBJECT_SEAT,
+                _ => TEAMMATE_SEAT,
+            };
+            self.spend_first_blood(casualty, state.prior_victim.is_some());
             if matches!(
                 fixture.action,
                 MicroAction::KillHeroWithTwoAssists | MicroAction::KillHeroWithOneAssist
             ) {
-                // The first casualty is needed alive to earn assist credit.
+                // The first casualty participates in the captured takedown.
                 for _ in 0..RESPAWN_LIMIT_TICKS {
-                    let alive = self
-                        .client
-                        .room
-                        .lock()
-                        .unwrap()
-                        .world
-                        .entities
-                        .hp(TEAMMATE_SEAT)
-                        > 0.;
+                    let alive = self.client.room.lock().unwrap().world.entities.hp(casualty) > 0.;
                     if alive {
                         break;
                     }
@@ -1306,7 +1343,9 @@ impl Replay {
             if self.subject_seat == SUBJECT_SEAT
                 && matches!(
                     fixture.action,
-                    MicroAction::BuyItem { .. } | MicroAction::BuyPair { .. }
+                    MicroAction::BuyItem { .. }
+                        | MicroAction::BuyPair { .. }
+                        | MicroAction::SellItem { .. }
                 )
             {
                 self.buy(item);
@@ -2505,6 +2544,16 @@ impl Replay {
                 .attack_swing_parity
                 .insert(self.subject, true);
         }
+        if matches!(fixture.action, MicroAction::DestroyOuterTurret)
+            && state.turret_stacks.is_some()
+        {
+            // Retail outer tower attacks begin after the ARAL countdown.
+            {
+                let mut room = self.client.room.lock().unwrap();
+                room.world.tick = room.world.tick.max(halcyon_sim::ARAL_PREP_TICKS);
+            }
+            self.place_at_outer_turret();
+        }
         if matches!(fixture.action, MicroAction::DestroyMiddleTurret) {
             self.place_at_outer_turret();
             let outer = self.target_index();
@@ -2535,28 +2584,36 @@ impl Replay {
         }
     }
 
-    /// Keep both participants in the captured kill out of first blood. Alpha
-    /// attacks here because a lethal hit on her would trigger a reboot.
-    fn spend_first_blood(&mut self) {
+    /// Use a real attack so the death and kill counters survive into the trace.
+    /// By default Alpha attacks since a lethal hit on her triggers a reboot.
+    fn spend_first_blood(&mut self, casualty: usize, credit_target: bool) {
+        let killer_seat = if credit_target {
+            TARGET_SEAT
+        } else {
+            SECOND_TARGET_SEAT
+        };
+        let killer = if credit_target {
+            self.target
+        } else {
+            self.target2
+        };
         let (victim, home) = {
             let mut room = self.client.room.lock().unwrap();
             let entities = &mut room.world.entities;
-            let victim = entities[TEAMMATE_SEAT].id;
-            let home = entities.position(SECOND_TARGET_SEAT);
-            entities.set_position(TEAMMATE_SEAT, Position { x: 0., y: 3. });
-            entities.set_position(SECOND_TARGET_SEAT, Position { x: 1., y: 3. });
-            entities.set_hp(TEAMMATE_SEAT, 1.);
-            room.world
-                .command(self.target2, Command::Attack(victim))
-                .unwrap();
+            let victim = entities[casualty].id;
+            let home = entities.position(killer_seat);
+            entities.set_position(casualty, Position { x: 0., y: 3. });
+            entities.set_position(killer_seat, Position { x: 1., y: 3. });
+            entities.set_hp(casualty, 1.);
+            room.world.command(killer, Command::Attack(victim)).unwrap();
             (victim, home)
         };
         for _ in 0..ATTACK_LIMIT_TICKS {
             self.client.step(&[]);
             let mut room = self.client.room.lock().unwrap();
             if let Some(defeat) = room.world.player_score(victim).unwrap().defeat {
-                assert_eq!(defeat.killer, self.target2);
-                room.world.entities.set_position(SECOND_TARGET_SEAT, home);
+                assert_eq!(defeat.killer, killer);
+                room.world.entities.set_position(killer_seat, home);
                 return;
             }
         }
@@ -3770,6 +3827,18 @@ impl Replay {
             }
             MicroAction::AdvanceToRespawn => {
                 self.kill(f32::MAX);
+                // Alpha's first lethal hit opens her alternate pool.
+                if matches!(
+                    self.client
+                        .room
+                        .lock()
+                        .unwrap()
+                        .world
+                        .alpha_reboot_timer(self.subject),
+                    Some(halcyon_sim::AlphaRebootTimer::Rebooting { .. })
+                ) {
+                    self.kill(f32::MAX);
+                }
                 for _ in 0..RESPAWN_LIMIT_TICKS {
                     start = self.client.history.len();
                     self.client.step(&[]);
@@ -3903,6 +3972,7 @@ impl Replay {
                     actor,
                     detail,
                     buff_source,
+                    resource_mode: ResourceChange::read(message).map(|r| r.set_mode),
                     item_instance: match opcode {
                         Opcode::ItemGrant => ItemGrantBody::read_exact_or_padded(&message.body)
                             .ok()
@@ -3912,9 +3982,10 @@ impl Replay {
                                 .ok()
                                 .map(|c| c.instance)
                         }
-                        Opcode::ItemActivated => match message.fields() {
+                        Opcode::ItemActivated | Opcode::SellItem => match message.fields() {
                             Ok(Fields::Live(halcyon_protocol::LiveFields::Item(
-                                ItemAction::Activation { instance, .. },
+                                ItemAction::Activation { instance, .. }
+                                | ItemAction::Sell { instance, .. },
                             ))) => Some(instance),
                             _ => None,
                         },
@@ -8078,6 +8149,7 @@ async fn micro_trace_rejects_a_forbidden_cancel() {
         },
         buff_source: None,
         item_instance: None,
+        resource_mode: None,
         duration_bits: None,
         grant_stacks: None,
         instance: None,
@@ -8817,4 +8889,254 @@ async fn micro_trace_aral_karas_rank_three_wave() {
 #[tokio::test]
 async fn micro_trace_aral_gwen_running_talent_wave() {
     assert_micro_trace("aral_gwen_running_talent_wave");
+}
+
+fn assert_structure_bounty(id: &str, amplified: bool) {
+    let packets = checked_replay(id);
+    // Only an amplified tower reverses both additive layers on destruction.
+    // Check the complete list, including its absence on unamplified kills.
+    let reversals: Vec<_> = packets
+        .iter()
+        .filter(|p| p.actor == ActorRoleOnWire::Target)
+        .filter_map(|p| match p.detail {
+            PacketDetail::Attribute {
+                attr: attr @ (13 | 14),
+                layer,
+                value,
+            } => Some((attr, layer, value.to_bits())),
+            _ => None,
+        })
+        .collect();
+    if amplified {
+        assert_eq!(
+            reversals,
+            [
+                (13, 1, (-0.625f32).to_bits()),
+                (14, 1, (-0.625f32).to_bits())
+            ]
+        );
+    } else {
+        assert!(reversals.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_outer_ramp() {
+    assert_structure_bounty("aral_varya_outer_ramp", true);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_outer_ramp() {
+    assert_structure_bounty("aral_caine_outer_ramp", true);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_outer_ramp() {
+    assert_structure_bounty("aral_rona_outer_ramp", true);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_middle_unlock() {
+    assert_structure_bounty("aral_lyra_middle_unlock", false);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_middle_unlock() {
+    assert_structure_bounty("aral_celeste_middle_unlock", false);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_middle_unlock() {
+    assert_structure_bounty("aral_varya_middle_unlock", false);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_middle_unlock() {
+    assert_structure_bounty("aral_blackfeather_middle_unlock", false);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_twin_guards() {
+    assert_structure_bounty("aral_ylva_twin_guards", false);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_final_guard() {
+    assert_structure_bounty("aral_blackfeather_final_guard", false);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_ringo_split_glaive() {
+    assert_micro_trace("aral_lance_ringo_split_glaive");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_split_idris() {
+    assert_micro_trace("aral_varya_split_idris");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_inara_split_amael() {
+    assert_micro_trace("aral_lance_inara_split_amael");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_lyra_split_lorelai() {
+    assert_micro_trace("aral_varya_lyra_split_lorelai");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_flask_wave() {
+    assert_micro_trace("aral_karas_flask_wave");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_rank_three_backline() {
+    assert_micro_trace("aral_karas_rank_three_backline");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_rank_four_wave() {
+    assert_micro_trace("aral_karas_rank_four_wave");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_fish_food_six_pulses() {
+    assert_micro_trace("aral_lorelai_fish_food_six_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_sell_stormcrown() {
+    assert_micro_trace("aral_rona_sell_stormcrown");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_sell_salvo() {
+    assert_micro_trace("aral_ringo_sell_salvo");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_shin_sell_last_trap() {
+    assert_micro_trace("aral_shin_sell_last_trap");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_flask_pulses() {
+    assert_micro_trace("aral_varya_flask_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_flask_pulses() {
+    assert_micro_trace("aral_celeste_flask_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_flask_pulses() {
+    assert_micro_trace("aral_ringo_flask_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_vox_flask_pulses() {
+    assert_micro_trace("aral_vox_flask_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_flask_pulses() {
+    assert_micro_trace("aral_skaarf_flask_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_idris_respawn() {
+    assert_micro_trace("rise_solo_idris_respawn");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_alpha_respawn() {
+    assert_micro_trace("rise_solo_alpha_respawn");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_respawn() {
+    assert_micro_trace("aral_ringo_respawn");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_reim_respawn() {
+    assert_micro_trace("aral_reim_respawn");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_saw_respawn() {
+    assert_micro_trace("aral_saw_respawn");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_respawn() {
+    assert_micro_trace("aral_skaarf_respawn");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_fog_return() {
+    assert_micro_trace("aral_varya_fog_return");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_saw_fog_return() {
+    assert_micro_trace("aral_saw_fog_return");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_shatterglass_current() {
+    assert_micro_trace("aral_varya_shatterglass_current");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_reflex_dragons_eye() {
+    assert_micro_trace("aral_karas_reflex_dragons_eye");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_travel_shield() {
+    assert_micro_trace("aral_skaarf_travel_shield");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_stuns_skye() {
+    assert_stun_interrupts("aral_ylva_stuns_skye", 18);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_stuns_celeste() {
+    assert_stun_interrupts("aral_ylva_stuns_celeste", 14);
+}
+
+fn assert_stun_interrupts(id: &str, count: usize) {
+    let packets = checked_replay(id);
+    let target: Vec<_> = packets
+        .iter()
+        .filter(|p| p.actor == ActorRoleOnWire::Target)
+        .collect();
+    let stun = target
+        .iter()
+        .position(|p| {
+            p.opcode == Opcode::ApplyBuffCompact
+                && p.detail
+                    == PacketDetail::Buff {
+                        definition: Some(STUNNED_BUFF),
+                    }
+        })
+        .unwrap();
+    assert_eq!(target[stun + 1].opcode, Opcode::MoveToCorrection);
+    assert_eq!(
+        target
+            .iter()
+            .filter(|p| p.opcode == Opcode::CancelAbility)
+            .count(),
+        count
+    );
+    assert!(
+        target[stun + 2..stun + 2 + count]
+            .iter()
+            .all(|p| p.opcode == Opcode::CancelAbility)
+    );
 }
