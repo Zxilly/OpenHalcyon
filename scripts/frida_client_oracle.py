@@ -423,6 +423,7 @@ class ActorState:
     life: LifeState = LifeState.ALIVE
     dashing: bool = False
     alt_hp_layers: Optional[StatLayers] = None
+    alt_hp: Optional[float] = None
     max_alt_hp: Optional[float] = None
     rebooting: bool = False
     team: Optional[int] = None
@@ -735,7 +736,8 @@ class WireHeroModel(Authority):
         actor = struct.unpack_from(">I", body, HeroSpawnOffset.ACTOR)[0]
         team = struct.unpack_from(">I", body, HeroSpawnOffset.TEAM)[0]
         hp, hp_layers = pool(HeroSpawnOffset.HP)
-        _alt_hp, alt_hp_layers = pool(HeroSpawnOffset.ALT_HP)
+        alt_hp, alt_hp_layers = pool(HeroSpawnOffset.ALT_HP)
+        max_alt_hp = alt_hp_layers.total()
         energy, energy_layers = pool(HeroSpawnOffset.ENERGY)
         known = self.heroes.get(actor)
         if known is None:
@@ -779,7 +781,8 @@ class WireHeroModel(Authority):
             life=life,
             dashing=False if known is None else known.dashing,
             alt_hp_layers=alt_hp_layers,
-            max_alt_hp=alt_hp_layers.total(),
+            alt_hp=alt_hp if alt_hp > 0.0 else max_alt_hp,
+            max_alt_hp=max_alt_hp,
             rebooting=False if known is None else known.rebooting,
             team=team,
             visible_to_viewer=visible,
@@ -912,7 +915,10 @@ class WireHeroModel(Authority):
             ))
         elif index == AttributeIndex.MAX_ALT_HP and hero.alt_hp_layers is not None:
             _cur, max_alt_hp, layers = hero.alt_hp_layers.modify(None, value, layer, set_mode)
-            self._commit(at, replace(hero, max_alt_hp=max_alt_hp, alt_hp_layers=layers))
+            self._commit(at, replace(
+                hero, max_alt_hp=max_alt_hp, alt_hp_layers=layers,
+                alt_hp=hero.alt_hp if hero.rebooting else max_alt_hp,
+            ))
 
     def _modify_resource(self, at: float, body: bytes) -> None:
         actor, value, index, set_mode = struct.unpack_from(">IfBB", body)
@@ -941,7 +947,10 @@ class WireHeroModel(Authority):
                     return
                 rebooting = False if value > 0.0 else hero.rebooting
                 limit = hero.max_alt_hp if rebooting else hero.max_hp
-                hero = replace(hero, hp=changed(hero.hp, limit), rebooting=rebooting)
+                hero = replace(
+                    hero, hp=changed(hero.hp, limit), rebooting=rebooting,
+                    alt_hp=hero.max_alt_hp if hero.rebooting and not rebooting else hero.alt_hp,
+                )
             else:
                 limit = hero.max_alt_hp if hero.rebooting else hero.max_hp
                 hero = replace(hero, hp=changed(hero.hp, limit))
@@ -992,7 +1001,8 @@ class WireHeroModel(Authority):
         # Binary state gate (0xbfe7a8..0xbfe7d0): Dying/Dead actors ignore ActorUndead.
         if hero is None or hero.life is not LifeState.ALIVE or hero.rebooting or not hero.max_alt_hp:
             return
-        self._commit(at, replace(hero, hp=hero.max_alt_hp, rebooting=True))
+        # A seek into Reboot declares the already damaged alternate pool.
+        self._commit(at, replace(hero, hp=hero.alt_hp, rebooting=True))
 
     def _death(self, at: float, body: bytes) -> None:
         hero = self.heroes.get(struct.unpack_from(">I", body)[0])
@@ -1004,6 +1014,7 @@ class WireHeroModel(Authority):
             alive=False,
             life=LifeState.DYING,
             rebooting=False,
+            alt_hp=hero.max_alt_hp,
             dashing=False,
             hp=0.0,
             barrier=0.0,
@@ -1063,6 +1074,7 @@ class WireHeroModel(Authority):
                 alive=True,
                 life=LifeState.ALIVE,
                 rebooting=False,
+                alt_hp=hero.max_alt_hp,
                 hp=hero.max_hp,
                 energy=hero.max_energy,
                 visible_to_viewer=False if enemy_fog else hero.visible_to_viewer,
@@ -1216,6 +1228,7 @@ class WireHeroModel(Authority):
         self._commit(at, replace(
             hero,
             rebooting=False if ended_reboot else hero.rebooting,
+            alt_hp=hero.max_alt_hp if ended_reboot else hero.alt_hp,
             persistent_buffs=tuple(b for b in hero.persistent_buffs if b.instance not in gone),
             timed_grants=tuple(b for b in hero.timed_grants if b.instance not in gone),
         ))

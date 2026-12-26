@@ -33,7 +33,7 @@ HALF_FIVE = 0x4500
 
 def hero_spawn(actor=HERO, hp=800.0, max_hp=1000.0, energy=300.0, max_energy=400.0,
                barrier=0.0, position=(10.0, 1.0, 20.0), level=1.0,
-               hp_flat=0.0, hp_amp=0.0, max_alt_hp=0.0, team=1):
+               hp_flat=0.0, hp_amp=0.0, max_alt_hp=0.0, team=1, alt_hp=0.0):
     body = bytearray(746)
 
     def put(form, offset, *values):
@@ -44,7 +44,7 @@ def hero_spawn(actor=HERO, hp=800.0, max_hp=1000.0, energy=300.0, max_energy=400
     put(">I", HeroSpawnOffset.TEAM, team)
     put(">3f", HeroSpawnOffset.POSITION, *position)
     put(">4f", HeroSpawnOffset.HP, hp, max_hp, hp_flat, hp_amp)
-    put(">2f", HeroSpawnOffset.ALT_HP, 0.0, max_alt_hp)
+    put(">2f", HeroSpawnOffset.ALT_HP, alt_hp, max_alt_hp)
     put(">2f", HeroSpawnOffset.ENERGY, energy, max_energy)
     put(">f", HeroSpawnOffset.LEVEL, level)
     put(">f", HeroSpawnOffset.BARRIER, barrier)
@@ -447,6 +447,50 @@ class ModelTests(unittest.TestCase):
         model.apply(3.0, wire.OP_ACTOR_DEATH, struct.pack(">II", HERO, ENEMY))
         model.apply(3.1, oracle.OP_ACTOR_UNDEAD, struct.pack(">I", HERO))
         self.assertEqual((model.heroes[HERO].rebooting, model.heroes[HERO].hp), (False, 0.0))
+
+    def test_reboot_checkpoint_matches_continuous_damage_and_duplicate_undead(self):
+        undead = struct.pack(">I", HERO)
+        remaining = struct.unpack(">f", struct.pack(">f", 1413.3663))[0]
+        continuous = model_of(
+            (0.0, wire.OP_HERO_SPAWN, hero_spawn(alt_hp=2600.0, max_alt_hp=2600.0)),
+            (1.0, wire.OP_HEALTH_IMPACT, impact(-1000.0)),
+            (1.0, oracle.OP_ACTOR_UNDEAD, undead),
+            (2.0, wire.OP_HEALTH_IMPACT, impact(remaining - 2600.0)),
+        )
+        seek = model_of(
+            (2.0, wire.OP_HERO_SPAWN, hero_spawn(hp=0.0, alt_hp=remaining, max_alt_hp=2600.0)),
+            (2.0, oracle.OP_ACTOR_UNDEAD, undead),
+        )
+        for model in (continuous, seek):
+            self.assertEqual(model.heroes[HERO].hp, remaining)
+            model.apply(2.1, wire.OP_MOD_ATTR, attribute(100.0, index=oracle.AttributeIndex.MAX_ALT_HP))
+            model.apply(2.2, oracle.OP_ACTOR_UNDEAD, undead)
+            self.assertEqual(model.heroes[HERO].hp, remaining)
+            model.apply(3.0, wire.OP_MOD_RES, resource(900.0, oracle.ResourceIndex.HP, set_mode=1))
+            self.assertFalse(model.heroes[HERO].rebooting)
+            model.apply(4.0, oracle.OP_ACTOR_UNDEAD, undead)
+            self.assertEqual(model.heroes[HERO].hp, 2700.0)
+
+    def test_reboot_rejects_empty_pool_and_discards_stale_health(self):
+        undead = struct.pack(">I", HERO)
+        for current in (0.0, -1.0):
+            model = model_of(
+                (0.0, wire.OP_HERO_SPAWN, hero_spawn(alt_hp=current, max_alt_hp=600.0)),
+                (1.0, oracle.OP_ACTOR_UNDEAD, undead),
+            )
+            self.assertEqual(model.heroes[HERO].hp, 600.0)
+        model = model_of(
+            (0.0, wire.OP_HERO_SPAWN, hero_spawn(alt_hp=125.0)),
+            (1.0, oracle.OP_ACTOR_UNDEAD, undead),
+        )
+        self.assertFalse(model.heroes[HERO].rebooting)
+        self.assertEqual(model.heroes[HERO].hp, 800.0)
+        model.apply(2.0, wire.OP_HERO_SPAWN, hero_spawn(alt_hp=125.0, max_alt_hp=600.0))
+        model.apply(3.0, wire.OP_ACTOR_DEATH, struct.pack(">II", HERO, ENEMY))
+        self.assertEqual(model.heroes[HERO].alt_hp, 600.0)
+        model.apply(4.0, wire.OP_ACTOR_RESPAWN, placed(1.0, 0.0, 2.0))
+        model.apply(5.0, oracle.OP_ACTOR_UNDEAD, undead)
+        self.assertEqual(model.heroes[HERO].hp, 600.0)
 
     def test_level_up_while_rebooting_grows_max_hp_without_scaling_alt_hp(self):
         model = model_of(
