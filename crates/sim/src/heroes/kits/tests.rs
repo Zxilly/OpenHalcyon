@@ -5633,6 +5633,49 @@ mod directed_b_slots {
     }
 
     #[test]
+    fn alpha_overload_credits_only_bonus_weapon_and_reports_restored_hp() {
+        // c65272bb #10516, #11334, #13249. Also isolate the weapon
+        // coefficient and a pulse clipped by the recipient's max HP.
+        for (stacks, bonus, missing, expected) in [
+            (1, 0., 50., 1.75),
+            (2, 0., 50., 3.5),
+            (3, 0., 50., 5.25),
+            (1, 100., 50., 2.5),
+            (1, 100., 1., 1.),
+        ] {
+            let (mut world, alpha, target_idx, _) = setup("Alpha");
+            world.entities[target_idx].kind = Kind::Minion;
+            world.entities[0].item_stats.bonus_weapon = bonus;
+            world.entities[0].stats.weapon = 80. + bonus;
+            let before = world.entities.max_hp(0) - missing;
+            world.entities.set_hp(0, before);
+            let mut events = Vec::new();
+            let mut ctx = HeroKitContext::new(&mut world, &mut events, 0);
+            ctx.add_mark(0, marks::CORE_OVERLOAD, stacks, 4, 8.);
+            world.kit_on_basic_attack(0, target_idx, 80. + bonus, false, &mut events);
+            let credits = events
+                .iter()
+                .filter_map(|event| match *event {
+                    Event::Combat(CombatEvent::Heal {
+                        source,
+                        target,
+                        amount,
+                        hp,
+                        kind: crate::HealKind::Ability,
+                    }) if source == alpha && target == alpha => Some((amount, hp)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                credits,
+                [(expected, before + expected)],
+                "{stacks} stacks, +{bonus} WP"
+            );
+            assert_eq!(world.entities.hp(0), before + expected);
+        }
+    }
+
+    #[test]
     fn alpha_basic_refreshes_core_overload_and_only_lane_minions_reduce_healing() {
         use crate::heroes::engine::marks;
 

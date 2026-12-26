@@ -896,44 +896,6 @@ pub(crate) const MIN_HEAL_IMPACT_AMOUNT: f32 = 1.0;
 /// so `0x041E` matches official CE captures (`0.0/min` self `<10 HP` in Blitz, `#152`).
 pub(crate) const MIN_SELF_HEAL_IMPACT_AMOUNT: f32 = 10.0;
 
-// Rise #10516, #11334 and #13249. Core Overload displays only the
-// *bonus* weapon contribution. The simulation's generic Ability heal
-// includes base weapon power and is rounded through the actor's HP.
-// Only translate full, identifiable pulses. Preserve clipped heals.
-fn rise_overload_impact(world: &World, source: u32, restored: f32) -> Option<f32> {
-    let index = world.entities.gameplay_index(source)?;
-    if world.entities[index].type_id != halcyon_data::EntityTemplate::Alpha.as_raw() {
-        return None;
-    }
-    let rank = world.entities.ability_ranks(index)[halcyon_sim::AbilitySlot::B as usize];
-    let ability = halcyon_data::GameData::builtin().ability("Alpha", "Ability__Alpha__B")?;
-    let heal = ability.variable("Heal Bonus per stack")?;
-    let base = *heal
-        .ranks
-        .as_ref()?
-        .get(usize::from(rank.checked_sub(1)?))?;
-    let minion = ability.variable("Minion Heal Reduction")?.base;
-    let stats = world.hero_stat_layers(index);
-    let expected = base + heal.wp_ratio * (stats.wp + stats.wp_bonus);
-    let display = base + heal.wp_ratio * stats.wp_bonus;
-    let stacks = world
-        .active_actor_buffs(source)
-        .into_iter()
-        .find(|buff| buff.kind == halcyon_sim::SimBuffKind::AlphaCoreOverload)?
-        .stacks;
-    // A repeat charge pays the previous stacks before adding the new one.
-    let tolerance = world.entities.max_hp(index) * f32::EPSILON;
-    for count in [stacks, stacks.saturating_sub(1)] {
-        for scale in [minion, 1.] {
-            let factor = count as f32 * scale;
-            if count > 0 && (restored - expected * factor).abs() <= tolerance {
-                return Some(display * factor);
-            }
-        }
-    }
-    None
-}
-
 /// Returns `true` when a `CombatEvent::Heal` should sync smoothly through `0x041D ActorResource::Hp`
 /// instead of emitting a floating green `0x041E HealthImpact` number.
 fn heal_routes_to_hp_resource_only(
@@ -1081,14 +1043,6 @@ fn combat_event_with_source(
             if heal_routes_to_hp_resource_only(world, source, heal_target, kind, amount) {
                 return None;
             }
-            let amount = if world.is_5v5_enabled()
-                && source == heal_target
-                && kind == halcyon_sim::HealKind::Ability
-            {
-                rise_overload_impact(world, source, amount).unwrap_or(amount)
-            } else {
-                amount
-            };
             Message::health_impact(
                 target,
                 if world.is_aral_lane() && kind == halcyon_sim::HealKind::Lifesteal {

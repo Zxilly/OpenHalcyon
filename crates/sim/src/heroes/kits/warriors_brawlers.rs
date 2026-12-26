@@ -127,8 +127,10 @@ fn alpha_refresh_overload(
         // stacks but exclude this hit's grant and Core Overclock's multiplier.
         let mut inputs = ctx.eval_inputs();
         if let Some(bonus) = opening_bonus_weapon {
-            inputs.wp = bonus;
+            inputs.bonus_wp = bonus;
         }
+        // Solo Rise c65272bb #10516, #11334, #13249: no bonus weapon
+        // gives exactly 7 * 0.25 HP per stack against a lane minion.
         let heal_per = ctx.eval_with_inputs(
             "Ability__Alpha__B",
             r,
@@ -136,8 +138,8 @@ fn alpha_refresh_overload(
                 "Heal Bonus per stack",
                 [7.0, 8.0, 9.0, 10.0, 12.0],
                 0.0,
-                0.03,
                 0.0,
+                0.03,
                 0.0,
             ),
             inputs,
