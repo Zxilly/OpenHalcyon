@@ -423,6 +423,28 @@ fn atlas_pauldron_delays_then_slows_attack_speed_and_reduces_wp_unless_blocked()
 }
 
 #[test]
+fn a_second_war_treads_wearer_replaces_the_first_sprint() {
+    let mut w = sim_room(4);
+    let mut events = Vec::new();
+    for source in [1, 3] {
+        let buff = w.apply_item_sprint(
+            0,
+            source,
+            crate::SimBuffKind::WarTreadsSpeed,
+            3.,
+            3 * TICK_HZ,
+        );
+        w.emit_sim_buff_applied(buff, &mut events);
+        w.tick += TICK_HZ;
+    }
+    assert!(matches!(events.as_slice(), [
+        Event::Combat(CombatEvent::BuffApplied { buff:first, .. }),
+        Event::Combat(CombatEvent::BuffRemoved { timed_out:false, .. }),
+        Event::Combat(CombatEvent::BuffApplied { buff:second, .. })
+    ] if first.source == 1 && second.source == 3 && second.remaining_seconds == 3.));
+}
+
+#[test]
 fn overlapping_boot_sprints_retain_both_sources_and_expire_independently() {
     use crate::SimBuffKind;
     let mut world = sim_room(4);

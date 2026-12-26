@@ -52,7 +52,10 @@ impl Policy {
             Kind::MortalWound if aral => (Slot, Wound),
             // Individual 411s can coexist. The hit owns these grants.
             Kind::GlaiveBloodsongStack => (Slot, PerHit),
-            Kind::Barrier
+            // A teammate activating War Treads owns a new sprint. A
+            // duration update would keep the first wearer's identity.
+            Kind::WarTreadsSpeed
+            | Kind::Barrier
             | Kind::Stun
             | Kind::Slow
             | Kind::SkyeBarrageSlow
