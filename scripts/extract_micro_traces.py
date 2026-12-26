@@ -3076,6 +3076,14 @@ SLICES = (
     respawn_run("aral_lance_level_10_departure", ARAL, (67585, 67889), 1505, "Lance", 10, "enemy"),
     respawn_run("aral_alpha_level_10_departure", ARAL, (73435, 73924), 1501, "Alpha", 10, "teammate"),
     respawn_run("aral_idris_level_12_departure", ARAL, (96811, 97179), 1500, "Idris", 12, "teammate"),
+    # Wave 30 CX1: ff8a37e1, Idris 1500. Buy 477, 459 x4, 494, 512, activate
+    # infusion 2007 at level 5 (#13811..13828), then buy 509 at level 7
+    # (#29589..29601). On -45 CP retail cancels 823/5647 and removes 3.8
+    # range (attr 16, 0xc0733333) before consuming 2008. After granting 2009
+    # and +45 CP it regrants 823/7607 and +3.8 (0x40733333) before +0.4 AS.
+    # Local keeps the crystal path active across the upgrade and omits all
+    # four intermediate records. Keep this transaction out of the passing
+    # corpus until the inventory transition can be replayed in full.
     stun_sweep("aral_varya_interrupts_idris_final_build", ARAL, (100964, 100985), 1504, "Varya", 12,
                1500, "Idris", [512, 459, 472, 477, 465, 509, 474, 511, 459, 459], [477, 459, 459, 459, 459, 494, 512, 509, 478, 501, 539, 511, 462, 496, 509],
                {"kind": "cast_point_ability", "slot": 0, "rank": 5, "x": 10.0, "z": 0.0}, "enemy",
