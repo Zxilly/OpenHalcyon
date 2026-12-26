@@ -488,8 +488,14 @@ fn karas_a_cast(
         )
         .with_piercing()
         .with_slow(slow, seconds_to_ticks(slow_dur));
-        if ctx.room.is_aral_lane() {
-            // #5545/#5551: rank two with 15 CP deals 140 + 18 on minions.
+        if ctx.room.is_aral_lane() || ctx.room.halcyon_fold_state().is_some() {
+            // Gust is a scheduled piercing blade, including when a basic
+            // starts during its flight. Keep the Fold's minion multiplier.
+            let shot = if ctx.room.is_aral_lane() {
+                shot
+            } else {
+                shot.with_minion_mult(0.7)
+            };
             crate::heroes::native::karas::launch(
                 ctx,
                 shot,
@@ -568,7 +574,7 @@ fn karas_c_cast(
         } else {
             ProjectileDefinition::KarasDustBlade
         };
-        if ctx.room.is_aral_lane() {
+        if ctx.room.is_aral_lane() || ctx.room.halcyon_fold_state().is_some() {
             crate::heroes::native::karas::launch(ctx, shot, definition, index, origin, end);
         } else {
             ctx.spawn_effect(

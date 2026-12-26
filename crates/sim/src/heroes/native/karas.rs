@@ -22,6 +22,16 @@ pub(crate) fn launch(
         _ => (1 + index * 2) * PULSE,
     };
     let release_tick = ctx.tick + delay;
+    if matches!(
+        definition,
+        ProjectileDefinition::KarasDustBlade | ProjectileDefinition::KarasDustBurst
+    ) {
+        // 8454884c #57418..57746: Karas can move during the channel,
+        // but his next basic follows the tenth blade (#57737). Each
+        // scheduled blade extends the lock without shortening recovery.
+        let clock = ctx.room.entities.combat_clock_mut(ctx.caster);
+        clock.next_attack = clock.next_attack.max(release_tick);
+    }
     ctx.spawn_effect(
         KitEffectKind::ScheduledProjectile {
             release_tick,
@@ -143,6 +153,26 @@ mod tests {
             hits(&events),
             [(first, 158., 0), (2, 158., 35), (last, 158., 0)]
         );
+    }
+
+    #[test]
+    fn devils_dust_blocks_basics_through_the_last_scheduled_blade() {
+        let mut w = world();
+        let mut events = Vec::new();
+        let origin = w.entities.position(0);
+        let goal = Position { x: 6., y: 4. };
+        let now = w.tick;
+        for (index, pulses) in [(7, 15), (9, 19), (11, 23)] {
+            launch(
+                &mut HeroKitContext::new(&mut w, &mut events, 0),
+                KitEffectKind::projectile(2, 3, 1., 0.8, 100., DamageSchool::Crystal),
+                ProjectileDefinition::KarasDustBlade,
+                index,
+                origin,
+                goal,
+            );
+            assert_eq!(w.entities.combat_clock(0).next_attack, now + pulses * PULSE);
+        }
     }
 
     #[test]

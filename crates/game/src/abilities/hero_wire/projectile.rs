@@ -175,6 +175,22 @@ pub(super) struct Policy {
 }
 
 impl Policy {
+    /// Fold uses the same scheduled blades as ARAL, without its reveal
+    /// sequence. Gust flies to range and Dust stops at its first contact.
+    pub(super) fn fold_wind(&mut self, definition: Option<Shot>) {
+        match definition {
+            Some(Shot::KarasGust) => {
+                self.facing = Direction::Aim;
+                self.finish = None;
+            }
+            Some(Shot::KarasDustBlade | Shot::KarasDustBurst) => {
+                self.facing = Direction::Heading;
+                self.finish = Some(Finish::KarasDust);
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn resolve(
         scope: ProjectileScope,
         definition: Option<Shot>,

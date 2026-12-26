@@ -589,7 +589,7 @@ impl KitEffect {
                 {
                     return false;
                 }
-                let moving_dust = world.is_aral_lane()
+                let moving_dust = (world.is_aral_lane() || world.halcyon_fold_state().is_some())
                     && matches!(
                         definition,
                         crate::ProjectileDefinition::KarasDustBlade

@@ -4528,7 +4528,12 @@ fn collect_cast_release_followup(
             .field_launches
             .push(field::Launch::new(tick, source, definition, coordinates));
     }
+    // Gust's delayed launch carries its own projectile identity.
+    let scheduled_gust = world.halcyon_fold_state().is_some()
+        && actor.type_id == EntityTemplate::Karas.as_raw()
+        && slot == AbilitySlot::A;
     if !scheduled_projectile
+        && !scheduled_gust
         && field_spell.is_none()
         && actor.type_id != EntityTemplate::Caine.as_raw()
         && actor.type_id != EntityTemplate::Varya.as_raw()
@@ -6464,7 +6469,7 @@ fn collect_event_frames(
                 );
                 let fallback =
                     slot_spec.map_or(fnv1a_32_const("CenterBody"), |spec| spec.muzzle_hash());
-                let Some(policy) = projectile::Policy::resolve(
+                let Some(mut policy) = projectile::Policy::resolve(
                     scope,
                     def_override,
                     operand,
@@ -6475,6 +6480,9 @@ fn collect_event_frames(
                 ) else {
                     continue;
                 };
+                if world.halcyon_fold_state().is_some() {
+                    policy.fold_wind(def_override);
+                }
                 // The contact plan already emitted this flight at its event,
                 // using each recipient's own slots and a single projectile ID.
                 if policy.placement == Placement::AfterContact {
