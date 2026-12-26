@@ -259,10 +259,21 @@ mod tests {
     /// walked back at once, so its next correction was 1.54 u off the landing.
     #[test]
     fn a_fold_knockback_holds_the_walk_until_the_announced_landing() {
+        check_knockback_landing(World::use_halcyon_fold);
+    }
+
+    // Blitz d5736ffc. A pursuit at 30.00 s interrupted the push at 29.95 s.
+    #[test]
+    fn a_blitz_knockback_holds_the_walk_until_the_announced_landing() {
+        check_knockback_landing(World::use_blitz);
+    }
+
+    fn check_knockback_landing(set_map: fn(&mut World) -> Result<(), String>) {
         let mut world = World::new(3, 6);
         world.use_six_human_roster().unwrap();
         world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
-        world.use_halcyon_fold().unwrap();
+        set_map(&mut world).unwrap();
+        world.tick += world.blitz_prep_remaining_ticks();
         let from = Position { x: -5., y: 4. };
         let origin = Position { x: -4., y: 4. };
         world.entities.set_position(0, origin);
@@ -290,6 +301,7 @@ mod tests {
         for _ in 1..flight {
             world.step();
             assert_eq!(world.entities.position(0), landing);
+            assert_eq!(world.entities.movement_step(0, world.tick), None);
         }
         for _ in 0..4 {
             world.step();

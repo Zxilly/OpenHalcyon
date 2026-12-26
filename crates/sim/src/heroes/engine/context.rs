@@ -2097,11 +2097,12 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             // walking out of it would leave the path every client draws.
             let slides = match kind {
                 crate::ForcedMoveKind::Pull => true,
-                // Fold clients also draw the whole knockback. A hero already
-                // walking home during it lands up to 2 u off the 0403 goal.
+                // Both Fold and Blitz draw the whole push. A walk step can
+                // otherwise replace the slide even in a replay checkpoint.
                 crate::ForcedMoveKind::Knockback => {
                     self.room.entities[index].kind == Kind::Minion
                         || self.room.halcyon_fold_state().is_some()
+                        || self.room.blitz_state().is_some()
                 }
                 _ => false,
             };

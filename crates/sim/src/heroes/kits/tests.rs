@@ -9795,8 +9795,25 @@ fn fold_hero_duel(hero: &str) -> World {
 
 #[test]
 fn fold_grumpjaw_swallow_announces_the_victims_jump() {
-    let mut world = fold_hero_duel("Grumpjaw");
-    let victim = world.entities[3].id;
+    check_grumpjaw_swallow(fold_hero_duel("Grumpjaw"), 3);
+}
+
+#[test]
+fn rise_grumpjaw_swallow_announces_the_victims_jump() {
+    let data = halcyon_data::GameData::builtin();
+    let mut world = World::from_data(3, 10, data).unwrap();
+    world.select_hero(0, "Grumpjaw", data).unwrap();
+    world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+    world.enable_builtin_hero_kits();
+    world.set_external_bot_driver(true);
+    world.tick = 60 * crate::TICK_HZ;
+    world.entities.set_position(0, Position { x: 0., y: 0. });
+    world.entities.set_position(5, Position { x: 4., y: 0. });
+    check_grumpjaw_swallow(world, 5);
+}
+
+fn check_grumpjaw_swallow(mut world: World, index: usize) {
+    let victim = world.entities[index].id;
     let mut events = vec![];
     world
         .kit_execute_release(

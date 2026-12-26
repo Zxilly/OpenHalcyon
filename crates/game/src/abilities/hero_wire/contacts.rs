@@ -250,7 +250,7 @@ impl<'a> Plan<'a> {
                             world.entities[i].kind == halcyon_sim::Kind::Hero
                                 && world.entities.walked_position(i, world.tick).is_none()
                         })
-                        // Blitz announces the initial swallow with its own blink.
+                        // A long initial swallow already has its own blink.
                         && !matches!(events.get(index + 1),
                             Some(Event::Combat(CombatEvent::ForcedMove {
                                 actor, kind: halcyon_sim::ForcedMoveKind::Blink, destination, ..

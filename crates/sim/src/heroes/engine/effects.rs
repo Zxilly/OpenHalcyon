@@ -2810,7 +2810,6 @@ impl KitEffect {
                     // Later ticks only carry the victim at walking pace. The
                     // swallow itself is a jump, so clients need its landing.
                     let announce = !world.is_aral_lane()
-                        && !world.is_5v5_enabled()
                         && caught_at.dist(swallowed_at) > DEVOUR_SNAP_DISTANCE;
                     let mut ctx = HeroKitContext::new(world, events, owner_idx);
                     if announce {
