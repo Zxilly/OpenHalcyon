@@ -12,7 +12,8 @@ if __package__:
 
 from verify_wire_contract import (
     BUFF_DEFS_CLEARED_BY_DEATH,
-    BlitzBoosts, HERO_TEMPLATE_NAMES, OP_ACTOR_DEAD, OP_ACTOR_DEATH, OP_ACTOR_RESPAWN, OP_DESTROY_ENTITY,
+    ActionBoosts, HERO_MOVE_SPEED_OFFSET, HERO_RANKS_OFFSET, HERO_TEMPLATE_NAMES,
+    OP_ACTOR_DEAD, OP_ACTOR_DEATH, OP_ACTOR_RESPAWN, OP_DESTROY_ENTITY,
     RiverBoosts, WalkSlows, absorb_damage, buff_lifecycle_check, live_vgr_records, verify_replay, vgr_records,
 )
 
@@ -1551,6 +1552,104 @@ class WalkPaceTests(unittest.TestCase):
             self.assertEqual(len(result["metrics"]["movement"]["sample_hero_042e_err1"]), expected)
 
 
+class FoldWalkTests(unittest.TestCase):
+    @staticmethod
+    def grant(definition, duration, *, source=1501, instance=77, time=11.):
+        return frame(time, 0x043E, struct.pack(">IIeIH", 1501, source, duration, instance, definition))
+
+    def prediction(self, packets, *, rank=2, speed=4., template=242, mode="manifest:standard_bots_solo",
+                   until=12., dash=False, position=20., before_walk=b""):
+        catherine = bytearray(hero(template, 1501, 1, 18))
+        struct.pack_into(">f", catherine, HERO_MOVE_SPEED_OFFSET, speed)
+        ringo = bytearray(hero(243, 1500, 0, 17))
+        struct.pack_into(">I", ringo, HERO_RANKS_OFFSET, rank)
+        walk = (frame(11, 0x0403, struct.pack(">Iffff", 1501, 9., 30., 0., 0.))
+                if dash else frame(11, 0x03F9, struct.pack(">BfffB", 18, 30., 0., 0., 0)))
+        # Face and release carry the same endpoint. It cannot be used as
+        # the predicted origin. Deliberately miss to read the measured value.
+        data = (frame(10, 0x03F3, ringo) + frame(10, 0x03F3, catherine)
+                + before_walk + walk + packets
+                + frame(until, 0x03FA, struct.pack(">IIfff", 1501, 1500, position, 0., 0.))
+                + frame(until, 0x042E, struct.pack(">Iff", 1501, position, 0.)))
+        errors = replay_chunks(data, source=mode)["metrics"]["movement"]["sample_hero_042e_err1"]
+        if not errors:
+            return None
+        self.assertEqual(len(errors), 1)
+        return errors[0]["pred"][0]
+
+    def test_fold_homeguard_and_sprints_use_only_the_strongest_live_action(self):
+        home = self.grant(253, 5.)
+        self.assertEqual(self.prediction(home), 5.84)  # +2.05 fading over five seconds
+        self.assertEqual(self.prediction(self.grant(253, 1.)), 4.21)
+        for definition, speed in [(278, 6.), (279, 6.), (280, 6.), (281, 7.), (282, 7.)]:
+            with self.subTest(definition=definition):
+                self.assertEqual(self.prediction(self.grant(definition, 2.)), speed)
+        sprint = self.grant(282, 3., instance=78)
+        self.assertEqual(self.prediction(home + sprint), 7.)
+        self.assertEqual(self.prediction(sprint, dash=True), 9.)
+        self.assertEqual(self.prediction(sprint, mode="single-file"), 4.)
+        self.assertEqual(self.prediction(sprint, mode="manifest:3v3_pvp_ranked"), 7.)
+        self.assertIsNone(self.prediction(sprint, position=7.))
+        self.assertEqual(self.prediction(sprint, position=8.01), 7.)
+
+    def test_pursuit_attack_spends_the_stun_only(self):
+        pursuit = self.grant(371, 1.5)
+        self.assertEqual(self.prediction(pursuit), 6.75)
+        self.assertEqual(self.prediction(pursuit, template=275), 4.)
+        self.assertEqual(self.prediction(self.grant(371, 1.5, source=1500)), 4.)
+        attack = frame(11.1, 0x0415, struct.pack(">IIB", 1501, 1500, 0))
+        cancel = frame(11.25, 0x0445, struct.pack(">II", 1501, 77))
+        self.assertEqual(self.prediction(pursuit + cancel), 4.69)
+        self.assertEqual(self.prediction(pursuit + attack + cancel), 6.75)
+        self.assertEqual(self.prediction(pursuit + attack + cancel, until=13.), 12.12)
+
+    def test_achilles_shot_rank_and_remaining_time_on_fold_releases(self):
+        # R1 227.20, 503.25, 829.65 and 831.30. The last walk starts
+        # 0.20s into the 0.65s remaining at the 830s checkpoint.
+        for rank, speed, remaining, elapsed, distance in [
+            (2, 4.1, 1.5, 0.80, 2.13),
+            (4, 4.6, 1.15, 1.25, 3.37),
+            (5, 4.6, 2.5, 1.50, 3.45),
+        ]:
+            with self.subTest(rank=rank, remaining=remaining):
+                slow = self.grant(380, remaining, source=1500)
+                self.assertEqual(self.prediction(slow, rank=rank, speed=speed, until=11 + elapsed), distance)
+        restored = self.grant(380, 0.65, source=1500, time=10.8)
+        stats = frame(12.05, 0x041C, struct.pack(">IIfBBB", 1501, 0xffffffff, 1.5, 18, 1, 0))
+        self.assertEqual(self.prediction(stats, before_walk=restored, rank=5, speed=4.6, until=12.1), 4.1)
+        self.assertEqual(self.prediction(self.grant(380, 1., source=1500), rank=0), 4.)
+        self.assertEqual(self.prediction(self.grant(380, 1.)), 4.)
+        slow = self.grant(380, 0.5, source=1500, instance=78)
+        self.assertEqual(self.prediction(self.grant(282, 0.5) + slow, rank=5), 3.75)
+
+    def test_r1_knockback_preserves_achilles_deadline_on_resuming_walk(self):
+        # dafbeff4. The displacement runs at 15 u/s. On landing at 502s,
+        # 1.15s of the original 1.5s slow remains, followed by 0.10s at full speed.
+        ringo = bytearray(hero(243, 1500, 0, 17))
+        struct.pack_into(">I", ringo, HERO_RANKS_OFFSET, 4)
+        catherine = bytearray(hero(242, 1501, 1, 18))
+        struct.pack_into(">ff", catherine, HERO_MOVE_SPEED_OFFSET, 4.1, 0.5)
+        y = 0.0070697
+        walk = (
+            frame(500., 0x03F3, ringo) + frame(500., 0x03F3, catherine)
+            + frame(500.95, 0x03FB, struct.pack(">Ifff6x", 1501, 9.37019, y, 5.718555))
+            + frame(501.20, 0x03F9, struct.pack(">BfffB", 18, 4.116103, y, 5.396218, 0))
+            + self.grant(380, 1.5, source=1500, instance=13881, time=501.65)
+            + frame(501.70, 0x0403, struct.pack(">IffffBB", 1501, 15., 11.324059, y, 6.253848, 1, 0))
+            + frame(502., 0x03F9, struct.pack(">BfffB", 18, 4.500689, y, 5.474768, 0))
+        )
+        # Check the observed release and the incorrect endpoint predicted
+        # without the slow. Neither 03FA may seed its own 042E prediction.
+        for x, z, count in [(7.976301, 5.871605, 0), (5.611, 5.602, 1)]:
+            release = frame(503.25, 0x03FA, struct.pack(">IIfff2x", 1501, 1500, x, y, z))
+            correction = frame(503.25, 0x042E, struct.pack(">Iff", 1501, x, z))
+            result = replay_chunks(walk + release + correction, source="manifest:standard_bots_solo")
+            errors = result["metrics"]["movement"]["sample_hero_042e_err1"]
+            self.assertEqual(len(errors), count)
+            if count:
+                self.assertEqual(tuple(errors[0]["pred"]), (7.98, 5.87))
+
+
 class BlitzBoostTests(unittest.TestCase):
     def test_sprint_projection_is_scoped_to_local_blitz_and_ordinary_movement(self):
         spawn = bytearray(hero(260, 1504, 1, 21))
@@ -1597,7 +1696,7 @@ class BlitzBoostTests(unittest.TestCase):
                 )
 
     def test_match_start_fades_without_resetting_at_the_next_chunk(self):
-        boosts = BlitzBoosts()
+        boosts = ActionBoosts()
         boosts.apply(101, 254, 15, 20)
         self.assertAlmostEqual(boosts.distance(15, 35), 24.5)
         boosts.apply(101, 254, 30, 20)
@@ -1605,7 +1704,7 @@ class BlitzBoostTests(unittest.TestCase):
         self.assertEqual(boosts.distance(35, 40), 0)
 
     def test_speed_uses_the_maximum_and_stops_at_each_deadline(self):
-        boosts = BlitzBoosts()
+        boosts = ActionBoosts()
         boosts.apply(101, 254, 15, 20)
         boosts.apply(102, 280, 15, 2)
         self.assertAlmostEqual(boosts.distance(15, 17), 4.655)
@@ -1621,13 +1720,13 @@ class BlitzBoostTests(unittest.TestCase):
         )
 
     def test_recharge_and_unrelated_buffs_do_not_add_speed(self):
-        boosts = BlitzBoosts()
+        boosts = ActionBoosts()
         boosts.apply(1, 256, 15, 1.5)
         boosts.apply(2, 21, 15, 10)
         self.assertEqual(boosts.distance(15, 25), 0)
 
     def test_portal_and_sigil_decay_once_across_a_seek_and_cross_in_flight(self):
-        boosts = BlitzBoosts()
+        boosts = ActionBoosts()
         boosts.apply(20, 706, 15, 1)
         boosts.apply(21, 713, 15, 2)
         # 2.4 * (1 - t) crosses 1.5 * (1 - t / 2) after 6/11 seconds.

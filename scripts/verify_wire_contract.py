@@ -327,6 +327,7 @@ HERO_TEMPLATE_NAMES = hero_template_names()
 # ability formula. In particular 21 is already included in the flat layer,
 # and generic 35 alone does not identify a slow strength.
 HERO_ACTOR_OFFSET = 8
+HERO_MOVE_SPEED_OFFSET = 74
 HERO_BONUS_HP_OFFSET = 50
 CRYSTAL_ATTACK_SELECTOR = 0
 CRYSTAL_SLOW_SECONDS = 1.
@@ -335,6 +336,9 @@ TIMED_BUFF = struct.Struct(">IIeIH")
 HERO_WEAPON_OFFSET = 214
 HERO_RANKS_OFFSET = 566
 VAIN_CRYSTALS = {292, 293, 295, 296}
+CATHERINE_TEMPLATE = 242
+RINGO_TEMPLATE = 243
+RINGO_ACHILLES = 380
 GRUMPJAW_EATEN = 848
 BARON_MORTAR = 589
 SKYE_BARRAGE = 608
@@ -355,7 +359,7 @@ SLOW_OPERAND_OFFSET = BUFF_PREFIX.size + 2  # extended application's stack count
 
 
 class WalkSlows:
-    """Integrate the strongest observed penalty, before local action boosts."""
+    """Integrate the strongest observed penalty over each walk interval."""
 
     def __init__(self):
         self.active = {}
@@ -368,18 +372,19 @@ class WalkSlows:
         self.active = {k: v for k, v in self.active.items() if v[0] > now}
         self.active[instance] = now + duration, strength
 
-    def seconds(self, start, end, pct):
+    def intervals(self, start, end, pct):
         # Older Rise streams have no buff or layer delta for crystal fire.
         # The one-second penalty starts on 0415, not the later 041E hit.
         # A compensated layer already includes this penalty.
         windows = [(t, s) for t, s in self.active.values() if t > start]
         if self.crystal_until > start and pct >= 0:
             windows.append((self.crystal_until, CRYSTAL_SLOW_STRENGTH))
-        elapsed = end - start
-        for stop in sorted({min(end, t) for t, _ in windows}):
-            elapsed -= (stop - start) * max(s for t, s in windows if t > start)
+        for stop in sorted({end, *(t for t, _ in windows if t < end)}):
+            yield start, stop, 1 - max((s for t, s in windows if t > start), default=0.)
             start = stop
-        return elapsed
+
+    def seconds(self, start, end, pct):
+        return sum((b - a) * factor for a, b, factor in self.intervals(start, end, pct))
 
 
 class SlowStats:
@@ -424,6 +429,8 @@ class SlowStats:
         if definition == KINETIC_PLASMA and 1 <= self.b <= 5:
             return 0.3 + 0.05 * (self.b - 1)
         if 1 <= self.a <= 5:
+            if definition == RINGO_ACHILLES and template == RINGO_TEMPLATE:
+                return 0.30 + 0.05 * (self.a - 1)
             if definition == ALPHA_SCAN:
                 return 0.4 + 0.1 * (self.a - 1)
             if definition == INARA_DANCE:
@@ -433,19 +440,39 @@ class SlowStats:
         return None
 
 
-class BlitzBoosts:
-    """Local action speeds omitted from StatBlock[18] in Standard Blitz."""
+# Queue spellings from KnownQueue (crates/types/src/ce/queue.rs).
+FOLD_MANIFESTS = {
+    "manifest:ranked", "manifest:3v3_pvp_ranked", "manifest:3v3_ranked", "manifest:ranked_3v3",
+    "manifest:casual", "manifest:3v3_pvp_casual", "manifest:3v3_casual", "manifest:casual_3v3",
+    "manifest:solo_bots", "manifest:standard_bots_solo",
+}
 
+
+class ActionBoosts:
+    """Client-local action speeds omitted from StatBlock[18] in Blitz and Fold."""
+
+    HOMEGUARD = 253
     MATCH_START = 254
+    # Fold emits the armed attack (371) for the Pursuit window, without
+    # a separate speed grant (372). Only a self-grant on Catherine qualifies.
+    PURSUIT = 371
+    PURSUIT_ATTACK = 0
     # Initial speed and full duration, independent of remaining time on seek.
     # ff8a37e1 #38368 and #6309 match Lyra's portal and sigil respectively.
-    DECAY = {MATCH_START: (2.45, 20.0), 706: (2.4, 1.0), 713: (1.5, 2.0)}
-    SPRINT = {278: 2.0, 279: 2.0, 280: 2.0, 281: 3.0, 282: 3.0, 813: 2.5}
+    DECAY = {HOMEGUARD: (2.05, 5.0), MATCH_START: (2.45, 20.0), 706: (2.4, 1.0), 713: (1.5, 2.0)}
+    SPRINT = {PURSUIT: 2.75, 278: 2.0, 279: 2.0, 280: 2.0, 281: 3.0, 282: 3.0, 813: 2.5}
 
     def __init__(self):
         self.active = {}
+        self.released = set()
+
+    def release_pursuit(self, now):
+        # Fold d17beff4 at 430.50s. The empowered hit consumes 371 at 430.65, but
+        # PursuitAttack::speed_until is independent of armed_until.
+        self.released = {i for i, (d, end) in self.active.items() if d == self.PURSUIT and now < end}
 
     def apply(self, instance, definition, now, duration):
+        self.released.discard(instance)
         if not math.isfinite(duration) or duration <= 0:
             self.active.pop(instance, None)
             return
@@ -3061,14 +3088,14 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
     hero_last_slot_cast_t: Dict[Tuple[int, int], float] = {}
     hero_paired_043c_times: Dict[Tuple[int, int], List[float]] = defaultdict(list)
 
-    # Only a known Standard Blitz manifest establishes this movement model.
-    # Leave raw captures and other queues on their original prediction path.
+    # Infer local actions only in queues with a known replay contract.
     standard_blitz = source_kind in {"manifest:blitz_bots_solo", "manifest:blitz_pvp_pure"}
-    model_pace = standard_blitz or source_kind == "manifest:5v5_bots_solo"
+    fold = source_kind in FOLD_MANIFESTS
+    model_pace = standard_blitz or fold or source_kind == "manifest:5v5_bots_solo"
     slow_stats = {}
     slows = defaultdict(WalkSlows)
     carried = {}
-    boosts = defaultdict(BlitzBoosts)
+    boosts = defaultdict(ActionBoosts)
     forced = set()
     dash_from_walk = set()
 
@@ -3129,7 +3156,16 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 if boot_dist:
                     step_s += boot_dist * (dt_s / raw_dt)
             if actor_id in boosts and actor_id not in forced:
-                step_s += boosts[actor_id].distance(t_s, ts)
+                # libGameKindred.so ARM64 0xc774fc selects the maximum in
+                # each bucket. 0xc9ef24..44 adds them before applying slows.
+                boost = boosts[actor_id]
+                if fold and actor_id in slows:
+                    step_s += sum(
+                        factor * boost.distance(start, end)
+                        for start, end, factor in slows[actor_id].intervals(t_s, ts, ms_pct.get(actor_id, 0.))
+                    )
+                else:
+                    step_s += boost.distance(t_s, ts)
             if dist_s <= step_s or dist_s < 1e-4:
                 sx, sz, mv_s = dx_s, dz_s, False
             else:
@@ -3269,18 +3305,13 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     advance_hero_sim(actor, t)
                 slows.pop(actor, None)
                 carried = {a: row for a, row in carried.items() if a != actor and row[0] != actor}
-        if standard_blitz:
-            if (
-                op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED)
-                and len(body) >= 16
-            ):
-                actor, _, duration, instance, definition = struct.unpack_from(
-                    ">IIeIH", body
-                )
-                if actor in hero_set and (
-                    definition in BlitzBoosts.DECAY
-                    or definition in BlitzBoosts.SPRINT
-                ):
+        if standard_blitz or fold:
+            if op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED) and len(body) >= TIMED_BUFF.size:
+                actor, source, duration, instance, definition = TIMED_BUFF.unpack_from(body)
+                known_boost = definition in ActionBoosts.DECAY or definition in ActionBoosts.SPRINT
+                if definition == ActionBoosts.PURSUIT:
+                    known_boost = fold and source == actor and entity_tpl.get(actor) == CATHERINE_TEMPLATE
+                if known_boost and actor in hero_set:
                     if actor not in forced:
                         advance_hero_sim(actor, t)
                     boosts[actor].apply(instance, definition, t, duration)
@@ -3301,7 +3332,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                             struct.unpack_from(">f", body, 8)[0],
                         )
                     elif op != OP_MOD_BUFF_DURATION:
-                        boosts[actor].active.pop(instance)
+                        if op != OP_CANCEL_BUFF or instance not in boosts[actor].released:
+                            boosts[actor].active.pop(instance)
+                        boosts[actor].released.discard(instance)
             elif op == OP_ACTOR_DEATH and len(body) >= 4:
                 actor = struct.unpack_from(">I", body)[0]
                 advance_hero_sim(actor, t)
@@ -3310,7 +3343,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         if op == OP_HERO_SPAWN and len(body) >= 746:
             a = struct.unpack_from(">I", body, 8)[0]
             x, _y, z = struct.unpack_from(">3f", body, 18)
-            mb, mf, mp = struct.unpack_from(">3f", body, 74)
+            mb, mf, mp = struct.unpack_from(">3f", body, HERO_MOVE_SPEED_OFFSET)
             dyn_slot_to_actor[body[745]] = a
             level = struct.unpack_from(">f", body, HERO_LEVEL_OFFSET)[0]
             restored = struct.unpack_from(">f", body, HERO_BARRIER_OFFSET)[0]
@@ -3474,6 +3507,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             a, tgt_ab = struct.unpack_from(">II", body, 0)
             sel = body[8]
             mark_src_visual(a, t)
+            if (fold and a in boosts and entity_tpl.get(a) == CATHERINE_TEMPLATE
+                    and sel == ActionBoosts.PURSUIT_ATTACK and tgt_ab in entity_tpl and tgt_ab != a):
+                boosts[a].release_pursuit(t)
             if entity_tpl.get(a) in TURRET_TEMPLATES:
                 turret_0415_by_sel[sel] += 1
                 if sel == 0 and tgt_ab in hero_set and (tick := simulation_tick(t)) is not None:
