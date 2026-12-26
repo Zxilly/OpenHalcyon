@@ -17,6 +17,15 @@ const HIT_HP: u64 = 20;
 const HIT_WORD: u16 = 5;
 
 pub(in super::super) fn visible(world: &World, child: &ActiveReconnectChild, team: u8) -> bool {
+    // Fold's visual trap uses the caster's declaration, both at birth
+    // and on reconnect. Only ARAL's attackable mine has its own sight.
+    if child.mine.is_none() {
+        return team == child.team
+            || world
+                .entities
+                .gameplay_index(child.owner_id)
+                .is_some_and(|i| world.entities.hp(i) > 0. && world.visible_index(team, i));
+    }
     world.sees_ylva_mine(
         team,
         child.team,
@@ -28,15 +37,7 @@ pub(in super::super) fn visible(world: &World, child: &ActiveReconnectChild, tea
         .any(|b| b.definition == BuffDefinition::Revealed && b.active(world.tick))
 }
 
-pub(in super::super) fn project(
-    world: &World,
-    child: &mut ActiveReconnectChild,
-    seats: &[Seat],
-    views: &[View],
-    frames: &mut AbilityTickFrames,
-    mut delta: Vec<Message>,
-    locks: &std::collections::BTreeMap<u32, skye::Perk>,
-) {
+fn update_masks(world: &World, child: &mut ActiveReconnectChild, delta: &mut Vec<Message>) {
     // 07 #37290 -> #37662 and 08 #8334 -> #8718 -> #8757 -> #8891.
     // Arming, the fuse and the aftermath change the sight requirement.
     // Keep `VISIBILITY_BIT_DEEP_STEALTH` (`state = 9`) throughout the live `YlvaTrapAftermath`
@@ -84,10 +85,24 @@ pub(in super::super) fn project(
         rows[enemy_idx] = VisibilityBody::mask_from_flags(normal, brush, enemy_flare);
     }
     let masks = field::Visibility::new(state, rows).with_aux(aux);
-    masks.show(child.actor_id, mine.visibility, &mut delta);
+    masks.show(child.actor_id, mine.visibility, delta);
     mine.visibility = Some(masks);
-    // Apply the delta to existing views only. A new view gets current HP
-    // and live buffs, including this tick's drain, with no placement cast.
+}
+
+pub(in super::super) fn project(
+    world: &World,
+    child: &mut ActiveReconnectChild,
+    seats: &[Seat],
+    views: &[View],
+    frames: &mut AbilityTickFrames,
+    mut delta: Vec<Message>,
+    locks: &std::collections::BTreeMap<u32, skye::Perk>,
+) {
+    update_masks(world, child, &mut delta);
+    // ARAL 01 #6737..7299: the actor belongs to a seat until 040B.
+    // Fold uses the same per-seat lifetime, without attackable mine
+    // masks or drains. Losing sight must retire the old client slot
+    // before a checkpoint can omit it.
     for (seat, view) in views.iter().enumerate() {
         if seats.get(seat).is_some_and(|s| !s.scene_events_ready()) {
             continue;
@@ -102,7 +117,9 @@ pub(in super::super) fn project(
             (false, true) => {
                 let mut snapshot = Vec::new();
                 child.declaration(world, &mut snapshot);
-                skye::mine_snapshot(locks, child.actor_id, view, world.tick, &mut snapshot);
+                if child.mine.is_some() {
+                    skye::mine_snapshot(locks, child.actor_id, view, world.tick, &mut snapshot);
+                }
                 snapshot.extend(
                     delta
                         .iter()
@@ -219,6 +236,83 @@ mod tests {
     use crate::abilities::hero_wire::ylva::Mine;
     use halcyon_protocol::{MASK_NORMAL, MASK_NORMAL_STEALTH, MASK_TRUE_SIGHT};
     use halcyon_sim::{AralStarter, Command, Position};
+
+    #[tokio::test]
+    async fn fold_visual_mine_retires_once_in_fog_and_resumes_armed_without_recasting() {
+        use crate::abilities::hero_wire::{ChildBirth, ChildPresentation, prepare_child};
+        use halcyon_protocol::{Fields, ce::KnownQueue};
+        let (_rooms, _, shared, _rx, _) =
+            crate::protocol_invariants_tests::confirm_seeded_solo_room(
+                KnownQueue::SoloBotsFold.as_str(),
+                Some(["Caine", "Ylva", "Baptiste", "Leo", "Shin", "Malene"]),
+                None,
+                Some(17),
+            );
+        let mut room = shared.lock().unwrap();
+        room.world.tick = 30 * TICK_HZ;
+        let pos = room.world.entities.position(0);
+        let owner = room.world.entities[1].id;
+        let hidden = room.world.entities.position(1);
+        assert!(!room.world.visible_index(0, 1));
+        let mine = halcyon_sim::ActiveCombatChild {
+            id: 10,
+            owner,
+            template: halcyon_data::CombatChildTemplate::YlvaTrap,
+            armed_at: Some(room.world.tick - 1),
+            portal_exit: None,
+            cast_origin: None,
+            motion_heading: None,
+            position: pos,
+            remaining_seconds: 30.,
+            active_phase: false,
+        };
+        let mut state = AbilityWireState::for_queue(room.known_queue);
+        let spec = ChildPresentation::from_world(mine, room.world.tick).unwrap();
+        let birth = ChildBirth::from_world(1, mine, spec, room.world.tick);
+        prepare_child(&room.world, &room.scene_views, &mut state, birth).unwrap();
+        let child = &mut state.active_children[0];
+        assert!(child.projects_mine(room.known_queue));
+        assert!(child.mine.is_none());
+        let actor = child.actor_id;
+        let mut observe = |position| {
+            room.world.entities.set_position(1, position);
+            let mut frames = AbilityTickFrames::default();
+            project(
+                &room.world,
+                child,
+                &[],
+                &room.scene_views[..1],
+                &mut frames,
+                Vec::new(),
+                &state.skye,
+            );
+            let batch = frames
+                .impact_and_cleanup
+                .into_iter()
+                .flat_map(|(delivery, batch)| {
+                    assert_eq!(delivery, TargetedDelivery::PrivateSeat(0));
+                    batch
+                })
+                .collect::<Vec<_>>();
+            room.scene_views[0].mirror.observe_child_lifecycle(&batch);
+            batch
+        };
+        assert!(observe(hidden).is_empty());
+        let seen = observe(pos);
+        assert_eq!(seen.len(), 3);
+        assert!(seen[0].is(Opcode::EntitySpawn));
+        for (row, def) in seen[1..]
+            .iter()
+            .zip([BuffDefinition::YlvaTrap, BuffDefinition::YlvaTrapArmed])
+        {
+            assert!(matches!(row.fields(), Ok(Fields::BuffApplication(app))
+                if app.prefix.target == actor && app.prefix.definition == def.as_raw()));
+        }
+        assert!(observe(pos).is_empty());
+        assert_eq!(observe(hidden), [packets::destroy_entity(actor)]);
+        assert!(observe(hidden).is_empty());
+        assert_eq!(observe(pos), seen);
+    }
 
     #[test]
     fn ylva_mine_retains_state_9_through_aftermath_and_emits_scout_cam_aux_1() {

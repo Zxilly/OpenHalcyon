@@ -504,6 +504,11 @@ struct ActiveReconnectChild {
 }
 
 impl ActiveReconnectChild {
+    fn projects_mine(&self, queue: Option<KnownQueue>) -> bool {
+        self.mine.is_some()
+            || (ylva::mine(self.template) && queue.is_some_and(|q| q.mode().is_halcyon_fold()))
+    }
+
     fn orbiting(&self) -> bool {
         self.ring.is_some_and(|r| r.orbiting)
     }
@@ -1810,10 +1815,12 @@ impl AbilityWireState {
             if c.orbiting() && viewer_team.is_some_and(|team| !bulwark::visible(world, c, team)) {
                 continue;
             }
-            if c.mine.is_some() {
+            if c.projects_mine(self.queue) {
                 if viewer_team.is_none_or(|team| ylva::visible(world, c, team)) {
                     c.declaration(world, out);
-                    skye::mine_snapshot(&self.skye, c.actor_id, view, tick, out);
+                    if c.mine.is_some() {
+                        skye::mine_snapshot(&self.skye, c.actor_id, view, tick, out);
+                    }
                 }
                 continue;
             }
@@ -3104,7 +3111,7 @@ fn sync_combat_children(
                     .encode_padded(),
                 );
             }
-            if active.mine.is_some() {
+            if active.projects_mine(state.queue) {
                 ylva::project(world, active, seats, views, frames, batch, &state.skye);
             } else if !batch.is_empty() {
                 frames.impact_and_cleanup.push((active.delivery(), batch));
@@ -3384,7 +3391,7 @@ fn emit_child_entity(
     birth: ChildBirth,
 ) {
     let source_idx = birth.source_idx;
-    let tick = birth.tick;
+    let queue = state.queue;
     let Some((active, child_batch)) = prepare_child(world, views, state, birth) else {
         return;
     };
@@ -3412,13 +3419,8 @@ fn emit_child_entity(
         let Some(viewer) = world.entities.get(seat_idx) else {
             continue;
         };
-        let can_see = if world.is_aral_lane() && ylva::mine(active.template) {
-            world.sees_ylva_mine(
-                viewer.team,
-                caster_team,
-                pos,
-                active.armed_at.unwrap_or(tick),
-            )
+        let can_see = if active.projects_mine(queue) {
+            ylva::visible(world, active, viewer.team)
         } else {
             viewer.id == source
                 || viewer.team == caster_team

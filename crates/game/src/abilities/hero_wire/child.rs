@@ -69,6 +69,12 @@ pub(crate) struct ChildPresentation {
 }
 
 impl ChildPresentation {
+    /// Both the visual child and the attackable ARAL actor are
+    /// re-declared with the current controllers when sight returns.
+    pub(crate) fn is_mine(self) -> bool {
+        matches!(self.birth, Birth::Mine)
+    }
+
     /// Neutral casters share the child clock and slot pool with hero
     /// effects. They have no associated hero ability profile.
     pub(crate) const TREANT_ROOT: Self = Self {

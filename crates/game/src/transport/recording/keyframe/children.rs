@@ -111,7 +111,7 @@ impl CombatChildren {
 
     pub(super) fn reset_mines(&mut self, mut retire: impl FnMut(u32)) {
         self.0.retain(|&actor, child| {
-            if child.mine.is_some() {
+            if child.presentation.is_mine() {
                 retire(actor);
                 return false;
             }
@@ -204,11 +204,6 @@ impl CombatChildren {
             return;
         };
         let mine = aral_mine(&spawn);
-        if mine {
-            // A fresh 03F2 carries its own complete controller list. Death
-            // can leave a final 1054 even after the old actor is retired.
-            retire(spawn.actor);
-        }
         // A rejoining seat repeats active declarations. The new transform
         // is authoritative, but replaying the birth must not renew a warning.
         let mut birth = tick;
@@ -232,6 +227,11 @@ impl CombatChildren {
         let Some(presentation) = ChildPresentation::for_spawn(template) else {
             return;
         };
+        if presentation.is_mine() {
+            // A fresh 03F2 carries its own complete controller list. Death
+            // can leave a final 1054 even after the old actor is retired.
+            retire(spawn.actor);
+        }
         self.0.insert(
             spawn.actor,
             Child {
@@ -292,7 +292,7 @@ impl CombatChildren {
             // render_before runs before the boundary tick's live observe,
             // including when the simulation emits no explicit removal.
             if record.active(tick)
-                && !(fresh_scene && record.mine.is_some())
+                && !(fresh_scene && record.presentation.is_mine())
                 && child.owner_actor().is_some_and(|owner| {
                     // A mine can remain visible while its registered owner
                     // is dead or hidden. Only a delivered 03F2 establishes it.
@@ -683,6 +683,82 @@ mod tests {
         assert!(!arrived.iter().any(|m| m.forced_move().is_some()));
         frame.tick += 1;
         effects.observe(frame.tick, std::slice::from_ref(&rows[&20193]));
+        assert!(declarations(&frame.render(&effects)).is_empty());
+    }
+
+    #[test]
+    fn fold_mine_reappears_only_after_a_fresh_declaration() {
+        let mut frame = snapshot();
+        frame.solo_rise = false;
+        frame.actors = vec![
+            HeroSpawnBody::new(
+                u32::from(halcyon_data::EntityTemplate::Ylva.as_raw()),
+                0,
+                1503,
+                20,
+                2,
+            )
+            .encode(),
+        ];
+        frame.visible = BTreeSet::from([1503]);
+        let mut effects = Effects::default();
+        // Fold R9 #122030..122032, #122184. The visual mine has a
+        // team mask, no ARAL health clock, and two untimed controllers.
+        let live = [
+            Message::known(
+                Opcode::EntitySpawn,
+                bytes(concat!(
+                    "000001b5b8a0c3f400009cadc20cc28f3d75be29421022d13f80000000000000",
+                    "0000000000000000000000000000000000000000000000000000000000000000",
+                    "0000000000000000000000000000000000000000000000000101010101010101",
+                    "00000100000000000000000000000000000005df9f010001ff02",
+                )),
+            ),
+            Message::known(
+                Opcode::ApplyBuffCompact,
+                bytes("00009cad000005dfbc0000006109041b"),
+            ),
+            Message::known(
+                Opcode::ApplyBuffCompact,
+                bytes("00009cad000005df40000000610a041c"),
+            ),
+            Message::known(
+                Opcode::ApplyBuffCompact,
+                bytes("00009cad000005dfbc0000006128041d"),
+            ),
+        ];
+        assert!(live.iter().cloned().all(is_recordable_message));
+        effects.observe(1, &live[..3]);
+        effects.observe(1 + 2 * TICK_HZ, &live[3..]);
+        let markers = |effects: &Effects| {
+            frame
+                .render(effects)
+                .iter()
+                .filter_map(|m| match m.fields() {
+                    Ok(Fields::BuffApplication(app)) if app.prefix.target == 40_109 => {
+                        Some((app.prefix.definition, app.prefix.instance))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let armed = [(1051, 0x6109), (1053, 0x6128)];
+        assert_eq!(markers(&effects), armed);
+        effects.observe(
+            frame.tick,
+            &[DestroyEntityBody { actor: 40_109 }.encode_padded()],
+        );
+        assert!(markers(&effects).is_empty());
+        assert!(declarations(&frame.render(&effects)).is_empty());
+        let reveal = [live[0].clone(), live[1].clone(), live[3].clone()];
+        effects.observe(frame.tick, &reveal);
+        assert_eq!(markers(&effects), armed);
+        // A complete reconnect replaces the seat's list of witnessed
+        // mines, including visual children without ARAL health.
+        let scene = [frame.scene.clone(), frame.actors[0].clone()];
+        assert!(declarations(&frame.render_before(&effects, &scene)).is_empty());
+        effects.reset_mines();
+        assert!(markers(&effects).is_empty());
         assert!(declarations(&frame.render(&effects)).is_empty());
     }
 
