@@ -24,6 +24,66 @@ pub(crate) use halcyon_data::LEGACY_ARAL_SEATS as SEATS;
 pub(crate) const DRAFT_SECONDS: f32 = 20.;
 const MODE: &str = halcyon_protocol::ce::NativeMode::Aral.asset();
 
+/// The contact projector restarts Boomstick on an ordinary muzzle release.
+/// Retire the previous timer on exactly the seats which received it. When
+/// the ready override wins, it replaces the timer without a timeout callback.
+pub(crate) fn retire_boomstick_timer(
+    room: &mut Room,
+    frames: &mut [crate::replication::SeatTickFrame],
+) {
+    use halcyon_data::{EntityTemplate, hero_basic_attack_profile};
+    use halcyon_protocol::{
+        BuffChange, BuffDefinition, BuffMutation, Fields, Opcode, ProjectileAction,
+    };
+    for (index, hero) in room.world.entities.iter().take(SEATS).enumerate() {
+        if hero.type_id != EntityTemplate::Gwen.as_raw() || room.world.entities.hp(index) <= 0. {
+            continue;
+        }
+        let timer = scene::spawn_stage::periodic_instance(BuffDefinition::GwenPerkTimer, hero.id);
+        let actor = u32::from(messages::wire_id(hero.id));
+        let ready = room.world.gwen_boomstick_ready(hero.id);
+        let projectile = hero_basic_attack_profile(EntityTemplate::Gwen)
+            .and_then(|profile| profile.projectile)
+            .expect("Gwen ranged attack");
+        for (view, frame) in room.scene_views.iter_mut().zip(&mut *frames) {
+            let Some(slot) = view.slot(hero.id) else {
+                continue;
+            };
+            let Some(sent) = view.mirror.get_mut(hero.id) else {
+                continue;
+            };
+            let Some(&end) = sent.active_buffs.get(&timer) else {
+                continue;
+            };
+            let replaces = [&frame.phase1_declare_aoi, &frame.phase2_movement, &frame.phase3_cast_launch, &frame.phase4_impacts_health, &frame.phase5_cleanup_clock]
+                .into_iter().flatten().any(|m| {
+                    if ready {
+                        m.is(Opcode::ApplyBuffCompact) && matches!(m.fields(), Ok(Fields::BuffApplication(b))
+                            if b.prefix.target == actor && b.prefix.definition == BuffDefinition::GwenPerkReady.as_raw())
+                    } else {
+                        m.is(Opcode::FireProjectile) && matches!(m.fields(), Ok(Fields::Projectile(ProjectileAction::FireTracked(shot)))
+                            if shot.slots[0] == slot && shot.operand == projectile.operand)
+                    }
+                });
+            if replaces || (ready && sent.visible) {
+                sent.active_buffs.remove(&timer);
+                if end > room.world.tick {
+                    frame.phase1_declare_aoi.push(
+                        BuffMutation {
+                            target: actor,
+                            instance: timer,
+                            change: BuffChange::Cancel,
+                            padding: &[0; 6],
+                        }
+                        .to_message()
+                        .expect("cancel previous Boomstick timer"),
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// The level belongs to the reserved seat and selected hero. The client supplies only a slot.
 pub(crate) fn talent_response(
     room: &mut Room,

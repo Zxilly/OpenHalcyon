@@ -841,7 +841,7 @@ pub(crate) struct MirroredActor {
     pub(crate) shields: ActorShieldState,
     /// Shield balance after every wire record so far. Frame assembly advances
     /// `shields` ahead of the batch, so 041E absorption needs its own copy.
-    hp_shields: ActorShieldState,
+    pub(crate) hp_shields: ActorShieldState,
     /// Last advertised expiry by instance. Explicit mutations retire entries.
     pub(crate) active_buffs: HashMap<u32, u64>,
     lance_strafing: Option<u32>,
@@ -1030,6 +1030,22 @@ impl MirroredActor {
         (self.move_speed_base + self.move_speed_flat) * (1.0 + self.move_speed_pct)
     }
 
+    fn needs_pursuit_anchor(&self, position: Position, tick: u64) -> bool {
+        let Some(last) = self.last_corr_tick else {
+            return false;
+        };
+        if self.active_move.is_none()
+            || self.last_stop_tick.is_some_and(|stop| stop > last)
+            || tick < last + ClientActorMirror::HERO_CORRECTION_MIN_TICKS
+        {
+            return false;
+        }
+        let ordinary = self.effective_speed().max(0.) * (tick - last) as f32 / TICK_HZ as f32;
+        let distance =
+            (position.x - self.last_known_pos.x).hypot(position.y - self.last_known_pos.y);
+        distance - ordinary >= PROTECTIVE_CORRECTION_MAX_DIST - PROTECTIVE_CORRECTION_MIN_DIST
+    }
+
     /// Dead-reckons the client's rendered position forward to `tick`.
     pub(crate) fn advance_prediction(&mut self, tick: u64) {
         if tick <= self.predicted_tick {
@@ -1095,6 +1111,75 @@ pub(crate) struct ClientActorMirror {
 }
 
 impl ClientActorMirror {
+    /// End a witnessed slot before its next compact grant. An upgrade
+    /// may have already cancelled its component in an earlier phase.
+    pub(crate) fn close_replaced_grants(
+        &self,
+        tick: u64,
+        frame: &mut super::SeatTickFrame,
+        definitions: &[BuffDefinition],
+    ) {
+        let mut ended = Vec::new();
+        for batch in [
+            &mut frame.phase1_declare_aoi,
+            &mut frame.phase2_movement,
+            &mut frame.phase3_cast_launch,
+            &mut frame.phase4_impacts_health,
+            &mut frame.phase5_cleanup_clock,
+        ] {
+            let mut index = 0;
+            while index < batch.len() {
+                let message = &batch[index];
+                index += 1;
+                if matches!(
+                    message.known_opcode(),
+                    Some(Opcode::CancelBuff | Opcode::TimeoutBuff)
+                ) && let Some(end) = message.buff_mutation()
+                {
+                    ended.push((end.target, end.instance));
+                }
+                if !message.is(Opcode::ApplyBuffCompact) {
+                    continue;
+                }
+                let Ok(Fields::BuffApplication(app)) = message.fields() else {
+                    continue;
+                };
+                let prefix = app.prefix;
+                if !definitions
+                    .iter()
+                    .any(|def| def.as_raw() == prefix.definition)
+                    || ended.contains(&(prefix.target, prefix.instance))
+                {
+                    continue;
+                }
+                let Some(actor) = prefix
+                    .target
+                    .checked_sub(u32::from(wire_id(0)))
+                    .and_then(|id| self.get(id))
+                else {
+                    continue;
+                };
+                if actor
+                    .active_buffs
+                    .get(&prefix.instance)
+                    .is_some_and(|&until| until > tick)
+                {
+                    let cancel = BuffMutation {
+                        target: prefix.target,
+                        instance: prefix.instance,
+                        change: BuffChange::Cancel,
+                        padding: &[0; 6],
+                    }
+                    .to_message()
+                    .expect("fixed buff cancellation");
+                    batch.insert(index - 1, cancel);
+                    ended.push((prefix.target, prefix.instance));
+                    index += 1;
+                }
+            }
+        }
+    }
+
     pub(crate) fn knows_child(&self, slot: u8, wire: u32) -> bool {
         self.child_slots.get(&slot) == Some(&wire)
     }
@@ -1767,7 +1852,15 @@ impl ClientActorMirror {
                         BuffDefinition::ItemTravelBoots,
                         id,
                     );
-                    actor.active_buffs.retain(|&instance, _| instance == boots);
+                    // The scene's Travel controller is also restored by a seek
+                    // between respawn and the first boot purchase.
+                    let travel = crate::modes::scene::spawn_stage::periodic_instance(
+                        BuffDefinition::ItemTravel,
+                        id,
+                    );
+                    actor
+                        .active_buffs
+                        .retain(|&instance, _| instance == boots || instance == travel);
                     actor.lance_strafing = None;
                     actor.rise_homeguard = None;
                     actor.gwen_boomstick = None;
@@ -1904,7 +1997,9 @@ impl ClientActorMirror {
                         // 0.15s field grant lasts 0.150024s, so it is still
                         // present at tick three and renewed at tick four.
                         let ticks = seconds * TICK_HZ as f32;
-                        tick.saturating_add(if slow.is_some() {
+                        tick.saturating_add(if slow.is_some()
+                            || definition == Some(BuffDefinition::GwenPerkTimer)
+                        {
                             ticks.ceil()
                         } else {
                             ticks.round()
@@ -2517,6 +2612,39 @@ impl ClientActorMirror {
     /// pursuit after a stop. A waypoint update on a moving path keeps its
     /// previous origin and must not repeatedly pull the client forward.
     pub(crate) fn anchor_aral_pursuits(&mut self, world: &World, movement: &mut Batch) {
+        // A pursuit can start without a speed grant in the legacy stream.
+        // Bound the distance from the last public anchor even when local
+        // prediction already incorporates the extra speed.
+        for (seat, hero) in world
+            .entities
+            .iter()
+            .take(crate::modes::aral::SEATS)
+            .enumerate()
+        {
+            // Platform haste already has a client-side controller. Anchoring
+            // its long departure would pull the same walk forward repeatedly.
+            if hero.type_id != halcyon_data::EntityTemplate::Catherine.as_raw()
+                || world.aral_spawn_speed_remaining_ticks(hero.id) != 0
+                || world.aral_respawn_speed_remaining_ticks(hero.id) != 0
+            {
+                continue;
+            }
+            let Some(actor) = self.get(hero.id) else {
+                continue;
+            };
+            let Some(position) = world.entities.walked_position(seat, world.tick) else {
+                continue;
+            };
+            if actor.visible
+                && !actor.dead
+                && !self.in_forced_move(hero.id, world.tick)
+                && actor.needs_pursuit_anchor(position, world.tick)
+            {
+                let anchor = Message::position(wire_id(hero.id), position.x, position.y);
+                self.observe_sent(&anchor, world.tick);
+                movement.push(anchor);
+            }
+        }
         for index in (0..movement.len()).rev() {
             let order = &movement[index];
             if !order.is(Opcode::MoveToServerAuthoritative) {
@@ -2588,18 +2716,24 @@ impl ClientActorMirror {
                 AttributeChange::flat_move_speed(wire, (cap - speed) / scale).message();
             self.observe_sent(&correction, tick);
             frame.phase1_declare_aoi.push(correction);
-        } else if let Some(i) = frame
-            .phase1_declare_aoi
+        } else if let Some((j, debit)) = impacts
             .iter()
-            .position(|m| flat(m).is_some_and(|delta| delta > 0.))
-            && let Some((j, debit)) = impacts
-                .iter()
-                .enumerate()
-                .rev()
-                .find_map(|(j, m)| flat(m).filter(|v| *v < 0.).map(|v| (j, v)))
+            .enumerate()
+            .rev()
+            .find_map(|(j, m)| flat(m).filter(|v| *v < 0.).map(|v| (j, v)))
             && speed - debit * scale > cap
         {
-            impacts.insert(j + 1, frame.phase1_declare_aoi.remove(i));
+            if let Some(i) = frame
+                .phase1_declare_aoi
+                .iter()
+                .position(|m| flat(m).is_some_and(|delta| delta > 0.))
+            {
+                impacts.insert(j + 1, frame.phase1_declare_aoi.remove(i));
+            } else if let Some(i) = impacts[..j].iter().position(|m| flat(m) == Some(-debit)) {
+                // Recovery and the hit that interrupts it can both be in
+                // the impact phase. Keep both records, debit first.
+                impacts.swap(i, j);
+            }
         }
     }
 
@@ -3020,6 +3154,88 @@ mod tests {
     }
 
     #[test]
+    fn aral_replacement_keeps_fractional_recharge_and_travel_through_death() {
+        use crate::modes::scene::spawn_stage::periodic_instance;
+        let mut mirror = ClientActorMirror::default();
+        let spawn = HeroSpawnBody::new(395, 0, 1500, 1, 16);
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        let grant = |def, seconds| {
+            BuffApplication {
+                prefix: BuffPrefix::timed_self(1500, periodic_instance(def, 1), def, seconds),
+                extras: None,
+                suffix: &[],
+            }
+            .to_message()
+            .unwrap()
+        };
+        let timer = BuffDefinition::GwenPerkTimer;
+        let travel = BuffDefinition::ItemTravel;
+        mirror.observe_sent(&grant(timer, 0.759), 1);
+        assert_eq!(
+            mirror.get(1).unwrap().active_buffs[&periodic_instance(timer, 1)],
+            17
+        );
+        let controller = grant(travel, -1.);
+        mirror.observe_sent(&controller, 2);
+        mirror.observe_sent(&Message::actor_death(1500, 1501), 3);
+        assert!(
+            !mirror
+                .get(1)
+                .unwrap()
+                .active_buffs
+                .contains_key(&periodic_instance(timer, 1))
+        );
+        let mut frame = super::super::SeatTickFrame::default();
+        frame.phase5_cleanup_clock.push(controller);
+        mirror.close_replaced_grants(100, &mut frame, &[travel]);
+        assert_eq!(
+            frame.phase5_cleanup_clock[0]
+                .buff_mutation()
+                .unwrap()
+                .instance,
+            periodic_instance(travel, 1)
+        );
+    }
+
+    #[test]
+    fn rise_replacements_only_retire_still_live_grants_once() {
+        let world = World::new(7, 6);
+        let hero = world.entities.view(0);
+        let mut spawn = messages::hero_spawn_body(Some(&world), hero, &[], None);
+        spawn.slot = 16;
+        for def in [
+            BuffDefinition::BlockDebuffs,
+            BuffDefinition::BlackfeatherUltBonusDefense,
+            BuffDefinition::Slow,
+        ] {
+            let mut mirror = ClientActorMirror::default();
+            mirror.observe_declaration(&spawn.encode(), 0, true);
+            let grant = BuffApplication {
+                prefix: BuffPrefix::timed_self(spawn.actor, 5001, def, 0.5),
+                extras: None,
+                suffix: &[],
+            }
+            .to_message()
+            .unwrap();
+            mirror.observe_sent(&grant, 1);
+            let mut frame = super::super::SeatTickFrame {
+                phase4_impacts_health: vec![grant.clone()],
+                ..Default::default()
+            };
+            mirror.close_replaced_grants(11, &mut frame, &[def]);
+            assert_eq!(frame.phase4_impacts_health, std::slice::from_ref(&grant));
+            mirror.close_replaced_grants(10, &mut frame, &[def]);
+            mirror.close_replaced_grants(10, &mut frame, &[def]);
+            let [cancel, replacement] = frame.phase4_impacts_health.as_slice() else {
+                panic!("expected one retirement")
+            };
+            assert!(cancel.is(Opcode::CancelBuff));
+            assert_eq!(cancel.buff_mutation().unwrap().instance, 5001);
+            assert_eq!(*replacement, grant);
+        }
+    }
+
+    #[test]
     fn visibility_toggle_preserves_continuous_movement_and_never_emits_minion_0409() {
         let mut world = World::new(7, 6);
         world.use_six_human_roster().unwrap();
@@ -3249,6 +3465,26 @@ mod tests {
     }
 
     #[test]
+    fn aral_pursuit_without_a_grant_uses_the_last_delivered_origin() {
+        let mut mirror = ClientActorMirror::default();
+        let mut spawn = HeroSpawnBody::new(242, 0, 1500, 2, 21);
+        spawn.move_speed = 4.6;
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        mirror.observe_sent(&Message::position(1500, 30., 6.), 100);
+        mirror.record_move_issued(1, Position { x: 0., y: 6. }, None, 7.35, 101);
+        let actor = mirror.get(1).unwrap();
+        assert!(!actor.needs_pursuit_anchor(Position { x: 20., y: 6. }, 140));
+        assert!(actor.needs_pursuit_anchor(Position { x: 16., y: 6. }, 140));
+        mirror.observe_sent(&Message::position(1500, 16., 6.), 140);
+        assert!(
+            !mirror
+                .get(1)
+                .unwrap()
+                .needs_pursuit_anchor(Position { x: 15., y: 6. }, 141)
+        );
+    }
+
+    #[test]
     fn aral_travel_debits_before_kit_haste_and_limits_dead_recovery() {
         let mut mirror = ClientActorMirror::default();
         let spawn = HeroSpawnBody::new(242, 0, 1500, 4, 16);
@@ -3262,6 +3498,15 @@ mod tests {
         frame.phase4_impacts_health.push(flat(-0.5));
         mirror.order_aral_travel(1, 1, &mut frame);
         assert_eq!(frame.into_combined(), [flat(-0.5), flat(0.4)]);
+
+        let mut impact = super::super::SeatTickFrame::default();
+        let other = AttributeChange::flat_move_speed(1501, 1. / 6.).message();
+        impact.phase4_impacts_health = vec![flat(1. / 6.), other.clone(), flat(-1. / 6.)];
+        mirror.order_aral_travel(1, 1, &mut impact);
+        assert_eq!(
+            impact.into_combined(),
+            [flat(-1. / 6.), other, flat(1. / 6.)]
+        );
 
         let mut living = super::super::SeatTickFrame::default();
         mirror.observe_sent(&flat(1. / 6.), 2);

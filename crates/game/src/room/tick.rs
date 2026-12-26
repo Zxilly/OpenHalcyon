@@ -367,6 +367,24 @@ impl Room {
             stage_pre_level_cast_energy(&events, &mut seat_frames);
         }
         defer_post_level_energy_sets(&self.world, &mut seat_frames);
+        if legacy {
+            aral::retire_boomstick_timer(self, &mut seat_frames);
+            anchor_suri_strike(&events, &mut seat_frames);
+        }
+        if legacy || self.world.is_5v5_enabled() {
+            use halcyon_protocol::BuffDefinition::{
+                BlackfeatherUltBonusDefense, BlockDebuffs, ItemTravel, Slow,
+            };
+            let replacements: &[_] = if legacy {
+                &[ItemTravel]
+            } else {
+                &[Slow, BlockDebuffs, BlackfeatherUltBonusDefense]
+            };
+            for (view, frame) in self.scene_views.iter().zip(&mut seat_frames) {
+                view.mirror
+                    .close_replaced_grants(self.world.tick, frame, replacements);
+            }
+        }
         self.flush_seat_frames(seat_frames);
         if legacy {
             let legacy_events: Vec<Event> = events
@@ -1164,6 +1182,57 @@ impl Room {
     }
 }
 
+/// Suri Strike advances the world to the destination immediately. Supply
+/// the actual launch point to the contact projector even from rest, where
+/// there is no previous walking step to anchor the slide.
+fn anchor_suri_strike(events: &[Event], frames: &mut [crate::replication::SeatTickFrame]) {
+    use halcyon_protocol::{Opcode, PositionBody};
+    for event in events {
+        let Event::HeroAbility(halcyon_sim::HeroAbilityEvent::SkyeStrikeStarted {
+            source,
+            destination,
+            ..
+        }) = event
+        else {
+            continue;
+        };
+        let Some(origin) = events.iter().find_map(|event| match event {
+            Event::Combat(CombatEvent::ForcedMove {
+                actor,
+                origin,
+                destination: end,
+                kind: halcyon_sim::ForcedMoveKind::Dash,
+                ..
+            }) if actor == source && end == destination => Some(*origin),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let wire = crate::replication::messages::wire_id(*source);
+        for frame in &mut *frames {
+            let movement = &mut frame.phase2_movement;
+            if let Some(start) = movement.iter().position(|m| {
+                m.forced_move().is_some_and(|motion| {
+                    motion.actor == u32::from(wire)
+                        && (motion.destination[0], motion.destination[2])
+                            == (destination.x, destination.y)
+                })
+            }) && !frame
+                .phase1_declare_aoi
+                .iter()
+                .chain(&movement[..start])
+                .any(|m| {
+                    m.is(Opcode::MoveToCorrection)
+                        && PositionBody::read_body(&m.body)
+                            .is_ok_and(|p| p.actor == u32::from(wire))
+                })
+            {
+                movement.insert(start, crate::Message::position(wire, origin.x, origin.y));
+            }
+        }
+    }
+}
+
 /// Blitz ends Catherine's chase with Stop, Face, then the attack. The basic
 /// release path handles her ordinary swings. Merciless Pursuit replaces the
 /// selector and can leave just Face and a large correction after the sprint.
@@ -1658,6 +1727,82 @@ mod surrender_tail_tests {
     use halcyon_types::{MatchHost, Reservation};
     use tokio::sync::{mpsc, watch};
     use uuid::Uuid;
+
+    #[test]
+    fn aral_suri_strike_from_rest_only_anchors_a_delivered_dash() {
+        use halcyon_protocol::{ForcedMove, ForcedMoveMode};
+        use halcyon_sim::{ForcedMoveKind, HeroAbilityEvent};
+        let origin = Position { x: -14., y: 1. };
+        let destination = Position { x: -7., y: 0. };
+        let events = [
+            Event::Combat(CombatEvent::ForcedMove {
+                actor: 2,
+                source: 2,
+                kind: ForcedMoveKind::Dash,
+                origin,
+                destination,
+                speed: 18.,
+                height: 0.,
+                duration_seconds: 0.4,
+                lock: None,
+            }),
+            Event::HeroAbility(HeroAbilityEvent::SkyeStrikeStarted {
+                source: 2,
+                target: 5,
+                target_position: destination,
+                destination,
+                travel_seconds: 0.4,
+                lock_ticks: 60,
+                from_rest: true,
+            }),
+        ];
+        let dash = ForcedMove {
+            actor: 1501,
+            speed: 18.,
+            destination: [-7., 0., 0.],
+            mode: ForcedMoveMode::Dash,
+        }
+        .encode_padded();
+        let mut frames = vec![crate::replication::SeatTickFrame::default(); 2];
+        frames[0].phase2_movement.push(dash.clone());
+        anchor_suri_strike(&events, &mut frames);
+        anchor_suri_strike(&events, &mut frames);
+        assert_eq!(
+            frames[0].phase2_movement,
+            [Message::position(1501, -14., 1.), dash]
+        );
+        assert!(frames[1].phase2_movement.is_empty());
+    }
+
+    #[tokio::test]
+    async fn aral_boomstick_ready_only_closes_the_witnessed_timer_once() {
+        use halcyon_protocol::BuffDefinition;
+        let roster = ["Gwen", "Ringo", "Kestrel", "Catherine", "Ardan", "Lyra"];
+        let (_rooms, _, shared, _rx, opening) =
+            crate::protocol_invariants_tests::confirm_solo_roster(
+                "battle_royale_bots_solo",
+                Some(&roster),
+                None,
+                Some(7),
+            );
+        let mut room = shared.lock().unwrap();
+        let id = room.world.entities[0].id;
+        let timer = scene::spawn_stage::periodic_instance(BuffDefinition::GwenPerkTimer, id);
+        assert!(room.world.gwen_boomstick_ready(id));
+        room.scene_views[0].declarations(&opening);
+        let actor = room.scene_views[0].mirror.get_mut(id).unwrap();
+        actor.visible = true;
+        actor.active_buffs.insert(timer, 8);
+        let mut frames = vec![crate::replication::SeatTickFrame::default(); 2];
+        aral::retire_boomstick_timer(&mut room, &mut frames);
+        aral::retire_boomstick_timer(&mut room, &mut frames);
+        assert!(frames[1].phase1_declare_aoi.is_empty());
+        let [cancel] = frames[0].phase1_declare_aoi.as_slice() else {
+            panic!("one retirement")
+        };
+        assert!(cancel.is(Opcode::CancelBuff));
+        assert_eq!(cancel.buff_mutation().unwrap().instance, timer);
+    }
 
     #[test]
     fn reboot_uses_the_level_earned_by_the_explosion_before_taking_damage() {

@@ -193,6 +193,14 @@ impl Snapshot {
                         if actor.hp() > 0.0 && last.last_known_energy >= 0.0 {
                             hero.energy = last.last_known_energy.min(actor.max_energy());
                         }
+                        // A later sight gain delivers shield deltas against
+                        // the balance this seat saw before losing sight.
+                        // Keep the post-absorption pools through a seek.
+                        if actor.hp() > 0.0 && !last.dead {
+                            hero.barrier = last.hp_shields.barrier;
+                            hero.max_barrier = hero.barrier;
+                            hero.fortified_health = last.hp_shields.fortified_health;
+                        }
                     }
                     hero
                 } else {
@@ -1963,6 +1971,47 @@ mod tests {
         room.world.entities.set_hp(3, 0.);
         room.world.entities.set_respawn(3, 10 * TICK_HZ);
         assert_eq!(observed(&room).hp, 0.);
+    }
+
+    #[tokio::test]
+    async fn aral_seek_keeps_hidden_shields_after_absorption() {
+        use halcyon_protocol::{ActorResource, ResourceChange};
+        let (rooms, id) = aral_seek_room();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        let initial = aral::opening(&mut room, 0, None);
+        room.scene_views[0].declarations(&initial);
+        assert!(!room.world.visible_index(0, 3));
+        let grant = |resource: ActorResource, value| {
+            ResourceChange {
+                actor: 1503,
+                index: resource.raw(),
+                value,
+                set_mode: 0,
+                flags: [1, 0],
+            }
+            .message()
+        };
+        let tick = room.world.tick;
+        room.scene_views[0].mirror.observe_batch(
+            &[
+                grant(ActorResource::Barrier, 134.),
+                grant(ActorResource::FortifiedHealth, 35.),
+                Message::health_impact(1503, 1500, -24., 5, 0, 0),
+            ],
+            tick,
+        );
+        let hero = Snapshot::capture(&room, 0, tick)
+            .render_timeline(&[])
+            .into_iter()
+            .filter(|m| m.is(Opcode::HeroSpawn))
+            .map(|m| HeroSpawnBody::read_body(&m.body).unwrap())
+            .find(|h| h.actor == 1503)
+            .unwrap();
+        assert_eq!(
+            (hero.barrier, hero.max_barrier, hero.fortified_health),
+            (110., 110., 35.)
+        );
     }
 
     #[tokio::test]
