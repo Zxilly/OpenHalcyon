@@ -91,7 +91,7 @@ impl Room<'_> {
                 // Magnus and Celeste have the same spell overlap. Caine's
                 // final round starts the reload sprint only at bullet release.
                 // Without hero kits the attack itself still owns the launch.
-                Some(Hero::Vox | Hero::Magnus | Hero::Celeste | Hero::Caine) => {
+                Some(Hero::Vox | Hero::Magnus | Hero::Celeste | Hero::Caine | Hero::Kinetic) => {
                     self.is_5v5_enabled() && self.hero_kit_enabled()
                 }
                 Some(Hero::Silvernail) => self.uses_standard_blitz_basic_attack_phases(),
