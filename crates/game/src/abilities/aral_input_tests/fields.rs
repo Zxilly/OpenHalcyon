@@ -245,6 +245,88 @@ fn advance(r: &mut Room, rx: &mut mpsc::Receiver<Delivery>, ticks: u64) -> Vec<M
 }
 
 #[tokio::test]
+async fn aral_bad_mojo_launches_once_after_the_intervening_flask_barrier() {
+    use halcyon_protocol::{ActorResource, BuffDefinition};
+    use halcyon_sim::{AralStarter, Command, ProjectileDefinition};
+
+    // 36d93919 #9640..9672. Preserve the original height across the
+    // intervening item command, including on the enemy connection.
+    aral(EntityTemplate::Baptiste, |r, rx| {
+        r.world.entities.set_level(0, 5);
+        r.world.entities.set_ability_ranks(0, [3, 0, 0]);
+        r.world.entities.set_hp(0, 500.);
+        let mut enemy = watch_from(r, 1);
+        r.visible[1].extend([1, 2]);
+        let coordinates = [4., f32::from_bits(0xb495_69cc), 4.];
+        let request = RequestPointAbilityBody {
+            coordinates,
+            selector: 0,
+        }
+        .encode_padded();
+        r.receive(0, 0, request).unwrap();
+        let mut local = advance(r, rx, 1);
+        r.world
+            .command(
+                1,
+                Command::ActivateHealingFlask {
+                    instance: AralStarter::HealingFlask.grant().instance,
+                },
+            )
+            .unwrap();
+        assert_eq!(r.world.entities.shield_state(0).barrier, 255.);
+        r.world.verify_shield_states_synced().unwrap();
+        local.extend(advance(r, rx, 10));
+        let remote = std::iter::from_fn(|| enemy.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .collect::<Vec<_>>();
+        for (sent, owner) in [(&local, true), (&remote, false)] {
+            let play = sent
+                .iter()
+                .position(|m| *m == Message::ability_point_used(1500, coordinates, 0))
+                .unwrap();
+            let flask = sent
+                .iter()
+                .position(|m| {
+                    grant(m).is_some_and(|g| {
+                        g.prefix.target == 1500
+                            && g.prefix.definition == BuffDefinition::ItemHealingFlask.as_raw()
+                    })
+                })
+                .unwrap();
+            let barrier = sent
+                .iter()
+                .position(|m| {
+                    ResourceChange::read(m).is_some_and(|c| {
+                        c.actor == 1500 && c.resource() == ActorResource::Barrier && c.value == 255.
+                    })
+                })
+                .unwrap();
+            // The activation echo goes only to witnesses. The owner
+            // already pressed the button (see flask_pulses.tsv).
+            let activated = sent.iter().position(|m| m.is(Opcode::ItemActivated));
+            if owner {
+                assert_eq!(activated, None);
+            } else {
+                let activated = activated.unwrap();
+                assert!(play < activated && activated < flask);
+            }
+            let launches = sent
+                .iter()
+                .enumerate()
+                .filter_map(|(index, m)| {
+                    let shot = shots(m)
+                        .filter(|s| s.operand == ProjectileDefinition::BaptisteBadMojo as u16)?;
+                    assert_eq!(shot.values[..3], coordinates);
+                    Some(index)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(launches.len(), 1);
+            assert!(play < flask && flask < barrier && barrier < launches[0]);
+        }
+    });
+}
+
+#[tokio::test]
 async fn aral_fog_reveal_restores_vanguard_and_shroudstep_once_per_instance() {
     use halcyon_protocol::BuffDefinition as Def;
 

@@ -2283,20 +2283,6 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                     crate::CastTarget::Point(destination),
                     self.events,
                 );
-                let resolved_def = if definition.is_none()
-                    && owner_type == halcyon_data::EntityTemplate::Baptiste.as_raw()
-                    && slot == AbilitySlot::A
-                {
-                    Some(
-                        if self.mark_stacks(self.caster, marks::BAPTISTE_EMPOWERED) > 0 {
-                            crate::ProjectileDefinition::BaptisteBadMojoEmpowered
-                        } else {
-                            crate::ProjectileDefinition::BaptisteBadMojo
-                        },
-                    )
-                } else {
-                    definition
-                };
                 // Kestrel C is a global instant ray node rather than a 0x040F projectile.
                 if !(owner_type == halcyon_data::EntityTemplate::Kestrel.as_raw()
                     && slot == AbilitySlot::C)
@@ -2307,7 +2293,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                             source: owner_id,
                             slot: Some(slot),
                             origin_actor: None,
-                            def_override: resolved_def,
+                            def_override: definition,
                             kind: if let super::ProjectileImpact::CelesteSolarStar {
                                 origin,
                                 direction,
@@ -2321,7 +2307,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                                     lane,
                                 }
                             } else if matches!(
-                                resolved_def,
+                                definition,
                                 Some(
                                     crate::ProjectileDefinition::AnkaDagger
                                         | crate::ProjectileDefinition::KineticPlasma

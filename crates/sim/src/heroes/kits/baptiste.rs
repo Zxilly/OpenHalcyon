@@ -119,6 +119,44 @@ impl Room<'_> {
     }
 }
 
+pub(crate) fn throw_mojo(
+    ctx: &mut HeroKitContext<'_, '_>,
+    shot: KitEffectKind,
+    origin: crate::Position,
+    goal: crate::Position,
+) {
+    // ARAL 06 #9641..9672: the flask and barrier fit between play and
+    // launch (97 ms). Lock the form and aim on play, start the 10 Hz
+    // flight clock at the actual launch.
+    let definition = if ctx.mark_stacks(ctx.caster, marks::BAPTISTE_EMPOWERED) > 0 {
+        ProjectileDefinition::BaptisteBadMojoEmpowered
+    } else {
+        ProjectileDefinition::BaptisteBadMojo
+    };
+    let delay = if ctx.room.is_aral_lane() {
+        TICK_HZ / 10
+    } else {
+        0
+    };
+    let release_tick = ctx.tick + delay;
+    let shot = shot.with_impact(crate::heroes::engine::ProjectileImpact::BaptisteBadMojo {
+        launch_tick: release_tick,
+    });
+    if delay == 0 {
+        ctx.spawn_effect_with_projectile(shot, origin, goal, Some(definition));
+    } else {
+        ctx.spawn_effect(
+            KitEffectKind::ScheduledProjectile {
+                release_tick,
+                shot: Box::new(shot),
+                definition,
+            },
+            origin,
+            goal,
+        );
+    }
+}
+
 pub(crate) fn bad_mojo(
     ctx: &mut HeroKitContext<'_, '_>,
     index: usize,

@@ -4528,12 +4528,13 @@ fn collect_cast_release_followup(
             .field_launches
             .push(field::Launch::new(tick, source, definition, coordinates));
     }
-    // Gust's delayed launch carries its own projectile identity.
-    let scheduled_gust = world.halcyon_fold_state().is_some()
-        && actor.type_id == EntityTemplate::Karas.as_raw()
-        && slot == AbilitySlot::A;
+    // Gust and Bad Mojo own their projectile identities at launch.
+    let scheduled_primary = slot == AbilitySlot::A
+        && ((world.halcyon_fold_state().is_some()
+            && actor.type_id == EntityTemplate::Karas.as_raw())
+            || (world.is_aral_lane() && actor.type_id == EntityTemplate::Baptiste.as_raw()));
     if !scheduled_projectile
-        && !scheduled_gust
+        && !scheduled_primary
         && field_spell.is_none()
         && actor.type_id != EntityTemplate::Caine.as_raw()
         && actor.type_id != EntityTemplate::Varya.as_raw()

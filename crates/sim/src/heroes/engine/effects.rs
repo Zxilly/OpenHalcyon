@@ -2987,41 +2987,36 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 let slow_p = self.eval_var(ability_id, rank, slow_pct);
                 let slow_t = seconds_to_ticks(self.eval_var(ability_id, rank, slow_seconds));
                 let mark = applies_mark.map(|(m, add, sec)| (m.id(), add, seconds_to_ticks(sec)));
-                self.spawn_effect(
-                    KitEffectKind::Projectile {
-                        ability_slot: slot.idx() as u8,
-                        rank,
-                        speed_per_tick: spd,
-                        radius: rad,
-                        damage: raw_dmg,
-                        school: school.school(),
-                        piercing,
-                        returning: false,
-                        return_to_caster,
-                        repeat_mult: repeat_hit_mult,
-                        splash_damage: splash,
-                        splash_radius,
-                        stun_ticks: stun_t,
-                        root_ticks: root_t,
-                        silence_ticks: sil_t,
-                        slow_pct: slow_p,
-                        slow_ticks: slow_t,
-                        minion_mult,
-                        resets_cd_on_hit: resets_cast_cd_on_hit,
-                        applies_mark: mark,
-                        destroys_projectiles: destroys_enemy_projectiles,
-                        impact: if mojo {
-                            ProjectileImpact::BaptisteBadMojo {
-                                launch_tick: self.tick,
-                            }
-                        } else {
-                            ProjectileImpact::Standard
-                        },
-                        hit_actors: Vec::new(),
-                    },
-                    origin,
-                    end,
-                );
+                let shot = KitEffectKind::Projectile {
+                    ability_slot: slot.idx() as u8,
+                    rank,
+                    speed_per_tick: spd,
+                    radius: rad,
+                    damage: raw_dmg,
+                    school: school.school(),
+                    piercing,
+                    returning: false,
+                    return_to_caster,
+                    repeat_mult: repeat_hit_mult,
+                    splash_damage: splash,
+                    splash_radius,
+                    stun_ticks: stun_t,
+                    root_ticks: root_t,
+                    silence_ticks: sil_t,
+                    slow_pct: slow_p,
+                    slow_ticks: slow_t,
+                    minion_mult,
+                    resets_cd_on_hit: resets_cast_cd_on_hit,
+                    applies_mark: mark,
+                    destroys_projectiles: destroys_enemy_projectiles,
+                    impact: ProjectileImpact::Standard,
+                    hit_actors: Vec::new(),
+                };
+                if mojo {
+                    crate::heroes::kits::baptiste::throw_mojo(self, shot, origin, end);
+                } else {
+                    self.spawn_effect(shot, origin, end);
+                }
             }
             PrimitiveEffect::GroundAoE {
                 radius,
