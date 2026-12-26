@@ -1,5 +1,6 @@
 //! Same-queue ARAL comparisons. Match the public roster, skins, talent choices and
 //! receiver. Combat, vision and match duration come from the simulated room.
+//! Set `HALCYON_ARAL_SEED_OFFSET` to add to each roster's world seed.
 use super::super::*;
 use crate::modes::aral::{DRAFT_SECONDS, SEATS};
 use crate::replication::wire_buffs::BuffReservation;
@@ -616,6 +617,29 @@ fn check_live_stream(path: &Path, viewer: u32, count: usize, reference: &Referen
     assert!(reader.next_record().unwrap().is_none());
 }
 
+fn aral_match_id(sample: u32, offset: u64) -> Uuid {
+    // Keep the roster prefix stable. Rooms::reserve seeds the world from the low 64 bits.
+    let seed = u64::from(sample).wrapping_add(offset);
+    Uuid::from_u128((u128::from(sample) << 96) | u128::from(seed))
+}
+
+#[test]
+fn aral_seed_offset_preserves_roster_and_wraps_only_the_seed() {
+    let sample = 0x1107_a107;
+    assert_eq!(
+        aral_match_id(sample, 0),
+        Uuid::from_u128(0x1107_a107_0000_0000_0000_0000_1107_a107)
+    );
+    assert_eq!(
+        aral_match_id(sample, 17),
+        Uuid::from_u128(0x1107_a107_0000_0000_0000_0000_1107_a118)
+    );
+    assert_eq!(
+        aral_match_id(sample, u64::MAX),
+        Uuid::from_u128(0x1107_a107_0000_0000_0000_0000_1107_a106)
+    );
+}
+
 async fn play(root: &Path, reference: &Reference) {
     let rooms = Rooms::new(
         "127.0.0.1".parse().unwrap(),
@@ -623,9 +647,8 @@ async fn play(root: &Path, reference: &Reference) {
         1,
         Some(Arc::clone(halcyon_data::GameData::builtin())),
     );
-    // Synthetic, deterministic room and participant IDs. The low word seeds the world.
-    let sample = u128::from(reference.sample);
-    let id = Uuid::from_u128((sample << 96) | sample);
+    let offset = rise_rosters::seed_offset("HALCYON_ARAL_SEED_OFFSET");
+    let id = aral_match_id(reference.sample, offset);
     rooms.set_replay_directory(root).unwrap();
     // Test-only named talent simulation, with levels supplied by the fixture.
     rooms.set_unlock_all_talents(true);
