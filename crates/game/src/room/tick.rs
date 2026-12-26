@@ -291,6 +291,11 @@ impl Room {
         self.advance_unadvertised_homeguard();
         let mut seat_frames =
             self.project_replication_frames(&contacts, &actor_deltas, &team_camps, &releases);
+        if self.is_standard_blitz() {
+            for frame in &mut seat_frames {
+                stop_merciless_pursuit_on_arrival(&self.world, frame);
+            }
+        }
         self.ability_wire.deferred_legacy_casts.clear();
         let reactions =
             legacy.then(|| abilities::hero_wire::prepare_aral(self, &contacts, &seat_frames));
@@ -1119,6 +1124,63 @@ impl Room {
     }
 }
 
+/// Blitz ends Catherine's chase with Stop, Face, then the attack. The basic
+/// release path handles her ordinary swings. Merciless Pursuit replaces the
+/// selector and can leave just Face and a large correction after the sprint.
+/// Only complete an arrival already witnessed on this connection.
+fn stop_merciless_pursuit_on_arrival(
+    world: &halcyon_sim::World,
+    frame: &mut crate::replication::SeatTickFrame,
+) {
+    use halcyon_data::EntityTemplate;
+    use halcyon_protocol::{MoveAndFaceBody, Opcode, PlayTargetAbilityBody, StopActorBody};
+
+    let movement = &mut frame.phase2_movement;
+    if movement.is_empty() {
+        return;
+    }
+    for message in &frame.phase3_cast_launch {
+        if !message.is(Opcode::PlayTargetAbility) {
+            continue;
+        }
+        let Ok(play) = PlayTargetAbilityBody::read_exact_or_padded(&message.body) else {
+            continue;
+        };
+        let Some(id) = wire_to_sim_id(play.actor) else {
+            continue;
+        };
+        let Some(index) = world.entities.gameplay_index(id) else {
+            continue;
+        };
+        let hero = &world.entities[index];
+        if hero.type_id != EntityTemplate::Catherine.as_raw()
+            || !abilities::hero_wire::is_empowered_aa_override_selector(hero.type_id, play.selector)
+            || world.entities.movement_step(index, world.tick).is_some()
+            || movement.iter().any(|m| {
+                m.is(Opcode::StopActor)
+                    && StopActorBody::read_exact_or_padded(&m.body)
+                        .is_ok_and(|stop| stop.actor == play.actor)
+            })
+        {
+            continue;
+        }
+        if let Some(at) = movement.iter().position(|m| {
+            m.is(Opcode::MoveAndFace)
+                && MoveAndFaceBody::read_exact_or_padded(&m.body)
+                    .is_ok_and(|face| face.actor == play.actor && face.reference == play.target)
+        }) {
+            movement.insert(
+                at,
+                crate::replication::slots::point_move::stop(
+                    world,
+                    id,
+                    world.entities.position(index),
+                ),
+            );
+        }
+    }
+}
+
 fn overrides_homeguard(kind: halcyon_sim::SimBuffKind) -> bool {
     use halcyon_sim::SimBuffKind;
     matches!(
@@ -1754,6 +1816,62 @@ mod surrender_tail_tests {
             "virtual bot must move via unified Room pipeline"
         );
         assert!(diagnostics.heroes()[&bot_id].decisions > 0);
+    }
+
+    #[test]
+    fn blitz_merciless_pursuit_stops_once_before_facing_the_attacked_target() {
+        use halcyon_protocol::{MoveAndFaceBody, PlayTargetAbilityBody};
+
+        // 7dfe6ffe, 63.40 s. The empowered attack replaces selectors 9..11.
+        let mut world = halcyon_sim::World::new(3, 6);
+        world.entities[1].type_id = halcyon_data::EntityTemplate::Catherine.as_raw();
+        let position = halcyon_sim::Position {
+            x: -18.285,
+            y: 4.447,
+        };
+        world.entities.set_position(1, position);
+        let face = MoveAndFaceBody {
+            actor: 1501,
+            reference: 1502,
+            values: crate::replication::messages::movement_point(&world, position),
+        }
+        .encode_padded();
+        let correction = Message::position(1501, position.x, position.y);
+        let attack = PlayTargetAbilityBody {
+            actor: 1501,
+            target: 1502,
+            selector: 0,
+        };
+        let mut frame = crate::replication::SeatTickFrame {
+            phase2_movement: vec![face.clone(), correction.clone()],
+            ..Default::default()
+        };
+        for play in [
+            PlayTargetAbilityBody {
+                target: 1504,
+                ..attack
+            },
+            PlayTargetAbilityBody {
+                selector: 9,
+                ..attack
+            },
+        ] {
+            frame.phase3_cast_launch = vec![play.encode()];
+            stop_merciless_pursuit_on_arrival(&world, &mut frame);
+            assert_eq!(frame.phase2_movement, [face.clone(), correction.clone()]);
+        }
+        frame.phase3_cast_launch = vec![attack.encode()];
+        stop_merciless_pursuit_on_arrival(&world, &mut frame);
+        stop_merciless_pursuit_on_arrival(&world, &mut frame);
+        assert_eq!(
+            frame.phase2_movement,
+            [
+                crate::replication::slots::point_move::stop(&world, world.entities[1].id, position),
+                face,
+                correction,
+            ]
+        );
+        assert_eq!(frame.phase3_cast_launch, [attack.encode()]);
     }
 
     #[test]

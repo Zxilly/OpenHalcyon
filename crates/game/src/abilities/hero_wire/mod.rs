@@ -635,8 +635,7 @@ pub(crate) const fn empowered_aa_override(def: BuffDefinition) -> Option<[(u32, 
 
 /// Returns `true` when `selector` is an OBB CFF0-verified empowered basic-attack `0x041A`
 /// replacement slot for `type_id` (used to validate `0x0415` on empowered AA consume ticks).
-#[cfg(test)]
-pub(super) fn is_empowered_aa_override_selector(type_id: u16, selector: u8) -> bool {
+pub(crate) fn is_empowered_aa_override_selector(type_id: u16, selector: u8) -> bool {
     use EntityTemplate as Hero;
     let Some(hero) = Hero::from_raw(type_id) else {
         return false;
