@@ -366,6 +366,7 @@ fn controller(
 struct Launch {
     movement_index: usize,
     origin: Position,
+    destination: Position,
     stun_first: bool,
 }
 
@@ -373,6 +374,41 @@ impl Launch {
     fn anchor(&self, target: u32) -> Message {
         Message::position(wire_id(target), self.origin.x, self.origin.y)
     }
+
+    // Visibility can return on the impact tick, after the simulation has
+    // already placed the victim at the end of the knockback. The client
+    // still has to play the entire trip from the stun's launch point.
+    fn align_reveal(&self, target: u32, declarations: &mut [Message]) {
+        let actor = u32::from(wire_id(target));
+        for message in declarations {
+            if message.is(crate::Opcode::MoveToCorrection)
+                && let Ok(point) = PositionBody::read_body(&message.body)
+                && point.actor == actor
+                && [point.x, point.y] == [self.destination.x, self.destination.y]
+            {
+                *message = self.anchor(target);
+            }
+        }
+    }
+}
+
+#[test]
+fn knockback_reveal_uses_the_stun_origin_only_for_its_own_landing_point() {
+    let flight = Launch {
+        movement_index: 0,
+        origin: Position { x: 76.6, y: 14.46 },
+        destination: Position { x: 86.68, y: 20.98 },
+        stun_first: true,
+    };
+    let landing = Message::position(wire_id(5), 86.68, 20.98);
+    let other = Message::position(wire_id(4), 86.68, 20.98);
+    let earlier = Message::position(wire_id(5), 74.04, 15.28);
+    let mut reveal = [earlier.clone(), other.clone(), landing];
+    flight.align_reveal(5, &mut reveal);
+    assert_eq!(
+        reveal,
+        [earlier, other, Message::position(wire_id(5), 76.6, 14.46)]
+    );
 }
 
 /// Match a single knockback from this stun source to the actual 0403 on
@@ -411,6 +447,7 @@ fn launch(
         Some(Launch {
             movement_index: slot,
             origin,
+            destination,
             stun_first: stun_index < index,
         })
     });
@@ -516,6 +553,7 @@ fn interrupt(
         // have a 042E at the same origin. In b98d3255 at 15369/28023
         // Glaive's full stun group precedes the 0403 + origin instead.
         *anchor = flight.anchor(target);
+        flight.align_reveal(target, &mut frame.phase1_declare_aoi);
         let movement_index = flight.movement_index;
         if prior.is_none() {
             movement.insert(movement_index + 1, anchor.clone());
