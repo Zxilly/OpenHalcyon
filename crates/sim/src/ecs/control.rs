@@ -255,6 +255,48 @@ impl Room<'_> {
 mod tests {
     use crate::{CombatEvent, Command, Event, Position, World};
 
+    /// Fold R1 at 595.20 s. Fortress was flung to (0.07, 1.42) for 0.30 s but
+    /// walked back at once, so its next correction was 1.54 u off the landing.
+    #[test]
+    fn a_fold_knockback_holds_the_walk_until_the_announced_landing() {
+        let mut world = World::new(3, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_halcyon_fold().unwrap();
+        let from = Position { x: -5., y: 4. };
+        let origin = Position { x: -4., y: 4. };
+        world.entities.set_position(0, origin);
+        world.entities.set_position(1, from);
+        world.command(1, Command::MoveTo(origin)).unwrap();
+        let mut events = Vec::new();
+        crate::heroes::engine::HeroKitContext::new(&mut world, &mut events, 1)
+            .knockback(0, from, 4., 0.);
+        let landing = world.entities.position(0);
+        assert!(landing.x > origin.x + 1.);
+        let seconds = events
+            .iter()
+            .find_map(|event| match event {
+                Event::Combat(CombatEvent::ForcedMove {
+                    actor: 1,
+                    duration_seconds,
+                    ..
+                }) => Some(*duration_seconds),
+                _ => None,
+            })
+            .unwrap();
+        world.command(1, Command::MoveTo(origin)).unwrap();
+        let flight = (seconds * crate::TICK_HZ as f32).ceil() as u64;
+        assert!(flight > 1);
+        for _ in 1..flight {
+            world.step();
+            assert_eq!(world.entities.position(0), landing);
+        }
+        for _ in 0..4 {
+            world.step();
+        }
+        assert!(world.entities.position(0).x < landing.x);
+    }
+
     #[test]
     fn displacement_keeps_the_walk_clock_separate_from_basic_attacks_and_stuns() {
         // ARAL 00 #26822..64 and 04 #66615..25. Both basic

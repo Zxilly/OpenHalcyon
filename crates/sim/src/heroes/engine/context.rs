@@ -2097,7 +2097,12 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             // walking out of it would leave the path every client draws.
             let slides = match kind {
                 crate::ForcedMoveKind::Pull => true,
-                crate::ForcedMoveKind::Knockback => self.room.entities[index].kind == Kind::Minion,
+                // Fold clients also draw the whole knockback. A hero already
+                // walking home during it lands up to 2 u off the 0403 goal.
+                crate::ForcedMoveKind::Knockback => {
+                    self.room.entities[index].kind == Kind::Minion
+                        || self.room.halcyon_fold_state().is_some()
+                }
                 _ => false,
             };
             let ticks = if slides {
