@@ -70,7 +70,10 @@ impl Room<'_> {
                         | Hero::Celeste
                         | Hero::Gwen
                         | Hero::Idris
+                        | Hero::Ishtar
+                        | Hero::Kestrel
                         | Hero::Magnus
+                        | Hero::Malene
                         | Hero::Ringo
                         | Hero::Saw
                         | Hero::Skaarf
@@ -86,6 +89,9 @@ impl Room<'_> {
         } else if self.entities[source].kind == Kind::Hero
             && match Hero::from_raw(hero) {
                 Some(Hero::Ishtar) => self.halcyon_fold_state().is_some() || self.is_5v5_enabled(),
+                // Spitfire and Mystic Missile may still be in flight when
+                // the next Fold attack plays. Reserve its weapon separately.
+                Some(Hero::Magnus | Hero::Skaarf) if self.halcyon_fold_state().is_some() => true,
                 // Rise d8f6ff75 at 949.50s: Wait for It hits on the
                 // attack play. Vox's weapon still has its own windup.
                 // Magnus and Celeste have the same spell overlap. Caine's

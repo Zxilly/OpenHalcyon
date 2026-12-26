@@ -733,6 +733,7 @@ impl Room<'_> {
         let start = events.len();
         self.release_cast(i, events);
         let cast_events = &mut events[start..];
+        self.hold_aral_pushes(cast_events);
         if let Some(cast) = cast_events
             .iter()
             .position(|e| matches!(e, Event::Combat(CombatEvent::Cast { .. })))

@@ -107,6 +107,9 @@ fn attack_speed_is_sampled_at_play_and_flight_begins_at_fire() {
         ("Vox", 0., 4),
         ("Ylva", 0., 4),
         ("Magnus", 0., 4),
+        ("Malene", 0., 4),
+        ("Ishtar", 0., 4),
+        ("Kestrel", 0., 4),
         ("Hero010", 0., 4),
         ("Skye", 0., 4),
         ("Gwen", 0., 4),
@@ -134,8 +137,8 @@ fn attack_speed_is_sampled_at_play_and_flight_begins_at_fire() {
 }
 
 #[test]
-fn fold_kestrel_and_ishtar_reserve_a_basic_before_its_projectile_launches() {
-    for hero in ["Kestrel", "Ishtar"] {
+fn fold_ranged_weapons_reserve_a_basic_before_their_projectile_launches() {
+    for hero in ["Kestrel", "Ishtar", "Magnus", "Hero010"] {
         let mut w = duel_on(hero, 0., |w| w.use_halcyon_fold().unwrap());
         assert_eq!(w.basic_launch(0), Some(crate::BasicLaunch::Reserved));
         let hp = w.entities.hp(1);

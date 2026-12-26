@@ -53,6 +53,39 @@ pub struct Displacement {
 }
 
 impl Room<'_> {
+    /// ARAL pushes without a stun controller still have a flight. Commit
+    /// their walk deadline before actor orders run. A later motion in this
+    /// phase owns the actor even if it ends at the same point.
+    pub(crate) fn hold_aral_pushes(&mut self, events: &[Event]) {
+        if !self.is_aral_lane() {
+            return;
+        }
+        for (at, event) in events.iter().enumerate() {
+            let Event::Combat(CombatEvent::ForcedMove {
+                actor,
+                kind: crate::ForcedMoveKind::Knockback,
+                destination,
+                duration_seconds,
+                lock: None,
+                ..
+            }) = *event
+            else {
+                continue;
+            };
+            if let Some(i) = self.entities.gameplay_index(actor)
+                && self.entities[i].kind == crate::Kind::Hero
+                && self.entities.hp(i) > 0.
+                && self.entities.position(i) == destination
+                && !events[at + 1..].iter().any(|e| {
+                    matches!(e,
+                    Event::Combat(CombatEvent::ForcedMove { actor: next, .. }) if *next == actor)
+                })
+            {
+                self.replace_motion(i, (duration_seconds * TICK_HZ as f32).ceil() as u64);
+            }
+        }
+    }
+
     /// Supersede the whole route, including any pending control, even if
     /// the next motion happens to share the destination and deadline.
     pub(crate) fn replace_motion(&mut self, index: usize, ticks: u64) {
@@ -268,6 +301,11 @@ mod tests {
         check_knockback_landing(World::use_blitz);
     }
 
+    #[test]
+    fn aral_push_without_stun_holds_only_the_walk_clock() {
+        check_knockback_landing(World::use_aral_lane);
+    }
+
     fn check_knockback_landing(set_map: fn(&mut World) -> Result<(), String>) {
         let mut world = World::new(3, 6);
         world.use_six_human_roster().unwrap();
@@ -283,6 +321,10 @@ mod tests {
         crate::heroes::engine::HeroKitContext::new(&mut world, &mut events, 1)
             .knockback(0, from, 4., 0.);
         let landing = world.entities.position(0);
+        if world.is_aral_lane() {
+            world.hold_aral_pushes(&events);
+            assert!(world.displacement(1).is_none());
+        }
         assert!(landing.x > origin.x + 1.);
         let seconds = events
             .iter()
