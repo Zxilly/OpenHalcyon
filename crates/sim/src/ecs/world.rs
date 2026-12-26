@@ -2749,7 +2749,12 @@ impl Room<'_> {
         let edge = distance - self.basic_attack_collision_allowance(actor, target);
         if actor.kind != Kind::Hero
             || matches!(self.layout, Layout::Validation)
-            || self.tick >= self.entities.combat_clock(attacker).next_attack
+            // A ready attack clock cannot release a basic during Forward
+            // Barrage. Retain the recovery chase margin until the channel
+            // ends, or a retreating target repeatedly stops and restarts it.
+            || (self.tick >= self.entities.combat_clock(attacker).next_attack
+                && !(actor.bot && self.is_aral_lane() && actor.type_id == EntityTemplate::Skye.as_raw()
+                    && self.skye_barrage_remaining_ticks(actor.id).is_some()))
         {
             return edge > range;
         }
@@ -6725,6 +6730,54 @@ mod tests {
             second_release.map(|tick| tick + BASIC_ATTACK_WINDUP_TICKS),
             "releases={releases:?} second_recovery={second_release:?}"
         );
+    }
+
+    #[test]
+    fn aral_barrage_keeps_the_chase_margin_until_basics_can_resume() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(37, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.select_hero(0, "Skye", data).unwrap();
+        w.use_aral_lane().unwrap();
+        w.enable_builtin_hero_kits();
+        w.tick = 40 * TICK_HZ;
+        w.entities.set_level(0, 9);
+        if w.entities.ability_ranks(0)[0] == 0 {
+            w.command(1, Command::Learn(crate::AbilitySlot::A)).unwrap();
+        }
+        w.entities.set_position(0, Position::default());
+        w.command(
+            1,
+            Command::Cast {
+                slot: crate::AbilitySlot::A,
+                target: crate::CastTarget::Point(Position { x: 6., y: 0. }),
+            },
+        )
+        .unwrap();
+        for _ in 0..TICK_HZ {
+            w.step();
+            if w.skye_barrage_remaining_ticks(1).is_some() {
+                break;
+            }
+        }
+        assert!(w.skye_barrage_remaining_ticks(1).is_some());
+        w.entities[0].bot = true;
+        w.entities.combat_clock_mut(0).next_attack = 0;
+        let range = w.entity_attack_range(0);
+        let edge = range + w.basic_attack_collision_allowance(&w.entities[0], &w.entities[3]);
+        assert!(!w.basic_attack_needs_approach(0, &w.entities[3], edge + 0.2, range));
+        assert!(w.basic_attack_needs_approach(0, &w.entities[3], edge + 0.6, range));
+        w.entities[0].bot = false;
+        for _ in 0..10 * TICK_HZ {
+            w.step();
+            if w.skye_barrage_remaining_ticks(1).is_none() {
+                break;
+            }
+        }
+        assert!(w.skye_barrage_remaining_ticks(1).is_none());
+        w.entities[0].bot = true;
+        w.entities.combat_clock_mut(0).next_attack = 0;
+        assert!(w.basic_attack_needs_approach(0, &w.entities[3], edge + 0.2, range));
     }
 
     #[test]
