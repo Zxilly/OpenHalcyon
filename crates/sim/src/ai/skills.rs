@@ -361,6 +361,81 @@ impl Room<'_> {
             .then_some(Command::Cast { slot, target })
     }
 
+    fn useful_stake(&self, caster: usize, point: Position) -> bool {
+        use crate::heroes::engine::{KitEffect, KitEffectKind, effects::TRIPWIRE_HIT_RADIUS};
+
+        // Only heroes trigger tripwires. Don't spend a second stake inside
+        // the first one's footprint, or the last charge on an isolated post.
+        let owner = self.entities[caster].id;
+        let mut connects = false;
+        for effect in self.entities.spells::<KitEffect>() {
+            if effect.owner_id == owner
+                && let KitEffectKind::SegmentBarrier {
+                    is_ring_arena: false,
+                    end_tick,
+                    radius,
+                    ..
+                } = effect.kind
+                && end_tick > self.tick
+            {
+                let distance = effect.position.dist(point);
+                if distance <= 2. * TRIPWIRE_HIT_RADIUS {
+                    return false;
+                }
+                connects |= distance <= radius * 2.;
+            }
+        }
+        connects || self.kit_ammo_charges(caster, AbilitySlot::A) > 1
+    }
+
+    fn useful_note(
+        &self,
+        caster: usize,
+        slot: AbilitySlot,
+        recipient: Option<usize>,
+        enemy_kind: Kind,
+        threat: &ThreatAssessment,
+    ) -> bool {
+        use crate::heroes::engine::MusicalNote::Discord;
+        use AbilitySlot::{A, B, C};
+
+        // Harmony shields Viola at the origin as well as the chosen ally.
+        // A distant injured ally must not cause her to discard a ready song.
+        if slot == A
+            && [Some(caster), recipient].into_iter().flatten().any(|i| {
+                let status = self.entities.status(i);
+                (status.barrier_until <= self.tick || status.barrier <= 0.)
+                    && ((i == caster && threat.targeted_by_enemy_turret)
+                        || self.entities.hp(i) <= 0.35 * self.entities.max_hp(i))
+            })
+        {
+            return true;
+        }
+        let remaining = self.entities.cooldown(caster)[C.idx()].saturating_sub(self.tick);
+        // Start composing within one recharge of Power Ballad. Earlier,
+        // keep the charges available for a rescue or a change of target.
+        if remaining > 0
+            && let Some(seconds) =
+                self.kit_cooldown_seconds(caster, slot, &self.kit_bonus_stats(caster))
+            && remaining > self.cooldown_clock(caster, slot).ticks(seconds)
+        {
+            return false;
+        }
+        if self.viola_song_selector(self.entities[caster].id).is_none() {
+            return true;
+        }
+        // A fourth note displaces the oldest. Only spend spare Discord
+        // against a hero if it preserves the prepared Lullaby.
+        slot == B
+            && remaining > 0
+            && enemy_kind == Kind::Hero
+            && self.kit_ammo_charges(caster, B) > 1
+            && self
+                .entities
+                .hero_kit(caster)
+                .is_some_and(|k| k.count_notes(Discord) == 3)
+    }
+
     /// A fourth note replaces the oldest. Evaluate the current Power Ballad
     /// before scoring another Harmony or Discord that would change the song.
     fn viola_song_order(
@@ -646,18 +721,6 @@ impl Room<'_> {
             if detonate == Some(slot) || (slot == C && template == Some(EntityTemplate::Viola)) {
                 continue;
             }
-            // Once Power Ballad is off cooldown, spending each regeneration
-            // pulse on another Discord can indefinitely starve a prepared
-            // song. Keep Harmony available for allies who need a barrier.
-            if slot == B
-                && template == Some(EntityTemplate::Viola)
-                && hero_ranks[C.idx()] > 0
-                && self.entities.cooldown(caster)[C.idx()] <= self.tick
-                && self.viola_song_selector(hero.id).is_some()
-                && !self.can_cast(caster, C, SelfCast)
-            {
-                continue;
-            }
             let kit_recast = recast(slot);
             if let Some(k) = kit_recast {
                 match (template, slot) {
@@ -738,6 +801,13 @@ impl Room<'_> {
             else {
                 continue;
             };
+            if template == Some(EntityTemplate::Silvernail)
+                && slot == A
+                && let CastTarget::Point(point) = target
+                && (enemy_kind != Kind::Hero || !self.useful_stake(caster, point))
+            {
+                continue;
+            }
             let mut ctx = ctx;
             let recipient = match target {
                 CastTarget::Entity(id) => self
@@ -745,6 +815,12 @@ impl Room<'_> {
                     .filter(|&i| self.entities[i].team == hero.team),
                 _ => None,
             };
+            if template == Some(EntityTemplate::Viola)
+                && hero_ranks[C.idx()] > 0
+                && !self.useful_note(caster, slot, recipient, enemy_kind, threat)
+            {
+                continue;
+            }
             let ally = if recipient.is_some() {
                 classified.targeting = TargetPattern::AllyHeroOrSelf;
                 recipient
@@ -1171,6 +1247,9 @@ impl Room<'_> {
                         });
                         if let Some(ally) = ally {
                             return Some(CastTarget::Entity(self.entities[ally].id));
+                        }
+                        if shield.remaining_capacity(self, caster) <= 0. {
+                            return None;
                         }
                         let target = CastTarget::Entity(self.entities[caster].id);
                         return self.can_cast(caster, slot, target).then_some(target);
@@ -2042,6 +2121,44 @@ mod tests {
     }
 
     #[test]
+    fn silvernail_saves_the_last_stake_until_it_can_connect() {
+        let slot = AbilitySlot::A;
+        let mut w = ready_hero("Silvernail", slot);
+        w.entities.set_position(1, Position { x: 29., y: 0. });
+        assert!(matches!(
+            choose(&w, Some(1)),
+            Some(Command::Cast {
+                slot: AbilitySlot::A,
+                ..
+            })
+        ));
+        let kit = w.entities.hero_kit_or_insert(0);
+        kit.charges_initialized[slot.idx()] = true;
+        kit.charges[slot.idx()] = 1;
+        assert_eq!(choose(&w, Some(1)), None);
+        w.kit_execute_release(
+            0,
+            slot,
+            1,
+            CastTarget::Point(Position { x: 27., y: 0. }),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert!(matches!(
+            choose(&w, Some(1)),
+            Some(Command::Cast {
+                slot: AbilitySlot::A,
+                ..
+            })
+        ));
+        w.entities.set_position(1, Position { x: 27., y: 0. });
+        assert_eq!(choose(&w, Some(1)), None);
+        w.entities.set_position(1, Position { x: 29., y: 0. });
+        w.tick += 10 * crate::TICK_HZ;
+        assert_eq!(choose(&w, Some(1)), None);
+    }
+
+    #[test]
     fn viola_aims_harmony_through_an_ally_even_when_she_is_lowest() {
         let mut w = ready_hero("Viola", AbilitySlot::A);
         w.entities.set_position(1, Position { x: 29., y: 0. });
@@ -2064,6 +2181,10 @@ mod tests {
         assert_eq!(choose(&w, Some(1)), harmony(w.entities[4].id));
         w.entities.set_position(4, Position { x: 37., y: 0. });
         assert_eq!(choose(&w, Some(1)), harmony(w.entities[0].id));
+        let status = w.entities.status_mut(0);
+        status.barrier = 2000.;
+        status.barrier_until = tick + 1;
+        assert_eq!(choose(&w, Some(1)), None);
         w.tick += 1;
         w.entities.set_ability_ranks(0, [5, 0, 0]);
         *w.entities.bonus_hp_mut(0) = 400.;
@@ -2077,6 +2198,63 @@ mod tests {
         for i in [0, 2] {
             assert_eq!(w.entities.status(i).barrier, 225. + 400. * 0.07);
         }
+    }
+
+    #[test]
+    fn viola_holds_notes_during_ballad_cooldown_except_for_an_unshielded_recipient() {
+        let mut w = ready_hero("Viola", AbilitySlot::C);
+        w.entities.set_ability_ranks(0, [1, 1, 1]);
+        w.entities.set_position(1, Position { x: 29., y: 0. });
+        w.entities.cooldown_mut(0)[AbilitySlot::C.idx()] = w.tick + 20 * crate::TICK_HZ;
+        assert_eq!(choose(&w, Some(1)), None);
+        let ally = 4;
+        w.entities.set_position(ally, Position { x: 28., y: 0. });
+        w.entities.set_hp(ally, w.entities.max_hp(ally) * 0.25);
+        assert_eq!(
+            choose(&w, Some(1)),
+            Some(Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Entity(w.entities[ally].id),
+            })
+        );
+        w.entities.status_mut(ally).barrier = 10.;
+        w.entities.status_mut(ally).barrier_until = w.tick + 1;
+        assert_eq!(choose(&w, Some(1)), None);
+        w.tick += 1;
+        w.entities.set_position(ally, Position { x: 37., y: 0. });
+        assert_eq!(choose(&w, Some(1)), None);
+    }
+
+    #[test]
+    fn viola_keeps_a_prepared_cleanse_until_someone_needs_help() {
+        use crate::heroes::engine::MusicalNote::Harmony;
+        let mut w = ready_hero("Viola", AbilitySlot::C);
+        w.entities.set_ability_ranks(0, [1, 1, 1]);
+        w.entities.set_position(1, Position { x: 29., y: 0. });
+        let kit = w.entities.hero_kit_or_insert(0);
+        kit.musical_notes = [Some(Harmony); 3];
+        kit.musical_note_count = 3;
+        assert_eq!(choose(&w, Some(1)), None);
+        w.entities.cooldown_mut(0)[AbilitySlot::C.idx()] = w.tick + 1;
+        assert_eq!(choose(&w, Some(1)), None);
+        w.tick += 1;
+        w.entities.set_hp(0, w.entities.max_hp(0) * 0.25);
+        assert!(matches!(
+            choose(&w, Some(1)),
+            Some(Command::Cast {
+                slot: AbilitySlot::A,
+                ..
+            })
+        ));
+        let until = w.tick + crate::TICK_HZ;
+        w.entities.status_mut(0).root.set_unattributed(until);
+        assert!(matches!(
+            choose(&w, Some(1)),
+            Some(Command::Cast {
+                slot: AbilitySlot::C,
+                ..
+            })
+        ));
     }
 
     #[test]

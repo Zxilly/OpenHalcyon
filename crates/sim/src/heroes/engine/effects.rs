@@ -14,6 +14,7 @@ use halcyon_data::EntityTemplate;
 
 pub(crate) const SKYE_BARRAGE_RADIUS: f32 = 1.3;
 pub(crate) const MOONCLOAK_RADIUS: f32 = 200.0;
+pub(crate) const TRIPWIRE_HIT_RADIUS: f32 = 0.9;
 const PROJECTILE_HIT_PADDING: f32 = 0.55;
 const PROJECTILE_GOAL_TOLERANCE: f32 = 0.05;
 /// More than any hero walks in one tick.
@@ -2446,7 +2447,7 @@ impl KitEffect {
                         let d = pos.dist(start_pos);
                         (d - rad).abs() <= 0.9
                     } else {
-                        point_to_segment_dist(pos, start_pos, end_p) <= 0.9
+                        point_to_segment_dist(pos, start_pos, end_p) <= TRIPWIRE_HIT_RADIUS
                     };
                     if hit {
                         crossed.push(j);
