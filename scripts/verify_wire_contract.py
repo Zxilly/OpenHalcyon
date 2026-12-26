@@ -664,15 +664,42 @@ class SkaarfBurns:
     """
 
     TEMPLATE = 255
+    POOL_TEMPLATE = 375
     CONTACT = struct.pack(">HBB", CRYSTAL_IMPACT_WORD, 1, 0)
     WEAPON = struct.pack(">HB", BASIC_ATTACK_IMPACT_WORD, 0)
     BURN = bytes.fromhex("00100100")
     SECONDS = 4.0
-    GOOP_SLOW, FAN_THE_FLAMES = 489, 493
+    POOL_MAX_SECONDS = 5.0
+    GOOP_SLOW, GOOP_IGNITED, FAN_THE_FLAMES, POOL_LIFETIME = 489, 492, 493, 39
 
     def __init__(self, heroes):
         self.heroes = heroes
         self.contacts = {}
+        self.ignited_pools = {}
+        self.pool_expires = {}
+
+    def observe_pool_buff(self, target, source, target_template, buff_def, duration, t, died):
+        if (self.heroes.get(source, {}).get("template") != self.TEMPLATE
+                or target_template != self.POOL_TEMPLATE
+                or died is not None):
+            return
+        if buff_def == self.GOOP_IGNITED:
+            self.ignited_pools[target] = (source, t)
+        elif (buff_def == self.POOL_LIFETIME
+              and math.isfinite(duration)
+              and 0.0 < duration <= self.POOL_MAX_SECONDS
+              and self.ignited_pools.get(target) == (source, t)):
+            self.pool_expires[target] = (source, t + duration)
+
+    def retire_pool(self, actor):
+        self.ignited_pools.pop(actor, None)
+        self.pool_expires.pop(actor, None)
+
+    def has_ignited_pool(self, source, t):
+        return any(
+            owner == source and t <= expires + TICK_SLACK
+            for owner, expires in self.pool_expires.values()
+        )
 
     def observe_goop(self, rows, i, died):
         # An ignited pool can apply Fan the Flames without a direct
@@ -686,19 +713,21 @@ class SkaarfBurns:
         if (slow and target != source and self.heroes.get(source, {}).get("template") == self.TEMPLATE
                 and slow[:3] == (target, source, 0x3666) and slow[4] == self.GOOP_SLOW
                 and 0 < slow[3] != instance > 0 and definition == self.FAN_THE_FLAMES
-                and bits == 0x4400 and (died is None or 0 <= t-died <= DEAD_HERO_HIT_WINDOW)):
+                and bits == 0x4400
+                and (died is None or 0 <= t-died <= DEAD_HERO_HIT_WINDOW
+                     or self.has_ignited_pool(source, t))):
             self.contacts[source, target] = t
 
     def observe(self, source, target, t, body, died):
         if (self.heroes.get(source, {}).get("template") != self.TEMPLATE
-                or not struct.unpack_from(">f", body, 8)[0] < 0.0
-                or (died is not None and t - died > DEAD_HERO_HIT_WINDOW)):
+                or not struct.unpack_from(">f", body, 8)[0] < 0.0):
             return
+        within_window = died is None or t - died <= DEAD_HERO_HIT_WINDOW
         # Fan the Flames refreshes a burning target on a basic attack.
         # A weapon hit alone cannot ignite it, and a pulse never refreshes it.
-        if body[12:16] == self.CONTACT or (
-            body[12:15] == self.WEAPON and self.active(source, target, t)
-        ):
+        if body[12:16] == self.CONTACT and (within_window or self.has_ignited_pool(source, t)):
+            self.contacts[source, target] = t
+        elif within_window and body[12:15] == self.WEAPON and self.active(source, target, t):
             self.contacts[source, target] = t
 
     def active(self, source, target, t):
@@ -706,7 +735,10 @@ class SkaarfBurns:
         return contact is not None and 0 <= t - contact <= self.SECONDS + TICK_SLACK
 
     def lingers(self, source, target, t, body):
-        return body[12:16] == self.BURN and self.active(source, target, t)
+        return (
+            (body[12:16] == self.BURN and self.active(source, target, t))
+            or (body[12:16] == self.CONTACT and self.has_ignited_pool(source, t))
+        )
 
 
 class AdagioFires:
@@ -5164,12 +5196,14 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         elif op in (OP_DESTROY_ENTITY, OP_ACTOR_DEAD) and len(body) >= 4:
             dead_id = struct.unpack_from(">I", body, 0)[0]
             destroyed_or_dead_entities.add(dead_id)
+            burns.retire_pool(dead_id)
             if op == OP_DESTROY_ENTITY and dead_id not in hero_set:
                 nonhero_death_times[dead_id].append(t)
         elif op in (OP_AUTO_MOVE, OP_ACTOR_DEATH, OP_ACTOR_RESPAWN, OP_ITEM_ACTIVATED) and len(body) >= 4:
             a = struct.unpack_from(">I", body, 0)[0]
             if op == OP_ACTOR_DEATH:
                 destroyed_or_dead_entities.add(a)
+                burns.retire_pool(a)
                 if a not in hero_set:
                     nonhero_death_times[a].append(t)
             if a in hero_set:
@@ -5360,6 +5394,13 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             if src in hero_set and df == AdagioFires.BUFF_DEF and len(body) >= 10:
                 adagio_fires.observe_buff(
                     src, tgt, df, struct.unpack_from(">e", body, 8)[0], t, hero_dead_since.get(src)
+                )
+            if (src in hero_set
+                    and df in (SkaarfBurns.GOOP_IGNITED, SkaarfBurns.POOL_LIFETIME)
+                    and len(body) >= 10):
+                burns.observe_pool_buff(
+                    tgt, src, entity_tpl.get(tgt), df,
+                    struct.unpack_from(">e", body, 8)[0], t, hero_dead_since.get(src)
                 )
             if src in hero_set and df >= 301 and df not in NON_HERO_HIGH_BUFF_DEFS:
                 team_hero_spec_buffs[hero_meta[src]["team"]] += 1

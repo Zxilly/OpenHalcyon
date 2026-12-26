@@ -1673,6 +1673,59 @@ class SkaarfBurnTests(unittest.TestCase):
                 self.assertFalse(self.passes(*late))
         self.assertFalse(self.passes(contact, (14.5, 1501, self.BURN), template=259))
 
+    def test_pre_death_ignited_goop_pool_bounds_contact_and_follow_up_burn(self):
+        def run(ignited_at=9.5, pool_dur=5.0, pool_tpl=375, destroy_at=None, hits=()):
+            data = frame(0, 0x03F3, hero(255, 1504, 1, 20))
+            data += frame(0, 0x03F3, hero(257, 1501, 2, 17))
+            pool_spawn = struct.pack(">III", pool_tpl, 0, 40016) + bytes(110)
+            events = [
+                (9.0, frame(9.0, 0x03F2, pool_spawn)),
+                (ignited_at, frame(ignited_at, 0x043E, AralWireTests.grant(40016, 1504, 492, -1.0, 10))),
+                (ignited_at, frame(ignited_at, 0x043E, AralWireTests.grant(40016, 1504, 39, pool_dur, 11))),
+                (10.0, frame(10.0, 0x0430, struct.pack(">II6x", 1504, 1501))),
+            ]
+            if destroy_at is not None:
+                events.append((destroy_at, frame(destroy_at, 0x040B, struct.pack(">IH", 40016, 0))))
+            for t, target, word in hits:
+                body = struct.pack(">IIf", target, 1504, -20.0) + bytes.fromhex(word) + bytes(6)
+                events.append((t, frame(t, 0x041E, body)))
+            data += b"".join(packet for _, packet in sorted(events, key=lambda event: event[0]))
+            return checks(data)["no_dead_hero_actions"]["pass"]
+
+        # Ignited at 9.5 (expires 14.5), Skaarf dies at 10.0, target enters at 14.3 (>4s after death)
+        # and burns through 18.3 (4.0s Fan the Flames).
+        self.assertTrue(run(
+            destroy_at=14.5,
+            hits=[(14.3, 1501, self.CONTACT), (14.8, 1501, self.BURN), (18.3, 1501, self.BURN)],
+        ))
+        # Burn beyond 4.0s from the pool contact fails.
+        self.assertFalse(run(
+            destroy_at=14.5,
+            hits=[(14.3, 1501, self.CONTACT), (18.4, 1501, self.BURN)],
+        ))
+        # Pool contact after 0x040B pool destruction fails.
+        self.assertFalse(run(
+            destroy_at=14.0,
+            hits=[(14.3, 1501, self.CONTACT)],
+        ))
+        # Pool contact after the 5.0s ignited lifetime expires fails.
+        self.assertFalse(run(
+            hits=[(14.6, 1501, self.CONTACT)],
+        ))
+        # Post-death ignition cannot arm a dead pool.
+        self.assertFalse(run(
+            ignited_at=10.5,
+            hits=[(14.3, 1501, self.CONTACT)],
+        ))
+        # Over-long (>5.0s) lifetime or non-pool template cannot arm a dead pool.
+        self.assertFalse(run(pool_dur=6.0, hits=[(14.3, 1501, self.CONTACT)]))
+        self.assertFalse(run(pool_tpl=376, hits=[(14.3, 1501, self.CONTACT)]))
+        # Weapon hit after 4.0s is still rejected even while an ignited pool is active.
+        self.assertFalse(run(
+            destroy_at=14.5,
+            hits=[(14.3, 1501, "00050000")],
+        ))
+
 
 def inara_spawn(x, z, flat=0.0):
     body = bytearray(hero(440, 1502, 1, 15)[:746])
