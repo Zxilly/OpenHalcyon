@@ -844,6 +844,9 @@ pub(crate) struct MirroredActor {
     pub(crate) hp_shields: ActorShieldState,
     /// Last advertised expiry by instance. Explicit mutations retire entries.
     pub(crate) active_buffs: HashMap<u32, u64>,
+    // A swallowed hero has no walk order. Fold projects this attachment
+    // through the mirror instead of the Rise and Blitz contact stream.
+    fold_devour: Option<u32>,
     lance_strafing: Option<u32>,
     pub(crate) rise_homeguard: Option<u32>,
     pub(crate) gwen_boomstick: Option<u32>,
@@ -856,7 +859,7 @@ pub(crate) struct MirroredActor {
     pub(crate) attack_override: Option<(u32, BuffDefinition)>,
     /// Actual grants survive loss of sight. Rechecking source visibility
     /// instead would slow a continuously connected client twice.
-    slow_grants: Vec<(u32, u32, BuffDefinition)>,
+    slow_grants: Vec<(u32, u32, BuffDefinition, u64)>,
     pub(crate) active_move: Option<MirroredMove>,
     pub(crate) stopped_sent: bool,
     pub(crate) last_visible_tick: Option<u64>,
@@ -1232,11 +1235,29 @@ impl ClientActorMirror {
                 else {
                     continue;
                 };
-                if actor
-                    .active_buffs
-                    .get(&prefix.instance)
-                    .is_some_and(|&until| until > tick)
+                // Sight reconciliation has already observed its own
+                // opening grants. They cannot retire an unseen predecessor.
+                let slow = actor
+                    .slow_grants
+                    .iter()
+                    .find(|&&(id, _, _, _)| id == prefix.instance);
+                if prefix.definition == BuffDefinition::Slow.as_raw()
+                    && slow.is_some_and(|&(_, _, _, issued)| issued == tick)
                 {
+                    continue;
+                }
+                if let Some(&until) = actor.active_buffs.get(&prefix.instance)
+                    && (until > tick
+                        || (until == tick
+                            && prefix.definition == BuffDefinition::Slow.as_raw()
+                            && (prefix.duration() * TICK_HZ as f32).fract() > 0.
+                            && slow.is_some_and(|&(_, source, def, _)| {
+                                source == prefix.source && def == BuffDefinition::Slow
+                            })))
+                {
+                    // A 0.150024 s pulse still occupies the slot at the
+                    // start of its fourth step. Retire it before handing
+                    // the slot back to the field on that same step.
                     let cancel = BuffMutation {
                         target: prefix.target,
                         instance: prefix.instance,
@@ -1479,6 +1500,7 @@ impl ClientActorMirror {
                 shields: ActorShieldState::default(),
                 hp_shields: ActorShieldState::default(),
                 active_buffs: HashMap::new(),
+                fold_devour: None,
                 lance_strafing: None,
                 rise_homeguard: None,
                 gwen_boomstick: None,
@@ -1981,6 +2003,7 @@ impl ClientActorMirror {
                     actor
                         .active_buffs
                         .retain(|&instance, _| instance == boots || instance == travel);
+                    actor.fold_devour = None;
                     actor.lance_strafing = None;
                     actor.rise_homeguard = None;
                     actor.gwen_boomstick = None;
@@ -2135,6 +2158,11 @@ impl ClientActorMirror {
                         unit.revealed_until = until;
                     }
                     match definition {
+                        Some(BuffDefinition::GrumpjawEaten)
+                            if hp_cap_world.is_some_and(|w| w.halcyon_fold_state().is_some()) =>
+                        {
+                            actor.fold_devour = Some(buff.prefix.instance);
+                        }
                         Some(BuffDefinition::CatherineMercilessPursuitSpeed) => {
                             actor.pursuit_until = 0;
                         }
@@ -2185,14 +2213,17 @@ impl ClientActorMirror {
                     // Fresh pulse handles expire locally without an explicit cancel.
                     actor.active_buffs.retain(|_, end| *end > tick);
                     actor.active_buffs.insert(buff.prefix.instance, until);
-                    actor.slow_grants.retain(|&(id, _, _)| {
+                    actor.slow_grants.retain(|&(id, _, _, _)| {
                         id != buff.prefix.instance
                             && actor.active_buffs.get(&id).is_some_and(|&end| end > tick)
                     });
                     if let Some(def) = slow {
-                        actor
-                            .slow_grants
-                            .push((buff.prefix.instance, buff.prefix.source, def));
+                        actor.slow_grants.push((
+                            buff.prefix.instance,
+                            buff.prefix.source,
+                            def,
+                            tick,
+                        ));
                     }
                 }
             }
@@ -2239,6 +2270,9 @@ impl ClientActorMirror {
                         }
                     } else {
                         actor.active_buffs.remove(&mutation.instance);
+                        if actor.fold_devour == Some(mutation.instance) {
+                            actor.fold_devour = None;
+                        }
                         if actor.lance_strafing == Some(mutation.instance) {
                             actor.lance_strafing = None;
                         }
@@ -2259,7 +2293,7 @@ impl ClientActorMirror {
                         }
                         actor
                             .slow_grants
-                            .retain(|&(id, _, _)| id != mutation.instance);
+                            .retain(|&(id, _, _, _)| id != mutation.instance);
                     }
                 }
             }
@@ -2994,7 +3028,7 @@ impl ClientActorMirror {
                         def == BuffDefinition::ItemPulseweaveSlow
                     }
                 };
-                actor.slow_grants.iter().any(|&(id, owner, def)| {
+                actor.slow_grants.iter().any(|&(id, owner, def, _)| {
                     owner == u32::from(wire_id(source))
                         && matches_grant(def)
                         && actor
@@ -3125,13 +3159,29 @@ impl ClientActorMirror {
                 (walk.x - authoritative.x).hypot(walk.y - authoritative.y)
                     >= PROTECTIVE_CORRECTION_MIN_DIST
             });
-        if error < PROTECTIVE_CORRECTION_MIN_DIST && !pursuit_anchor && !departure_anchor {
+        // Match the carry step in hero_wire::contacts. A victim placed
+        // by the carrier cannot predict the eight ticks between ordinary
+        // walk corrections. Keep the normal throttle after release.
+        const CARRY_STEP: f32 = 0.5;
+        let carried = mirrored.active_move.is_none()
+            && mirrored
+                .fold_devour
+                .and_then(|id| mirrored.active_buffs.get(&id))
+                // The final carrier step precedes the release on this tick.
+                .is_some_and(|&end| end >= tick);
+        let minimum = if carried {
+            CARRY_STEP
+        } else {
+            PROTECTIVE_CORRECTION_MIN_DIST
+        };
+        if error < minimum && !pursuit_anchor && !departure_anchor {
             return false;
         }
         // Avoid firing a reversal 0x042E within 0.20s of an explicit 0x03FB stop
         // (e.g. a jungle neutral hitting leash range and immediately walking home).
         const NON_HERO_CORRECTION_MIN_TICKS: u64 = 4;
-        if error <= PROTECTIVE_CORRECTION_MAX_DIST
+        if !carried
+            && error <= PROTECTIVE_CORRECTION_MAX_DIST
             && mirrored.active_move.is_none()
             && mirrored
                 .last_stop_tick
@@ -3142,7 +3192,9 @@ impl ClientActorMirror {
         // Rate-limit `<= 5u` `0x042E` micro-corrections (heroes: >= 8 ticks / 0.40s to eliminate
         // <= 0.35s glide-pull spam; non-heroes: >= 4 ticks / 0.20s to prevent <= 0.15s back-jumps).
         // Abnormal `> 5u` hero desyncs bypass this throttle and snap immediately via `0x0409(0) + 0x042E`.
-        let min_corr_ticks = if mirrored.is_hero {
+        let min_corr_ticks = if carried {
+            1
+        } else if mirrored.is_hero {
             Self::HERO_CORRECTION_MIN_TICKS
         } else {
             NON_HERO_CORRECTION_MIN_TICKS
@@ -3461,6 +3513,34 @@ mod tests {
     }
 
     #[test]
+    fn fractional_field_slow_retires_once_on_the_replacement_step() {
+        let mut mirror = ClientActorMirror::default();
+        let spawn = HeroSpawnBody::new(430, 0, 1502, 1, 18);
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        let pulse = crate::abilities::hero_wire::packets::apply_buff(
+            1502,
+            1505,
+            20594,
+            BuffDefinition::Slow,
+            0.15,
+        )
+        .unwrap();
+        mirror.observe_sent(&pulse, 1);
+        let mut opening = super::super::SeatTickFrame::default();
+        opening.phase1_declare_aoi.push(pulse.clone());
+        mirror.close_replaced_grants(1, &mut opening, &[BuffDefinition::Slow]);
+        assert_eq!(opening.phase1_declare_aoi, std::slice::from_ref(&pulse));
+        let mut frame = super::super::SeatTickFrame::default();
+        frame.phase4_impacts_health.push(pulse.clone());
+        for _ in 0..2 {
+            mirror.close_replaced_grants(5, &mut frame, &[BuffDefinition::Slow]);
+        }
+        assert_eq!(frame.phase4_impacts_health.len(), 2);
+        assert!(frame.phase4_impacts_health[0].is(Opcode::CancelBuff));
+        assert_eq!(frame.phase4_impacts_health[1], pulse);
+    }
+
+    #[test]
     fn rise_replacements_only_retire_still_live_grants_once() {
         let world = World::new(7, 6);
         let hero = world.entities.view(0);
@@ -3561,6 +3641,56 @@ mod tests {
                 .collect::<Vec<_>>(),
             [Opcode::MoveToCorrection]
         );
+    }
+
+    #[tokio::test]
+    async fn fold_devour_follows_the_carrier_only_while_eaten() {
+        let (_rooms, _, shared, _rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("standard_bots_solo", None, None);
+        let room = shared.lock().unwrap();
+        let mut mirror = ClientActorMirror::default();
+        let mut spawn = HeroSpawnBody::new(260, 0, 1500, 1, 16);
+        spawn.position = [0.; 3];
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        let grant = crate::abilities::hero_wire::packets::apply_buff(
+            1500,
+            1505,
+            9123,
+            BuffDefinition::GrumpjawEaten,
+            3.,
+        )
+        .unwrap();
+        mirror.observe_frame(&[grant], 1, 0, Some(&room.world));
+        let mut out = Vec::new();
+        for (tick, x, expected) in [(2, 0.22, false), (58, 0.66, true), (61, 1.32, true)] {
+            assert_eq!(
+                mirror.protective_position_sync(
+                    1,
+                    Position { x, y: 0. },
+                    unexpected_elevation,
+                    tick,
+                    &mut out
+                ),
+                expected
+            );
+        }
+        let end = BuffMutation {
+            target: 1500,
+            instance: 9123,
+            change: BuffChange::Cancel,
+            padding: &[],
+        }
+        .to_message()
+        .unwrap();
+        mirror.observe_sent(&end, 61);
+        assert!(!mirror.protective_position_sync(
+            1,
+            Position { x: 2., y: 0. },
+            unexpected_elevation,
+            63,
+            &mut out
+        ));
+        assert_eq!(out.len(), 2);
     }
 
     #[test]

@@ -35,7 +35,14 @@ pub(crate) fn retire_boomstick_timer(
     use halcyon_protocol::{
         BuffChange, BuffDefinition, BuffMutation, Fields, Opcode, ProjectileAction,
     };
-    for (index, hero) in room.world.entities.iter().take(SEATS).enumerate() {
+    let legacy = room.legacy_aral();
+    for (index, hero) in room
+        .world
+        .entities
+        .iter()
+        .take(room.seats.len())
+        .enumerate()
+    {
         if hero.type_id != EntityTemplate::Gwen.as_raw() || room.world.entities.hp(index) <= 0. {
             continue;
         }
@@ -55,16 +62,27 @@ pub(crate) fn retire_boomstick_timer(
             let Some(&end) = sent.active_buffs.get(&timer) else {
                 continue;
             };
-            let replaces = [&frame.phase1_declare_aoi, &frame.phase2_movement, &frame.phase3_cast_launch, &frame.phase4_impacts_health, &frame.phase5_cleanup_clock]
-                .into_iter().flatten().any(|m| {
-                    if ready {
-                        m.is(Opcode::ApplyBuffCompact) && matches!(m.fields(), Ok(Fields::BuffApplication(b))
-                            if b.prefix.target == actor && b.prefix.definition == BuffDefinition::GwenPerkReady.as_raw())
-                    } else {
-                        m.is(Opcode::FireProjectile) && matches!(m.fields(), Ok(Fields::Projectile(ProjectileAction::FireTracked(shot)))
-                            if shot.slots[0] == slot && shot.operand == projectile.operand)
-                    }
-                });
+            let replaces = [
+                &frame.phase1_declare_aoi,
+                &frame.phase2_movement,
+                &frame.phase3_cast_launch,
+                &frame.phase4_impacts_health,
+                &frame.phase5_cleanup_clock,
+            ].into_iter().flatten().any(|m| {
+                // In modern modes the projectile already carries a fresh
+                // recharge. attack_markers binds it to the periodic slot
+                // during flush, after the seat's replacement decisions.
+                if m.is(Opcode::ApplyBuffCompact)
+                    && let Ok(Fields::BuffApplication(b)) = m.fields()
+                    && b.prefix.target == actor
+                {
+                    return b.prefix.definition == BuffDefinition::GwenPerkReady.as_raw()
+                        || (!legacy && b.prefix.definition == BuffDefinition::GwenPerkTimer.as_raw());
+                }
+                legacy && !ready && m.is(Opcode::FireProjectile)
+                    && matches!(m.fields(), Ok(Fields::Projectile(ProjectileAction::FireTracked(shot)))
+                        if shot.slots[0] == slot && shot.operand == projectile.operand)
+            });
             if replaces || (ready && sent.visible) {
                 sent.active_buffs.remove(&timer);
                 if end > room.world.tick {
@@ -492,3 +510,69 @@ mod reroll_tests;
 mod shop_tests;
 #[cfg(test)]
 mod tests;
+/// Sight can open between the launch and arrival of a dash. Continue
+/// from the public reveal point, never replay the path through fog.
+pub(crate) fn resume_visible_dashes(
+    room: &mut Room,
+    frames: &mut [crate::replication::SeatTickFrame],
+) {
+    use halcyon_protocol::{ForcedMoveMode, PositionBody};
+    use halcyon_sim::{ForcedMoveKind, Position};
+    let tick = room.world.tick;
+    for (index, hero) in room.world.entities.iter().take(SEATS).enumerate() {
+        let Some((point, motion)) = room
+            .scene_views
+            .get(index)
+            .and_then(|view| view.mirror.get(hero.id))
+            .and_then(|sent| sent.slide_snapshot(tick))
+        else {
+            continue;
+        };
+        if motion.mode != ForcedMoveMode::Dash || motion.speed <= 0. {
+            continue;
+        }
+        let dest = Position {
+            x: motion.destination[0],
+            y: motion.destination[2],
+        };
+        for (view, frame) in room.scene_views.iter_mut().zip(&mut *frames) {
+            if view.mirror.in_forced_move(hero.id, tick)
+                || !view.mirror.get(hero.id).is_some_and(|a| a.visible)
+            {
+                continue;
+            }
+            let Some(anchor) = frame.phase1_declare_aoi.iter().find_map(|m| {
+                m.is(crate::Opcode::MoveToCorrection)
+                    .then(|| PositionBody::read_body(&m.body).ok())
+                    .flatten()
+                    .filter(|p| p.actor == motion.actor)
+            }) else {
+                continue;
+            };
+            let origin = Position {
+                x: anchor.x,
+                y: anchor.y,
+            };
+            if (origin.x - point.x).hypot(origin.y - point.y)
+                > motion.speed / halcyon_sim::TICK_HZ as f32
+                || origin == dest
+                || frame
+                    .phase2_movement
+                    .iter()
+                    .any(|m| m.forced_move().is_some_and(|f| f.actor == motion.actor))
+            {
+                continue;
+            }
+            view.mirror.mark_forced_move(
+                hero.id,
+                ForcedMoveKind::Dash,
+                origin,
+                dest,
+                motion.speed,
+                (origin.x - dest.x).hypot(origin.y - dest.y) / motion.speed,
+                tick,
+            );
+            frame.phase2_movement.insert(0, motion.encode_padded());
+        }
+    }
+}

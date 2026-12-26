@@ -405,8 +405,9 @@ impl Room {
             stage_pre_level_cast_energy(&events, &mut seat_frames);
         }
         defer_post_level_energy_sets(&self.world, &mut seat_frames);
+        aral::retire_boomstick_timer(self, &mut seat_frames);
         if legacy {
-            aral::retire_boomstick_timer(self, &mut seat_frames);
+            aral::resume_visible_dashes(self, &mut seat_frames);
             anchor_suri_strike(&events, &mut seat_frames);
             for (view, frame) in self.scene_views.iter().zip(&mut seat_frames) {
                 keep_dash_on_launch(&events, frame);
@@ -423,7 +424,7 @@ impl Room {
                 BlackfeatherUltBonusDefense, BlockDebuffs, ItemTravel, Slow,
             };
             let replacements: &[_] = if legacy {
-                &[ItemTravel]
+                &[ItemTravel, Slow]
             } else {
                 &[Slow, BlockDebuffs, BlackfeatherUltBonusDefense]
             };
@@ -2144,6 +2145,45 @@ mod surrender_tail_tests {
             [Message::position(1501, -14., 1.), dash]
         );
         assert!(frames[1].phase2_movement.is_empty());
+    }
+
+    #[tokio::test]
+    async fn blitz_muzzle_retires_the_witnessed_periodic_timer_before_rebinding() {
+        use halcyon_protocol::BuffDefinition;
+        let roster = ["Gwen", "Vox", "Kensei", "Hero016", "Yates", "Tony"];
+        let (_rooms, _, shared, _rx, opening) =
+            crate::protocol_invariants_tests::confirm_solo_roster(
+                "blitz_bots_solo",
+                Some(&roster),
+                None,
+                Some(20261244),
+            );
+        let mut room = shared.lock().unwrap();
+        room.scene_views[0].declarations(&opening);
+        let def = BuffDefinition::GwenPerkTimer;
+        let timer = scene::spawn_stage::periodic_instance(def, 1);
+        let sent = room.scene_views[0].mirror.get_mut(1).unwrap();
+        sent.visible = false;
+        sent.active_buffs.insert(timer, 21);
+        let mut frames = vec![crate::replication::SeatTickFrame::default()];
+        let muzzle =
+            crate::abilities::hero_wire::packets::apply_buff(1500, 1500, 9191, def, 1.025).unwrap();
+        frames[0].phase3_cast_launch.push(muzzle);
+        aral::retire_boomstick_timer(&mut room, &mut frames);
+        aral::retire_boomstick_timer(&mut room, &mut frames);
+        let [cancel] = frames[0].phase1_declare_aoi.as_slice() else {
+            panic!("one retirement before the launch")
+        };
+        assert!(cancel.is(Opcode::CancelBuff));
+        assert_eq!(cancel.buff_mutation().unwrap().instance, timer);
+        assert!(
+            !room.scene_views[0]
+                .mirror
+                .get(1)
+                .unwrap()
+                .active_buffs
+                .contains_key(&timer)
+        );
     }
 
     #[tokio::test]

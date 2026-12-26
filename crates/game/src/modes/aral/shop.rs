@@ -546,7 +546,10 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
             if boost == 0 {
                 *hidden = false;
             } else if let Some(position) = at {
-                if std::mem::take(hidden) && !room.world.in_spawn_stage(team, position) {
+                // A brief sighting on the ramp can start a shop visit
+                // without delivering another full platform pulse. Keep
+                // the unseen deadline until the hero actually departs.
+                if !room.world.in_spawn_stage(team, position) && std::mem::take(hidden) {
                     let instance = room.allocate_combat_buff_instance();
                     frame.phase1_declare_aoi.push(extended(
                         actor,
@@ -565,6 +568,7 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
                 let visit = if let Some(mut visit) = active {
                     if tick >= visit.stage_due {
                         platform_pulse(room, actor, out);
+                        room.scene_views[seat].aral_shop.hidden_stage[index] = false;
                         out.push(grant(room, actor, actor));
                         visit.stage_due = tick + STAGE_INTERVAL - tick % STAGE_INTERVAL;
                         visit.expires = tick + GRANT_TICKS;
@@ -848,6 +852,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sight_resumes_the_unfinished_dash_only_at_its_public_anchor() {
+        use halcyon_protocol::{ForcedMove, ForcedMoveMode};
+        fixture(|room, _| {
+            let dash = ForcedMove {
+                actor: 1500,
+                speed: 18.,
+                destination: [5., 0., 0.],
+                mode: ForcedMoveMode::Dash,
+            };
+            let sent = &mut room.scene_views[0].mirror;
+            sent.mark_forced_move(
+                1,
+                halcyon_sim::ForcedMoveKind::Dash,
+                Position::default(),
+                Position { x: 5., y: 0. },
+                18.,
+                5. / 18.,
+                10,
+            );
+            sent.observe_flush(&[dash.encode_padded()], 10);
+            room.world.tick = 11;
+            let reveal = &mut room.scene_views[1].mirror;
+            let spawn = HeroSpawnBody::new(257, 0, 1500, 1, 16);
+            reveal.observe_declaration(&spawn.encode(), 10, false);
+            let mut frames = [SeatTickFrame::default(), SeatTickFrame::default()];
+            frames[1]
+                .phase1_declare_aoi
+                .push(Message::position(1500, 0.9, 0.));
+            aral::resume_visible_dashes(room, &mut frames);
+            assert!(frames[1].phase2_movement.is_empty());
+            room.scene_views[1].mirror.set_visible(1, true, 11);
+            aral::resume_visible_dashes(room, &mut frames);
+            aral::resume_visible_dashes(room, &mut frames);
+            assert_eq!(frames[1].phase2_movement, [dash.encode_padded()]);
+            assert!(frames[0].phase2_movement.is_empty());
+        });
+    }
+
+    #[tokio::test]
     async fn aral_hidden_departure_restores_only_the_remaining_speed_once() {
         fixture(|room, _| {
             room.phase = crate::RoomPhase::Running;
@@ -859,8 +902,10 @@ mod tests {
             let now = room.world.tick;
             tick(room, now, actor, None);
             assert!(room.scene_views[0].aral_shop.hidden_stage[0]);
-            room.world.entities.set_position(0, Position::default());
             room.visible[0].insert(1);
+            tick(room, now + 1, actor, None);
+            assert!(room.scene_views[0].aral_shop.hidden_stage[0]);
+            room.world.entities.set_position(0, Position::default());
             let grants = tick(room, now + TICK_HZ, actor, None);
             let restored: Vec<_> = grants
                 .iter()

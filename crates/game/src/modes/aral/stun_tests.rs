@@ -6,6 +6,30 @@ use halcyon_types::{MatchHost, Reservation};
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
+#[test]
+fn a_delayed_windup_end_belongs_only_to_the_previous_witnessed_sweep() {
+    let cancel = |reference| {
+        CancelAbilityBody {
+            actor: 1505,
+            reference,
+            cancel_shared: 0,
+            is_item: 0,
+        }
+        .encode()
+    };
+    let mut seen = Witnesses::default();
+    let original = vec![cancel(3), cancel(4)];
+    let mut next = original.clone();
+    seen.retire_windups(21, &mut next);
+    assert_eq!(next, original);
+    seen.sweep(20, &[cancel(3)]);
+    seen.retire_windups(21, &mut next);
+    assert_eq!(next, [cancel(4)]);
+    let mut later = original.clone();
+    seen.retire_windups(22, &mut later);
+    assert_eq!(later, original);
+}
+
 fn stun() -> ActiveSimBuff {
     ActiveSimBuff {
         target: 1,

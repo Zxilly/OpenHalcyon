@@ -75,9 +75,37 @@ fn marker(buff: ActiveSimBuff) -> Message {
 }
 
 #[derive(Default)]
-pub(crate) struct Witnesses(std::collections::BTreeMap<(u32, u32), Option<u64>>);
+pub(crate) struct Witnesses(
+    std::collections::BTreeMap<(u32, u32), Option<u64>>,
+    Vec<(u64, CancelAbilityBody)>,
+);
 
 impl Witnesses {
+    // The attack reservation can be retired in the next simulation step
+    // when the stun arrived after the windup pass. Its selector was already
+    // cleared by this viewer's sweep. Never coalesce a later stun group.
+    fn sweep(&mut self, tick: u64, packets: &[Message]) {
+        self.1.retain(|(when, _)| *when == tick);
+        self.1.extend(
+            packets
+                .iter()
+                .filter(|m| m.is(crate::Opcode::CancelAbility))
+                .filter_map(|m| CancelAbilityBody::read_exact_or_padded(&m.body).ok())
+                .filter(|c| c.is_item == 0)
+                .map(|c| (tick, c)),
+        );
+    }
+
+    fn retire_windups(&self, tick: u64, batch: &mut Batch) {
+        if tick > 0 && self.1.first().is_some_and(|(when, _)| *when == tick - 1) {
+            batch.retain(|m| {
+                !m.is(crate::Opcode::CancelAbility)
+                    || !CancelAbilityBody::read_exact_or_padded(&m.body)
+                        .is_ok_and(|c| self.1.contains(&(tick - 1, c)))
+            });
+        }
+    }
+
     fn remember(&mut self, target: u32, instance: u32) {
         self.0.insert((target, instance), None);
     }
@@ -542,6 +570,7 @@ pub(crate) fn finish_observer(
     out: &mut Batch,
 ) {
     retain_cancellations(plan, view, out);
+    view.aral_stuns.retire_windups(world.tick, out);
     for fire in plan
         .events()
         .iter()
@@ -554,6 +583,7 @@ pub(crate) fn finish_observer(
             continue;
         };
         let mut group = contact.with_cleanup(interruptions.for_contact(contact));
+        view.aral_stuns.sweep(world.tick, &contact.packets);
         if let Some(flight) = launch(plan.events(), index, contact.buff, out) {
             let origin = flight.anchor(contact.buff.target);
             group[1] = origin.clone();
@@ -657,6 +687,7 @@ fn collect_opening(
             continue;
         };
         let flight = launch(events, index, buff, &frame.phase2_movement);
+        view.aral_stuns.sweep(tick, &contact.packets);
         interrupt(
             frame,
             contact.with_cleanup(cleanup),
@@ -677,6 +708,12 @@ pub(crate) fn collect_plan(
 ) {
     if !room.legacy_aral() {
         return;
+    }
+    for (view, frame) in room.scene_views.iter().zip(&mut *frames) {
+        view.aral_stuns
+            .retire_windups(room.world.tick, &mut frame.phase3_cast_launch);
+        view.aral_stuns
+            .retire_windups(room.world.tick, &mut frame.phase5_cleanup_clock);
     }
     for (index, event) in plan.events().iter().enumerate() {
         if let Some(fire) = arcane_fire(&room.world, event) {
