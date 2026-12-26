@@ -1,0 +1,193 @@
+{
+  "id": "aral_skye_lock_retreat",
+  "source_capture": "20260404_200352_2f7085e8/packets.bin",
+  "source_lines": [
+    13338,
+    13505
+  ],
+  "mode": "aral",
+  "subject_hero": "Skye",
+  "viewer": "teammate",
+  "level": 5,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Blackfeather",
+    "target_position": [
+      5.0,
+      0.0
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "attack_then_retreat",
+    "delay_ticks": 10
+  },
+  "step_ticks": 29,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_Homing",
+      "actor": "any",
+      "matcher": {
+        "kind": "projectile",
+        "operand": 108
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 605
+      },
+      "capture_instance": 6208
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 602
+      },
+      "capture_instance": 6210
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 603
+      },
+      "capture_instance": 6212
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 601
+      },
+      "capture_instance": 6211
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 604
+      },
+      "capture_instance": 6213
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 605
+      },
+      "capture_instance": 6208
+    },
+    {
+      "opcode": "ActionApplyBuff_Extended",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 606
+      },
+      "capture_instance": 6217
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 601
+      },
+      "capture_instance": 6211
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 604
+      },
+      "capture_instance": 6213
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 601
+      },
+      "capture_instance": 6211
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 602
+      },
+      "capture_instance": 6210
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 603
+      },
+      "capture_instance": 6212
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 602
+      },
+      "capture_instance": 6210
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionTimeoutBuff",
+      "definition": 605
+    },
+    {
+      "opcode": "ActionTimeoutBuff",
+      "definition": 601
+    }
+  ]
+}

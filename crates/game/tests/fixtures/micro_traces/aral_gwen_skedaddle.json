@@ -1,0 +1,88 @@
+{
+  "id": "aral_gwen_skedaddle",
+  "source_capture": "20260404_200352_2f7085e8/packets.bin",
+  "source_lines": [
+    6529,
+    6756
+  ],
+  "mode": "aral",
+  "subject_hero": "Gwen",
+  "viewer": "enemy",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Idris",
+    "target_position": [
+      4.0,
+      0.0
+    ],
+    "target_hp": null,
+    "talent_slot": 0,
+    "attack_lead_ticks": 16
+  },
+  "action": {
+    "kind": "skedaddle"
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -60.0
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 806
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 813
+      }
+    },
+    {
+      "opcode": "ActionModifyCooldown",
+      "actor": "subject",
+      "matcher": {
+        "kind": "cooldown",
+        "key": 893525851,
+        "value": 0.0,
+        "mode": 1
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

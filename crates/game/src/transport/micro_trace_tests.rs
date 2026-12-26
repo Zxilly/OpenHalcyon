@@ -220,6 +220,19 @@ struct MicroPreState {
     /// Mark the victim with Resonance before Sonic Zoom selects its targets.
     #[serde(default)]
     pulse_before_zoom: bool,
+    /// Start the victim's respawn boost before placing them in the lane.
+    #[serde(default)]
+    target_respawned: bool,
+    #[serde(default)]
+    walk_before_cast: bool,
+    #[serde(default)]
+    energy_pulse_before_cast: bool,
+    #[serde(default)]
+    walk_during_cast: Vec<u64>,
+    #[serde(default)]
+    barrage_lead_ticks: Option<u64>,
+    #[serde(default)]
+    spin_up: bool,
     hp: Option<f32>,
     energy: Option<f32>,
     gold: Option<f32>,
@@ -315,6 +328,21 @@ enum MicroAction {
         rank: Option<u8>,
     },
     BasicAttack,
+    /// Move after firing, while Jump Jets Pending is still active.
+    AttackThenRetreat {
+        delay_ticks: u64,
+    },
+    /// Build Bloodrage with real attacks before channeling Red Mist.
+    RedMist {
+        rank: u8,
+        cancel_ticks: Option<u64>,
+    },
+    /// Activate Skedaddle, then resume basic attacks.
+    Skedaddle,
+    /// Release Death From Above, then Suri Strike while the marker is active.
+    SkyeVolleyThenStrike {
+        delay_ticks: u64,
+    },
     StartRecall,
     CompleteRecall,
     DealLethalDamage {
@@ -526,6 +554,9 @@ enum PacketConstraint {
         operand: u16,
         y_bits: u32,
     },
+    BuffDuration {
+        seconds: f32,
+    },
     BuffStack {
         count: u32,
     },
@@ -553,6 +584,7 @@ struct ExpectedPacket {
     opcode: Opcode,
     actor: ActorRole,
     matcher: PacketConstraint,
+    capture_instance: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -622,6 +654,9 @@ enum PacketDetail {
         operand: u16,
         y_bits: u32,
     },
+    BuffDuration {
+        seconds: f32,
+    },
     BuffStack {
         count: u32,
     },
@@ -648,6 +683,7 @@ struct ActualPacket {
     actor: ActorRoleOnWire,
     detail: PacketDetail,
     buff_source: Option<u32>,
+    instance: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -743,6 +779,9 @@ impl PacketConstraint {
                     y_bits: y,
                 },
             ) => (operand, y_bits) == (actual, y),
+            (Self::BuffDuration { seconds }, PacketDetail::BuffDuration { seconds: actual }) => {
+                seconds == actual
+            }
             (Self::BuffStack { count }, PacketDetail::BuffStack { count: actual }) => {
                 count == actual
             }
@@ -810,6 +849,7 @@ impl ForbiddenPacket {
 
 /// Check the ordered chain and the forbidden packets, or describe both sides.
 fn check(fixture: &MicroTraceFixture, actual: &[ActualPacket]) -> Result<(), String> {
+    let mut instances = BTreeMap::new();
     let mut matched = vec![None; actual.len()];
     let mut next = 0;
     for (index, packet) in actual.iter().enumerate() {
@@ -818,6 +858,21 @@ fn check(fixture: &MicroTraceFixture, actual: &[ActualPacket]) -> Result<(), Str
             .get(next)
             .is_some_and(|expected| expected.accepts(*packet))
         {
+            if let Some(captured) = fixture.expected_sequence[next].capture_instance {
+                let live = packet
+                    .instance
+                    .ok_or_else(|| format!("step {next} missing instance"))?;
+                if instances
+                    .iter()
+                    .any(|(&key, &value)| (captured == key) != (live == value))
+                {
+                    return Err(format!(
+                        "{} step {next} expected instance {captured} but got {live} with bindings {instances:?}",
+                        fixture.id
+                    ));
+                }
+                instances.insert(captured, live);
+            }
             matched[index] = Some(next);
             next += 1;
         }
@@ -831,6 +886,25 @@ fn check(fixture: &MicroTraceFixture, actual: &[ActualPacket]) -> Result<(), Str
         })
         .collect();
     if next == fixture.expected_sequence.len() && forbidden.is_empty() {
+        // Ordered subsequences alone would also accept a spurious third
+        // cancellation. Compare multiplicities for each bound handle.
+        for (captured, live) in instances {
+            let expected_count = fixture
+                .expected_sequence
+                .iter()
+                .filter(|p| p.opcode == Opcode::CancelBuff && p.capture_instance == Some(captured))
+                .count();
+            let actual_count = actual
+                .iter()
+                .filter(|p| p.opcode == Opcode::CancelBuff && p.instance == Some(live))
+                .count();
+            if expected_count != actual_count {
+                return Err(format!(
+                    "{} instance {captured} expected {expected_count} cancellations, got {actual_count}",
+                    fixture.id
+                ));
+            }
+        }
         return Ok(());
     }
     let mut diff = format!(
@@ -1107,6 +1181,12 @@ impl Replay {
             });
         }
         let learned = match fixture.action {
+            MicroAction::RedMist { rank, .. } => Some((2, rank)),
+            MicroAction::Skedaddle => Some((1, 1)),
+            MicroAction::SkyeVolleyThenStrike { .. } => {
+                self.command(Command::Learn(AbilitySlot::C));
+                Some((1, 2))
+            }
             MicroAction::ActivateThenCast { slot, .. }
             | MicroAction::CastTargetAbility { slot }
             | MicroAction::CastAllyAbility { slot }
@@ -1196,6 +1276,35 @@ impl Replay {
         if let Some(gold) = state.gold {
             self.grant_gold(gold.trunc() as u32);
             self.grant_quarter_coins((gold.fract() * 4.) as u8);
+        }
+        if state.target_respawned {
+            let events = self
+                .client
+                .room
+                .lock()
+                .unwrap()
+                .world
+                .apply_true_damage(self.target, f32::MAX);
+            self.publish(events);
+            for _ in 0..RESPAWN_LIMIT_TICKS {
+                self.client.step(&[]);
+                if self.target_hp() > 0. {
+                    // All seven 253 pulses precede the first contact.
+                    for _ in 0..2 * TICK_HZ {
+                        self.client.step(&[]);
+                    }
+                    break;
+                }
+            }
+            assert!(
+                self.client
+                    .room
+                    .lock()
+                    .unwrap()
+                    .world
+                    .aral_respawn_speed_remaining_ticks(self.target)
+                    > 0
+            );
         }
         let subject_seat = self.subject_seat;
         let target_seat = self.target_index();
@@ -1747,6 +1856,21 @@ impl Replay {
         if matches!(fixture.action, MicroAction::KillSmallBear) {
             self.await_neutral_template(EntityTemplate::SmallBear);
         }
+        // #9537 regenerates before #9542 pays. Align the walking
+        // approach and cast windup with the next full-second pulse.
+        if state.energy_pulse_before_cast {
+            let mut room = self.client.room.lock().unwrap();
+            let max = room.world.entities.max_energy(self.subject_seat);
+            room.world.entities.set_energy(self.subject_seat, max - 1.);
+            drop(room);
+            let tick = self.client.room.lock().unwrap().world.tick;
+            const GOOP_WINDUP_TICKS: u64 = 3;
+            // One move command and the enemy viewer's sight update.
+            let walk = 2;
+            for _ in 0..(TICK_HZ - (tick + walk + GOOP_WINDUP_TICKS) % TICK_HZ) % TICK_HZ {
+                self.client.step(&[]);
+            }
+        }
         // Only a walking hero is stopped by a cast.
         if fixture
             .expected_sequence
@@ -2057,6 +2181,45 @@ impl Replay {
             // Recompute team sight after placing actors near the action.
             self.client.step(&[]);
         }
+        if matches!(fixture.action, MicroAction::RedMist { .. }) {
+            self.command(Command::Attack(self.target));
+            for _ in 0..ATTACK_LIMIT_TICKS * 2 {
+                self.client.step(&[]);
+                let mut room = self.client.room.lock().unwrap();
+                room.world.entities.set_hp(target_seat, 5000.);
+                if room.world.kit_resource(self.subject) >= 60. {
+                    break;
+                }
+            }
+            self.command(Command::Stop);
+            assert!(
+                self.client
+                    .room
+                    .lock()
+                    .unwrap()
+                    .world
+                    .kit_resource(self.subject)
+                    >= 60.
+            );
+        }
+        if state.spin_up {
+            self.command(Command::Attack(self.target));
+            for _ in 0..10 * TICK_HZ {
+                self.client.step(&[]);
+                self.client
+                    .room
+                    .lock()
+                    .unwrap()
+                    .world
+                    .entities
+                    .set_hp(target_seat, 5000.);
+            }
+            self.walk_back();
+            self.command(Command::Stop);
+            for _ in 0..TICK_HZ / 2 {
+                self.client.step(&[]);
+            }
+        }
         if state.pulse_before_zoom {
             for _ in 0..3 {
                 self.command(Command::Learn(AbilitySlot::B));
@@ -2069,12 +2232,24 @@ impl Replay {
                 self.client.step(&[]);
             }
         }
+        if let Some(lead) = state.barrage_lead_ticks {
+            for _ in 0..3 {
+                self.command(Command::Learn(AbilitySlot::A));
+            }
+            self.request_point_cast(AbilitySlot::A, Position { x: -8., y: 0. });
+            for _ in 1..lead {
+                self.client.step(&[]);
+            }
+        }
         if let Some(lead) = state.attack_lead_ticks {
             self.command(Command::Attack(self.target));
             for _ in 1..lead {
                 self.client.step(&[]);
             }
             self.command(Command::MoveTo(self.subject_position()));
+        }
+        if state.walk_before_cast {
+            self.walk_back();
         }
         self.packets_since(0);
         for definition in &state.active_buffs {
@@ -2110,6 +2285,12 @@ impl Replay {
         panic!("the first blood setup produced no credited hero kill");
     }
 
+    fn walk_back(&mut self) {
+        let mut point = self.subject_position();
+        point.x -= 12.;
+        self.command(Command::MoveTo(point));
+    }
+
     fn subject_position(&self) -> Position {
         let room = self.client.room.lock().unwrap();
         room.world.entities.position(SUBJECT_SEAT)
@@ -2133,7 +2314,11 @@ impl Replay {
 
     fn request_target_cast(&mut self, slot: AbilitySlot, target: u32) {
         let request = RequestTargetAbilityBody {
-            target: u32::from(wire_id(target)),
+            target: if target == u32::MAX {
+                target
+            } else {
+                u32::from(wire_id(target))
+            },
             selector: self.primary_selector(slot),
         }
         .encode_padded();
@@ -2787,6 +2972,62 @@ impl Replay {
                 target: CastTarget::SelfCast,
             }),
             MicroAction::BasicAttack => self.command(Command::Attack(self.target)),
+            MicroAction::AttackThenRetreat { delay_ticks } => {
+                self.command(Command::Attack(self.target));
+                for _ in 1..delay_ticks {
+                    self.client.step(&[]);
+                }
+                self.walk_back();
+            }
+            MicroAction::Skedaddle => {
+                self.request_target_cast(AbilitySlot::B, u32::MAX);
+                self.command(Command::Attack(self.target));
+            }
+            MicroAction::RedMist { cancel_ticks, .. } => {
+                self.request_target_cast(AbilitySlot::C, u32::MAX);
+                if let Some(delay) = cancel_ticks {
+                    for _ in 1..delay {
+                        self.client.step(&[]);
+                    }
+                    let slots =
+                        halcyon_data::lookup_hero_ability_slots(EntityTemplate::Rona).unwrap();
+                    let selector = (0..=u8::MAX)
+                        .find(|&key| {
+                            slots.entry(key).is_some_and(|entry| {
+                                entry.ability_id == "Ability__Rona__CancelWhirlwind"
+                            })
+                        })
+                        .unwrap();
+                    let cancel = RequestTargetAbilityBody {
+                        target: u32::MAX,
+                        selector,
+                    }
+                    .encode_padded();
+                    self.client
+                        .room
+                        .lock()
+                        .unwrap()
+                        .receive(SUBJECT_SEAT, 0, cancel)
+                        .unwrap();
+                    self.client.step(&[]);
+                }
+            }
+            MicroAction::SkyeVolleyThenStrike { delay_ticks } => {
+                let aim = self
+                    .client
+                    .room
+                    .lock()
+                    .unwrap()
+                    .world
+                    .entities
+                    .position(TARGET_SEAT);
+                self.request_point_cast(AbilitySlot::C, aim);
+                for _ in 1..delay_ticks {
+                    self.client.step(&[]);
+                }
+                self.walk_back();
+                self.request_point_cast(AbilitySlot::B, aim);
+            }
             MicroAction::StartRecall => self.command(Command::Recall),
             MicroAction::CompleteRecall => return self.complete_recall(),
             MicroAction::DealLethalDamage { damage } => self.kill(damage),
@@ -3114,6 +3355,14 @@ impl Replay {
                     actor,
                     detail,
                     buff_source,
+                    instance: if buff_source.is_some() {
+                        word(&message.body, BUFF_INSTANCE_OFFSET)
+                    } else {
+                        message
+                            .buff_mutation()
+                            .map(|m| m.instance)
+                            .or_else(|| message.buff_stack().map(|m| m.instance))
+                    },
                 });
             }
         }
@@ -3238,6 +3487,14 @@ fn decode(message: &Message, definitions: &mut BTreeMap<u32, u16>) -> PacketDeta
                 }
                 _ => None,
             },
+            Some(Opcode::ModifyBuffDuration) => {
+                message.buff_mutation().and_then(|m| match m.change {
+                    halcyon_protocol::BuffChange::Duration(seconds) => {
+                        Some(PacketDetail::BuffDuration { seconds })
+                    }
+                    _ => None,
+                })
+            }
             Some(Opcode::ModifyBuffStack) => message
                 .buff_stack()
                 .map(|stack| PacketDetail::BuffStack { count: stack.count }),
@@ -3303,8 +3560,19 @@ fn replay(fixture: &MicroTraceFixture) -> Vec<ActualPacket> {
     let mut replay = Replay::open(fixture);
     replay.prepare(fixture);
     let start = replay.act(fixture);
-    for _ in 1..fixture.step_ticks {
-        replay.client.step(&[]);
+    for tick in 1..fixture.step_ticks {
+        if let Some(turn) = fixture
+            .pre_state
+            .walk_during_cast
+            .iter()
+            .position(|&t| t == tick)
+        {
+            let mut goal = replay.subject_position();
+            goal.x += if turn % 2 == 0 { -6. } else { 6. };
+            replay.command(Command::MoveTo(goal));
+        } else {
+            replay.client.step(&[]);
+        }
     }
     if let MicroAction::ActivatePointItem {
         item_id: STARTER_SCOUT_CAM_INSTANCE,
@@ -7009,6 +7277,106 @@ async fn micro_trace_aral_item_upgrade_contraption() {
 }
 
 #[tokio::test]
+async fn micro_trace_aral_skye_piercing_barrage() {
+    assert_micro_trace("aral_skye_piercing_barrage");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skye_lock_retreat() {
+    assert_micro_trace("aral_skye_lock_retreat");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skye_suri_salvo() {
+    assert_micro_trace("aral_skye_suri_salvo");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skye_cluster_stun() {
+    assert_micro_trace("aral_skye_cluster_stun");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skye_locked_barrage() {
+    assert_micro_trace("aral_skye_locked_barrage");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_saw_spin_up() {
+    assert_micro_trace("aral_saw_spin_up");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_saw_strafe_cancel() {
+    assert_micro_trace("aral_saw_strafe_cancel");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_saw_serpent_mask() {
+    assert_micro_trace("aral_saw_serpent_mask");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_skedaddle() {
+    assert_micro_trace("aral_gwen_skedaddle");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_aces_high() {
+    assert_micro_trace("aral_gwen_aces_high");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_boomstick_cycle() {
+    assert_micro_trace("aral_gwen_boomstick_cycle");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_goop_slow() {
+    assert_micro_trace("aral_skaarf_goop_slow");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_spawn_interrupt() {
+    assert_micro_trace("aral_skaarf_spawn_interrupt");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_red_mist_drained() {
+    assert_micro_trace("aral_rona_red_mist_drained");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_red_mist_cancel() {
+    assert_micro_trace("aral_rona_red_mist_cancel");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_gauntlet() {
+    assert_micro_trace("aral_ardan_gauntlet");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_vanguard_slow() {
+    assert_micro_trace("aral_ardan_vanguard_slow");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_vox_resonant_attack() {
+    assert_micro_trace("aral_vox_resonant_attack");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_overload_dash() {
+    assert_micro_trace("aral_alpha_overload_dash");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_turret_unlock() {
+    assert_micro_trace("aral_ylva_turret_unlock");
+}
+
+#[tokio::test]
 async fn micro_trace_aral_rona_ruptured_ground() {
     assert_micro_trace("aral_rona_ruptured_ground");
 }
@@ -7106,6 +7474,7 @@ async fn micro_trace_rejects_a_forbidden_cancel() {
             definition: Some(HEALING_FLASK_BUFF),
         },
         buff_source: None,
+        instance: None,
     });
     let diff = check(&fixture, &actual).unwrap_err();
     assert!(diff.contains("forbidden packet"), "{diff}");

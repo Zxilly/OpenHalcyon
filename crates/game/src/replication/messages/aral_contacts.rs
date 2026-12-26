@@ -1,0 +1,543 @@
+//! ARAL sequences spanning the movement, combat and ability projectors.
+//! Work only on packets already addressed to this viewer.
+use super::wire_id;
+use crate::Room;
+use crate::replication::{Batch, attack_reveal_buff_message, buff_grant_key, npc_attack};
+use halcyon_data::{
+    CombatChildTemplate, EntityTemplate, GWEN_BOOMSTICK_PROJECTILE, hero_basic_attack_profile,
+};
+use halcyon_protocol::{
+    ActorResource, AttributeChange, BuffApplication, BuffChange, BuffDefinition as Def, BuffExtras,
+    BuffMutation, BuffPrefix, ClearAbilityOverrideBody, EntitySpawnBody, Fields, ImpactBody,
+    Message, Opcode, PlayPointAbilityBody, ProjectileAction, ResourceChange,
+};
+use halcyon_sim::NativeItemStat;
+
+fn grant(m: &Message, actor: u32, def: Def) -> bool {
+    buff_grant_key(m) == Some((actor, actor, def.as_raw()))
+}
+
+fn cancel(target: u32, instance: u32) -> Message {
+    BuffMutation {
+        target,
+        instance,
+        change: BuffChange::Cancel,
+        padding: &[0; 6],
+    }
+    .to_message()
+    .expect("fixed buff cancellation")
+}
+
+fn point(m: &Message, actor: u32) -> bool {
+    m.is(Opcode::PlayPointAbility)
+        && PlayPointAbilityBody::read_exact_or_padded(&m.body).is_ok_and(|p| p.actor == actor)
+}
+
+fn debit(m: &Message, actor: u32, resource: ActorResource) -> bool {
+    ResourceChange::read(m)
+        .is_some_and(|r| r.actor == actor && r.resource() == resource && r.value < 0.)
+}
+
+pub(crate) fn remember_skye(
+    room: &Room,
+    events: &[halcyon_sim::Event],
+    frames: &mut [crate::replication::SeatTickFrame],
+) {
+    use halcyon_sim::{CombatEvent, Event, ImpactEffect};
+    if !events.iter().any(|e| {
+        matches!(
+            e,
+            Event::Combat(
+                CombatEvent::BuffRemoved { .. }
+                    | CombatEvent::Damage {
+                        effect: ImpactEffect::SkyeBarrage {
+                            lock_refresh: Some(_),
+                            ..
+                        },
+                        ..
+                    }
+            )
+        )
+    }) {
+        return;
+    }
+    let mut grants = Vec::new();
+    room.ability_wire
+        .resume_skye(room.world.tick, &|_| true, &mut grants);
+    if grants.is_empty() {
+        return;
+    }
+    let before: std::sync::Arc<[_]> = grants
+        .iter()
+        .filter_map(|m| match m.fields() {
+            Ok(Fields::BuffApplication(b)) => Some(b.prefix),
+            _ => None,
+        })
+        .collect();
+    for frame in frames {
+        frame.skye_before = Some(before.clone());
+    }
+}
+
+/// A grant projected into several seats in the same flush must keep a
+/// single instance, including when one seat has a private movement history.
+#[derive(Default)]
+pub(crate) struct Grants(std::collections::HashMap<(u32, Def), u32>);
+
+impl Grants {
+    fn instance(&mut self, room: &Room, actor: u32, def: Def) -> u32 {
+        *self
+            .0
+            .entry((actor, def))
+            .or_insert_with(|| room.allocate_combat_buff_instance())
+    }
+}
+
+pub(crate) fn finish(
+    room: &Room,
+    seat: usize,
+    batch: &mut Batch,
+    before: &[BuffPrefix],
+    grants: &mut Grants,
+) {
+    if !batch.iter().any(|m| {
+        matches!(
+            m.known_opcode(),
+            Some(
+                Opcode::PlayTargetAbility
+                    | Opcode::PlayPointAbility
+                    | Opcode::EntitySpawn
+                    | Opcode::CancelBuff
+                    | Opcode::ApplyBuffCompact
+                    | Opcode::ModifyBuffStack
+                    | Opcode::FireProjectile
+                    | Opcode::MoveTo
+                    | Opcode::MoveToCorrection
+            )
+        )
+    }) {
+        return;
+    }
+    for (index, hero) in room
+        .world
+        .entities
+        .iter()
+        .take(room.seats.len())
+        .enumerate()
+    {
+        let actor = u32::from(wire_id(hero.id));
+        match EntityTemplate::from_raw(hero.type_id) {
+            Some(EntityTemplate::Saw) => saw(room, seat, index, batch, grants),
+            Some(EntityTemplate::Skye) => skye(room, seat, index, batch, before, grants),
+            Some(EntityTemplate::Gwen) => gwen(room, seat, index, batch),
+            Some(EntityTemplate::Ardan) => {
+                // 8454884c #22517..22. The warning belongs to the caster
+                // even though the marker is addressed to the child.
+                if let Some(marker) = batch.iter().position(|m| {
+                    m.is(Opcode::EntitySpawn)
+                        && EntitySpawnBody::read_body(&m.body).is_ok_and(|spawn| {
+                            spawn.template
+                                == u32::from(
+                                    CombatChildTemplate::ArdanArenaWarningIndicator.as_raw(),
+                                )
+                                && spawn.owner_actor() == Some(actor)
+                        })
+                }) && !batch[..marker]
+                    .iter()
+                    .any(|m| grant(m, actor, Def::Revealed))
+                    && let Some(reveal) = attack_reveal_buff_message(
+                        hero.id,
+                        grants.instance(room, actor, Def::Revealed),
+                        Def::Revealed,
+                    )
+                {
+                    batch.insert(marker, reveal);
+                }
+            }
+            Some(EntityTemplate::Skaarf) => {
+                // A paid Goop deferred behind regeneration must retain
+                // the cast stop between debit and play (#9542..44).
+                // Require the visible caster's anchor, never a fog-only play.
+                const GOOP_WINDUP_TICKS: u64 = 3;
+                if let Some(cost) = batch.windows(3).position(|w| {
+                    debit(&w[0], actor, ActorResource::Energy)
+                        && point(&w[1], actor)
+                        && w[2].is(Opcode::MoveToCorrection)
+                        && halcyon_protocol::PositionBody::read_body(&w[2].body)
+                            .is_ok_and(|p| p.actor == actor)
+                }) && room.scene_views[seat]
+                    .mirror
+                    .get(hero.id)
+                    .and_then(|m| m.last_stop_tick)
+                    .is_some_and(|tick| room.world.tick.saturating_sub(tick) < GOOP_WINDUP_TICKS)
+                {
+                    let origin = room.world.entities.position(index);
+                    batch.insert(
+                        cost + 1,
+                        crate::replication::slots::point_move::stop(&room.world, hero.id, origin),
+                    );
+                }
+            }
+            Some(EntityTemplate::Rona) if room.world.entities.ability_ranks(index)[2] == 1 => {
+                // Rank one (#25545 and #25776) pays before subsequent
+                // layers. The opening pair and rank two (#50957) do not.
+                for i in 0..batch.len().saturating_sub(2) {
+                    if batch[i]
+                        .buff_stack()
+                        .is_some_and(|s| s.target == actor && s.count > 2)
+                        && ResourceChange::read(&batch[i + 1]).is_some_and(|r| {
+                            r.actor == actor
+                                && r.resource() == ActorResource::FortifiedHealth
+                                && r.value > 0.
+                        })
+                        && debit(&batch[i + 2], actor, ActorResource::SecondaryResource)
+                        && room.world.rona_whirlwind_active(hero.id)
+                    {
+                        batch[i..=i + 2].rotate_right(1);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+// 36d93919 #22186..22406. Refresh applications have their own IDs.
+// A movement interruption retires the first grant twice, never a refresh.
+fn saw(room: &Room, seat: usize, index: usize, batch: &mut Batch, grants: &mut Grants) {
+    let id = room.world.entities[index].id;
+    let actor = u32::from(wire_id(id));
+    let view = &room.scene_views[seat];
+    let first = crate::modes::scene::spawn_stage::periodic_instance(Def::SawStrafe, id);
+    let live = view
+        .mirror
+        .get(id)
+        .and_then(|a| a.active_buffs.get(&first))
+        .is_some_and(|&end| end > room.world.tick);
+    let Some((play, target)) = batch.iter().enumerate().find_map(|(i, m)| {
+        npc_attack::actors(m).and_then(|(source, target)| (source == id).then_some((i, target)))
+    }) else {
+        if live
+            && room
+                .world
+                .entities
+                .walked_position(index, room.world.tick)
+                .is_some()
+        {
+            batch.extend([cancel(actor, first), cancel(actor, first)]);
+        }
+        return;
+    };
+    let mut end = play + 1;
+    while batch.get(end).is_some_and(|m| {
+        (m.is(Opcode::MoveToCorrection)
+            && halcyon_protocol::PositionBody::read_body(&m.body).is_ok_and(|p| p.actor == actor))
+            || grant(m, actor, Def::Revealed)
+            || grant(m, actor, Def::GloballyVisible)
+    }) {
+        end += 1;
+    }
+    let instance = if live {
+        grants.instance(room, actor, Def::SawStrafe)
+    } else {
+        first
+    };
+    let strafe = BuffApplication {
+        prefix: BuffPrefix::timed_self(actor, instance, Def::SawStrafe, 1.5),
+        extras: Some(BuffExtras {
+            stacks: 1,
+            words: [0, 0, u32::from(wire_id(target)), 0],
+        }),
+        suffix: &[0; 4],
+    }
+    .to_message()
+    .expect("SAW target marker");
+    batch.insert(end, strafe);
+    // Spin Up was collected with the stat changes in phase one. It is
+    // part of this release, between the target marker and the muzzle.
+    if let Some(i) = batch[..play]
+        .iter()
+        .position(|m| grant(m, actor, Def::SawHeroicPerkSpinUp) && m.is(Opcode::ApplyBuffCompact))
+    {
+        let mut n = 1;
+        while i + n < play
+            && AttributeChange::read(&batch[i + n]).is_some_and(|a| {
+                a.actor == actor
+                    && (a.index == NativeItemStat::AttackSpeed.wire_index()
+                        || a.index == NativeItemStat::MoveSpeedFlat.wire_index())
+            })
+        {
+            n += 1;
+        }
+        batch[i..=end].rotate_left(n);
+    }
+}
+
+// A moving hit grants Jump Jets before either victim marker. The
+// movement pass can also consume the pending grant on a route change
+// while Jets are active (#39670..72, #39752..54 and #39873..75).
+fn barrage(room: &Room, index: usize, batch: &mut Batch, refresh: bool, grants: &mut Grants) {
+    let id = room.world.entities[index].id;
+    let actor = u32::from(wire_id(id));
+    let Some(start) = batch
+        .iter()
+        .position(|m| grant(m, actor, Def::SkyeJumpJetsPending))
+    else {
+        return;
+    };
+    let Ok(Fields::BuffApplication(pending)) = batch[start].fields() else {
+        return;
+    };
+    let Some(pair) = batch.windows(2).position(|w| {
+        w[0].is(Opcode::CancelBuff)
+            && w[0]
+                .buff_mutation()
+                .is_some_and(|m| m.target == actor && m.instance == pending.prefix.instance)
+            && grant(&w[1], actor, Def::SkyeJumpJets)
+    }) else {
+        return;
+    };
+    let Some(last) = batch[start + 1..]
+        .iter()
+        .position(|m| {
+            buff_grant_key(m).is_some_and(|(_, source, def)| {
+                source == actor && def == Def::SkyeBarrageHit.as_raw()
+            })
+        })
+        .map(|i| i + start + 1)
+    else {
+        return;
+    };
+    if pair != start + 1 && pair <= last {
+        return;
+    }
+    if pair > last {
+        batch[start + 1..pair + 2].rotate_right(2);
+    }
+    if refresh && grant(&batch[start + 2], actor, Def::SkyeJumpJets) {
+        let end = last + if pair > last { 2 } else { 0 };
+        let Ok(Fields::BuffApplication(mut jets)) = batch[start + 2].fields() else {
+            return;
+        };
+        jets.prefix.instance = grants.instance(room, actor, Def::SkyeJumpJets);
+        let pos = room.world.entities.position(index);
+        let update = [
+            Message::position(wire_id(id), pos.x, pos.y),
+            batch[start + 1].clone(),
+            jets.to_message().expect("refreshed Jump Jets"),
+        ];
+        batch.splice(end + 1..end + 1, update);
+    }
+}
+
+fn skye(
+    room: &Room,
+    seat: usize,
+    index: usize,
+    batch: &mut Batch,
+    before: &[BuffPrefix],
+    grants: &mut Grants,
+) {
+    let id = room.world.entities[index].id;
+    let actor = u32::from(wire_id(id));
+    let now = room.world.tick;
+    let walking = room
+        .world
+        .entities
+        .walked_position(index, now.saturating_sub(1));
+    if room.world.skye_barrage_remaining_ticks(id).is_some() {
+        let turn = room.scene_views[seat].slot(id).is_some_and(|slot| {
+            batch.iter().any(|m| {
+                m.is(Opcode::MoveTo)
+                    && halcyon_protocol::MoveToBody::read_body(&m.body)
+                        .is_ok_and(|b| b.selector == slot)
+            })
+        });
+        barrage(
+            room,
+            index,
+            batch,
+            turn && before
+                .iter()
+                .any(|b| b.target == actor && b.definition == Def::SkyeJumpJets.as_raw()),
+            grants,
+        );
+    }
+    // The two-shot salvo's first launch and the dash grant precede
+    // physical movement (#8611..14, #19006..9).
+    if let Some(dash) = batch
+        .iter()
+        .position(|m| grant(m, actor, Def::SkyeSuriStrike))
+        && let Some(motion) = batch[..dash]
+            .iter()
+            .position(|m| m.forced_move().is_some_and(|f| f.actor == actor))
+    {
+        batch[motion..=dash].rotate_left(1);
+        if let Some(reveal) = batch[..dash]
+            .iter()
+            .position(|m| grant(m, actor, Def::Revealed))
+        {
+            if walking.is_some()
+                && let Ok(Fields::BuffApplication(mut travel)) = batch[dash - 1].fields()
+            {
+                travel.extras = None;
+                travel.suffix = &[0; 6];
+                batch[dash - 1] = travel.to_message().expect("moving Suri Strike");
+            }
+            if !batch[..reveal].iter().any(|m| {
+                m.is(Opcode::MoveToCorrection)
+                    && halcyon_protocol::PositionBody::read_body(&m.body)
+                        .is_ok_and(|b| b.actor == actor)
+            }) {
+                let pos = walking.unwrap_or_else(|| room.world.entities.position(index));
+                batch.insert(reveal, Message::position(wire_id(id), pos.x, pos.y));
+            }
+        }
+    }
+    // 2f7085e8 #13500..05. A live range break clears both pairs.
+    // Death, expiry and retarget do not carry all four cancellations.
+    let Some(i) = batch.windows(4).position(|w| {
+        if !w.iter().all(|m| m.is(Opcode::CancelBuff)) {
+            return false;
+        }
+        let [Some(a), Some(b), Some(c), Some(d)] =
+            [&w[0], &w[1], &w[2], &w[3]].map(|m| m.buff_mutation())
+        else {
+            return false;
+        };
+        a.target != actor
+            && a.target == b.target
+            && c.target == actor
+            && d.target == actor
+            && [
+                (a, Def::SkyeLockedOnTarget),
+                (b, Def::SkyeHardLockIndicator),
+                (c, Def::SkyeLockedOnSkye),
+                (d, Def::SkyeCircleStrafing),
+            ]
+            .iter()
+            .all(|(m, def)| {
+                before.iter().any(|p| {
+                    p.target == m.target
+                        && p.source == actor
+                        && p.instance == m.instance
+                        && p.definition == def.as_raw()
+                })
+            })
+    }) else {
+        return;
+    };
+    batch[i..i + 4].rotate_left(2);
+    batch.insert(i + 4, batch[i + 2].clone());
+    batch.insert(i + 2, batch[i].clone());
+}
+
+fn gwen(room: &Room, seat: usize, index: usize, batch: &mut Batch) {
+    let id = room.world.entities[index].id;
+    let actor = u32::from(wire_id(id));
+    let Some(slot) = room.scene_views[seat].slot(id) else {
+        return;
+    };
+    let profile = hero_basic_attack_profile(EntityTemplate::Gwen).expect("Gwen attack profile");
+    if room.world.entities.hp(index) <= 0. {
+        return;
+    }
+    let charged = room.world.gwen_boomstick_ready(id);
+    if charged {
+        // A reconnect can occur partway through recharge. Close its
+        // timer as soon as the authoritative ready override returns.
+        let timer = crate::modes::scene::spawn_stage::periodic_instance(Def::GwenPerkTimer, id);
+        if let Some(ready) = batch
+            .iter()
+            .position(|m| grant(m, actor, Def::GwenPerkReady))
+            && room.scene_views[seat]
+                .mirror
+                .get(id)
+                .is_some_and(|a| a.active_buffs.contains_key(&timer))
+        {
+            batch.insert(
+                ready,
+                BuffMutation {
+                    target: actor,
+                    instance: timer,
+                    change: BuffChange::Timeout,
+                    padding: &[0; 6],
+                }
+                .to_message()
+                .expect("Boomstick timer expiry"),
+            );
+        }
+    }
+    // Every ordinary shot restarts 808 at the muzzle, including the
+    // two surrounding Skedaddle (2f7085e8 #6588..89 and #6755..56).
+    let mut ordinary_launch = None;
+    for (i, message) in batch
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, m)| m.is(Opcode::FireProjectile))
+    {
+        if let Ok(Fields::Projectile(ProjectileAction::FireTracked(mut shot))) = message.fields()
+            && shot.slots[0] == slot
+            && profile
+                .projectile
+                .is_some_and(|p| p.operand == shot.operand)
+        {
+            if charged {
+                shot.profile_word = GWEN_BOOMSTICK_PROJECTILE.muzzle_primary;
+                shot.operand = GWEN_BOOMSTICK_PROJECTILE.operand;
+                *message = ProjectileAction::FireTracked(shot)
+                    .message()
+                    .expect("charged shot");
+            } else {
+                ordinary_launch = Some(i);
+            }
+        }
+    }
+    // The timer belongs to the cancellation/override group, before
+    // the impact on the victim (#21478..84, #21531).
+    if let Some(clear) = batch.windows(5).position(|w| {
+        w[0].is(Opcode::CancelBuff)
+            && w[0].buff_mutation().is_some_and(|m| m.target == actor)
+            && w[1..]
+                .iter()
+                .zip([
+                    0,
+                    profile.default_selector,
+                    profile.alt_selector,
+                    profile.crit_selector,
+                ])
+                .all(|(m, key)| {
+                    m.is(Opcode::ClearAbilityOverride)
+                        && ClearAbilityOverrideBody::read_exact_or_padded(&m.body)
+                            .is_ok_and(|b| b.actor == actor && b.key == u32::from(key))
+                })
+    }) {
+        batch.insert(clear + 5, boomstick_timer(&room.world, id));
+        if let Some(hit) = batch[..clear].iter().position(|m| {
+            m.is(Opcode::HealthImpact)
+                && ImpactBody::read_body(&m.body).is_ok_and(|h| h.source == actor && h.operand < 0.)
+        }) {
+            batch[hit..clear + 6].rotate_right(6);
+        }
+    } else if let Some(launch) = ordinary_launch {
+        batch.insert(launch + 1, boomstick_timer(&room.world, id));
+    }
+}
+
+pub(super) fn boomstick_timer(world: &halcyon_sim::World, id: u32) -> Message {
+    let index = world.entities.gameplay_index(id).expect("Gwen actor");
+    let speed = world.entities.view(index).replicated_stats().attack_speed;
+    let instance = crate::modes::scene::spawn_stage::periodic_instance(Def::GwenPerkTimer, id);
+    BuffApplication {
+        prefix: BuffPrefix::timed_self(
+            u32::from(wire_id(id)),
+            instance,
+            Def::GwenPerkTimer,
+            1.4 / speed.max(0.05),
+        ),
+        extras: None,
+        suffix: &[0; 6],
+    }
+    .to_message()
+    .expect("Boomstick timer")
+}

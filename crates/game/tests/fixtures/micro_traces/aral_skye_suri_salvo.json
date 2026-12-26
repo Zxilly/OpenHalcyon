@@ -1,0 +1,182 @@
+{
+  "id": "aral_skye_suri_salvo",
+  "source_capture": "20260404_200352_2f7085e8/packets.bin",
+  "source_lines": [
+    8540,
+    8777
+  ],
+  "mode": "aral",
+  "subject_hero": "Skye",
+  "viewer": "teammate",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      475
+    ],
+    "active_buffs": [],
+    "target_hero": "Ylva",
+    "target_position": [
+      5.0,
+      0.0
+    ],
+    "target_hp": null,
+    "barrage_lead_ticks": 94,
+    "attack_lead_ticks": 18,
+    "talent_slot": 2,
+    "walk_before_cast": true
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 1,
+    "x": 6.5,
+    "z": 0.0
+  },
+  "step_ticks": 22,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -70.0
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 602
+      }
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 604
+      },
+      "capture_instance": 5445
+    },
+    {
+      "opcode": "ActionApplyBuff_Extended",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 610
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_Point",
+      "actor": "any",
+      "matcher": {
+        "kind": "point_launch",
+        "operand": 111,
+        "y_bits": 0
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 609
+      },
+      "capture_instance": 5465
+    },
+    {
+      "opcode": "ActionAutoMoveTo",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_Point",
+      "actor": "any",
+      "matcher": {
+        "kind": "point_launch",
+        "operand": 111,
+        "y_bits": 0
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_Point",
+      "actor": "any",
+      "matcher": {
+        "kind": "point_launch",
+        "operand": 111,
+        "y_bits": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 609
+      },
+      "capture_instance": 5465
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 604
+      },
+      "capture_instance": 5482
+    },
+    {
+      "opcode": "ActionModifyCooldown",
+      "actor": "subject",
+      "matcher": {
+        "kind": "cooldown",
+        "key": 1135120600,
+        "value": 0.0,
+        "mode": 1
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_Point",
+      "actor": "any",
+      "matcher": {
+        "kind": "point_launch",
+        "operand": 111,
+        "y_bits": 0
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

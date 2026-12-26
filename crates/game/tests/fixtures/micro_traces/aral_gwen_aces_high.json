@@ -1,0 +1,142 @@
+{
+  "id": "aral_gwen_aces_high",
+  "source_capture": "20260404_200352_2f7085e8/packets.bin",
+  "source_lines": [
+    21161,
+    21338
+  ],
+  "mode": "aral",
+  "subject_hero": "Gwen",
+  "viewer": "enemy",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      512,
+      462,
+      472
+    ],
+    "active_buffs": [],
+    "target_hero": "Idris",
+    "target_position": [
+      7.0,
+      0.0
+    ],
+    "target_hp": null,
+    "talent_slot": 0,
+    "attack_lead_ticks": 35
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 2,
+    "x": 10.0,
+    "z": 0.0
+  },
+  "step_ticks": 34,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -100.0
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 809
+      }
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 8,
+        "ability": 0
+      }
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 9,
+        "ability": 0
+      }
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 10,
+        "ability": 0
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_FullVector",
+      "actor": "any",
+      "matcher": {
+        "kind": "projectile",
+        "operand": 28
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 22
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

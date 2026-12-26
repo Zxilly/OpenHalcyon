@@ -1,0 +1,94 @@
+{
+  "id": "aral_ardan_gauntlet",
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    22517,
+    22713
+  ],
+  "mode": "aral",
+  "subject_hero": "Ardan",
+  "viewer": "enemy",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "child_template": 378
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 2,
+    "x": 7.0,
+    "z": 0.0
+  },
+  "step_ticks": 30,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionEntitySpawn",
+      "actor": "child",
+      "matcher": {
+        "kind": "entity_spawn",
+        "template": 378
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "child",
+      "matcher": {
+        "kind": "buff",
+        "definition": 522
+      }
+    },
+    {
+      "opcode": "ActionAutoMoveTo",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionModifyCooldown",
+      "actor": "subject",
+      "matcher": {
+        "kind": "cooldown",
+        "key": 3631611433,
+        "value": 0.0,
+        "mode": 1
+      }
+    },
+    {
+      "opcode": "ActionCreateZoneOfControl",
+      "actor": "any",
+      "matcher": {
+        "kind": "zone",
+        "radius": 7.0,
+        "flag": 1
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

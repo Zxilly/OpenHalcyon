@@ -1,0 +1,161 @@
+{
+  "id": "aral_skaarf_spawn_interrupt",
+  "source_capture": "20260404_195459_2becf48d/packets.bin",
+  "source_lines": [
+    31960,
+    32219
+  ],
+  "mode": "aral",
+  "subject_hero": "Hero010",
+  "viewer": "enemy",
+  "level": 8,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Caine",
+    "target_position": [
+      7.0,
+      0.0
+    ],
+    "target_hp": null,
+    "target_respawned": true,
+    "talent_slot": 2,
+    "child_template": 375
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 0,
+    "rank": 5,
+    "x": 8.0,
+    "z": 0.0
+  },
+  "step_ticks": 28,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -50.0
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_FullVector",
+      "actor": "any",
+      "matcher": {
+        "kind": "projectile",
+        "operand": 107
+      }
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 253
+      },
+      "capture_instance": 8437
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 493
+      }
+    },
+    {
+      "opcode": "ActionEntitySpawn",
+      "actor": "child",
+      "matcher": {
+        "kind": "entity_spawn",
+        "template": 375
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "child",
+      "matcher": {
+        "kind": "buff",
+        "definition": 491
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "child",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "child",
+      "matcher": {
+        "kind": "buff",
+        "definition": 492
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "child",
+      "matcher": {
+        "kind": "buff",
+        "definition": 39
+      }
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 253
+      },
+      "capture_instance": 8437
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionTimeoutBuff",
+      "definition": 253
+    }
+  ]
+}

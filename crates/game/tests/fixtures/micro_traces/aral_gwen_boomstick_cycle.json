@@ -1,0 +1,158 @@
+{
+  "id": "aral_gwen_boomstick_cycle",
+  "source_capture": "20260404_200352_2f7085e8/packets.bin",
+  "source_lines": [
+    21442,
+    21693
+  ],
+  "mode": "aral",
+  "subject_hero": "Gwen",
+  "viewer": "enemy",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      512,
+      462,
+      472
+    ],
+    "active_buffs": [],
+    "target_hero": "Idris",
+    "target_position": [
+      4.0,
+      0.0
+    ],
+    "target_hp": null,
+    "talent_slot": 0
+  },
+  "action": {
+    "kind": "attack_then_retreat",
+    "delay_ticks": 7
+  },
+  "step_ticks": 40,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_Homing",
+      "actor": "any",
+      "matcher": {
+        "kind": "projectile",
+        "operand": 27
+      }
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 809
+      },
+      "capture_instance": 7683
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 808
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 809
+      },
+      "capture_instance": 7748
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 8,
+        "ability": 0
+      }
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 9,
+        "ability": 0
+      }
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 10,
+        "ability": 0
+      }
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionTimeoutBuff",
+      "definition": 809
+    }
+  ]
+}

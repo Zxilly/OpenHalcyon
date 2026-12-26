@@ -1,5 +1,6 @@
 //! CE server messages. Unidentified fields use zero defaults.
 
+pub(super) mod aral_contacts;
 mod idris_basic;
 #[cfg(test)]
 mod vamp_tests;
@@ -658,6 +659,13 @@ pub(crate) fn append_hero_snapshot_for(
         super::baptiste::snapshot(out, world, entity.id);
         super::caine::append_snapshot(out, world, entity.id, &target);
         hero_progress::append_counter_snapshot(out, world, entity.id);
+        if world.is_aral_lane()
+            && entity.type_id == halcyon_data::EntityTemplate::Gwen.as_raw()
+            && entity.hp() > 0.
+            && !world.gwen_boomstick_ready(entity.id)
+        {
+            out.push(aral_contacts::boomstick_timer(world, entity.id));
+        }
         if world.tick > 0
             && matches!(
                 target,

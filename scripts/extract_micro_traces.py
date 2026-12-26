@@ -91,6 +91,7 @@ VISIBILITY_STATE_OFFSET = 6
 OVERRIDE_SELECTOR_OFFSET = 4
 COOLDOWN_KEY_OFFSET = 4
 BUFF_STACK_COUNT_OFFSET = 8
+BUFF_DURATION_OFFSET = 8
 ABILITY_GRANT_OFFSET = 4
 ORBIT_CENTER_OFFSET = 12
 ZONE_SOURCE_OFFSET = 4
@@ -175,6 +176,13 @@ class Slice(NamedTuple):
     exact_resources: tuple[int, ...] = ()
     # Associate a gain with a hit on the tracked victim, excluding other attacks.
     impact_resource: Optional[int] = None
+    # A victim can attack independently during a cast. Its self-reveal
+    # belongs to that attack, not the incoming spell.
+    exclude_target_reveals: bool = False
+    bind_instances: frozenset[int] = frozenset()
+    # Restrict a stat pair to the two rows attached to a grant, excluding
+    # independent travel-speed changes caused by incoming attacks.
+    attribute_grant: int | None = None
 
 
 def state(**changes) -> dict:
@@ -1402,6 +1410,147 @@ SLICES = (
           (MODIFY_RESOURCE, ITEM_GRANT, MODIFY_ATTRIBUTE, CONSUME_ITEM),
           "rise5v5_solo", "Varya", 1, state(gold=1000),
           {"kind": "buy_pair", "first": 460, "second": 463}, 6, resources=frozenset({(GOLD, -1)})),
+    # Rona's first channel runs out of Bloodrage. The later rank-two cast
+    # ends on the cancel button instead, before the next half-second debit.
+    Slice("aral_rona_red_mist_drained", ARAL_8454, (25358, 25930), 1501,
+          (PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, MODIFY_COOLDOWN, MODIFY_RESOURCE,
+           MODIFY_BUFF_STACK, CANCEL_BUFF, MODIFY_BUFF_DURATION),
+          "aral", "Hero016", 7, state(position=[0., 0.], target_hero="Ardan", target_position=[1.5, 0.],
+                                    items=[475]),
+          {"kind": "red_mist", "rank": 1}, 56, viewer="teammate", bind_instances=frozenset({579, 580}), buffs=frozenset({61, 579, 580}),
+          resources=frozenset({(FORTIFIED_HEALTH, 1), (STAMINA, -1)}), exact_resources=(FORTIFIED_HEALTH, STAMINA),
+          forbidden=((TIMEOUT_BUFF, 579), (CANCEL_BUFF, 580))),
+    Slice("aral_rona_red_mist_cancel", ARAL_8454, (50770, 51091), 1501,
+          (PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, MODIFY_COOLDOWN, MODIFY_RESOURCE,
+           MODIFY_BUFF_STACK, CANCEL_BUFF, MODIFY_BUFF_DURATION),
+          "aral", "Hero016", 10, state(position=[0., 0.], target_hero="Ardan", target_position=[1.5, 0.],
+                                     items=[475]),
+          {"kind": "red_mist", "rank": 2, "cancel_ticks": 38}, 6, viewer="teammate",
+          bind_instances=frozenset({579, 580}), buffs=frozenset({61, 579, 580}), resources=frozenset({(FORTIFIED_HEALTH, 1), (STAMINA, -1)}),
+          exact_resources=(FORTIFIED_HEALTH, STAMINA), forbidden=((TIMEOUT_BUFF, 579), (CANCEL_BUFF, 580))),
+    Slice("aral_ardan_vanguard_slow", ARAL_8454, (3710, 3894), 1500,
+          (PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, HEALTH_IMPACT),
+          "aral", "Ardan", 4, state(position=[0., 0.], target_hero="Hero016", target_position=[1.5, 0.], items=[504]),
+          {"kind": "cast_self_ability", "slot": 0}, 20, viewer="enemy", target=1501, exclude_target_reveals=True,
+          target_opcodes=BUFF_GRANTS, buffs=frozenset({61, 518, 519, 520}),
+          resources=frozenset({(BARRIER, 1)}), exact_resources=(BARRIER,)),
+    Slice("aral_ardan_gauntlet", ARAL_8454, (22517, 22713), 1500,
+          (PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, ENTITY_SPAWN, AUTO_MOVE_TO, MODIFY_COOLDOWN,
+           CREATE_ZONE_OF_CONTROL), "aral", "Ardan", 6, state(position=[0., 0.], child_template=378),
+          {"kind": "cast_point_ability", "slot": 2, "x": 7., "z": 0.}, 30, viewer="enemy",
+          buffs=frozenset({61, 522})),
+    Slice("aral_saw_spin_up", ARAL_36D9, (4497, 4772), 1505,
+          (PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, APPLY_BUFF_EXTENDED, MODIFY_ATTRIBUTE,
+           FIRE_PROJECTILE, HEALTH_IMPACT), "aral", "SAW", 4,
+          state(position=[0., 0.], target_hero="Magnus", target_position=[3., 0.], items=[505, 500]),
+          {"kind": "basic_attack"}, 36, viewer="teammate", target=1502,
+          buffs=frozenset({61, 66, 445, 450}), attribute_grant=445, attributes=frozenset({15, 18}), projectile_operands=frozenset({101})),
+    # Three releases refresh Strafe at the Spin Up cap. Both cancels
+    # reference the first instance (9507), not the last refresh (9547).
+    Slice("aral_saw_strafe_cancel", ARAL_36D9, (22182, 22406), 1505,
+          (PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, APPLY_BUFF_EXTENDED, FIRE_PROJECTILE, CANCEL_BUFF, HEALTH_IMPACT),
+          "aral", "SAW", 6, state(position=[0., 0.], target_hero="Baptiste", target_position=[1.5, 0.],
+                                 items=[479, 461, 458], target_hp=5000., spin_up=True),
+          {"kind": "attack_then_retreat", "delay_ticks": 18}, 6, viewer="teammate", target=1500,
+          buffs=frozenset({61, 66, 445, 450}), projectile_operands=frozenset({101}), bind_instances=frozenset({450}), forbidden=((TIMEOUT_BUFF, 450),)),
+    Slice("aral_saw_serpent_mask", ARAL_36D9, (20341, 20480), 1505,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, CANCEL_BUFF, ITEM_GRANT,
+           APPLY_BUFF_COMPACT, APPLY_BUFF_EXTENDED, MODIFY_BUFF_STACK), "aral", "SAW", 6,
+          state(gold=2000, items=[505, 500]), {"kind": "buy_item", "item_id": 479}, 25,
+          viewer="teammate", bind_instances=frozenset({305}), buffs=frozenset({327, 325, 329, 328, 306, 305}), resources=frozenset({(GOLD, -1)})),
+    # The preceding Pulse has already reached SAW (#22131). Follow
+    # the first Resonance proc through the next launch.
+    Slice("aral_vox_resonant_attack", ARAL_36D9, (22220, 22491), 1503,
+          (PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, FIRE_PROJECTILE, HEALTH_IMPACT), "aral", "Vox", 6,
+          state(position=[0., 0.], target_hero="SAW", target_position=[4., 0.], talent_slot=2,
+                pulse_before_zoom=True, items=[490, 499, 459]),
+          {"kind": "basic_attack"}, 40, viewer="enemy", target=1505,
+          target_opcodes=BUFF_GRANTS, buffs=frozenset({545, 546}), projectile_operands=frozenset({115})),
+    Slice("aral_skaarf_goop_slow", ARAL_2BEC, (9537, 9774), 1501,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT, ENTITY_SPAWN),
+          "aral", "Hero010", 5, state(position=[0., 0.], target_hero="Caine", target_position=[7., 0.],
+                                     items=[472, 462], talent_slot=2, child_template=375, energy_pulse_before_cast=True),
+          {"kind": "cast_point_ability", "slot": 1, "rank": 2, "x": 7., "z": 0.}, 34, viewer="enemy",
+          target=1503, target_opcodes=BUFF_GRANTS, buffs=frozenset({61, 491, 488}), point_cast_anchor=True,
+          resources=frozenset({(ENERGY, 1), (ENERGY, -1)}), exact_resources=(ENERGY,)),
+    # Spitfire and the ignited pool each interrupt the first grant of
+    # Caine's respawn speed (instance 8437), in the same server update.
+    Slice("aral_skaarf_spawn_interrupt", ARAL_2BEC, (31960, 32219), 1501,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, FIRE_DIRECTED_PROJECTILE, HEALTH_IMPACT, ENTITY_SPAWN, CANCEL_BUFF),
+          "aral", "Hero010", 8, state(position=[0., 0.], target_hero="Caine", target_position=[7., 0.],
+                                     target_respawned=True, talent_slot=2, child_template=375),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 5, "x": 8., "z": 0.}, 28, viewer="enemy",
+          target=1503, exclude_target_reveals=True, target_opcodes=(*BUFF_GRANTS, CANCEL_BUFF), buffs=frozenset({61, 493, 491, 492, 39, 253}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), projectile_operands=frozenset({107}),
+          bind_instances=frozenset({253}), forbidden=((TIMEOUT_BUFF, 253),)),
+    Slice("aral_skye_piercing_barrage", ARAL_2F70, (7243, 7570), 1502,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, APPLY_BUFF_EXTENDED, HEALTH_IMPACT),
+          "aral", "Skye", 4, state(position=[0., 0.], target_hero="Gwen", target_position=[4., 0.],
+                                  target2_hero="Blackfeather", target2_position=[5., 0.], talent_slot=2),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 3, "x": 8., "z": 0.}, 26, viewer="teammate",
+          target=1503, second_target=1501, exclude_target_reveals=True, target_opcodes=BUFF_GRANTS, buffs=frozenset({61, 607, 623, 608}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), forbidden=((CANCEL_BUFF, 607),)),
+    Slice("aral_skye_lock_retreat", ARAL_2F70, (13338, 13505), 1502,
+          (PLAY_TARGET_ABILITY, FIRE_PROJECTILE, HEALTH_IMPACT, APPLY_BUFF_COMPACT, APPLY_BUFF_EXTENDED, CANCEL_BUFF),
+          "aral", "Skye", 5, state(position=[0., 0.], target_hero="Blackfeather", target_position=[5., 0.]),
+          {"kind": "attack_then_retreat", "delay_ticks": 10}, 29, viewer="teammate", target=1501,
+          exclude_target_reveals=True, target_opcodes=(*BUFF_GRANTS, CANCEL_BUFF), buffs=frozenset({61, 601, 602, 603, 604, 605, 606}),
+          projectile_operands=frozenset({108}), bind_instances=frozenset({601, 602, 603, 604, 605, 606}), forbidden=((TIMEOUT_BUFF, 605), (TIMEOUT_BUFF, 601))),
+    Slice("aral_skye_suri_salvo", ARAL_2F70, (8540, 8777), 1502,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT, CANCEL_BUFF,
+           APPLY_BUFF_EXTENDED, FIRE_POINT_PROJECTILE, AUTO_MOVE_TO, MODIFY_COOLDOWN),
+          "aral", "Skye", 4, state(position=[0., 0.], target_hero="Ylva", target_position=[5., 0.],
+                                  items=[475], barrage_lead_ticks=94, attack_lead_ticks=18, talent_slot=2, walk_before_cast=True),
+          {"kind": "cast_point_ability", "slot": 1, "x": 6.5, "z": 0.}, 22, viewer="teammate", target=1504,
+          target_opcodes=BUFF_GRANTS, buffs=frozenset({61, 602, 604, 609, 610}), point_cast_anchor=True, bind_instances=frozenset({604, 609}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), projectile_operands=frozenset({111})),
+    Slice("aral_skye_cluster_stun", ARAL_2F70, (18802, 19089), 1502,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, ENTITY_SPAWN, APPLY_BUFF_COMPACT, APPLY_BUFF_EXTENDED,
+           FIRE_POINT_PROJECTILE, AUTO_MOVE_TO, HEALTH_IMPACT),
+          "aral", "Skye", 6, state(position=[0., 0.], target_hero="Blackfeather", target_position=[4., 0.],
+                                  target2_hero="Ylva", target2_position=[4.5, 0.], attack_lead_ticks=16,
+                                  talent_slot=2, child_template=384, walk_before_cast=True),
+          {"kind": "skye_volley_then_strike", "delay_ticks": 23}, 12, viewer="teammate",
+          target=1501, second_target=1504, exclude_target_reveals=True, target_opcodes=BUFF_GRANTS, buffs=frozenset({61, 612, 616, 617, 613,
+                                                                                     22, 618, 602, 610, 609}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), projectile_operands=frozenset({111})),
+    Slice("aral_skye_locked_barrage", ARAL_2F70, (39560, 39979), 1502,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, APPLY_BUFF_EXTENDED, HEALTH_IMPACT, CANCEL_BUFF),
+          "aral", "Skye", 8, state(position=[0., 0.], target_hero="Ylva", target_position=[2., 0.],
+                                  attack_lead_ticks=14, talent_slot=2, target_hp=5000., walk_during_cast=[1, 3, 9, 15, 19]),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 5, "x": 6., "z": 0.}, 22, viewer="teammate",
+          target=1504, exclude_target_reveals=True, target_opcodes=BUFF_GRANTS, buffs=frozenset({61, 607, 602, 605, 606, 623, 608}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), bind_instances=frozenset({602, 605, 606}), forbidden=((TIMEOUT_BUFF, 605),)),
+    Slice("aral_gwen_skedaddle", ARAL_2F70, (6529, 6756), 1503,
+          (MODIFY_RESOURCE, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, MODIFY_COOLDOWN),
+          "aral", "Gwen", 4, state(position=[0., 0.], talent_slot=0, target_hero="Idris", target_position=[4., 0.], attack_lead_ticks=16),
+          {"kind": "skedaddle"}, 20, viewer="enemy", buffs=frozenset({806, 813}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,)),
+    Slice("aral_gwen_aces_high", ARAL_2F70, (21161, 21338), 1503,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT, OVERRIDE_ABILITY,
+           FIRE_DIRECTED_PROJECTILE, HEALTH_IMPACT),
+          "aral", "Gwen", 6, state(position=[0., 0.], target_hero="Idris", target_position=[7., 0.],
+                                  talent_slot=0, items=[512, 462, 472], attack_lead_ticks=35),
+          {"kind": "cast_point_ability", "slot": 2, "x": 10., "z": 0.}, 34, viewer="enemy", target=1505,
+          target_opcodes=BUFF_GRANTS, buffs=frozenset({61, 809, 22}), point_cast_anchor=True,
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), projectile_operands=frozenset({28})),
+    Slice("aral_gwen_boomstick_cycle", ARAL_2F70, (21442, 21693), 1503,
+          (PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, FIRE_PROJECTILE, CANCEL_BUFF, CLEAR_ABILITY_OVERRIDE,
+           HEALTH_IMPACT, OVERRIDE_ABILITY), "aral", "Gwen", 6,
+          state(position=[0., 0.], target_hero="Idris", target_position=[4., 0.], items=[512, 462, 472], talent_slot=0),
+          {"kind": "attack_then_retreat", "delay_ticks": 7}, 40, viewer="enemy", target=1505,
+          buffs=frozenset({61, 809, 808}), projectile_operands=frozenset({27}), bind_instances=frozenset({809}), forbidden=((TIMEOUT_BUFF, 809),)),
+    Slice("aral_ylva_turret_unlock", ARAL_2F70, (12480, 12680), 1504,
+          (HEALTH_IMPACT, ACTOR_DEATH, MODIFY_RESOURCE, DECREMENT_BUFF_STACK),
+          "aral", "Ylva", 5, state(subject_seat=4), {"kind": "destroy_outer_turret"}, 22,
+          viewer="teammate", target=2007, target_opcodes=(ACTOR_DEATH,), next_target=2006,
+          next_target_opcodes=(DECREMENT_BUFF_STACK,), check_decrements=True, ally=1503, second_ally=1501,
+          ally_opcodes=(MODIFY_RESOURCE,), resources=frozenset({(GOLD, 1)}), gold_values=frozenset({300})),
+    Slice("aral_alpha_overload_dash", ARAL, (5810, 6078), 1501,
+          (PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, AUTO_MOVE_TO, HEALTH_IMPACT, MODIFY_ATTRIBUTE),
+          "aral", "Alpha", 4, state(position=[0., 0.], target_hero="Lance", target_position=[3., 0.], talent_slot=0),
+          {"kind": "cast_target_ability", "slot": 1}, 22, viewer="teammate", target=1505,
+          buffs=frozenset({61, 693, 689, 690}), attributes=frozenset({15}), resources=frozenset({(HEALTH, -1)})),
 )
 
 
@@ -1688,6 +1837,7 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
     granted = granted_buffs(path, spec) if set(BUFF_REMOVALS) & set(spec.opcodes) else {}
     previous = None
     anchor = None
+    grant_row = None
     for row, packet in read_rows(path, *spec.rows):
         if len(packet) < 6:
             continue
@@ -1710,6 +1860,9 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
         )
         if matcher["kind"] == "projectile" and matcher["operand"] not in spec.projectile_operands:
             continue
+        if (spec.exclude_target_reveals and role in ("target", "target2")
+                and matcher.get("definition") == REVEALED):
+            continue
         if spec.point_cast_anchor and matcher.get("definition") == REVEALED and anchor != row - 1:
             continue
         if (spec.reveal_after is not None and opcode in BUFF_GRANTS and matcher["definition"] == REVEALED
@@ -1728,8 +1881,24 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
             continue
         if matcher["kind"] == "attribute" and spec.attributes is not None and matcher["attr"] not in spec.attributes:
             continue
+        if spec.attribute_grant is not None:
+            if opcode in BUFF_GRANTS and matcher["definition"] == spec.attribute_grant:
+                grant_row = row
+            if opcode == MODIFY_ATTRIBUTE and (grant_row is None or row - grant_row > 2):
+                continue
         found.add(opcode)
-        packets.append({"opcode": names[opcode], "actor": role, "matcher": matcher})
+        entry = {"opcode": names[opcode], "actor": role, "matcher": matcher}
+        if spec.bind_instances and opcode in (MODIFY_BUFF_DURATION, MODIFY_BUFF_STACK):
+            instance = struct.unpack_from(">I", body, REMOVED_INSTANCE_OFFSET)[0]
+            if granted.get((actor, instance)) in spec.bind_instances:
+                entry["capture_instance"] = instance
+                if opcode == MODIFY_BUFF_DURATION:
+                    seconds = struct.unpack_from(">f", body, BUFF_DURATION_OFFSET)[0]
+                    entry["matcher"] = {"kind": "buff_duration", "seconds": number(seconds)}
+        if matcher.get("definition") in spec.bind_instances:
+            offset = BUFF_INSTANCE_OFFSET if opcode in BUFF_GRANTS else REMOVED_INSTANCE_OFFSET
+            entry["capture_instance"] = struct.unpack_from(">I", body, offset)[0]
+        packets.append(entry)
     missing = sorted(set(spec.opcodes) - found)
     if missing:
         raise CaptureError(f"{spec.id}: rows {spec.rows} lack " + ", ".join(f"0x{code:04X}" for code in missing))

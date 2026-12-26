@@ -375,6 +375,8 @@ fn jawbreaker_teardown(batch: &[Message], source: u32) -> Option<std::ops::Range
 #[derive(Clone, Default)]
 pub(crate) struct SeatTickFrame {
     pub(crate) rona_landing: bool,
+    /// Lock holders and live Jump Jets before this tick's ability updates.
+    pub(crate) skye_before: Option<std::sync::Arc<[halcyon_protocol::BuffPrefix]>>,
     /// Actors who died this tick and were actually in sight immediately
     /// beforehand. A retained declaration or visibility hold does not qualify.
     pub(crate) visible_deaths: Vec<u32>,
@@ -1451,6 +1453,9 @@ impl Room {
             facing_targets,
         };
         let mut seat_frames = vec![SeatTickFrame::default(); self.seats.len()];
+        if profile.uses_legacy_aral() {
+            messages::aral_contacts::remember_skye(self, events, &mut seat_frames);
+        }
         if profile.uses_legacy_aral()
             && events.iter().any(|event| {
                 matches!(
@@ -1538,6 +1543,7 @@ impl Room {
         );
         let reconciles_hp = standard_blitz || fold_solo_bots;
         let hp_cap_world = (self.world.is_aral_lane() || reconciles_hp).then_some(&self.world);
+        let mut grants = messages::aral_contacts::Grants::default();
         for (seat_idx, mut frame) in seat_frames.into_iter().enumerate() {
             // Leave room for HP reconciliation after observed impacts and
             // before the final cleanup/clock phase.
@@ -1561,6 +1567,7 @@ impl Room {
                 })
                 .count();
             let finishes = frame.camp_finishers.take();
+            let skye_before = frame.skye_before.take();
             let mut combined = frame.into_combined_for_mode(self.world.is_aral_lane());
             if rona_landing {
                 order_ruptured_ground(&mut combined);
@@ -1579,6 +1586,15 @@ impl Room {
                     }
                 }
                 crate::abilities::hero_wire::order_treant_orbs(&mut combined);
+            }
+            if self.legacy_aral() {
+                messages::aral_contacts::finish(
+                    self,
+                    seat_idx,
+                    &mut combined,
+                    skye_before.as_deref().unwrap_or_default(),
+                    &mut grants,
+                );
             }
             if let Some(view) = self.scene_views.get_mut(seat_idx) {
                 view.mirror
@@ -2962,7 +2978,9 @@ impl Room {
                     self.scene_views[seat].mirror.reconcile_move_speed(
                         &self.world,
                         idx,
-                        false,
+                        // Spin Up moves in 0.09 increments, below the live
+                        // speed threshold. Retail reports each stack.
+                        legacy_aral && e.type_id == EntityTemplate::Saw.as_raw(),
                         &mut seat_frames[seat].phase1_declare_aoi,
                     );
                 }
