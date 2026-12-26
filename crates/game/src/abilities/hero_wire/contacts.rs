@@ -68,6 +68,10 @@ enum Action<'a> {
     },
     Guard(u8),
     Heal(Heal),
+    Devour {
+        target: u32,
+        position: halcyon_sim::Position,
+    },
     DoubleDown(ringo::Transition),
     Equipment(&'a ItemEvent),
     Flight(PendingProjectileFire),
@@ -91,6 +95,17 @@ enum Action<'a> {
     },
 }
 
+// Stuffed moves a stunned hero without a walk order. The victim has
+// no path to predict, including on the first step into Grumpjaw's belly.
+fn carry_position(view: &View, target: u32, position: halcyon_sim::Position) -> Option<Message> {
+    const CARRY_STEP: f32 = 0.5;
+    let actor = view.mirror.get(target)?;
+    let last = actor.last_known_pos;
+    let distance = (last.x - position.x).hypot(last.y - position.y);
+    (distance >= CARRY_STEP)
+        .then(|| Message::position(super::wire_id(target), position.x, position.y))
+}
+
 struct Heal {
     source: u32,
     target: u32,
@@ -99,7 +114,7 @@ struct Heal {
 
 impl Heal {
     fn project(&self, view: &View, visible: impl Fn(u32) -> bool) -> Option<Message> {
-        // A sigil can keep healing after its caster dies or leaves sight.
+        // Sigil and Fountain pulses can outlive the caster's visibility.
         if !visible(self.target) || !view.knows(self.target) {
             return None;
         }
@@ -217,6 +232,25 @@ impl<'a> Plan<'a> {
                     {
                         plan.stamina_plays.push((index, play));
                     }
+                }
+                Event::Lifecycle(halcyon_sim::LifecycleEvent::Move { id, position })
+                    if rise
+                        && world.entities.gameplay_index(*id).is_some_and(|i| {
+                            world.entities[i].kind == halcyon_sim::Kind::Hero
+                                && world.entities.walked_position(i, world.tick).is_none()
+                        })
+                        && world
+                            .active_actor_buffs(*id)
+                            .iter()
+                            .any(|b| b.kind == SimBuffKind::GrumpjawEaten) =>
+                {
+                    at.schedule(
+                        PlacementAt::After,
+                        Action::Devour {
+                            target: *id,
+                            position: *position,
+                        },
+                    );
                 }
                 Event::Lifecycle(halcyon_sim::LifecycleEvent::Respawn { id, .. }) if legacy => {
                     if let Some(reset) = super::amael::respawn(state, *id) {
@@ -376,6 +410,28 @@ impl<'a> Plan<'a> {
                         let stop = motion::Change::interrupt(world, *actor, *position, replaced);
                         plan.movements.push((index, stop));
                     }
+                }
+                Event::Combat(CombatEvent::Heal {
+                    source,
+                    target,
+                    amount,
+                    kind: halcyon_sim::HealKind::Item,
+                    ..
+                }) if rise
+                    && source != target
+                    && *amount >= crate::replication::messages::MIN_HEAL_IMPACT_AMOUNT =>
+                {
+                    // A delayed Fountain pulse belongs here even if its
+                    // owner died before this tick. Keep small resource-only
+                    // heals and self-heals on their usual paths.
+                    at.schedule(
+                        PlacementAt::Replace,
+                        Action::Heal(Heal {
+                            source: *source,
+                            target: *target,
+                            amount: *amount,
+                        }),
+                    );
                 }
                 Event::Item(_) if aral => {
                     if let Some(item) = item_debuffs::event(event) {
@@ -1060,6 +1116,11 @@ impl Projection<'_> {
                     out.extend(heal.project(view, visible));
                 }
             }
+            Action::Devour { target, position } => {
+                if ready && visible(*target) {
+                    out.extend(carry_position(view, *target, *position));
+                }
+            }
             Action::Guard(slot) => {
                 if ready {
                     view.witnessed_guard_death(*slot, out);
@@ -1124,6 +1185,9 @@ impl Projection<'_> {
                 }
             }
             Action::Heal(heal) => out.extend(heal.project(view, |_| true)),
+            Action::Devour { target, position } => {
+                out.extend(carry_position(view, *target, *position));
+            }
             Action::Show { .. } if !scene => {}
             Action::Show { audience, batch } | Action::Status { audience, batch } => {
                 if audience.permits(view, None, |_| true, self.2) {

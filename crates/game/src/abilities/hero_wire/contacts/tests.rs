@@ -266,6 +266,64 @@ fn sigil_child(id: u64, actor: u32, slot: u8) -> super::super::ActiveReconnectCh
 }
 
 #[test]
+fn devour_tracks_the_carried_hero_without_disclosing_a_hidden_position() {
+    let world = aral();
+    let actor = 2;
+    let mut view = roster(None);
+    let start = view.mirror.get(actor).unwrap().last_known_pos;
+    let mut out = Vec::new();
+    for (distance, seen) in [(1.4, false), (0.2, true), (0.8, true)] {
+        let action = Action::Devour {
+            target: actor,
+            position: Position {
+                x: start.x + distance,
+                y: start.y,
+            },
+        };
+        Projection(&action, None, &[]).seat(&world, &mut view, 1, Some(1), |_| seen, &mut out);
+    }
+    assert_eq!(out, [Message::position(1501, start.x + 0.8, start.y)]);
+    assert!(carry_position(&roster(Some(actor)), actor, start).is_none());
+}
+
+#[test]
+fn rise_fountain_keeps_the_visible_pulse_after_its_owner_dies() {
+    let mut world = World::from_data(1, 10, GameData::builtin()).unwrap();
+    world
+        .use_sovereigns_rise_5v5(Some(GameData::builtin()))
+        .unwrap();
+    world.entities.set_hp(0, 0.);
+    let events = [Event::Combat(CombatEvent::Heal {
+        source: 1,
+        target: 2,
+        amount: 66.566284,
+        hp: 1996.5122,
+        kind: halcyon_sim::HealKind::Item,
+    })];
+    let plan = Plan::for_events(
+        &world,
+        &mut AbilityWireState::default(),
+        &events,
+        false,
+        &[],
+    );
+    assert!(matches!(
+        plan.iter().collect::<Vec<_>>().as_slice(),
+        [Step::Project(_)]
+    ));
+    for (hidden, source) in [(&[][..], 1500), (&[1][..], u32::MAX)] {
+        let sent = project_at(&plan, &world, &mut roster(None), 1, hidden);
+        assert_eq!(sent.len(), 1);
+        let hit = halcyon_protocol::ImpactBody::read_body(&sent[0].body).unwrap();
+        assert_eq!(
+            (hit.target, hit.source, hit.operand),
+            (1501, source, 66.566284)
+        );
+    }
+    assert!(project_at(&plan, &world, &mut roster(None), 1, &[2]).is_empty());
+}
+
+#[test]
 fn ability_heal_delivers_when_source_hidden_or_dead() {
     let mut world = aral();
     world.select_hero(0, "Lyra", GameData::builtin()).unwrap();
