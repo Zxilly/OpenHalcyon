@@ -1,0 +1,105 @@
+{
+  "id": "aral_baptiste_bad_mojo",
+  "source_capture": "20260404_195042_36d93919/packets.bin",
+  "source_lines": [
+    8479,
+    8880
+  ],
+  "mode": "aral",
+  "subject_hero": "Baptiste",
+  "viewer": "enemy",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "SAW",
+    "target_position": [
+      6.0,
+      0.0
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 0,
+    "rank": 2,
+    "y_bits": 989455392,
+    "x": 6.0,
+    "z": 0.0
+  },
+  "step_ticks": 32,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -45.0
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_Point",
+      "actor": "any",
+      "matcher": {
+        "kind": "point_launch",
+        "operand": 6,
+        "y_bits": 989455392
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 938
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 937
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

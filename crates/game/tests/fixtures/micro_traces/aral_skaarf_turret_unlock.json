@@ -1,0 +1,82 @@
+{
+  "id": "aral_skaarf_turret_unlock",
+  "source_capture": "20260404_195459_2becf48d/packets.bin",
+  "source_lines": [
+    20019,
+    20260
+  ],
+  "mode": "aral",
+  "subject_hero": "Hero010",
+  "viewer": "enemy",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "destroy_outer_turret"
+  },
+  "step_ticks": 24,
+  "expected_sequence": [
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionActorDie",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "ally2",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 300.0
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "ally",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 300.0
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 300.0
+      }
+    },
+    {
+      "opcode": "ActionDecrementBuffStack",
+      "actor": "next_target",
+      "matcher": {
+        "kind": "buff_stack",
+        "count": 1
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

@@ -1,0 +1,137 @@
+{
+  "id": "aral_magnus_binding",
+  "source_capture": "20260404_195042_36d93919/packets.bin",
+  "source_lines": [
+    7200,
+    7484
+  ],
+  "mode": "aral",
+  "subject_hero": "Magnus",
+  "viewer": "enemy",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      462,
+      512,
+      472
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "lane_pair": [
+      [
+        3.0,
+        0.0
+      ],
+      [
+        5.0,
+        0.0
+      ]
+    ]
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 1,
+    "rank": 2,
+    "x": 8.0,
+    "z": 0.0
+  },
+  "step_ticks": 26,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -70.0
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_FullVector",
+      "actor": "any",
+      "matcher": {
+        "kind": "projectile",
+        "operand": 140
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1016
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1013
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target2",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target2",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1016
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target2",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1013
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

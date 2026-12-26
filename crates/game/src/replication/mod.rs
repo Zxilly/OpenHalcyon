@@ -3801,6 +3801,21 @@ impl Room {
                                 out.extend_from_slice(&play.messages);
                             }
                         }
+                    } else if legacy_aral
+                        && let Some(play) = messages::aral_contacts::automated_focus_play(
+                            &self.world,
+                            frame.events,
+                            id,
+                            &msg,
+                        )
+                    {
+                        for &seat in &team_seats {
+                            if self.scene_views[seat].knows(id) {
+                                seat_frames[seat]
+                                    .phase1_declare_aoi
+                                    .extend([msg.clone(), play.clone()]);
+                            }
+                        }
                     } else {
                         phase4_shared.push(msg);
                     }

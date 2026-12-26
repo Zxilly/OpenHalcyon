@@ -82,10 +82,13 @@ pub(crate) fn remember_skye(
 /// A grant projected into several seats in the same flush must keep a
 /// single instance, including when one seat has a private movement history.
 #[derive(Default)]
-pub(crate) struct Grants(std::collections::HashMap<(u32, Def), u32>);
+pub(crate) struct Grants(std::collections::HashMap<(u32, u16), u32>);
 
 impl Grants {
     fn instance(&mut self, room: &Room, actor: u32, def: Def) -> u32 {
+        self.by_definition(room, actor, def.as_raw())
+    }
+    fn by_definition(&mut self, room: &Room, actor: u32, def: u16) -> u32 {
         *self
             .0
             .entry((actor, def))
@@ -100,6 +103,7 @@ pub(crate) fn finish(
     before: &[BuffPrefix],
     grants: &mut Grants,
 ) {
+    dragon_breath(room, seat, batch, grants);
     if !batch.iter().any(|m| {
         matches!(
             m.known_opcode(),
@@ -154,6 +158,7 @@ pub(crate) fn finish(
                     batch.insert(marker, reveal);
                 }
             }
+            Some(EntityTemplate::Blackfeather) => blackfeather(room, index, batch),
             Some(EntityTemplate::Skaarf) => {
                 // A paid Goop deferred behind regeneration must retain
                 // the cast stop between debit and play (#9542..44).
@@ -692,6 +697,198 @@ pub(super) fn resume_strafe(world: &halcyon_sim::World, id: u32, out: &mut Batch
         if remaining > 0. {
             let first = crate::modes::scene::spawn_stage::periodic_instance(Def::SawStrafe, id);
             out.push(strafe_message(id, target, first, remaining));
+        }
+    }
+}
+
+// A virtual player supplies a logical slot, without a stored catalog reply.
+// As for the stamina heroes, play only on the actual spend and release.
+pub(crate) fn automated_focus_play(
+    world: &halcyon_sim::World,
+    events: &[halcyon_sim::Event],
+    id: u32,
+    cost: &Message,
+) -> Option<Message> {
+    use halcyon_sim::{AbilitySlot, CastTarget, CombatEvent, Event};
+    let actor = wire_id(id).into();
+    let hero = &world.entities[world.entities.gameplay_index(id)?];
+    if !hero.bot
+        || hero.type_id != EntityTemplate::Blackfeather.as_raw()
+        || !debit(cost, actor, ActorResource::SecondaryResource)
+    {
+        return None;
+    }
+    events.iter().find_map(|e| {
+        let Event::Combat(CombatEvent::CastReleased {
+            source,
+            slot: slot @ (AbilitySlot::B | AbilitySlot::C),
+            target: CastTarget::Point(p),
+            ..
+        }) = *e
+        else {
+            return None;
+        };
+        if source != id {
+            return None;
+        }
+        let (selector, _) = crate::abilities::catalog::primary_request(hero.type_id, slot)?;
+        Some(
+            PlayPointAbilityBody {
+                actor,
+                coordinates: super::movement_point(world, p),
+                selector,
+            }
+            .encode_padded(),
+        )
+    })
+}
+
+// 8454884c #7282..7313 and 2f7085e8 #22250..59. Focus precedes
+// the play. The thrust marks its victim before the refund and barrier.
+fn blackfeather(room: &Room, index: usize, batch: &mut Batch) {
+    let actor = wire_id(room.world.entities[index].id).into();
+    let Some(cost) = batch
+        .iter()
+        .position(|m| debit(m, actor, ActorResource::SecondaryResource))
+    else {
+        return;
+    };
+    let start = batch[..cost]
+        .iter()
+        .position(|m| {
+            point(m, actor)
+                || grant(m, actor, Def::Revealed)
+                || grant(m, actor, Def::BlackfeatherUltBonusDefense)
+        })
+        .unwrap_or(cost);
+    // Rose Offensive's origin belongs to the launch group. Keep the
+    // anchor immediately ahead of Reveal (2f7085e8 #22252..58).
+    let anchor = start.checked_sub(1).filter(|&i| {
+        batch[i].is(Opcode::MoveToCorrection)
+            && halcyon_protocol::PositionBody::read_body(&batch[i].body)
+                .is_ok_and(|p| p.actor == actor)
+    });
+    batch[anchor.unwrap_or(start)..=cost].rotate_right(1);
+    let Some(barrier) = batch
+        .iter()
+        .position(|m| grant(m, actor, Def::BlackfeatherSlashBarrier))
+    else {
+        return;
+    };
+    if let Some(change) = batch.iter().position(|m| {
+        ResourceChange::read(m).is_some_and(|c| {
+            c.actor == actor && c.resource() == ActorResource::Barrier && c.value > 0.
+        })
+    }) && barrier < change
+    {
+        batch[barrier..change].rotate_left(1);
+    }
+    if let Some(mark) = batch.iter().position(|m| {
+        buff_grant_key(m).is_some_and(|(_, source, def)| {
+            source == actor && def == Def::BlackfeatherHeartThrob.as_raw()
+        })
+    }) && let Some(refund) = batch[..mark].iter().rposition(|m| {
+        ResourceChange::read(m).is_some_and(|c| {
+            c.actor == actor && c.resource() == ActorResource::SecondaryResource && c.value > 0.
+        })
+    }) {
+        batch[refund..=mark].rotate_right(1);
+    }
+    if let Some(reveal) = batch.iter().position(|m| grant(m, actor, Def::Revealed)) {
+        let p = room.world.entities.position(index);
+        batch.insert(
+            reveal,
+            Message::position(wire_id(room.world.entities[index].id), p.x, p.y),
+        );
+    }
+}
+
+// 2becf48d #48248..50, #48563..66. The second reveal belongs to
+// exhalation, not the initial fortification.
+#[derive(Clone, Copy)]
+#[repr(u16)]
+enum Breath {
+    Inhale = 482,
+    Exhale = 485,
+    ExhaleStart = 486,
+    Reveal = Def::Revealed.as_raw(),
+}
+fn dragon_breath(room: &Room, seat: usize, batch: &mut Batch, grants: &mut Grants) {
+    const INHALE_SECONDS: f32 = 1.5;
+    const EXHALE_SECONDS: f32 = 3.;
+    for (index, hero) in room
+        .world
+        .entities
+        .iter()
+        .take(room.seats.len())
+        .enumerate()
+    {
+        if hero.type_id != EntityTemplate::Skaarf.as_raw() || room.world.entities.hp(index) <= 0. {
+            continue;
+        }
+        let actor = wire_id(hero.id).into();
+        let clock = crate::modes::scene::spawn_stage::periodic_instance(
+            Def::SkaarfUltFortifiedHealth,
+            hero.id,
+        );
+        let marker = |kind: Breath, instance, seconds| {
+            BuffApplication {
+                prefix: BuffPrefix {
+                    source: actor,
+                    target: actor,
+                    definition: kind as u16,
+                    instance,
+                    duration_bits: BuffPrefix::truncated_duration_bits(seconds),
+                },
+                extras: None,
+                suffix: &[0; 6],
+            }
+            .to_message()
+            .expect("Dragon Breath")
+        };
+        if let Some(i) = batch
+            .iter()
+            .position(|m| grant(m, actor, Def::SkaarfUltFortifiedHealth))
+        {
+            const FORTIFICATION_SECONDS: f32 = 5.;
+            if let Ok(Fields::BuffApplication(mut buff)) = batch[i].fields() {
+                buff.prefix.duration_bits =
+                    BuffPrefix::truncated_duration_bits(FORTIFICATION_SECONDS);
+                batch[i] = buff.to_message().expect("Dragon Breath fortification");
+            }
+            batch.insert(
+                i,
+                marker(
+                    Breath::Reveal,
+                    grants.instance(room, actor, Def::Revealed),
+                    INHALE_SECONDS,
+                ),
+            );
+            batch.insert(i + 2, marker(Breath::Inhale, clock, INHALE_SECONDS));
+        } else if room.scene_views[seat]
+            .mirror
+            .get(hero.id)
+            .and_then(|a| a.active_buffs.get(&clock))
+            == Some(&room.world.tick)
+            && room.visible[usize::from(room.world.entities[seat].team)].contains(&hero.id)
+        {
+            batch.extend([
+                marker(
+                    Breath::Exhale,
+                    grants.by_definition(room, actor, Breath::Exhale as u16),
+                    EXHALE_SECONDS,
+                ),
+                marker(
+                    Breath::ExhaleStart,
+                    grants.by_definition(room, actor, Breath::ExhaleStart as u16),
+                    INHALE_SECONDS,
+                ),
+                marker(
+                    Breath::Reveal,
+                    grants.instance(room, actor, Def::Revealed),
+                    EXHALE_SECONDS,
+                ),
+            ]);
         }
     }
 }

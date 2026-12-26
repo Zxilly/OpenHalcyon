@@ -87,6 +87,10 @@ SPAWN_ACTOR_OFFSET = 8
 BUFF_DEFINITION_OFFSET = 14
 REMOVED_INSTANCE_OFFSET = 4
 IMPACT_SOURCE_OFFSET = 4
+IMPACT_PRESENTATION_OFFSET = 12
+# 8454884c #7300..06. The middle impact is On Point. The other
+# two use the same basic and perk presentations as the next swing.
+ON_POINT_IMPACT = 0x004A
 VISIBILITY_STATE_OFFSET = 6
 OVERRIDE_SELECTOR_OFFSET = 4
 COOLDOWN_KEY_OFFSET = 4
@@ -183,6 +187,9 @@ class Slice(NamedTuple):
     # Restrict a stat pair to the two rows attached to a grant, excluding
     # independent travel-speed changes caused by incoming attacks.
     attribute_grant: int | None = None
+    impact_presentation: int | None = None
+    check_grant_durations: bool = False
+    stack_definition: int | None = None
 
 
 def state(**changes) -> dict:
@@ -1551,6 +1558,106 @@ SLICES = (
           "aral", "Alpha", 4, state(position=[0., 0.], target_hero="Lance", target_position=[3., 0.], talent_slot=0),
           {"kind": "cast_target_ability", "slot": 1}, 22, viewer="teammate", target=1505,
           buffs=frozenset({61, 693, 689, 690}), attributes=frozenset({15}), resources=frozenset({(HEALTH, -1)})),
+    # Ardan's first two purchases precede the flask activation at #6011.
+    Slice("rise_solo_ardan_double_buy", RISE, (5921, 6130), 1516,
+          (MODIFY_RESOURCE, ITEM_GRANT, MODIFY_ATTRIBUTE, APPLY_BUFF_COMPACT),
+          "rise5v5_solo", "Ardan", 1, state(gold=600),
+          {"kind": "buy_pair", "first": 467, "second": 477}, 9,
+          buffs=frozenset({274}), resources=frozenset({(GOLD, -1)})),
+    Slice("aral_alpha_weapon_infusion", ARAL, (100016, 100454), 1501,
+          (BUY_ITEM, MODIFY_RESOURCE, ITEM_GRANT, ITEM_ACTIVATED, APPLY_BUFF_COMPACT,
+           MODIFY_BUFF_STACK, MODIFY_ATTRIBUTE), "aral", "Alpha", 12, state(gold=500),
+          {"kind": "buy_and_activate", "item_id": 493}, 24, viewer="teammate",
+          buffs=frozenset({283}), bind_instances=frozenset({283}), stack_definition=283,
+          resources=frozenset({(GOLD, -1)})),
+    Slice("aral_celeste_clockwork_shatterglass", ARAL_8033, (44124, 44415), 1502,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, ITEM_GRANT, APPLY_BUFF_COMPACT),
+          "aral", "Celeste", 9, state(gold=5200, items=[486, 472, 477]),
+          {"kind": "buy_pair", "first": 476, "second": 465}, 10, viewer="enemy",
+          buffs=frozenset({338}), resources=frozenset({(GOLD, -1)})),
+    Slice("aral_glaive_double_buy", ARAL_B98D, (22412, 22690), 1504,
+          (BUY_ITEM, MODIFY_RESOURCE, ITEM_GRANT, MODIFY_ATTRIBUTE),
+          "aral", "Glaive", 7, state(gold=1800, items=[505, 500]),
+          {"kind": "buy_pair", "first": 461, "second": 508}, 8, viewer="teammate",
+          resources=frozenset({(GOLD, -1)})),
+    # On Point spends focus, applies Heartthrob and grants the barrier before
+    # the next basic attack. Do not include the latter's +10 focus return.
+    Slice("aral_blackfeather_on_point", ARAL_8454, (7232, 7401), 1505,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT, HEALTH_IMPACT),
+          "aral", "Blackfeather", 4, state(position=[0., 0.], target_hero="Hero016",
+                                         target_position=[4., 0.], items=[505, 500], walk_before_cast=True),
+          {"kind": "cast_point_ability", "slot": 1, "x": 6., "z": 0., "automated": True}, 24,
+          viewer="enemy", target=1501, target_opcodes=BUFF_GRANTS, point_cast_anchor=True,
+          buffs=frozenset({61, 641, 642}), resources=frozenset({(STAMINA, -1), (BARRIER, 1)}),
+          exact_resources=(STAMINA, BARRIER), impact_presentation=ON_POINT_IMPACT),
+    Slice("aral_rona_stormcrown_mask", ARAL_8454, (61985, 62157), 1501,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CANCEL_BUFF, CONSUME_ITEM, ITEM_GRANT,
+           APPLY_BUFF_COMPACT, APPLY_BUFF_EXTENDED, MODIFY_BUFF_STACK), "aral", "Hero016", 12,
+          state(gold=4000, items=[513, 477, 475]), {"kind": "buy_pair", "first": 519, "second": 479},
+          8, viewer="teammate", buffs=frozenset({333, 335, 328, 325, 306, 305, 329}),
+          bind_instances=frozenset({305}), resources=frozenset({(GOLD, -1)})),
+    Slice("aral_magnus_mystic_missile", ARAL_36D9, (5034, 5244), 1502,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT,
+           FIRE_DIRECTED_PROJECTILE, HEALTH_IMPACT), "aral", "Magnus", 4,
+          state(position=[0., 0.], target_hero="SAW", target_position=[5., 0.], items=[462, 512, 472]),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 2, "x": 8., "z": 0.}, 26,
+          viewer="enemy", target=1505, target_opcodes=BUFF_GRANTS, point_cast_anchor=True,
+          buffs=frozenset({61, 1015, 1013}), projectile_operands=frozenset({138}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,)),
+    # The binding projectile pierces the first two units in the wave.
+    Slice("aral_magnus_binding", ARAL_36D9, (7200, 7484), 1502,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT,
+           FIRE_DIRECTED_PROJECTILE, HEALTH_IMPACT), "aral", "Magnus", 4,
+          state(position=[0., 0.], lane_pair=[[3., 0.],[5., 0.]], items=[462, 512, 472]),
+          {"kind": "cast_point_ability", "slot": 1, "rank": 2, "x": 8., "z": 0.}, 26,
+          viewer="enemy", target=4600, second_target=4633, target_opcodes=BUFF_GRANTS,
+          point_cast_anchor=True, buffs=frozenset({61, 1016, 1013}), projectile_operands=frozenset({140}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,)),
+    Slice("aral_magnus_seraphic_flare", ARAL_36D9, (14861, 15048), 1502,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, HEALTH_IMPACT, APPLY_BUFF_COMPACT),
+          "aral", "Magnus", 6, state(position=[0., 0.], target_hero="Petal",
+                                     target_position=[5., 0.], items=[462, 512, 472]),
+          {"kind": "cast_point_ability", "slot": 2, "x": 9., "z": 0.}, 28,
+          viewer="enemy", target=1501, target_opcodes=BUFF_GRANTS, buffs=frozenset({1013, 1017, 1018}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,)),
+    Slice("aral_baptiste_bad_mojo", ARAL_36D9, (8479, 8880), 1500,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT,
+           FIRE_POINT_PROJECTILE, HEALTH_IMPACT), "aral", "Baptiste", 4,
+          state(position=[0., 0.], target_hero="SAW", target_position=[6., 0.]),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 2, "y_bits": 0x3AF9E420, "x": 6., "z": 0.}, 32,
+          viewer="enemy", target=1505, target_opcodes=BUFF_GRANTS, point_cast_anchor=True,
+          buffs=frozenset({61, 938, 937}), projectile_operands=frozenset({6}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,)),
+    # Both outer shades launch before the four independently marked zombies.
+    Slice("aral_baptiste_fearsome_shade", ARAL_36D9, (19614, 19806), 1500,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, FIRE_DIRECTED_PROJECTILE,
+           ENTITY_SPAWN, APPLY_BUFF_EXTENDED), "aral", "Baptiste", 6,
+          state(position=[0., 0.], child_template=400),
+          {"kind": "cast_point_ability", "slot": 2, "x": 9., "z": 0.}, 26,
+          viewer="enemy", buffs=frozenset({61, 943, 34}), projectile_operands=frozenset({8}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), bind_instances=frozenset({943})),
+    Slice("aral_skaarf_turret_unlock", ARAL_2BEC, (20019, 20260), 1501,
+          (HEALTH_IMPACT, ACTOR_DEATH, MODIFY_RESOURCE, DECREMENT_BUFF_STACK),
+          "aral", "Hero010", 6, state(), {"kind": "destroy_outer_turret"}, 24,
+          viewer="enemy", target=2007, target_opcodes=(ACTOR_DEATH,), next_target=2006,
+          next_target_opcodes=(DECREMENT_BUFF_STACK,), check_decrements=True, ally=1502, second_ally=1505,
+          ally_opcodes=(MODIFY_RESOURCE,), resources=frozenset({(GOLD, 1)}), gold_values=frozenset({300})),
+    Slice("aral_skaarf_dragon_breath", ARAL_2BEC, (48245, 48600), 1501,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT), "aral", "Hero010", 9,
+          state(position=[0., 0.], talent_slot=2), {"kind": "cast_point_ability", "slot": 2, "x": 8., "z": 0.},
+          66, viewer="enemy", buffs=frozenset({61, 495, 482, 485, 486}), check_grant_durations=True,
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,)),
+    Slice("aral_blackfeather_rose_offensive", ARAL_2F70, (22250, 22420), 1501,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, APPLY_BUFF_EXTENDED, AUTO_MOVE_TO),
+          "aral", "Blackfeather", 6, state(position=[0., 0.]),
+          {"kind": "cast_point_ability", "slot": 2, "x": 5., "z": 0., "automated": True}, 25,
+          viewer="enemy", buffs=frozenset({646, 18, 52, 648}),
+          resources=frozenset({(STAMINA, -1), (FORTIFIED_HEALTH, 1), (FORTIFIED_HEALTH, -1)}),
+          exact_resources=(STAMINA, FORTIFIED_HEALTH)),
+    Slice("aral_gwen_double_buy", ARAL_2F70, (34280, 34530), 1503,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, ITEM_GRANT, CONSUME_ITEM, APPLY_BUFF_COMPACT),
+          "aral", "Gwen", 7, state(gold=2500), {"kind": "buy_pair", "first": 475, "second": 476},
+          11, viewer="enemy", buffs=frozenset({338}), resources=frozenset({(GOLD, -1)})),
 )
 
 
@@ -1834,7 +1941,8 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
     orbit_children: set[int] = set()
     zones: set[int] = set()
     children: set[int] = set()
-    granted = granted_buffs(path, spec) if set(BUFF_REMOVALS) & set(spec.opcodes) else {}
+    needs_grants = spec.stack_definition is not None or set(BUFF_REMOVALS) & set(spec.opcodes)
+    granted = granted_buffs(path, spec) if needs_grants else {}
     previous = None
     anchor = None
     grant_row = None
@@ -1843,6 +1951,12 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
             continue
         opcode, actor = struct.unpack_from(">HI", packet)
         prior, previous = previous, (opcode, actor)
+        # The infusion stack and an independent scaling
+        # passive can update in the same window. Match the granting instance.
+        if opcode == MODIFY_BUFF_STACK and actor == spec.actor and spec.stack_definition is not None:
+            instance = struct.unpack_from(">I", packet, 2 + REMOVED_INSTANCE_OFFSET)[0]
+            if granted[(actor, instance)] != spec.stack_definition:
+                continue
         if spec.point_cast_anchor and actor == spec.actor and opcode == MOVE_TO_CORRECTION:
             if prior != (PLAY_POINT_ABILITY, actor):
                 continue
@@ -1850,6 +1964,9 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
         if opcode not in spec.opcodes:
             continue
         body = packet[OPCODE_WIDTH:]
+        if (opcode == HEALTH_IMPACT and spec.impact_presentation is not None
+                and struct.unpack_from(">H", body, IMPACT_PRESENTATION_OFFSET)[0] != spec.impact_presentation):
+            continue
         role = actor_role(spec, opcode, actor, body, directed_projectiles, orbit_children, zones, children)
         if role is None:
             continue
@@ -1888,6 +2005,8 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
                 continue
         found.add(opcode)
         entry = {"opcode": names[opcode], "actor": role, "matcher": matcher}
+        if spec.check_grant_durations and opcode in BUFF_GRANTS:
+            entry["duration_bits"] = struct.unpack_from(">H", body, BUFF_DURATION_OFFSET)[0]
         if spec.bind_instances and opcode in (MODIFY_BUFF_DURATION, MODIFY_BUFF_STACK):
             instance = struct.unpack_from(">I", body, REMOVED_INSTANCE_OFFSET)[0]
             if granted.get((actor, instance)) in spec.bind_instances:

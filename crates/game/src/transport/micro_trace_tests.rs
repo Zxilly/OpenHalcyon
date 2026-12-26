@@ -246,6 +246,7 @@ struct MicroPreState {
     target2_hero: Option<String>,
     #[serde(default)]
     target2_position: Option<[f32; 2]>,
+    lane_pair: Option<[[f32; 2]; 2]>,
     /// The match's first hero kill, which pays extra, already happened.
     #[serde(default)]
     first_blood_taken: bool,
@@ -261,6 +262,9 @@ struct MicroPreState {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum MicroAction {
     BuyItem {
+        item_id: u32,
+    },
+    BuyAndActivate {
         item_id: u32,
     },
     BuyPair {
@@ -310,6 +314,9 @@ enum MicroAction {
         z: f32,
     },
     CastPointAbility {
+        #[serde(default)]
+        automated: bool,
+        y_bits: Option<u32>,
         slot: u8,
         rank: Option<u8>,
         x: f32,
@@ -585,6 +592,7 @@ struct ExpectedPacket {
     actor: ActorRole,
     matcher: PacketConstraint,
     capture_instance: Option<u32>,
+    duration_bits: Option<u16>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -683,6 +691,7 @@ struct ActualPacket {
     actor: ActorRoleOnWire,
     detail: PacketDetail,
     buff_source: Option<u32>,
+    duration_bits: Option<u16>,
     instance: Option<u32>,
 }
 
@@ -831,7 +840,12 @@ impl ExpectedPacket {
             ActorRole::Target2 => packet.actor == ActorRoleOnWire::Target2,
             ActorRole::NextTarget => packet.actor == ActorRoleOnWire::NextTarget,
         };
-        actor && self.opcode == packet.opcode && self.matcher.accepts(packet.detail)
+        actor
+            && self.opcode == packet.opcode
+            && self.matcher.accepts(packet.detail)
+            && self
+                .duration_bits
+                .is_none_or(|bits| packet.duration_bits == Some(bits))
     }
 }
 
@@ -2248,6 +2262,9 @@ impl Replay {
             }
             self.command(Command::MoveTo(self.subject_position()));
         }
+        if let Some(pair) = state.lane_pair {
+            self.place_lane_pair(pair);
+        }
         if state.walk_before_cast {
             self.walk_back();
         }
@@ -2299,8 +2316,12 @@ impl Replay {
     /// Send the request a player's client sends. The room compares it with
     /// that player's current walk, which a direct command would skip.
     fn request_point_cast(&mut self, slot: AbilitySlot, point: Position) {
+        self.request_point_cast_at(slot, point, -0.);
+    }
+
+    fn request_point_cast_at(&mut self, slot: AbilitySlot, point: Position, elevation: f32) {
         let request = RequestPointAbilityBody {
-            coordinates: [point.x, -0.0, point.y],
+            coordinates: [point.x, elevation, point.y],
             selector: self.primary_selector(slot),
         }
         .encode_padded();
@@ -2461,6 +2482,32 @@ impl Replay {
             .world
             .apply_true_damage(self.subject, damage);
         self.publish(events);
+    }
+
+    // 36d93919 #7393..7419. Both victims are minions in the same wave.
+    fn place_lane_pair(&mut self, positions: [[f32; 2]; 2]) {
+        for _ in 0..FIRST_WAVE_LIMIT_TICKS {
+            {
+                let mut room = self.client.room.lock().unwrap();
+                let entities = &mut room.world.entities;
+                let team = entities[self.subject_seat].team;
+                let mut wave = (0..entities.len()).filter(|&i| {
+                    entities[i].kind == Kind::Minion
+                        && entities[i].team != team
+                        && entities.hp(i) > 0.
+                });
+                if let (Some(first), Some(second)) = (wave.next(), wave.next()) {
+                    self.target = entities[first].id;
+                    self.target2 = entities[second].id;
+                    for (index, [x, y]) in [first, second].into_iter().zip(positions) {
+                        entities.set_position(index, Position { x, y });
+                    }
+                    return;
+                }
+            }
+            self.client.step(&[]);
+        }
+        panic!("missing enemy minion pair");
     }
 
     /// Take the first enemy minion to spawn as the target.
@@ -2855,6 +2902,10 @@ impl Replay {
             MicroAction::BuyItem { item_id } => {
                 self.buy(item_id);
             }
+            MicroAction::BuyAndActivate { item_id } => {
+                self.buy(item_id);
+                self.activate(item_id);
+            }
             MicroAction::BuyPair { first, second } => {
                 self.buy(first);
                 self.buy_after_one_second(second);
@@ -2934,7 +2985,14 @@ impl Replay {
                 }
                 self.command(Command::Attack(self.target));
             }
-            MicroAction::CastPointAbility { slot, x, z, .. } => {
+            MicroAction::CastPointAbility {
+                slot,
+                x,
+                z,
+                automated,
+                y_bits,
+                ..
+            } => {
                 let origin = self.subject_position();
                 let point = Position {
                     x: origin.x + x,
@@ -2942,7 +3000,16 @@ impl Replay {
                 };
                 let slot = ability_slot(slot);
                 match mode {
-                    MicroMode::Aral => self.request_point_cast(slot, point),
+                    MicroMode::Aral if automated => {
+                        self.client.room.lock().unwrap().world.entities[SUBJECT_SEAT].bot = true;
+                        self.command(Command::Cast {
+                            slot,
+                            target: CastTarget::Point(point),
+                        });
+                    }
+                    MicroMode::Aral => {
+                        self.request_point_cast_at(slot, point, y_bits.map_or(-0., f32::from_bits))
+                    }
                     // The other heroes of a solo match are bots.
                     MicroMode::Rise5v5Solo => self.command(Command::Cast {
                         slot,
@@ -3355,6 +3422,12 @@ impl Replay {
                     actor,
                     detail,
                     buff_source,
+                    duration_bits: buff_source.and_then(|_| match message.fields().ok()? {
+                        halcyon_protocol::Fields::BuffApplication(b) => {
+                            Some(b.prefix.duration_bits)
+                        }
+                        _ => None,
+                    }),
                     instance: if buff_source.is_some() {
                         word(&message.body, BUFF_INSTANCE_OFFSET)
                     } else {
@@ -7474,9 +7547,85 @@ async fn micro_trace_rejects_a_forbidden_cancel() {
             definition: Some(HEALING_FLASK_BUFF),
         },
         buff_source: None,
+        duration_bits: None,
         instance: None,
     });
     let diff = check(&fixture, &actual).unwrap_err();
     assert!(diff.contains("forbidden packet"), "{diff}");
     assert!(diff.contains("ActionCancelBuff"), "{diff}");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_ardan_double_buy() {
+    assert_micro_trace("rise_solo_ardan_double_buy");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_weapon_infusion() {
+    assert_micro_trace("aral_alpha_weapon_infusion");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_clockwork_shatterglass() {
+    assert_micro_trace("aral_celeste_clockwork_shatterglass");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_glaive_double_buy() {
+    assert_micro_trace("aral_glaive_double_buy");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_on_point() {
+    assert_micro_trace("aral_blackfeather_on_point");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_stormcrown_mask() {
+    assert_micro_trace("aral_rona_stormcrown_mask");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_magnus_mystic_missile() {
+    assert_micro_trace("aral_magnus_mystic_missile");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_magnus_binding() {
+    assert_micro_trace("aral_magnus_binding");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_magnus_seraphic_flare() {
+    assert_micro_trace("aral_magnus_seraphic_flare");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_bad_mojo() {
+    assert_micro_trace("aral_baptiste_bad_mojo");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_fearsome_shade() {
+    assert_micro_trace("aral_baptiste_fearsome_shade");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_turret_unlock() {
+    assert_micro_trace("aral_skaarf_turret_unlock");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_dragon_breath() {
+    assert_micro_trace("aral_skaarf_dragon_breath");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_rose_offensive() {
+    assert_micro_trace("aral_blackfeather_rose_offensive");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_double_buy() {
+    assert_micro_trace("aral_gwen_double_buy");
 }
