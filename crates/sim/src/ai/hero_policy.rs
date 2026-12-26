@@ -200,6 +200,22 @@ impl Room<'_> {
             cmd = prev_order;
         }
 
+        if !urgent_move
+            && self.is_5v5_enabled()
+            && let Command::Attack(id) = cmd
+            && let Some(target) = self.index(id)
+            && let Some(setup) = self.mage_basic_setup(i, target)
+        {
+            cmd = setup;
+        }
+
+        if self.is_5v5_enabled()
+            && let Command::MoveTo(goal) = cmd
+            && let Some(reload) = self.caine_reload_move(i, goal)
+        {
+            cmd = reload;
+        }
+
         let final_heading = order_heading(self, cmd);
         if let Some(live_bb) = self.state.bot_brains.blackboard_mut(actor_id) {
             if matches!(cmd, Command::MoveTo(_))

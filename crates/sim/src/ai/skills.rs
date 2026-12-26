@@ -15,6 +15,126 @@ use crate::Room;
 use halcyon_data::EntityTemplate;
 
 impl Room<'_> {
+    /// Once More reloads at release and always travels its full range.
+    /// Only take the dash when it fits the chosen walk and saves reload time.
+    pub(super) fn caine_reload_move(&self, caster: usize, goal: Position) -> Option<Command> {
+        use halcyon_data::ability_profiles::{CAINE_DASH_RANGE, CAINE_DASH_SECONDS};
+        let actor = &self.entities[caster];
+        if actor.type_id != EntityTemplate::Caine.as_raw() {
+            return None;
+        }
+        let clip = self.caine_magazine(actor.id)?;
+        let travel = crate::heroes::engine::seconds_to_ticks(CAINE_DASH_SECONDS);
+        if clip.remaining != 0 || clip.control?.until <= self.tick + travel {
+            return None;
+        }
+        let origin = self.entities.position(caster);
+        let distance = origin.dist(goal);
+        if distance < CAINE_DASH_RANGE {
+            return None;
+        }
+        let fraction = CAINE_DASH_RANGE / distance;
+        let landing = Position {
+            x: origin.x + (goal.x - origin.x) * fraction,
+            y: origin.y + (goal.y - origin.y) * fraction,
+        };
+        let slot = AbilitySlot::B;
+        let target = CastTarget::Point(landing);
+        (self.can_cast(caster, slot, target)
+            && !self.point_inside_undefended_enemy_turret(actor.team, landing)
+            && !self.bulwark_blocks_leap(caster, landing)
+            && self.spell_motion_clear(origin, landing))
+        .then_some(Command::Cast { slot, target })
+    }
+
+    /// Set up the next ranged hit without spending a form charge or
+    /// consuming a spell mark that the returning disc still needs.
+    pub(super) fn mage_basic_setup(&self, caster: usize, target: usize) -> Option<Command> {
+        use crate::heroes::engine::{KitEffect, KitEffectKind, ProjectileImpact};
+        let actor = &self.entities[caster];
+        let victim = &self.entities[target];
+        let template = EntityTemplate::from_raw(actor.type_id)?;
+        if !matches!(
+            template,
+            EntityTemplate::Malene | EntityTemplate::Magnus | EntityTemplate::Karas
+        ) || (victim.kind == Kind::Hero && self.entities.hp(target) <= actor.stats.weapon)
+            || !self.bot_can_target(actor.team, target)
+        {
+            return None;
+        }
+        if template == EntityTemplate::Malene {
+            // Both forms grant a single empowered basic. The self-cast
+            // radius is unrelated to the range of that attack.
+            let charged = self
+                .entities
+                .hero_kit(caster)
+                .is_some_and(|kit| kit.empowered_attacks > 0 && self.tick < kit.empowered_until);
+            return (victim.kind == Kind::Hero
+                && !charged
+                && self.entities.combat_clock(caster).next_attack <= self.tick
+                && !self.attack_requires_chase(caster, target)
+                && self.can_cast(caster, AbilitySlot::C, CastTarget::SelfCast))
+            .then_some(Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::SelfCast,
+            });
+        }
+        // Binding marks on the way out and stuns a marked enemy on
+        // the way back. Keep the return line even outside basic range:
+        // a chase can turn into an attack before the next policy update.
+        let position = self.entities.position(target);
+        self.entities
+            .spells::<KitEffect>()
+            .any(|effect| {
+                if effect.owner_id != actor.id {
+                    return false;
+                }
+                let KitEffectKind::Projectile {
+                    impact,
+                    ability_slot,
+                    returning,
+                    radius,
+                    hit_actors,
+                    ..
+                } = &effect.kind
+                else {
+                    return false;
+                };
+                let (from, to) = match impact {
+                    // Gust pierces. Let its slow land before committing
+                    // to a chase, but don't wait for the rest of the flight.
+                    _ if template == EntityTemplate::Karas
+                        && usize::from(*ability_slot) == AbilitySlot::A.idx()
+                        && !hit_actors.contains(&victim.id) =>
+                    {
+                        (effect.position, effect.goal)
+                    }
+                    // Let the primary missile mark the target (or finish a
+                    // last hit) before spending the next basic on it.
+                    ProjectileImpact::MagnusMissile => (effect.position, effect.goal),
+                    ProjectileImpact::MagnusBinding if victim.kind == Kind::Hero => {
+                        if *returning && hit_actors.contains(&victim.id) {
+                            return false;
+                        }
+                        (
+                            self.entities.position(caster),
+                            if *returning {
+                                effect.position
+                            } else {
+                                effect.goal
+                            },
+                        )
+                    }
+                    _ => return false,
+                };
+                // Rise uses the ordinary projectile contact test in
+                // heroes::engine::effects, including unit padding.
+                const PROJECTILE_HIT_PADDING: f32 = 0.55;
+                crate::combat::line_distance(position, from, to) <= *radius + PROJECTILE_HIT_PADDING
+            })
+            .then_some(Command::Stop)
+    }
+
     fn ai_active_zone(&self, owner: u32, kind: u8) -> Option<(Position, f32, u64)> {
         use crate::heroes::engine::{KitEffect, KitEffectKind};
 
@@ -1379,6 +1499,94 @@ mod tests {
                 )));
             }
         }
+    }
+
+    #[test]
+    fn caine_reloads_along_a_full_walk_only_while_empty() {
+        use crate::heroes::engine::HeroKitContext;
+        let mut w = ready_hero("Caine", AbilitySlot::B);
+        let goal = Position { x: 32., y: 0. };
+        let mut events = vec![];
+        let target = w.entities[1].id;
+        for _ in 0..6 {
+            assert_eq!(w.caine_reload_move(0, goal), None);
+            assert!(crate::heroes::kits::caine_fire_basic(
+                &mut HeroKitContext::new(&mut w, &mut events, 0),
+                target
+            ));
+        }
+        assert_eq!(w.caine_reload_move(0, Position { x: 26., y: 0. }), None);
+        assert!(matches!(w.caine_reload_move(0, goal),
+            Some(Command::Cast { slot: AbilitySlot::B, target: CastTarget::Point(p) })
+                if p.x > 25. && p.x < goal.x && p.y == 0.));
+        w.tick = w
+            .caine_magazine(w.entities[0].id)
+            .unwrap()
+            .control
+            .unwrap()
+            .until
+            - 1;
+        assert_eq!(w.caine_reload_move(0, goal), None);
+    }
+
+    #[test]
+    fn karas_waits_for_gust_to_slow_the_target_before_chasing() {
+        let mut w = ready_hero("Karas", AbilitySlot::A);
+        let goal = Position { x: 31., y: 0. };
+        w.entities.set_position(1, goal);
+        w.kit_execute_release(0, AbilitySlot::A, 1, CastTarget::Point(goal), &mut vec![])
+            .unwrap();
+        assert_eq!(w.mage_basic_setup(0, 1), Some(Command::Stop));
+        w.entities.set_position(1, Position { x: 25., y: 4. });
+        assert_eq!(w.mage_basic_setup(0, 1), None);
+    }
+
+    #[test]
+    fn magnus_waits_for_a_pending_primary_mark_only_on_the_missile_path() {
+        let mut w = ready_hero("Magnus", AbilitySlot::A);
+        let goal = Position { x: 29., y: 0. };
+        w.entities.set_position(1, goal);
+        w.kit_execute_release(0, AbilitySlot::A, 1, CastTarget::Point(goal), &mut vec![])
+            .unwrap();
+        assert_eq!(w.mage_basic_setup(0, 1), Some(Command::Stop));
+        // A glancing hit outside the visual radius still applies the mark.
+        w.entities.set_position(1, Position { x: 29., y: 1.3 });
+        assert_eq!(w.mage_basic_setup(0, 1), Some(Command::Stop));
+        w.entities.set_position(1, Position { x: 29., y: 3. });
+        assert_eq!(w.mage_basic_setup(0, 1), None);
+    }
+
+    #[test]
+    fn malene_primes_one_attack_at_weapon_range_and_magnus_keeps_the_return_line() {
+        let mut w = ready_hero("Malene", AbilitySlot::A);
+        w.entities.set_position(1, Position { x: 29., y: 0. });
+        w.entities.set_ability_ranks(0, [1, 1, 1]);
+        assert_eq!(
+            w.mage_basic_setup(0, 1),
+            Some(Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::SelfCast,
+            })
+        );
+        w.kit_execute_release(0, AbilitySlot::C, 1, CastTarget::SelfCast, &mut vec![])
+            .unwrap();
+        assert_eq!(w.mage_basic_setup(0, 1), None);
+
+        let mut w = ready_hero("Magnus", AbilitySlot::B);
+        let goal = Position { x: 29., y: 0. };
+        w.entities.set_position(1, goal);
+        assert_eq!(w.mage_basic_setup(0, 1), None);
+        w.kit_execute_release(0, AbilitySlot::B, 1, CastTarget::Point(goal), &mut vec![])
+            .unwrap();
+        assert_eq!(w.mage_basic_setup(0, 1), Some(Command::Stop));
+        w.entities.set_position(1, Position { x: 33., y: 0. });
+        assert!(w.attack_requires_chase(0, 1));
+        assert_eq!(w.mage_basic_setup(0, 1), Some(Command::Stop));
+        w.entities.set_hp(1, 1.);
+        assert_eq!(w.mage_basic_setup(0, 1), None);
+        w.entities.set_hp(1, 600.);
+        w.entities.set_position(1, Position { x: 25., y: 4. });
+        assert_eq!(w.mage_basic_setup(0, 1), None);
     }
 
     #[test]
