@@ -1,0 +1,137 @@
+{
+  "id": "aral_karas_running_gust_wave",
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    21098,
+    21246
+  ],
+  "mode": "aral",
+  "subject_hero": "Karas",
+  "viewer": "enemy",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -4.25,
+      4.33
+    ],
+    "items": [
+      459,
+      460,
+      477,
+      463,
+      509,
+      467
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "talent_slot": 2,
+    "lane_pair": [
+      [
+        2.5,
+        4.5
+      ],
+      [
+        3.5,
+        3.5
+      ]
+    ],
+    "walk_before_cast": true
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 0,
+    "rank": 2,
+    "x": 7.49,
+    "z": 0.08,
+    "y_bits": 999371469
+  },
+  "step_ticks": 36,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -65.0
+      },
+      "delta_bits": 3263299584
+    },
+    {
+      "opcode": "ActionStopActor",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 0,
+        "y_bits": 999371469
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 5927
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1346
+      },
+      "duration_bits": 17664,
+      "capture_instance": 5928
+    },
+    {
+      "opcode": "ActionFireProjectile_FullVector",
+      "actor": "any",
+      "matcher": {
+        "kind": "projectile",
+        "operand": 226
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 10,
+        "amount": -194.0
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target2",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 10,
+        "amount": -194.0
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

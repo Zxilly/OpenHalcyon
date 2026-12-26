@@ -1,0 +1,71 @@
+{
+  "id": "aral_idris_level_shimmer",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    18553,
+    18639
+  ],
+  "mode": "aral",
+  "subject_hero": "Idris",
+  "viewer": "subject",
+  "level": 5,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "xp": 129.0
+  },
+  "action": {
+    "kind": "grant_xp",
+    "amount": 1.8,
+    "learn": 2
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 1.8
+      },
+      "delta_bits": 1072064102
+    },
+    {
+      "opcode": "ActionLevelUp",
+      "actor": "subject",
+      "matcher": {
+        "kind": "level_delta",
+        "delta": 1
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 39,
+        "layer": 0,
+        "exact_delta": 140.0
+      },
+      "delta_bits": 1124859904
+    },
+    {
+      "opcode": "ActionGrantAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "ability_grant",
+        "slot": 4
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

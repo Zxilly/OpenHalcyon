@@ -86,6 +86,7 @@ BUFF_INSTANCE_OFFSET = 10
 SPAWN_ACTOR_OFFSET = 8
 BUFF_DEFINITION_OFFSET = 14
 REMOVED_INSTANCE_OFFSET = 4
+DEATH_SOURCE_OFFSET = 4
 IMPACT_SOURCE_OFFSET = 4
 IMPACT_AMOUNT_OFFSET = 8
 RESOURCE_DELTA_OFFSET = 4
@@ -118,6 +119,7 @@ OPCODE_WIDTH = 2
 REVEALED = 61
 
 HEALTH = 0
+ALTERNATE_HP = 1
 ENERGY = 2
 STAMINA = 3
 BARRIER = 4
@@ -182,6 +184,7 @@ class Slice(NamedTuple):
     reveal_after: Optional[int] = None
     # Guard-link traces also verify the size of each decrement.
     check_decrements: bool = False
+    check_killer: bool = False
     # Only the position and reveal immediately attached to the point cast.
     point_cast_anchor: bool = False
     # Keep child reveals while excluding later walk corrections.
@@ -211,6 +214,55 @@ def state(**changes) -> dict:
     base = {"hp": None, "energy": None, "gold": None, "position": None, "items": [], "active_buffs": [],
             "target_hero": None, "target_position": None, "target_hp": None}
     return {**base, **changes}
+
+
+def aral_unlock(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str,
+                slot: int, viewer: str, *, level: int = 5) -> Slice:
+    """Keep the payment, threshold change and the hero-specific learn operand together."""
+    return Slice(name, capture, rows, actor, (MODIFY_RESOURCE, LEVEL_UP, MODIFY_ATTRIBUTE, GRANT_ABILITY),
+                 "aral", hero, level, state(xp=89. if level == 4 else 129.),
+                 {"kind": "grant_xp", "amount": 1.8, "learn": slot}, 1, viewer=viewer,
+                 check_delta_bits=True, resources=frozenset({(XP, 1)}), exact_resources=(XP,))
+
+
+def structure_bounty(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str,
+                     level: int, seat: int, allies: tuple[int, int], tower: int, behind: int,
+                     stacks: int, *, twin: int | None = None, last_guard: bool = False) -> Slice:
+    """All three seat-ordered payments and the protection decrements behind a ramped turret."""
+    if twin is not None:
+        action = "destroy_last_lane_turret"
+    elif tower in (2006, 2014):
+        action = "destroy_middle_turret"
+    elif last_guard:
+        action = "destroy_last_vain_turret"
+    else:
+        action = "destroy_vain_turret"
+    return Slice(name, capture, rows, actor,
+                 (ACTOR_DEATH, MODIFY_ATTRIBUTE, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, DECREMENT_BUFF_STACK),
+                 "aral", hero, level, state(subject_seat=seat, turret_stacks=stacks), {"kind": action}, 24,
+                 viewer="enemy", target=tower, second_target=twin, next_target=behind,
+                 target_opcodes=(ACTOR_DEATH, MODIFY_ATTRIBUTE, APPLY_BUFF_COMPACT, DECREMENT_BUFF_STACK),
+                 next_target_opcodes=(DECREMENT_BUFF_STACK,), check_decrements=True, check_killer=True,
+                 ally=allies[0], second_ally=allies[1], ally_opcodes=(MODIFY_RESOURCE,),
+                 resources=frozenset({(GOLD, 1)}), check_delta_bits=True,
+                 buffs=frozenset({61}), bind_instances=frozenset({61}), check_grant_durations=True)
+
+
+def assisted_kill(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str,
+                  level: int, target: int, victim: str, ally: int, second: int | None = None,
+                  *, first_blood: bool = False) -> Slice:
+    counters = (GOLD, KILLS, DEATHS, ASSISTS, ASSIST_STREAK)
+    return Slice(name, capture, rows, actor,
+                 (ACTOR_DEATH, APPLY_BUFF_COMPACT, MODIFY_ATTRIBUTE, MODIFY_RESOURCE),
+                 "aral", hero, level, state(position=[0., 0.], target_hero=victim, target_position=[1.5, 0.],
+                                            first_blood_taken=not first_blood),
+                 {"kind": "kill_hero_with_two_assists" if second else "kill_hero_with_one_assist"}, 24,
+                 viewer="enemy", target=target, check_killer=True,
+                 target_opcodes=(ACTOR_DEATH, APPLY_BUFF_COMPACT, MODIFY_ATTRIBUTE, MODIFY_RESOURCE),
+                 ally=ally, second_ally=second, ally_opcodes=(MODIFY_RESOURCE,),
+                 buffs=frozenset({61}), bind_instances=frozenset({61}), check_grant_durations=True,
+                 attributes=frozenset({41, 42}), resources=frozenset((r, 1) for r in counters),
+                 exact_resources=counters, check_delta_bits=True)
 
 
 SLICES = (
@@ -2121,6 +2173,112 @@ SLICES = (
           20, viewer="subject", target=5097, second_target=5064, buffs=frozenset({61, 55, 968, 969, 970, 971, 973, 975, 977}),
           resources=frozenset({(ENERGY, -1), (BARRIER, 1)}), exact_resources=(ENERGY, BARRIER),
           bind_instances=frozenset({969, 970, 971, 973, 977}), check_impact_words=True, check_cast_fields=True),
+    Slice("rise_solo_inara_level_dance", RISE, (24516, 24555), 1515,
+          (MODIFY_RESOURCE, LEVEL_UP, MODIFY_ATTRIBUTE, GRANT_ABILITY), "rise5v5_solo", "Inara", 1,
+          state(xp=67.5), {"kind": "grant_xp", "amount": 0.6, "learn": 0}, 1,
+          check_delta_bits=True, resources=frozenset({(XP, 1)}), exact_resources=(XP,)),
+    Slice("rise_solo_alpha_level_reboot", RISE, (30846, 30850), 1520,
+          (MODIFY_RESOURCE, LEVEL_UP, MODIFY_ATTRIBUTE), "rise5v5_solo", "Alpha", 1,
+          state(xp=67.5), {"kind": "grant_xp", "amount": 0.6}, 1,
+          check_delta_bits=True, exact_resources=(XP, ALTERNATE_HP)),
+    aral_unlock("aral_idris_level_shimmer", ARAL, (18553, 18639), 1500, "Idris", 2, "subject"),
+    aral_unlock("aral_caine_level_lock_and_load", ARAL_8033, (17896, 18028), 1500, "Caine", 2, "enemy"),
+    aral_unlock("aral_inara_level_spirit_walk", ARAL_B98D, (15786, 15876), 1503, "Inara", 2, "enemy"),
+    aral_unlock("aral_rona_level_red_mist", ARAL_8454, (15426, 15601), 1501, "Hero016", 2, "enemy"),
+    aral_unlock("aral_magnus_level_seraphic_flare", ARAL_36D9, (14592, 14688), 1502, "Magnus", 2, "enemy"),
+    aral_unlock("aral_ylva_level_binding_mine", ARAL_2BEC, (15956, 16116), 1505, "Ylva", 2, "enemy"),
+    aral_unlock("aral_skye_level_death_from_above", ARAL_2F70, (17181, 17372), 1502, "Skye", 2, "subject"),
+    aral_unlock("aral_saw_level_suppressing_fire", ARAL_36D9, (8941, 9064), 1505, "SAW", 0, "teammate", level=4),
+    structure_bounty("aral_varya_twin_unlock", ARAL, (73225, 73235), 1504, "Varya", 10,
+                     2, (1502, 1505), 2005, 2003, 2, twin=2004),
+    structure_bounty("aral_lyra_crystal_guard", ARAL, (94873, 94882), 1502, "Lyra", 12,
+                     0, (1504, 1505), 2004, 2001, 2),
+    structure_bounty("aral_celeste_last_guard", ARAL_8033, (41720, 41728), 1502, "Celeste", 9,
+                     2, (1500, 1504), 2011, 2009, 1, last_guard=True),
+    structure_bounty("aral_rona_middle_turret", ARAL_8454, (78645, 78653), 1501, "Hero016", 12,
+                     0, (1502, 1503), 2006, 2005, 2),
+    structure_bounty("aral_baptiste_middle_turret", ARAL_36D9, (12841, 12849), 1500, "Baptiste", 5,
+                     0, (1502, 1503), 2014, 2013, 2),
+    structure_bounty("aral_vox_last_guard", ARAL_36D9, (18686, 18693), 1503, "Vox", 6,
+                     4, (1502, 1500), 2012, 2009, 2, last_guard=True),
+    structure_bounty("aral_gwen_crystal_guard", ARAL_2F70, (40031, 40038), 1503, "Gwen", 7,
+                     2, (1501, 1504), 2004, 2001, 1),
+    assisted_kill("aral_rona_first_blood", ARAL_8454, (9517, 9536), 1501, "Hero016", 5,
+                  1505, "Blackfeather", 1503, first_blood=True),
+    assisted_kill("aral_baptiste_split_bounty", ARAL_36D9, (10712, 10725), 1500, "Baptiste", 5,
+                  1501, "Hero009", 1502, 1503),
+    assisted_kill("aral_gwen_shared_bounty", ARAL_2F70, (21574, 21584), 1503, "Gwen", 6,
+                  1505, "Idris", 1504),
+    Slice("aral_krul_fog_return", ARAL_36D9, (15868, 18828), 1504,
+          (MODIFY_VISIBILITY,), "aral", "Petal", 5, state(target_hero="Hero009"),
+          {"kind": "reenter_sight"}, 1, target=1501, target_opcodes=(MODIFY_VISIBILITY,)),
+    Slice("aral_ardan_fog_return", ARAL_8454, (16452, 16830), 1502,
+          (MODIFY_VISIBILITY,), "aral", "Lorelai", 5, state(target_hero="Ardan"),
+          {"kind": "reenter_sight"}, 1, target=1500, target_opcodes=(MODIFY_VISIBILITY,)),
+    Slice("aral_karas_running_gust_wave", ARAL_8454, (21098, 21246), 1504,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT,
+           FIRE_DIRECTED_PROJECTILE, HEALTH_IMPACT), "aral", "Karas", 6,
+          state(position=[-4.25, 4.33], items=[459, 460, 477, 463, 509, 467], talent_slot=2,
+                lane_pair=[[2.5, 4.5], [3.5, 3.5]], walk_before_cast=True),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 2, "x": 7.49, "z": 0.08, "y_bits": 0x3B9132CD},
+          36, viewer="enemy", target=5547, second_target=5538, point_cast_anchor=True,
+          buffs=frozenset({61, 1346}), bind_instances=frozenset({61, 1346}), projectile_operands=frozenset({226}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), check_delta_bits=True,
+          exact_impacts=True, check_cast_fields=True, check_grant_durations=True),
+    # Speed Loader is equipped at level one (#3710). Both damage components precede both slows.
+    Slice("aral_gwen_talent_double_pellets", ARAL_2F70, (10808, 10855), 1503,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT, HEALTH_IMPACT),
+          "aral", "Gwen", 5, state(position=[0., 0.], lane_pair=[[3., 0.], [4., 0.]], talent_slot=0, talent_level=1,
+                                    items=[512, 462, 472]),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 3, "x": 5., "z": 0., "y_bits": 0x34A625A0},
+          22, viewer="enemy", target=5076, second_target=5044, point_cast_anchor=True,
+          target_opcodes=BUFF_GRANTS, buffs=frozenset({61, 810}), bind_instances=frozenset({61, 810}),
+          resources=frozenset({(ENERGY, -1)}),
+          exact_resources=(ENERGY,), check_cast_fields=True, exact_impacts=True,
+          check_delta_bits=True, check_grant_durations=True),
+    Slice("aral_karas_reflex_timeout", ARAL_8454, (65574, 65902), 1504,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, TIMEOUT_BUFF), "aral", "Karas", 12,
+          state(position=[0., 0.], items=[459, 460, 477, 463, 509, 467, 485]),
+          {"kind": "activate_item", "item_id": 485}, 34, viewer="enemy", check_item_instances=True,
+          buffs=frozenset({61, 268, 18}), bind_instances=frozenset({61, 268, 18}), reveal_after=ITEM_ACTIVATED,
+          check_grant_durations=True, check_delta_bits=True, resources=frozenset({(BARRIER, 1)}),
+          exact_resources=(BARRIER,), forbidden=((CANCEL_BUFF, 268),)),
+    Slice("aral_ylva_weapon_infusion", ARAL_2F70, (37376, 37391), 1504,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, MODIFY_BUFF_STACK, MODIFY_ATTRIBUTE, CONSUME_ITEM),
+          "aral", "Ylva", 8, state(items=[461, 458, 518, 469, 464, 482, 493]),
+          {"kind": "activate_item", "item_id": 493}, 4, viewer="teammate",
+          buffs=frozenset({283}), bind_instances=frozenset({283}), stack_definition=283,
+          check_delta_bits=True, check_grant_durations=True, check_item_instances=True),
+    Slice("aral_lance_war_treads_pair", ARAL, (64003, 64307), 1505,
+          (BUY_ITEM, MODIFY_RESOURCE, ITEM_GRANT, MODIFY_ATTRIBUTE, APPLY_BUFF_COMPACT),
+          "aral", "Lance", 10, state(gold=4000, items=[534, 471, 498]),
+          {"kind": "buy_pair", "first": 533, "second": 497}, 8, viewer="enemy",
+          buffs=frozenset({351, 300, 275, 273}), bind_instances=frozenset({351, 300, 275, 273}),
+          resources=frozenset({(GOLD, -1)}), check_delta_bits=True, check_grant_durations=True,
+          check_item_instances=True),
+    Slice("aral_ardan_fountain_travel", ARAL_8454, (47992, 48268), 1500,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, CANCEL_BUFF, ITEM_GRANT, APPLY_BUFF_COMPACT),
+          "aral", "Ardan", 10, state(gold=1500, items=[458, 458, 504, 501, 469, 464, 482]),
+          {"kind": "buy_pair", "first": 487, "second": 478}, 8, viewer="enemy",
+          buffs=frozenset({300, 275, 273}), bind_instances=frozenset({300, 275, 273}),
+          resources=frozenset({(GOLD, -1)}), check_delta_bits=True, check_grant_durations=True,
+          check_item_instances=True),
+    Slice("aral_reim_chargers_crystal", ARAL_8033, (2380, 2424), 1505,
+          (BUY_ITEM, MODIFY_RESOURCE, ITEM_GRANT, MODIFY_ATTRIBUTE, APPLY_BUFF_COMPACT),
+          "aral", "Reim", 4, state(gold=2000), {"kind": "buy_pair", "first": 490, "second": 459}, 4,
+          viewer="teammate", buffs=frozenset({273, 275, 277}), bind_instances=frozenset({273, 275, 277}),
+          resources=frozenset({(GOLD, -1)}), check_delta_bits=True, check_grant_durations=True,
+          check_item_instances=True),
+    Slice("aral_caine_stack_flares", ARAL_2BEC, (1657, 1682), 1503,
+          (BUY_ITEM, MODIFY_RESOURCE, ITEM_GRANT), "aral", "Caine", 4,
+          state(gold=50, items=[505, 461]), {"kind": "buy_pair", "first": 481, "second": 481}, 4,
+          viewer="teammate", resources=frozenset({(GOLD, -1)}), check_delta_bits=True, check_item_instances=True),
+    Slice("aral_saw_steel_vamp", ARAL_36D9, (2120, 2152), 1505,
+          (BUY_ITEM, MODIFY_RESOURCE, ITEM_GRANT, MODIFY_ATTRIBUTE, APPLY_BUFF_COMPACT),
+          "aral", "SAW", 4, state(gold=2000), {"kind": "buy_pair", "first": 505, "second": 500}, 4,
+          viewer="teammate", buffs=frozenset({327, 325, 329}), bind_instances=frozenset({327, 325, 329}),
+          resources=frozenset({(GOLD, -1)}), check_delta_bits=True, check_grant_durations=True,
+          check_item_instances=True),
 )
 
 
@@ -2446,6 +2604,10 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
             check_target_play=spec.check_cast_fields,
             check_impact_words=spec.check_impact_words or spec.exact_impacts,
         )
+        if opcode == ACTOR_DEATH and spec.check_killer:
+            if struct.unpack_from(">I", body, DEATH_SOURCE_OFFSET)[0] != spec.actor:
+                raise CaptureError(f"{spec.id}: row {row} credits another killer")
+            matcher = {"kind": "subject_kill"}
         if opcode == HEALTH_IMPACT and spec.exact_impacts:
             matcher["amount"] = struct.unpack_from(">f", body, IMPACT_AMOUNT_OFFSET)[0]
         # Later passive pulses during a skill selection do not pay for this level.

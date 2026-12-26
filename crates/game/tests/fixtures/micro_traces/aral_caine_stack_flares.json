@@ -1,0 +1,91 @@
+{
+  "id": "aral_caine_stack_flares",
+  "source_capture": "20260404_195459_2becf48d/packets.bin",
+  "source_lines": [
+    1657,
+    1682
+  ],
+  "mode": "aral",
+  "subject_hero": "Caine",
+  "viewer": "teammate",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": 50,
+    "position": null,
+    "items": [
+      505,
+      461
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "buy_pair",
+    "first": 481,
+    "second": 481
+  },
+  "step_ticks": 4,
+  "expected_sequence": [
+    {
+      "opcode": "ActionBuyItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 481
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": -1,
+        "exact_delta": -25.0
+      },
+      "delta_bits": 3251109888
+    },
+    {
+      "opcode": "ActionGrantItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 481
+      },
+      "item_instance": 2004
+    },
+    {
+      "opcode": "ActionBuyItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 481
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": -1,
+        "exact_delta": -25.0
+      },
+      "delta_bits": 3251109888
+    },
+    {
+      "opcode": "ActionGrantItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 481
+      },
+      "item_instance": 4294967295
+    }
+  ],
+  "forbidden_opcodes": []
+}

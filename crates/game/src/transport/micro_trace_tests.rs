@@ -418,6 +418,7 @@ enum MicroAction {
     KillHealingTreant,
     /// Land the killing blow on the enemy outer turret.
     DestroyOuterTurret,
+    DestroyMiddleTurret,
     /// Idris C (Shimmer Strike): attach to nearby ally, wait for leap modal, and leap off.
     CastIdrisShimmerOnAllyAndLeap {
         x: f32,
@@ -525,6 +526,8 @@ enum MicroAction {
     CastReimChillWindsRoot,
     /// Land the killing blow on an exposed enemy ARAL twin Vain Turret (301).
     DestroyVainTurret,
+    /// The other twin has already fallen, leaving one crystal protection stack.
+    DestroyLastVainTurret,
     /// Cast Lance B (Gythian Wall) to knock an attacking hero into an ARAL lane wall for a stun.
     CastLanceGythianWallStun {
         x: f32,
@@ -555,6 +558,7 @@ enum ActorRole {
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum PacketConstraint {
+    SubjectKill,
     Any,
     Impact {
         presentation: u16,
@@ -657,6 +661,7 @@ fn opcode_name<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Opcode, D::
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum PacketDetail {
+    SubjectKill,
     CancelAbility {
         reference: u32,
         cancel_shared: u8,
@@ -776,6 +781,7 @@ impl PacketConstraint {
         };
         match (self, detail) {
             (Self::Any, _) => true,
+            (Self::SubjectKill, PacketDetail::SubjectKill) => true,
             (
                 Self::Impact {
                     presentation,
@@ -1997,6 +2003,11 @@ impl Replay {
                 self.client.step(&[]);
             }
         }
+        // Wait at the cast origin until the wave exists. Starting the walk
+        // during the spawn delay would carry the caster into the enemy tower.
+        if state.lane_pair.is_some() && state.walk_before_cast {
+            self.await_enemy_minion(fixture.mode);
+        }
         // Only a walking hero is stopped by a cast.
         if fixture
             .expected_sequence
@@ -2234,7 +2245,10 @@ impl Replay {
             drop(room);
             self.client.step(&[]);
         }
-        if matches!(fixture.action, MicroAction::DestroyVainTurret) {
+        if matches!(
+            fixture.action,
+            MicroAction::DestroyVainTurret | MicroAction::DestroyLastVainTurret
+        ) {
             let (vain_turret, crystal, turret_pos) = {
                 let mut room = self.client.room.lock().unwrap();
                 let entities = &mut room.world.entities;
@@ -2260,6 +2274,16 @@ impl Replay {
                         entities[index].kind == Kind::Crystal && entities[index].team != team
                     })
                     .expect("expected enemy ARAL VainCrystal");
+                if matches!(fixture.action, MicroAction::DestroyLastVainTurret) {
+                    let twin = (0..entities.len())
+                        .find(|&index| {
+                            index != vain_idx
+                                && entities[index].team != team
+                                && entities[index].type_id == EntityTemplate::VainTurret.as_raw()
+                        })
+                        .expect("expected second enemy ARAL VainTurret");
+                    entities.set_hp(twin, 0.);
+                }
                 let pos = entities.position(vain_idx);
                 entities.set_hp(vain_idx, 1.);
                 entities.set_position(
@@ -2441,11 +2465,29 @@ impl Replay {
                 .attack_swing_parity
                 .insert(self.subject, true);
         }
+        if matches!(fixture.action, MicroAction::DestroyMiddleTurret) {
+            self.place_at_outer_turret();
+            let outer = self.target_index();
+            self.client
+                .room
+                .lock()
+                .unwrap()
+                .world
+                .entities
+                .set_hp(outer, 0.);
+            self.client.step(&[]);
+            // The middle turret is now the first living tower on this lane.
+            self.place_at_outer_turret();
+        }
         if let Some(stacks) = state.turret_stacks {
             self.build_turret_ramp(stacks);
         }
         if state.walk_before_cast {
             self.walk_back();
+            if let Some(pair) = state.lane_pair {
+                // Match the observed wave geometry at release, after the walk.
+                self.place_lane_pair(pair);
+            }
         }
         self.packets_since(0);
         for definition in &state.active_buffs {
@@ -3455,7 +3497,9 @@ impl Replay {
                     target: CastTarget::SelfCast,
                 });
             }
-            MicroAction::DestroyVainTurret | MicroAction::DestroyLastLaneTurret => {
+            MicroAction::DestroyVainTurret
+            | MicroAction::DestroyLastVainTurret
+            | MicroAction::DestroyLastLaneTurret => {
                 self.client
                     .step(&[(self.subject, Command::Attack(self.target))]);
                 if self.target_hp() > 0. {
@@ -3491,7 +3535,9 @@ impl Replay {
                 }
                 self.client.step(&[(target, Command::Attack(subject))]);
             }
-            MicroAction::DestroyOuterTurret => self.destroy_outer_turret(),
+            MicroAction::DestroyOuterTurret | MicroAction::DestroyMiddleTurret => {
+                self.destroy_outer_turret()
+            }
             MicroAction::CastIdrisShimmerOnAllyAndLeap { x, z } => {
                 self.cast_idris_shimmer_on_ally_and_leap(x, z)
             }
@@ -3700,7 +3746,16 @@ impl Replay {
         };
         let mut packets = Vec::new();
         for message in &received {
-            let detail = decode(message, &mut self.definitions);
+            let detail = if message.is(Opcode::ActorDeath)
+                && halcyon_protocol::DeathBody::read_body(&message.body)
+                    .unwrap()
+                    .source
+                    == u32::from(wire_id(self.subject))
+            {
+                PacketDetail::SubjectKill
+            } else {
+                decode(message, &mut self.definitions)
+            };
             let actor = if let Some(template) = self.child_template
                 && message.is(Opcode::EntitySpawn)
                 && word(&message.body, 0)
@@ -8339,4 +8394,159 @@ async fn micro_trace_aral_baptiste_mojo_flask() {
 #[tokio::test]
 async fn micro_trace_aral_varya_early_arc_wave() {
     assert_micro_trace("aral_varya_early_arc_wave");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_inara_level_dance() {
+    assert_micro_trace("rise_solo_inara_level_dance");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_alpha_level_reboot() {
+    assert_micro_trace("rise_solo_alpha_level_reboot");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_level_shimmer() {
+    assert_micro_trace("aral_idris_level_shimmer");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_level_lock_and_load() {
+    assert_micro_trace("aral_caine_level_lock_and_load");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_inara_level_spirit_walk() {
+    assert_micro_trace("aral_inara_level_spirit_walk");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_level_red_mist() {
+    assert_micro_trace("aral_rona_level_red_mist");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_magnus_level_seraphic_flare() {
+    assert_micro_trace("aral_magnus_level_seraphic_flare");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_level_binding_mine() {
+    assert_micro_trace("aral_ylva_level_binding_mine");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skye_level_death_from_above() {
+    assert_micro_trace("aral_skye_level_death_from_above");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_saw_level_suppressing_fire() {
+    assert_micro_trace("aral_saw_level_suppressing_fire");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_twin_unlock() {
+    assert_micro_trace("aral_varya_twin_unlock");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_crystal_guard() {
+    assert_micro_trace("aral_lyra_crystal_guard");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_last_guard() {
+    assert_micro_trace("aral_celeste_last_guard");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_middle_turret() {
+    assert_micro_trace("aral_rona_middle_turret");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_middle_turret() {
+    assert_micro_trace("aral_baptiste_middle_turret");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_vox_last_guard() {
+    assert_micro_trace("aral_vox_last_guard");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_crystal_guard() {
+    assert_micro_trace("aral_gwen_crystal_guard");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_first_blood() {
+    assert_micro_trace("aral_rona_first_blood");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_split_bounty() {
+    assert_micro_trace("aral_baptiste_split_bounty");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_shared_bounty() {
+    assert_micro_trace("aral_gwen_shared_bounty");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_krul_fog_return() {
+    assert_micro_trace("aral_krul_fog_return");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_fog_return() {
+    assert_micro_trace("aral_ardan_fog_return");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_running_gust_wave() {
+    assert_micro_trace("aral_karas_running_gust_wave");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_talent_double_pellets() {
+    assert_micro_trace("aral_gwen_talent_double_pellets");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_reflex_timeout() {
+    assert_micro_trace("aral_karas_reflex_timeout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_weapon_infusion() {
+    assert_micro_trace("aral_ylva_weapon_infusion");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_war_treads_pair() {
+    assert_micro_trace("aral_lance_war_treads_pair");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_fountain_travel() {
+    assert_micro_trace("aral_ardan_fountain_travel");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_reim_chargers_crystal() {
+    assert_micro_trace("aral_reim_chargers_crystal");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_stack_flares() {
+    assert_micro_trace("aral_caine_stack_flares");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_saw_steel_vamp() {
+    assert_micro_trace("aral_saw_steel_vamp");
 }
