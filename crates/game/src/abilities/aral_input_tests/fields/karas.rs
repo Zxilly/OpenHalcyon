@@ -105,9 +105,16 @@ async fn karas_gust_slows_before_revealing_the_hit_and_never_detonates() {
                 );
                 marker(&sent[hit - 1], &orig[&5555], 1501, 1500);
                 marker(&sent[hit - 2], &orig[&5554], 1500, 1501);
-                marker(&sent[hit - 3], &orig[&5552], 1501, 1500);
+                let mut expected_travel =
+                    halcyon_protocol::AttributeChange::read(&orig[&5553]).unwrap();
+                expected_travel.actor = 1501;
                 assert_eq!(
-                    grant(&sent[hit - 3]).unwrap().suffix,
+                    halcyon_protocol::AttributeChange::read(&sent[hit - 3]),
+                    Some(expected_travel)
+                );
+                marker(&sent[hit - 4], &orig[&5552], 1501, 1500);
+                assert_eq!(
+                    grant(&sent[hit - 4]).unwrap().suffix,
                     grant(&orig[&5552]).unwrap().suffix
                 );
                 // The 14 native slow applications all have definition 1352.

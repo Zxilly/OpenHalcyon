@@ -390,6 +390,57 @@ fn publish(client: &mut Client, events: Vec<halcyon_sim::Event>) {
 }
 
 #[tokio::test]
+async fn aral_reveal_does_not_pay_the_level_hp_gain_twice() {
+    use halcyon_sim::ProgressionEvent;
+    let mut d = Duel::new(CasualAral, "Lance", 3.);
+    let enemy = u32::from(wire_id(d.victim));
+    let room = d.seat.room.clone();
+    let place = |x| {
+        let mut r = room.lock().unwrap();
+        for seat in [0, 2, 4] {
+            r.world
+                .entities
+                .set_position(seat, Position { x: -20., y: 0. });
+        }
+        r.world
+            .entities
+            .set_position(d.enemy, Position { x, y: 0. });
+    };
+    place(-18.);
+    room.lock().unwrap().world.entities.set_hp(d.enemy, 900.);
+    d.seat.disconnect();
+    d.seat.connect();
+    d.seat.step(&[]);
+    place(40.);
+    d.seat.step(&[]);
+    let id = d.victim;
+    let (level, _) = room
+        .lock()
+        .unwrap()
+        .world
+        .practice_add_levels(id, 1)
+        .unwrap();
+    publish(
+        &mut d.seat,
+        vec![ProgressionEvent::Level { id, level }.into()],
+    );
+    assert!(
+        d.seat
+            .history
+            .last()
+            .unwrap()
+            .1
+            .iter()
+            .any(|m| m.is(Opcode::LevelUp))
+    );
+    place(-18.);
+    d.seat.step(&[]);
+    let hp = room.lock().unwrap().world.entities.hp(d.enemy);
+    assert!(hp > 900.);
+    assert!((d.seat.model.actors[&enemy].hp - hp).abs() < RESOURCE_EPSILON);
+}
+
+#[tokio::test]
 async fn baptiste_hidden_soul_heal_is_reconciled_only_on_return() {
     let mut d = Duel::new(CasualAral, "Lance", 3.);
     let enemy = u32::from(wire_id(d.victim));
