@@ -468,6 +468,11 @@ impl Room<'_> {
                     return false;
                 }
                 // Dissonance still deals damage through CC immunity.
+                // It also draws turret fire even when a minion is tanking.
+                // Don't trade the retreat for a nonlethal area hit.
+                if discord == 2 && threat.in_enemy_turret_range {
+                    return self.can_finish_under_turret(caster, i, threat);
+                }
                 return discord == 2
                     || (!self.entities.status(i).blocks_debuffs(self.tick)
                         && !self.entities.hero_kit(i).is_some_and(|k| {
@@ -762,6 +767,16 @@ impl Room<'_> {
                     .is_some_and(|s| s.ult_from_level_one);
             if (hero_ranks[slot.idx()] == 0 && !allow_lvl1_ult)
                 || (self.entities.cooldown(caster)[slot.idx()] > self.tick && kit_recast.is_none())
+            {
+                continue;
+            }
+            // Divine Intervention locks Grace in place. A minion about
+            // to die to the current volley cannot cover the channel.
+            if template == Some(EntityTemplate::Grace)
+                && slot == C
+                && threat.in_enemy_turret_range
+                && (threat.targeted_by_enemy_turret
+                    || self.turret_without_cover(hero.team, hero_pos, true))
             {
                 continue;
             }
@@ -2476,6 +2491,30 @@ mod tests {
     }
 
     #[test]
+    fn viola_does_not_draw_turret_fire_with_dissonance_for_poke() {
+        use crate::heroes::engine::MusicalNote::{Discord, Harmony};
+        let mut w = ready_hero("Viola", AbilitySlot::C);
+        w.entities.set_position(1, Position { x: 28., y: 0. });
+        let kit = w.entities.hero_kit_or_insert(0);
+        kit.musical_note_count = 3;
+        kit.musical_notes = [Some(Discord), Some(Discord), Some(Harmony)];
+        let threat = ThreatAssessment {
+            in_enemy_turret_range: true,
+            allied_minion_tanking_turret: true,
+            ..ThreatAssessment::default()
+        };
+        assert!(
+            w.viola_song_order(0, MacroMode::LanePush, &threat)
+                .is_none()
+        );
+        w.entities.set_hp(1, 1.);
+        assert!(
+            w.viola_song_order(0, MacroMode::LanePush, &threat)
+                .is_some()
+        );
+    }
+
+    #[test]
     fn viola_checks_cleanse_and_lullaby_recipients_before_spending_notes() {
         use crate::heroes::engine::MusicalNote::{Discord, Harmony};
         let mut w = ready_hero("Viola", AbilitySlot::C);
@@ -2622,6 +2661,25 @@ mod tests {
         assert_eq!(w.decide(0), rescue);
         w.entities.status_mut(0).stun.set_unattributed(tick + 1);
         assert_ne!(w.decide(0), rescue);
+    }
+
+    #[test]
+    fn grace_will_not_channel_a_heal_without_cover_under_a_turret() {
+        let mut w = ready_hero("Grace", AbilitySlot::C);
+        w.entities.set_position(0, Position { x: 45., y: 0. });
+        w.entities.set_position(2, Position { x: 43., y: 0. });
+        w.entities.set_hp(2, w.entities.max_hp(2) * 0.2);
+        assert!(matches!(
+            choose(&w, None),
+            Some(Command::Cast {
+                slot: AbilitySlot::C,
+                ..
+            })
+        ));
+        let threat = w.evaluate_threat(0);
+        assert!(threat.in_enemy_turret_range);
+        let bb = w.evaluate_macro_bt_readonly(0, &threat);
+        assert_eq!(w.hero_utility_cast_order(0, None, &threat, &bb), None);
     }
 
     #[test]

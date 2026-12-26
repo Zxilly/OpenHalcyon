@@ -99,13 +99,14 @@ impl Room<'_> {
         hero_idx: usize,
         turret_pos: Position,
         turret_range: f32,
+        targeted: bool,
         home: Position,
     ) -> Command {
         let pos = self.entities.position(hero_idx);
         if pos.dist(turret_pos) >= turret_range + 1.1 {
             return Command::Stop;
         }
-        let exit = self.safe_turret_exit_point(hero_idx, turret_pos, turret_range, home);
+        let exit = self.safe_turret_exit_point(hero_idx, turret_pos, turret_range, targeted, home);
         if pos.dist(exit) < 0.8 && pos.dist(turret_pos) > turret_range + 0.5 {
             return Command::Stop;
         }
@@ -239,6 +240,7 @@ impl Room<'_> {
                     i,
                     threat.nearest_turret_pos,
                     threat.nearest_turret_range,
+                    threat.targeted_by_enemy_turret,
                     home,
                 );
             }
@@ -260,6 +262,7 @@ impl Room<'_> {
                 i,
                 threat.nearest_turret_pos,
                 threat.nearest_turret_range,
+                threat.targeted_by_enemy_turret,
                 home,
             );
         }
@@ -319,7 +322,7 @@ impl Room<'_> {
                         && self.entities.position(ai).dist(t_pos) <= t.stats.range
                 })
             {
-                return self.turret_exit_order(i, t_pos, t.stats.range, home);
+                return self.turret_exit_order(i, t_pos, t.stats.range, false, home);
             }
             let immediate_safe_execute = self.can_finish_under_turret(i, ti, threat);
             // If actively targeted by an enemy turret, immediately exit regardless of HP.
@@ -328,6 +331,7 @@ impl Room<'_> {
                     i,
                     threat.nearest_turret_pos,
                     threat.nearest_turret_range,
+                    threat.targeted_by_enemy_turret,
                     home,
                 );
             }
@@ -356,6 +360,7 @@ impl Room<'_> {
                         i,
                         threat.nearest_turret_pos,
                         threat.nearest_turret_range,
+                        threat.targeted_by_enemy_turret,
                         home,
                     );
                 }
@@ -413,6 +418,7 @@ impl Room<'_> {
                 i,
                 threat.nearest_turret_pos,
                 threat.nearest_turret_range,
+                threat.targeted_by_enemy_turret,
                 home,
             );
         }

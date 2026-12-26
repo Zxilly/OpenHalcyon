@@ -420,12 +420,29 @@ impl Room<'_> {
         hero_idx: usize,
         turret_pos: Position,
         turret_range: f32,
+        targeted: bool,
         home: Position,
     ) -> Position {
         let hero = &self.entities[hero_idx];
         let hero_pos = self.entities.position(hero_idx);
         let mut preferred = turret_pos;
         preferred.x += (if hero.team == 0 { -1.0 } else { 1.0 }) * (turret_range + 1.5);
+        // Rise has cross-lane routes. Behind a tower, step out on the
+        // near flank before turning home. A lateral exit on a single
+        // lane can strand the bot on the far side of the same tower.
+        let dx = hero_pos.x - turret_pos.x;
+        let dy = hero_pos.y - turret_pos.y;
+        if self.map_5v5.is_some() && targeted && dx * (preferred.x - turret_pos.x) < 0. {
+            let flank = Position {
+                x: hero_pos.x,
+                y: turret_pos.y + dy.signum() * (turret_range + 1.5),
+            };
+            if self.is_position_walkable(flank)
+                && !self.point_inside_enemy_turret_range(hero.team, flank)
+            {
+                return flank;
+            }
+        }
         if self.is_position_walkable(preferred)
             && (self.map_5v5.is_some() || self.layout.clear(hero_pos, preferred))
         {
@@ -523,6 +540,26 @@ mod tests {
     use crate::Command;
     use crate::World;
     use halcyon_data::GameData;
+
+    #[test]
+    fn a_targeted_hero_behind_the_turret_exits_without_crossing_its_center() {
+        let mut w = World::new(3, 10);
+        w.use_sovereigns_rise_5v5(None).unwrap();
+        let tower = Position {
+            x: 49.24,
+            y: -37.84,
+        };
+        let hero = Position {
+            x: 53.96,
+            y: -34.98,
+        };
+        w.entities.set_position(0, hero);
+        let home = Position { x: -60., y: -60. };
+        let exit = w.safe_turret_exit_point(0, tower, 9., true, home);
+        assert!(exit.dist(tower) > 9.);
+        assert!(hero.advance(exit, 1.).dist(tower) > hero.dist(tower));
+        assert!(exit.dist(hero) < 9.);
+    }
 
     #[test]
     fn melee_chase_needs_cover_after_the_next_turret_shot() {
