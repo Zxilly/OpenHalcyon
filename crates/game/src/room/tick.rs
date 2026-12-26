@@ -455,21 +455,7 @@ impl Room {
                 share_root_anchor(&self.world, frame);
             }
         }
-        if legacy || self.world.is_5v5_enabled() {
-            use halcyon_protocol::BuffDefinition::{
-                BlackfeatherUltBonusDefense, BlockDebuffs, FlickerBSlow, ItemTravel,
-                SamuelBStandingInDarkField, Slow,
-            };
-            let replacements: &[_] = if legacy {
-                &[ItemTravel, Slow, SamuelBStandingInDarkField, FlickerBSlow]
-            } else {
-                &[Slow, BlockDebuffs, BlackfeatherUltBonusDefense]
-            };
-            for (view, frame) in self.scene_views.iter().zip(&mut seat_frames) {
-                view.mirror
-                    .close_replaced_grants(self.world.tick, frame, replacements);
-            }
-        }
+        self.close_replaced_grants(legacy, &mut seat_frames);
         self.flush_seat_frames(seat_frames);
         if legacy {
             let legacy_events: Vec<Event> = events
@@ -511,6 +497,30 @@ impl Room {
             }
         }
         events
+    }
+
+    fn close_replaced_grants(
+        &self,
+        legacy: bool,
+        frames: &mut [crate::replication::SeatTickFrame],
+    ) {
+        use halcyon_protocol::BuffDefinition::{
+            BlackfeatherUltBonusDefense, BlockDebuffs, FlickerBSlow, ItemTravel,
+            SamuelBStandingInDarkField, Slow,
+        };
+        let replacements: &[_] = if legacy {
+            &[ItemTravel, Slow, SamuelBStandingInDarkField, FlickerBSlow]
+        } else if self.world.is_5v5_enabled() {
+            &[Slow, BlockDebuffs, BlackfeatherUltBonusDefense]
+        } else if self.is_standard_blitz() {
+            &[FlickerBSlow]
+        } else {
+            return;
+        };
+        for (view, frame) in self.scene_views.iter().zip(frames) {
+            view.mirror
+                .close_replaced_grants(self.world.tick, frame, replacements);
+        }
     }
 
     fn aral_departing_timers(&self) -> Vec<(usize, crate::Message)> {
@@ -2512,6 +2522,53 @@ mod surrender_tail_tests {
             [Message::position(1501, -14., 1.), dash]
         );
         assert!(frames[1].phase2_movement.is_empty());
+    }
+
+    #[tokio::test]
+    async fn blitz_flicker_pulse_closes_the_extended_slow_before_reusing_its_handle() {
+        use halcyon_protocol::{BuffChange, BuffDefinition, BuffMutation};
+        let roster = ["Viola", "Flicker", "Hero016", "Ylva", "Baptiste", "Yates"];
+        let (_rooms, _, shared, _rx, opening) =
+            crate::protocol_invariants_tests::confirm_solo_roster(
+                "blitz_bots_solo",
+                Some(&roster),
+                None,
+                Some(20261317),
+            );
+        let mut room = shared.lock().unwrap();
+        room.scene_views[0].declarations(&opening);
+        let pulse = crate::abilities::hero_wire::packets::apply_buff(
+            1504,
+            1501,
+            7417,
+            BuffDefinition::FlickerBSlow,
+            0.15,
+        )
+        .unwrap();
+        let extension = BuffMutation {
+            target: 1504,
+            instance: 7417,
+            change: BuffChange::Duration(0.1),
+            padding: &[],
+        }
+        .to_message()
+        .unwrap();
+        let mirror = &mut room.scene_views[0].mirror;
+        mirror.observe_sent(&pulse, 641);
+        mirror.observe_sent(&extension, 644);
+        let mut frame = crate::replication::SeatTickFrame::default();
+        frame.phase4_impacts_health.push(pulse.clone());
+        room.world.tick = 645;
+        for _ in 0..2 {
+            room.close_replaced_grants(false, std::slice::from_mut(&mut frame));
+        }
+        let [cancel, next] = frame.phase4_impacts_health.as_slice() else {
+            panic!("one cancellation before the new pulse")
+        };
+        assert!(cancel.is(Opcode::CancelBuff));
+        let end = cancel.buff_mutation().unwrap();
+        assert_eq!((end.target, end.instance), (1504, 7417));
+        assert_eq!(next, &pulse);
     }
 
     #[tokio::test]
