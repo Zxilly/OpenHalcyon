@@ -21,7 +21,7 @@ fn cast(slot: AbilitySlot, x: f32) -> Command {
     }
 }
 
-fn visit() -> Duel {
+pub(super) fn visit() -> Duel {
     let mut d = opponents("Lance");
     damage(&mut d, 2, 100000.);
     hide(&mut d);
