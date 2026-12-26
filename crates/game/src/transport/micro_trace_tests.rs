@@ -251,6 +251,10 @@ struct MicroPreState {
     position: Option<[f32; 2]>,
     items: Vec<u32>,
     active_buffs: Vec<u16>,
+    #[serde(default)]
+    target_items: Vec<u32>,
+    #[serde(default)]
+    target_last_hits: u8,
     target_hero: Option<String>,
     target_position: Option<[f32; 2]>,
     target_hp: Option<f32>,
@@ -563,6 +567,7 @@ enum PacketConstraint {
     Impact {
         presentation: u16,
         amount: Option<f32>,
+        flags: Option<[u8; 2]>,
     },
     Resource {
         resource: u8,
@@ -643,6 +648,7 @@ struct ExpectedPacket {
     delta_bits: Option<u32>,
     item_instance: Option<u32>,
     duration_bits: Option<u16>,
+    grant_stacks: Option<u16>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -698,6 +704,7 @@ enum PacketDetail {
         slot: u32,
     },
     HealthImpact {
+        flags: [u8; 2],
         amount: f32,
         presentation: u16,
     },
@@ -748,6 +755,7 @@ struct ActualPacket {
     buff_source: Option<u32>,
     item_instance: Option<u32>,
     duration_bits: Option<u16>,
+    grant_stacks: Option<u16>,
     instance: Option<u32>,
 }
 
@@ -786,12 +794,18 @@ impl PacketConstraint {
                 Self::Impact {
                     presentation,
                     amount,
+                    flags,
                 },
                 PacketDetail::HealthImpact {
+                    flags: actual_flags,
                     presentation: actual,
                     amount: value,
                 },
-            ) => presentation == actual && amount.is_none_or(|v| v.to_bits() == value.to_bits()),
+            ) => {
+                presentation == actual
+                    && flags.is_none_or(|bytes| bytes == actual_flags)
+                    && amount.is_none_or(|v| v.to_bits() == value.to_bits())
+            }
             (Self::TargetPlay { selector }, PacketDetail::TargetPlay { selector: actual }) => {
                 selector == actual
             }
@@ -922,6 +936,9 @@ impl ExpectedPacket {
             && self
                 .item_instance
                 .is_none_or(|id| packet.item_instance == Some(id))
+            && self
+                .grant_stacks
+                .is_none_or(|stacks| packet.grant_stacks == Some(stacks))
             && self
                 .duration_bits
                 .is_none_or(|bits| packet.duration_bits == Some(bits))
@@ -1230,6 +1247,12 @@ impl Replay {
             assert!(!reply.is_empty(), "room refused talent slot {slot}");
             self.client.step(&[]);
         }
+        if state.target_last_hits > 0 {
+            self.place_target(Position { x: 5., y: 4. });
+        }
+        for _ in 0..state.target_last_hits {
+            self.victim_last_hit();
+        }
         if state.first_blood_taken {
             self.spend_first_blood();
             if matches!(
@@ -1264,6 +1287,19 @@ impl Replay {
                     .unwrap();
             }
             assert_eq!(room.world.entities.level(self.subject_seat), fixture.level);
+        }
+        for &item in &state.target_items {
+            self.client
+                .room
+                .lock()
+                .unwrap()
+                .world
+                .entities
+                .set_gold(TARGET_SEAT, u32::MAX / 2);
+            self.client.step(&[(
+                self.target,
+                Command::Buy(BasicItem::from_template(item).unwrap()),
+            )]);
         }
         for &item in &state.items {
             self.grant_gold(u32::MAX / 2);
@@ -2005,8 +2041,12 @@ impl Replay {
         }
         // Wait at the cast origin until the wave exists. Starting the walk
         // during the spawn delay would carry the caster into the enemy tower.
-        if state.lane_pair.is_some() && state.walk_before_cast {
-            self.await_enemy_minion(fixture.mode);
+        if let Some(pair) = state.lane_pair
+            && state.walk_before_cast
+        {
+            // A second minion may spawn much later than the first. Wait for
+            // both before ordering movement, then restore geometry at cast.
+            self.place_lane_pair(pair);
         }
         // Only a walking hero is stopped by a cast.
         if fixture
@@ -2944,6 +2984,66 @@ impl Replay {
         }
     }
 
+    /// ARAL adds five gold per last hit since the victim's previous death.
+    fn victim_last_hit(&mut self) {
+        let previous = self
+            .client
+            .room
+            .lock()
+            .unwrap()
+            .world
+            .player_score(self.target)
+            .unwrap()
+            .lane_last_hits;
+        for _ in 0..FIRST_WAVE_LIMIT_TICKS {
+            let minion = {
+                let mut room = self.client.room.lock().unwrap();
+                let e = &mut room.world.entities;
+                let victim = e.position(TARGET_SEAT);
+                (0..e.len())
+                    .find(|&i| {
+                        e[i].kind == Kind::Minion
+                            && e[i].team != e[TARGET_SEAT].team
+                            && e.hp(i) > 0.
+                    })
+                    .map(|i| {
+                        e.set_position(
+                            i,
+                            Position {
+                                x: victim.x + 1.,
+                                y: victim.y,
+                            },
+                        );
+                        e.set_hp(i, 1.);
+                        e[i].id
+                    })
+            };
+            if let Some(id) = minion {
+                self.client.step(&[(self.target, Command::Attack(id))]);
+                for _ in 0..ATTACK_LIMIT_TICKS {
+                    if self
+                        .client
+                        .room
+                        .lock()
+                        .unwrap()
+                        .world
+                        .player_score(self.target)
+                        .unwrap()
+                        .lane_last_hits
+                        == previous + 1
+                    {
+                        self.client.step(&[(self.target, Command::Stop)]);
+                        return;
+                    }
+                    self.client.step(&[]);
+                }
+                panic!("victim missed the last hit");
+            }
+            self.client.step(&[]);
+        }
+        panic!("missing lane wave");
+    }
+
     fn kill_lane_minion(&mut self) {
         // The rest of the wave is still at its base, so nobody else can
         // take the last hit in the middle of the lane.
@@ -3794,6 +3894,10 @@ impl Replay {
                     matches!(opcode, Opcode::ApplyBuffCompact | Opcode::ApplyBuffExtended)
                         .then(|| word(&message.body, BUFF_SOURCE_OFFSET))
                         .flatten();
+                let grant = buff_source.and_then(|_| match message.fields().ok()? {
+                    Fields::BuffApplication(b) => Some(b),
+                    _ => None,
+                });
                 packets.push(ActualPacket {
                     opcode,
                     actor,
@@ -3816,12 +3920,8 @@ impl Replay {
                         },
                         _ => None,
                     },
-                    duration_bits: buff_source.and_then(|_| match message.fields().ok()? {
-                        halcyon_protocol::Fields::BuffApplication(b) => {
-                            Some(b.prefix.duration_bits)
-                        }
-                        _ => None,
-                    }),
+                    grant_stacks: grant.and_then(|g| g.extras.map(|x| x.stacks)),
+                    duration_bits: grant.map(|g| g.prefix.duration_bits),
                     instance: if buff_source.is_some() {
                         word(&message.body, BUFF_INSTANCE_OFFSET)
                     } else {
@@ -3919,6 +4019,7 @@ fn decode(message: &Message, definitions: &mut BTreeMap<u32, u16>) -> PacketDeta
                     .map(|impact| PacketDetail::HealthImpact {
                         amount: impact.operand,
                         presentation: impact.word,
+                        flags: [impact.byte, impact.flag],
                     })
             }
             Some(Opcode::ModifyCooldown) => ModifyCooldownBody::read_exact_or_padded(body)
@@ -7978,6 +8079,7 @@ async fn micro_trace_rejects_a_forbidden_cancel() {
         buff_source: None,
         item_instance: None,
         duration_bits: None,
+        grant_stacks: None,
         instance: None,
     });
     let diff = check(&fixture, &actual).unwrap_err();
@@ -8003,6 +8105,11 @@ async fn micro_trace_aral_celeste_clockwork_shatterglass() {
 #[tokio::test]
 async fn micro_trace_aral_glaive_double_buy() {
     assert_micro_trace("aral_glaive_double_buy");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_moving_feint() {
+    assert_micro_trace("aral_blackfeather_moving_feint");
 }
 
 #[tokio::test]
@@ -8565,4 +8672,149 @@ async fn micro_trace_aral_caine_stack_flares() {
 #[tokio::test]
 async fn micro_trace_aral_saw_steel_vamp() {
     assert_micro_trace("aral_saw_steel_vamp");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_first_blood_ylva() {
+    assert_micro_trace("aral_caine_first_blood_ylva");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_first_blood_saw() {
+    assert_micro_trace("aral_baptiste_first_blood_saw");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_first_blood_skye() {
+    assert_micro_trace("aral_ylva_first_blood_skye");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_last_guard() {
+    assert_micro_trace("aral_varya_last_guard");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_crystal_exposed() {
+    assert_micro_trace("aral_varya_crystal_exposed");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_crystal_guard() {
+    assert_micro_trace("aral_baptiste_crystal_guard");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_baron_level_mortar() {
+    assert_micro_trace("rise_solo_baron_level_mortar");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_level_passage() {
+    assert_micro_trace("aral_lyra_level_passage");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_level_tether() {
+    assert_micro_trace("aral_ylva_level_tether");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_level_combat_roll() {
+    assert_micro_trace("aral_lance_level_combat_roll");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_level_gauntlet() {
+    assert_micro_trace("aral_ardan_level_gauntlet");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_vox_level_wait_for_it() {
+    assert_micro_trace("aral_vox_level_wait_for_it");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_level_rose() {
+    assert_micro_trace("aral_blackfeather_level_rose");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_level_once_more() {
+    assert_micro_trace("aral_caine_level_once_more");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_varya_flask_pulses() {
+    assert_micro_trace("rise_solo_varya_flask_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_glaive_flask_pulses() {
+    assert_micro_trace("aral_glaive_flask_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_flask_pulses() {
+    assert_micro_trace("aral_karas_flask_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_saw_flask_pulses() {
+    assert_micro_trace("aral_saw_flask_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_flask_pulses() {
+    assert_micro_trace("aral_caine_flask_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skye_flask_pulses() {
+    assert_micro_trace("aral_skye_flask_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_baron_respawn() {
+    assert_micro_trace("rise_solo_baron_respawn");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_respawn() {
+    assert_micro_trace("aral_ylva_respawn");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_respawn() {
+    assert_micro_trace("aral_blackfeather_respawn");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skye_respawn() {
+    assert_micro_trace("aral_skye_respawn");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_fog_return() {
+    assert_micro_trace("aral_blackfeather_fog_return");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_inara_fog_return() {
+    assert_micro_trace("aral_inara_fog_return");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_fish_food_wave() {
+    assert_micro_trace("aral_lorelai_fish_food_wave");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_rank_three_wave() {
+    assert_micro_trace("aral_karas_rank_three_wave");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_running_talent_wave() {
+    assert_micro_trace("aral_gwen_running_talent_wave");
 }

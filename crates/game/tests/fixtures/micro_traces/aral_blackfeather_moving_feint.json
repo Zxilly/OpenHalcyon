@@ -1,0 +1,204 @@
+{
+  "id": "aral_blackfeather_moving_feint",
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    7094,
+    7175
+  ],
+  "mode": "aral",
+  "subject_hero": "Blackfeather",
+  "viewer": "enemy",
+  "level": 4,
+  "pre_state": {
+    "hp": 500.0,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      4.0
+    ],
+    "items": [
+      505,
+      500
+    ],
+    "active_buffs": [],
+    "target_hero": "Hero016",
+    "target_position": [
+      4.0,
+      4.0
+    ],
+    "target_hp": null,
+    "walk_before_cast": true,
+    "target_items": [
+      513,
+      477,
+      475
+    ]
+  },
+  "action": {
+    "kind": "cast_target_ability",
+    "slot": 0,
+    "rank": 3
+  },
+  "step_ticks": 9,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 3,
+        "sign": -1,
+        "exact_delta": -50.0
+      },
+      "delta_bits": 3259498496
+    },
+    {
+      "opcode": "ActionStopActor",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 0
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 4342
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 66
+      },
+      "duration_bits": 16486,
+      "capture_instance": 4343
+    },
+    {
+      "opcode": "ActionAutoMoveTo",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 15,
+        "amount": -212.137939453125,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 3,
+        "sign": 1,
+        "exact_delta": 10.0
+      },
+      "delta_bits": 1092616192
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "target",
+      "matcher": {
+        "kind": "resource",
+        "resource": 3,
+        "sign": 1,
+        "exact_delta": 7.609341
+      },
+      "delta_bits": 1089699769
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": 21.213794708251953,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Extended",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 641
+      },
+      "duration_bits": 18176,
+      "grant_stacks": 3,
+      "capture_instance": 4355
+    },
+    {
+      "opcode": "ActionApplyBuff_Extended",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 640
+      },
+      "duration_bits": 11878,
+      "grant_stacks": 3,
+      "capture_instance": 4356
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 647
+      },
+      "duration_bits": 16896,
+      "capture_instance": 4357
+    },
+    {
+      "opcode": "ActionModifyCooldown",
+      "actor": "subject",
+      "matcher": {
+        "kind": "cooldown",
+        "key": 3591133195,
+        "value": 0.6603774,
+        "mode": 1
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

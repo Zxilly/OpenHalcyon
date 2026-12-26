@@ -843,10 +843,56 @@ pub(crate) fn automated_focus_play(
     })
 }
 
+// 8454884c #7097 and #7108, 2f7085e8 #8946 and #8950. The lunge
+// repeats the play's origin, even when the two records share a tick.
+fn feint_origin(actor: u32, batch: &mut Batch) {
+    let Some((selector, _)) = crate::abilities::catalog::primary_request(
+        EntityTemplate::Blackfeather.as_raw(),
+        halcyon_sim::AbilitySlot::A,
+    ) else {
+        return;
+    };
+    let Some(play) = batch.iter().position(|m| {
+        m.is(Opcode::PlayTargetAbility)
+            && halcyon_protocol::PlayTargetAbilityBody::read_exact_or_padded(&m.body)
+                .is_ok_and(|p| p.actor == actor && p.selector == selector)
+    }) else {
+        return;
+    };
+    let Some(origin) = batch.get(play + 1).filter(|m| {
+        m.is(Opcode::MoveToCorrection)
+            && halcyon_protocol::PositionBody::read_body(&m.body).is_ok_and(|p| p.actor == actor)
+    }) else {
+        return;
+    };
+    let Some(dash) = (play + 2..batch.len()).find(|&i| {
+        batch[i]
+            .forced_move()
+            .is_some_and(|m| m.actor == actor && m.mode == halcyon_protocol::ForcedMoveMode::Dash)
+    }) else {
+        return;
+    };
+    // Keep any attached Focus pulse next to its movement record.
+    let mut end = dash + 1;
+    if batch
+        .get(end)
+        .and_then(ResourceChange::read)
+        .is_some_and(|c| {
+            c.actor == actor && c.resource() == ActorResource::SecondaryResource && c.value > 0.
+        })
+    {
+        end += 1;
+    }
+    if !batch.get(end).is_some_and(|m| m == origin) {
+        batch.insert(end, origin.clone());
+    }
+}
+
 // 8454884c #7282..7313 and 2f7085e8 #22250..59. Focus precedes
 // the play. The thrust marks its victim before the refund and barrier.
 fn blackfeather(room: &Room, index: usize, batch: &mut Batch) {
     let actor = wire_id(room.world.entities[index].id).into();
+    feint_origin(actor, batch);
     let Some(cost) = batch
         .iter()
         .position(|m| debit(m, actor, ActorResource::SecondaryResource))

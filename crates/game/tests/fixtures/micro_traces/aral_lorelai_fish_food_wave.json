@@ -1,0 +1,189 @@
+{
+  "id": "aral_lorelai_fish_food_wave",
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    70516,
+    70731
+  ],
+  "mode": "aral",
+  "subject_hero": "Lorelai",
+  "viewer": "teammate",
+  "level": 10,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      505,
+      461
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "child_template": 410,
+    "lane_pair": [
+      [
+        5.0,
+        0.0
+      ],
+      [
+        5.5,
+        0.0
+      ]
+    ]
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 0,
+    "rank": 2,
+    "x": 4.0,
+    "z": 0.0,
+    "y_bits": 993951872
+  },
+  "step_ticks": 40,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -70.0
+      },
+      "delta_bits": 3263954944
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 0,
+        "y_bits": 993951872
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 10895
+    },
+    {
+      "opcode": "ActionEntitySpawn",
+      "actor": "child",
+      "matcher": {
+        "kind": "entity_spawn",
+        "template": 410
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "child",
+      "matcher": {
+        "kind": "buff",
+        "definition": 949
+      },
+      "duration_bits": 14950,
+      "capture_instance": 10897
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 22
+      },
+      "duration_bits": 14336,
+      "capture_instance": 10913
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target2",
+      "matcher": {
+        "kind": "buff",
+        "definition": 22
+      },
+      "duration_bits": 14336,
+      "capture_instance": 10914
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 458,
+        "amount": -37.5,
+        "flags": [
+          1,
+          0
+        ]
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target2",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 458,
+        "amount": -37.5,
+        "flags": [
+          1,
+          0
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "child",
+      "matcher": {
+        "kind": "buff",
+        "definition": 950
+      },
+      "duration_bits": 18432,
+      "capture_instance": 10917
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 458,
+        "amount": -9.5,
+        "flags": [
+          1,
+          0
+        ]
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target2",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 458,
+        "amount": -9.5,
+        "flags": [
+          1,
+          0
+        ]
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

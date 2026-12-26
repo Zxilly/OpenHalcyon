@@ -94,6 +94,7 @@ ATTRIBUTE_DELTA_OFFSET = 8
 GRANTED_ITEM_INSTANCE_OFFSET = 8
 HELD_ITEM_INSTANCE_OFFSET = 4
 IMPACT_PRESENTATION_OFFSET = 12
+IMPACT_FLAGS_OFFSET = 14
 # 8454884c #7300..06. The middle impact is On Point. The other
 # two use the same basic and perk presentations as the next swing.
 ON_POINT_IMPACT = 0x004A
@@ -103,6 +104,7 @@ OVERRIDE_SELECTOR_OFFSET = 4
 COOLDOWN_KEY_OFFSET = 4
 BUFF_STACK_COUNT_OFFSET = 8
 BUFF_DURATION_OFFSET = 8
+EXTENDED_STACKS_OFFSET = 16
 ABILITY_GRANT_OFFSET = 4
 ORBIT_CENTER_OFFSET = 12
 ZONE_SOURCE_OFFSET = 4
@@ -205,6 +207,9 @@ class Slice(NamedTuple):
     exact_impacts: bool = False
     check_item_instances: bool = False
     check_delta_bits: bool = False
+    contact_gains: bool = False
+    check_grant_stacks: bool = False
+    check_impact_flags: bool = False
     check_cast_fields: bool = False
     stack_definition: int | None = None
 
@@ -250,12 +255,13 @@ def structure_bounty(name: str, capture: str, rows: tuple[int, int], actor: int,
 
 def assisted_kill(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str,
                   level: int, target: int, victim: str, ally: int, second: int | None = None,
-                  *, first_blood: bool = False) -> Slice:
+                  *, first_blood: bool = False, last_hits: int = 0) -> Slice:
     counters = (GOLD, KILLS, DEATHS, ASSISTS, ASSIST_STREAK)
     return Slice(name, capture, rows, actor,
                  (ACTOR_DEATH, APPLY_BUFF_COMPACT, MODIFY_ATTRIBUTE, MODIFY_RESOURCE),
                  "aral", hero, level, state(position=[0., 0.], target_hero=victim, target_position=[1.5, 0.],
-                                            first_blood_taken=not first_blood),
+                                            first_blood_taken=not first_blood,
+                                            **({"target_last_hits": last_hits} if last_hits else {})),
                  {"kind": "kill_hero_with_two_assists" if second else "kill_hero_with_one_assist"}, 24,
                  viewer="enemy", target=target, check_killer=True,
                  target_opcodes=(ACTOR_DEATH, APPLY_BUFF_COMPACT, MODIFY_ATTRIBUTE, MODIFY_RESOURCE),
@@ -263,6 +269,26 @@ def assisted_kill(name: str, capture: str, rows: tuple[int, int], actor: int, he
                  buffs=frozenset({61}), bind_instances=frozenset({61}), check_grant_durations=True,
                  attributes=frozenset({41, 42}), resources=frozenset((r, 1) for r in counters),
                  exact_resources=counters, check_delta_bits=True)
+
+
+def flask_pulses(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str,
+                 level: int, viewer: str, items: list[int]) -> Slice:
+    return Slice(name, capture, rows, actor, (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, HEALTH_IMPACT),
+                 "rise5v5_solo" if capture == RISE else "aral", hero, level,
+                 state(position=[0., 0.], hp=300., energy=100., items=items,
+                       subject_seat=2 if capture == RISE else 0),
+                 {"kind": "activate_item", "item_id": 2000}, 24, viewer=viewer,
+                 check_item_instances=True, buffs=frozenset({259}), bind_instances=frozenset({259}),
+                 check_grant_durations=True, resources=frozenset({(BARRIER, 1)}), exact_resources=(BARRIER,),
+                 check_delta_bits=True, self_impact_sources=frozenset({actor}), exact_impacts=True,
+                 check_impact_flags=True)
+
+
+def respawn(name: str, capture: str, row: int, actor: int, hero: str, level: int, viewer: str) -> Slice:
+    return Slice(name, capture, (row, row + 3), actor, (ACTOR_RESPAWN, APPLY_BUFF_EXTENDED, APPLY_BUFF_COMPACT),
+                 "rise5v5_solo" if capture == RISE else "aral", hero, level, state(),
+                 {"kind": "advance_to_respawn"}, 1, viewer=viewer, buffs=frozenset({251, 174, 173}),
+                 bind_instances=frozenset({251, 174, 173}), check_grant_durations=True, check_grant_stacks=True)
 
 
 SLICES = (
@@ -1646,6 +1672,18 @@ SLICES = (
           "aral", "Glaive", 7, state(gold=1800, items=[505, 500]),
           {"kind": "buy_pair", "first": 461, "second": 508}, 8, viewer="teammate",
           resources=frozenset({(GOLD, -1)})),
+    # #7168..7175 includes Rona's rage between Focus and weapon vamp.
+    Slice("aral_blackfeather_moving_feint", ARAL_8454, (7094, 7175), 1505,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_TARGET_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT,
+           AUTO_MOVE_TO, HEALTH_IMPACT, APPLY_BUFF_EXTENDED, MODIFY_COOLDOWN),
+          "aral", "Blackfeather", 4, state(position=[0., 4.], hp=500., items=[505, 500], walk_before_cast=True,
+                                         target_hero="Hero016", target_position=[4., 4.], target_items=[513, 477, 475]),
+          {"kind": "cast_target_ability", "slot": 0, "rank": 3}, 9, viewer="enemy", target=1501,
+          target_opcodes=(*BUFF_GRANTS, MODIFY_RESOURCE), buffs=frozenset({61, 66, 640, 641, 647}),
+          bind_instances=frozenset({61, 66, 640, 641, 647}), check_grant_durations=True,
+          self_impact_sources=frozenset({0xFFFFFFFF}), exact_impacts=True, check_cast_fields=True,
+          resources=frozenset({(STAMINA, -1), (STAMINA, 1)}), exact_resources=(STAMINA,), check_delta_bits=True,
+          contact_gains=True, check_grant_stacks=True, check_impact_flags=True),
     # On Point spends focus, applies Heartthrob and grants the barrier before
     # the next basic attack. Do not include the latter's +10 focus return.
     Slice("aral_blackfeather_on_point", ARAL_8454, (7232, 7401), 1505,
@@ -2279,6 +2317,75 @@ SLICES = (
           viewer="teammate", buffs=frozenset({327, 325, 329}), bind_instances=frozenset({327, 325, 329}),
           resources=frozenset({(GOLD, -1)}), check_delta_bits=True, check_grant_durations=True,
           check_item_instances=True),
+    # The victims bank one, one and two lane last hits before first blood
+    # (#5971, #4264 and #7434/#7996). Each adds five coins to the pool.
+    assisted_kill("aral_caine_first_blood_ylva", ARAL_8033, (7034, 7053), 1500, "Caine", 4,
+                  1503, "Ylva", 1504, first_blood=True, last_hits=1),
+    assisted_kill("aral_baptiste_first_blood_saw", ARAL_36D9, (9750, 9773), 1500, "Baptiste", 5,
+                  1505, "SAW", 1502, 1503, first_blood=True, last_hits=1),
+    assisted_kill("aral_ylva_first_blood_skye", ARAL_2F70, (8899, 8920), 1504, "Ylva", 4,
+                  1502, "Skye", 1503, first_blood=True, last_hits=2),
+    structure_bounty("aral_varya_last_guard", ARAL, (96351, 96360), 1504, "Varya", 12,
+                     2, (1502, 1505), 2003, 2001, 2, last_guard=True),
+    structure_bounty("aral_varya_crystal_exposed", ARAL_2BEC, (48778, 48786), 1502, "Varya", 8,
+                     2, (1501, 1505), 2003, 2001, 2, last_guard=True),
+    structure_bounty("aral_baptiste_crystal_guard", ARAL_36D9, (18124, 18132), 1500, "Baptiste", 6,
+                     0, (1502, 1503), 2011, 2009, 2),
+    Slice("rise_solo_baron_level_mortar", RISE, (33510, 33742), 1523,
+          (MODIFY_RESOURCE, LEVEL_UP, MODIFY_ATTRIBUTE, GRANT_ABILITY), "rise5v5_solo", "Baron", 1,
+          state(xp=67.5), {"kind": "grant_xp", "amount": 0.6, "learn": 0}, 1,
+          check_delta_bits=True, resources=frozenset({(XP, 1)}), exact_resources=(XP,)),
+    aral_unlock("aral_lyra_level_passage", ARAL, (21910, 22115), 1502, "Lyra", 2, "enemy"),
+    aral_unlock("aral_ylva_level_tether", ARAL_8033, (11666, 11724), 1503, "Ylva", 0, "teammate", level=4),
+    aral_unlock("aral_lance_level_combat_roll", ARAL_B98D, (15331, 15484), 1501, "Lance", 2, "enemy"),
+    aral_unlock("aral_ardan_level_gauntlet", ARAL_8454, (17118, 17239), 1500, "Ardan", 2, "enemy"),
+    aral_unlock("aral_vox_level_wait_for_it", ARAL_36D9, (13921, 14164), 1503, "Vox", 2, "enemy"),
+    aral_unlock("aral_blackfeather_level_rose", ARAL_2F70, (18878, 18887), 1501, "Blackfeather", 2, "enemy"),
+    aral_unlock("aral_caine_level_once_more", ARAL_2BEC, (6340, 6456), 1503, "Caine", 1, "teammate", level=4),
+    flask_pulses("rise_solo_varya_flask_pulses", RISE, (23984, 24177), 1518, "Varya", 1, "subject", []),
+    flask_pulses("aral_glaive_flask_pulses", ARAL_B98D, (18099, 18305), 1504, "Glaive", 6, "enemy", [505, 500]),
+    flask_pulses("aral_karas_flask_pulses", ARAL_8454, (6847, 6924), 1504, "Karas", 4, "enemy", [459, 460, 477, 463]),
+    flask_pulses("aral_saw_flask_pulses", ARAL_36D9, (7918, 8120), 1505, "SAW", 4, "teammate", [505, 500]),
+    flask_pulses("aral_caine_flask_pulses", ARAL_2BEC, (8884, 9057), 1503, "Caine", 5, "teammate", [505, 461]),
+    flask_pulses("aral_skye_flask_pulses", ARAL_2F70, (8514, 8640), 1502, "Skye", 4, "teammate", [512, 475]),
+    respawn("rise_solo_baron_respawn", RISE, 12855, 1523, "Baron", 1, "subject"),
+    respawn("aral_ylva_respawn", ARAL_8033, 9105, 1503, "Ylva", 4, "teammate"),
+    respawn("aral_blackfeather_respawn", ARAL_8454, 11591, 1505, "Blackfeather", 5, "enemy"),
+    respawn("aral_skye_respawn", ARAL_2F70, 11165, 1502, "Skye", 5, "subject"),
+    Slice("aral_blackfeather_fog_return", ARAL_8454, (25697, 25754), 1502,
+          (MODIFY_VISIBILITY,), "aral", "Lorelai", 6, state(target_hero="Blackfeather"),
+          {"kind": "reenter_sight"}, 1, target=1505, target_opcodes=(MODIFY_VISIBILITY,)),
+    Slice("aral_inara_fog_return", ARAL_B98D, (15798, 16608), 1502,
+          (MODIFY_VISIBILITY,), "aral", "Hero016", 5, state(target_hero="Inara"),
+          {"kind": "reenter_sight"}, 1, target=1503, target_opcodes=(MODIFY_VISIBILITY,)),
+    Slice("aral_lorelai_fish_food_wave", ARAL_8454, (70516, 70731), 1502,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT, ENTITY_SPAWN, HEALTH_IMPACT),
+          "aral", "Lorelai", 10, state(position=[0., 0.], child_template=410, items=[505, 461],
+                                      lane_pair=[[5., 0.], [5.5, 0.]]),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 2, "x": 4., "z": 0., "y_bits": 0x3B3E8080},
+          40, viewer="teammate", target=9573, second_target=10431, point_cast_anchor=True,
+          target_opcodes=BUFF_GRANTS, buffs=frozenset({61, 949, 950, 22}), bind_instances=frozenset({61, 949, 950, 22}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), check_delta_bits=True,
+          exact_impacts=True, check_cast_fields=True, check_grant_durations=True, check_impact_flags=True),
+    Slice("aral_karas_rank_three_wave", ARAL_8454, (48724, 48866), 1504,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT,
+           FIRE_DIRECTED_PROJECTILE, HEALTH_IMPACT), "aral", "Karas", 10,
+          state(position=[-4.25, 4.33], items=[459, 460, 477, 463, 509, 467], talent_slot=2,
+                lane_pair=[[2.5, 4.5], [3.5, 4.5]], walk_before_cast=True),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 3, "x": 7.9, "z": 0.2, "y_bits": 0x3B21F920},
+          36, viewer="enemy", target=8261, second_target=8288, point_cast_anchor=True,
+          buffs=frozenset({61, 1346}), bind_instances=frozenset({61, 1346}), projectile_operands=frozenset({226}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), check_delta_bits=True,
+          exact_impacts=True, check_cast_fields=True, check_grant_durations=True, check_impact_flags=True),
+    Slice("aral_gwen_running_talent_wave", ARAL_2F70, (40174, 40245), 1503,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT, HEALTH_IMPACT),
+          "aral", "Gwen", 7, state(position=[0., 0.], lane_pair=[[3., 0.], [4., 0.]], talent_slot=0, talent_level=1,
+                                    items=[512, 462, 472, 465, 490, 475, 476, 462], walk_before_cast=True),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 4, "x": 5., "z": 0., "y_bits": 0xB5635A3C},
+          22, viewer="enemy", target=11332, second_target=11223, point_cast_anchor=True,
+          target_opcodes=BUFF_GRANTS, buffs=frozenset({61, 810}), bind_instances=frozenset({61, 810}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), check_delta_bits=True,
+          check_cast_fields=True, exact_impacts=True, check_grant_durations=True, check_impact_flags=True),
 )
 
 
@@ -2573,6 +2680,7 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
     previous = None
     anchor = None
     grant_row = None
+    contact = False
     for row, packet in read_rows(path, *spec.rows):
         if len(packet) < 6:
             continue
@@ -2608,8 +2716,16 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
             if struct.unpack_from(">I", body, DEATH_SOURCE_OFFSET)[0] != spec.actor:
                 raise CaptureError(f"{spec.id}: row {row} credits another killer")
             matcher = {"kind": "subject_kill"}
+        if spec.contact_gains:
+            # Ignore ambient Focus regeneration and rage from other casters before contact.
+            if opcode == HEALTH_IMPACT and role == "target":
+                contact = True
+            if opcode == MODIFY_RESOURCE and matcher["sign"] == 1 and not contact:
+                continue
         if opcode == HEALTH_IMPACT and spec.exact_impacts:
             matcher["amount"] = struct.unpack_from(">f", body, IMPACT_AMOUNT_OFFSET)[0]
+            if spec.check_impact_flags:
+                matcher["flags"] = list(struct.unpack_from(">BB", body, IMPACT_FLAGS_OFFSET))
         # Later passive pulses during a skill selection do not pay for this level.
         if (opcode == MODIFY_RESOURCE and matcher["resource"] == XP and LEVEL_UP in found
                 and spec.action.get("learn") is not None):
@@ -2652,6 +2768,8 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
             entry["item_instance"] = struct.unpack_from(">I", body, offset)[0]
         if spec.check_grant_durations and opcode in BUFF_GRANTS:
             entry["duration_bits"] = struct.unpack_from(">H", body, BUFF_DURATION_OFFSET)[0]
+            if opcode == APPLY_BUFF_EXTENDED and spec.check_grant_stacks:
+                entry["grant_stacks"] = struct.unpack_from(">H", body, EXTENDED_STACKS_OFFSET)[0]
         if spec.bind_instances and opcode in (MODIFY_BUFF_DURATION, MODIFY_BUFF_STACK):
             instance = struct.unpack_from(">I", body, REMOVED_INSTANCE_OFFSET)[0]
             if granted.get((actor, instance)) in spec.bind_instances:

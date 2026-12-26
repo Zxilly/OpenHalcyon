@@ -1,0 +1,93 @@
+{
+  "id": "aral_saw_flask_pulses",
+  "source_capture": "20260404_195042_36d93919/packets.bin",
+  "source_lines": [
+    7918,
+    8120
+  ],
+  "mode": "aral",
+  "subject_hero": "SAW",
+  "viewer": "teammate",
+  "level": 4,
+  "pre_state": {
+    "hp": 300.0,
+    "energy": 100.0,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      505,
+      500
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "subject_seat": 0
+  },
+  "action": {
+    "kind": "activate_item",
+    "item_id": 2000
+  },
+  "step_ticks": 24,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      },
+      "item_instance": 2000
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 259
+      },
+      "duration_bits": 17664,
+      "capture_instance": 5576
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 4,
+        "sign": 1,
+        "exact_delta": 220.0
+      },
+      "delta_bits": 1130102784
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": 16.5,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": 16.5,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}
