@@ -119,6 +119,61 @@ async fn silent_slot_replacement_rebinds_snapshot_and_later_cancel() {
 }
 
 #[tokio::test]
+async fn cancelling_a_rebound_slow_does_not_free_the_original_handle() {
+    let (shared, ..) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Karas.as_raw(),
+        EntityTemplate::Lorelai.as_raw(),
+        EntityTemplate::Sayoc.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let mut state = AbilityWireState::default();
+    let target = room.world.entities[5].id;
+    let instance = halcyon_sim::sim_buff_instance(target, SimBuffKind::Slow);
+    let apply = |source, remaining_seconds| {
+        Event::Combat(CombatEvent::BuffApplied {
+            buff: ActiveSimBuff {
+                target,
+                source,
+                instance,
+                kind: SimBuffKind::Slow,
+                remaining_seconds,
+                stacks: 1,
+            },
+            projectile: None,
+        })
+    };
+    let remove = |timed_out| {
+        Event::Combat(CombatEvent::BuffRemoved {
+            target,
+            instance,
+            timed_out,
+        })
+    };
+    tick_messages(&room, &mut state, &[apply(1, 2.5)]);
+    let first = state.sim_buffs[&(target, instance)].wire_instance;
+    room.world.tick += 29;
+    tick_messages(&room, &mut state, &[remove(true), apply(1, 1.05)]);
+    let second = state.sim_buffs[&(target, instance)].wire_instance;
+    assert_ne!(first, second);
+    room.world.tick += TICK_HZ;
+    let messages = tick_messages(&room, &mut state, &[remove(false), apply(2, 0.15)]);
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.is(Opcode::CancelBuff) && m.buff_mutation().unwrap().instance == second)
+    );
+    let third = state.sim_buffs[&(target, instance)].wire_instance;
+    assert_ne!(third, first);
+    assert_ne!(third, second);
+    assert!(
+        messages
+            .iter()
+            .any(|m| matches!(m.fields(), Ok(Fields::BuffApplication(b))
+        if b.prefix.instance == third))
+    );
+}
+
+#[tokio::test]
 async fn fallback_slow_after_an_unpublished_owner_gets_its_own_handle() {
     let (shared, ..) = setup_5v5_room_with_two_peers(
         EntityTemplate::Hero009.as_raw(),

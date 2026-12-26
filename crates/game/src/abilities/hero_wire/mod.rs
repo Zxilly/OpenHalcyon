@@ -6953,8 +6953,7 @@ fn collect_event_frames(
                         | SimBuffKind::Stun
                         | SimBuffKind::GraceHolyShield
                         | SimBuffKind::MoveSpeedBoost
-                ) && removed_slots.remove(&(buff.target, buff.instance))
-                    && !retired_after_impact.contains(&(buff.target, buff.instance));
+                ) && removed_slots.remove(&(buff.target, buff.instance));
                 // Resonance keeps the first grant's simulation handle. Each
                 // later contact replaces the live mark rather than extending it.
                 let replaces_mark = def == BuffDefinition::VoxResonance
@@ -7287,6 +7286,12 @@ fn collect_event_frames(
                                     .is_some_and(|s| s > 0.)),
                         )
                     {
+                        // Cancelling a rebound handle only retires that handle.
+                        // The original grant can still be live when a third
+                        // source takes the slot (Rise 52f37ff4, 1509.20 s).
+                        if active.wire_instance == instance {
+                            removed_slots.remove(&(target, instance));
+                        }
                         batch.push(m);
                     }
                     if !consumed_pair && idris::is_attack_window(active.definition) {
