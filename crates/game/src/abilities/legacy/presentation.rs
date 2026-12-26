@@ -129,14 +129,19 @@ impl Cast {
         }
     }
 
-    pub(super) fn publish(self, room: &mut Room, play: Message) {
+    pub(super) fn publish(
+        self,
+        room: &mut Room,
+        play: Message,
+        departure: Option<halcyon_sim::Position>,
+    ) {
         let Self {
             index, slot, cost, ..
         } = self;
         let actor = &room.world.entities[index];
         let source = actor.id;
         let hero = Hero::from_raw(actor.type_id);
-        let origin = room.world.entities.position(index);
+        let origin = departure.unwrap_or_else(|| room.world.entities.position(index));
 
         // Validate the actual wire references even when an automated play
         // or a follow-up selects a different actor from the original input.
@@ -193,6 +198,16 @@ impl Cast {
                 };
                 if matches!(motion, Motion::StopOnly | Motion::StopAndPosition) {
                     hero_wire::field::stop_for_cast(room, index, &mut batch);
+                    if departure.is_some()
+                        && let Some(stop) = batch.last_mut()
+                        && stop.is(Opcode::StopActor)
+                    {
+                        *stop = crate::replication::slots::point_move::stop(
+                            &room.world,
+                            source,
+                            origin,
+                        );
+                    }
                 }
                 batch.push(play);
                 if matches!(motion, Motion::Position | Motion::StopAndPosition) {

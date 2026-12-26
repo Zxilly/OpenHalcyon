@@ -98,8 +98,29 @@ fn play(world: &World, seats: &mut [Seat], events: &[Event]) -> Option<Recast> {
 }
 
 pub(in crate::abilities) fn publish(room: &mut Room, events: &[Event]) -> bool {
+    // This is the last point before the legacy payment and play where
+    // the rest of the simulation step is still available. A later enemy
+    // knockback must not move the earlier cast to its destination.
+    if let [
+        event @ Event::Combat(CombatEvent::CastStarted { source, .. }),
+        tail @ ..,
+    ] = events
+        && room.world.is_aral_lane()
+        && let Some(origin) = tail.iter().find_map(|e| match e {
+            Event::Combat(CombatEvent::ForcedMove {
+                actor,
+                kind: halcyon_sim::ForcedMoveKind::Knockback,
+                origin,
+                ..
+            }) if actor == source => Some(*origin),
+            _ => None,
+        })
+    {
+        super::energy::publish_from(room, event, Some(origin));
+        return true;
+    }
     match play(&room.world, &mut room.seats, events) {
-        Some(Recast::Direct { cast, play }) => cast.publish(room, play),
+        Some(Recast::Direct { cast, play }) => cast.publish(room, play, None),
         Some(Recast::ArcRecursion) => {}
         None => return false,
     }

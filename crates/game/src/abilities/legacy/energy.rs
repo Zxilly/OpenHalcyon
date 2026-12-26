@@ -122,6 +122,10 @@ pub(super) fn plan_cast_order(room: &mut Room, events: &[Event]) {
 }
 
 pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
+    publish_from(room, event, None);
+}
+
+pub(super) fn publish_from(room: &mut Room, event: &Event, origin: Option<halcyon_sim::Position>) {
     let (source, slot, target, energy_spent) = match *event {
         Event::Combat(
             CombatEvent::CastStarted {
@@ -235,7 +239,7 @@ pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
     {
         return;
     }
-    cast.publish(room, play);
+    cast.publish(room, play, origin);
 }
 
 #[cfg(test)]
@@ -375,6 +379,63 @@ mod tests {
                 assert!(rx.try_recv().is_err());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn aral_hellfire_before_a_knockback_uses_the_departure_point() {
+        use halcyon_sim::ForcedMoveKind;
+        crate::abilities::aral_input_tests::aral(EntityTemplate::Ringo, |room, rx| {
+            let origin = Position {
+                x: -66.93779,
+                y: 8.051166,
+            };
+            let destination = Position {
+                x: -64.951195,
+                y: 14.350498,
+            };
+            room.world.entities.set_position(0, destination);
+            room.world.entities.set_ability_ranks(0, [2, 2, 1]);
+            for (actor, expected) in [(2, destination), (1, origin)] {
+                publish_before_impacts(
+                    room,
+                    &[
+                        CombatEvent::CastStarted {
+                            source: 1,
+                            slot: AbilitySlot::C,
+                            selector_override: None,
+                            target: CastTarget::Entity(2),
+                            windup_ticks: 20,
+                            aim_height: None,
+                            energy_spent: Some(115.),
+                        }
+                        .into(),
+                        CombatEvent::ForcedMove {
+                            actor,
+                            source: 2,
+                            kind: ForcedMoveKind::Knockback,
+                            origin,
+                            destination,
+                            speed: 24.,
+                            height: 10.,
+                            duration_seconds: 0.275,
+                            lock: None,
+                        }
+                        .into(),
+                    ],
+                );
+                let batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+                    .flat_map(Delivery::into_records)
+                    .collect();
+                let play = batch
+                    .iter()
+                    .position(|m| m.is(Opcode::PlayTargetAbility))
+                    .unwrap();
+                assert_eq!(
+                    batch[play + 1],
+                    Message::position(1500, expected.x, expected.y)
+                );
+            }
+        });
     }
 
     #[tokio::test]
