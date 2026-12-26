@@ -465,7 +465,10 @@ impl SeatTickFrame {
         self.into_combined_for_mode(false)
     }
 
-    fn into_combined_for_mode(self, aral_lane: bool) -> Batch {
+    fn into_combined_for_mode(mut self, aral_lane: bool) -> Batch {
+        if aral_lane {
+            order_gust_before_travel(&mut self.phase4_impacts_health);
+        }
         let phase1_len = self.phase1_declare_aoi.len();
         let len = phase1_len
             + self.phase2_movement.len()
@@ -484,6 +487,33 @@ impl SeatTickFrame {
         dedup_same_tick_position_corrections(&mut out, phase1_len, aral_lane);
         dedup_same_tick_stop_actors(&mut out);
         out
+    }
+}
+
+/// ARAL 8454884c #59791..59795 and #5552..5553: Gust lands before
+/// its victim loses Travel. Keep the ensuing sight pair after the debit.
+/// Only cross contiguous debits for this victim in the impact stream.
+fn order_gust_before_travel(impacts: &mut [Message]) {
+    use halcyon_protocol::{AttributeChange, BuffDefinition};
+
+    for index in 1..impacts.len() {
+        let Some((target, _, definition)) = buff_grant_key(&impacts[index]) else {
+            continue;
+        };
+        if definition != BuffDefinition::KarasGustSlow.as_raw() {
+            continue;
+        }
+        let mut first = index;
+        while first > 0
+            && let Some(change) = AttributeChange::read(&impacts[first - 1])
+            && change.value < 0.
+            && change == AttributeChange::flat_move_speed(target, change.value)
+        {
+            first -= 1;
+        }
+        if first < index {
+            impacts[first..=index].rotate_right(1);
+        }
     }
 }
 
@@ -7020,6 +7050,53 @@ mod tests {
             room.world.entities.view(enemy_idx),
         );
         assert_eq!(aux.mask, MASK_TRUE_SIGHT);
+    }
+
+    #[test]
+    fn gust_precedes_only_its_victims_contiguous_travel_debits() {
+        use halcyon_protocol::{AttributeChange, BuffApplication, BuffDefinition, BuffPrefix};
+        let slow = |target, instance| {
+            BuffApplication {
+                prefix: BuffPrefix {
+                    target,
+                    source: 1504,
+                    duration_bits: BuffPrefix::truncated_duration_bits(2.25),
+                    instance,
+                    definition: BuffDefinition::KarasGustSlow.as_raw(),
+                },
+                extras: None,
+                suffix: &[],
+            }
+            .to_message()
+            .unwrap()
+        };
+        let speed = |actor, delta| AttributeChange::flat_move_speed(actor, delta).message();
+        let mut frame = SeatTickFrame::default();
+        frame.phase1_declare_aoi.push(speed(1501, -0.25));
+        frame.phase4_impacts_health.extend([
+            speed(1502, -0.5),
+            speed(1501, -0.5),
+            slow(1501, 1),
+            speed(1500, -0.5),
+            speed(1500, 0.5),
+            slow(1500, 2),
+            speed(1503, -0.33),
+            speed(1503, -0.5),
+            slow(1503, 3),
+        ]);
+        let expected = [
+            speed(1501, -0.25),
+            speed(1502, -0.5),
+            slow(1501, 1),
+            speed(1501, -0.5),
+            speed(1500, -0.5),
+            speed(1500, 0.5),
+            slow(1500, 2),
+            slow(1503, 3),
+            speed(1503, -0.33),
+            speed(1503, -0.5),
+        ];
+        assert_eq!(frame.into_combined_for_mode(true), expected);
     }
 
     #[test]
