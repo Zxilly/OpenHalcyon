@@ -249,12 +249,51 @@ fn tick_clock(mut frame: ResMut<Frame>) {
 }
 
 fn advance_devices(ecs: &mut Ecs) {
-    with_room(ecs, |room, _, _| {
+    with_room(ecs, |room, events, _| {
+        if room.is_aral_lane() {
+            expire_frostguard(room, events);
+        }
         room.tally_alive_ticks();
         room.advance_devices();
         room.state.nav_budget = 6;
     });
 }
+
+// Frostguard publishes individual gains before their hits. If a new gain
+// lands on the expiry tick it replaces the old pool before the end-of-tick
+// shield pass can see the loss. Publish the signed expiry first.
+fn expire_frostguard(room: &mut Room<'_>, events: &mut Vec<Event>) {
+    let tick = room.tick;
+    for i in 0..room.entities.len() {
+        let actor = &room.entities[i];
+        if actor.kind != Kind::Hero {
+            break;
+        }
+        if actor.type_id != halcyon_data::EntityTemplate::Reim.as_raw()
+            || !room
+                .entities
+                .hero_kit(i)
+                .is_some_and(|kit| kit.fortified_until == tick)
+        {
+            continue;
+        }
+        let source = actor.id;
+        let before = room.entities.shield_state(i).fortified_health;
+        room.entities.sync_shield_state(i, tick);
+        let after = room.entities.shield_state(i).fortified_health;
+        if before > after {
+            events.push(
+                crate::HeroAbilityEvent::ReimFortified {
+                    source,
+                    amount: after - before,
+                    after,
+                }
+                .into(),
+            );
+        }
+    }
+}
+
 fn spell_families(ecs: &mut Ecs) {
     let contested = with_room(ecs, |room, events, _| {
         room.advance_turrets(events);
@@ -328,6 +367,43 @@ mod tests {
 
     use super::*;
     use crate::{Command, Position, World};
+
+    #[test]
+    fn frostguard_expiry_precedes_a_new_grant_on_the_same_tick() {
+        let data = halcyon_data::GameData::builtin();
+        let mut room = World::from_data(8033, 6, data).unwrap();
+        room.use_six_human_roster().unwrap();
+        room.select_hero(0, "Reim", data).unwrap();
+        room.enable_builtin_hero_kits();
+        room.use_aral_lane().unwrap();
+        room.tick = 30 * TICK_HZ;
+        let mut events = Vec::new();
+        room.reim_fortified(1, 1, 100., &mut events);
+        let expiry = room.entities.hero_kit(0).unwrap().fortified_until;
+        room.tick = expiry - 2;
+        let before = room.entities.shield_state(0).fortified_health;
+        assert!(before > 0.);
+        let changes = |events: &[Event]| {
+            events
+                .iter()
+                .filter_map(|event| match *event {
+                    Event::HeroAbility(crate::HeroAbilityEvent::ReimFortified {
+                        source: 1,
+                        amount,
+                        after,
+                    }) => Some((amount, after)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(changes(&room.step()).is_empty());
+        let mut events = room.step();
+        room.reim_fortified(1, 1, 200., &mut events);
+        let after = room.entities.shield_state(0).fortified_health;
+        assert!(after > before);
+        assert_eq!(changes(&events), [(-before, 0.), (after, after)]);
+        assert!(changes(&room.step()).is_empty());
+    }
 
     #[test]
     fn simultaneous_lethal_basic_attacks_resolve_in_seeded_turn_order() {
