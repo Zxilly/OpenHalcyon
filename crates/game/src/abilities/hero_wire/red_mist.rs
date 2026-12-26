@@ -9,6 +9,20 @@ use super::{
 use halcyon_protocol::{ActorResource, ResourceChange};
 
 pub(in crate::abilities) fn open(room: &mut Room, event: &Event) {
+    // Only exhaustion writes an absolute zero while the channel is ending.
+    // An explicit cancel or a direct switch to B retains the unused rage.
+    if let Event::Progression(halcyon_sim::ProgressionEvent::SecondaryResource {
+        id,
+        current: 0.,
+        origin: halcyon_sim::SecondaryOrigin::Effect,
+        ..
+    }) = *event
+        && let Some(active) = room.ability_wire.rona_whirlwinds.get_mut(&id)
+        && active.channeling
+        && matches!(room.world.rona_whirlwind_buffs(id), Some((_, Some(_))))
+    {
+        active.exhausted = true;
+    }
     let Event::Combat(CombatEvent::Cast {
         source,
         slot: AbilitySlot::C,
@@ -71,10 +85,29 @@ pub(in crate::abilities) fn open(room: &mut Room, event: &Event) {
             whirlwind,
             fortification,
             channeling: true,
+            exhausted: false,
             stacks: 1,
         },
     );
     crate::abilities::publish_visible(room, &[source], &batch);
+}
+
+/// 8454884c #85407..12 drains Red Mist. The first Foesplitter during
+/// the fortification tail repeats only the 579 cancel after sight and
+/// before the dash (#85424..29), without restarting either timer.
+pub(in crate::abilities) fn foesplitter(room: &mut Room, source: u32, batch: &mut Vec<Message>) {
+    if let Some(active) = room.ability_wire.rona_whirlwinds.get_mut(&source)
+        && active.exhausted
+        && !active.channeling
+        && matches!(room.world.rona_whirlwind_buffs(source), Some((_, Some(_))))
+    {
+        batch.extend(packets::end_buff(
+            wire_id(source).into(),
+            active.whirlwind,
+            false,
+        ));
+        active.exhausted = false;
+    }
 }
 
 fn close(world: &World, state: &AbilityWireState, source: u32) -> Option<Update> {
@@ -178,4 +211,96 @@ pub(super) fn finish_tick(world: &World, state: &mut AbilityWireState) {
             false
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Opcode;
+    use halcyon_protocol::{BuffChange, Fields, RequestTargetAbilityBody};
+    use halcyon_sim::{Command, Position, TICK_HZ};
+
+    #[tokio::test]
+    async fn foesplitter_after_exhaustion_repeats_only_the_channel_cancel_before_dash() {
+        crate::abilities::aral_input_tests::aral(EntityTemplate::Rona, |room, rx| {
+            room.world.entities.set_ability_ranks(0, [1, 1, 3]);
+            room.world.entities.set_max_hp(1, 10000.);
+            room.world.entities.set_hp(1, 10000.);
+            room.world.command(1, Command::Attack(2)).unwrap();
+            let mut advance = |room: &mut Room| {
+                room.tick();
+                std::iter::from_fn(|| rx.try_recv().ok())
+                    .flat_map(crate::transport::Delivery::into_records)
+                    .collect::<Vec<_>>()
+            };
+            for _ in 0..400 {
+                advance(room);
+                if room.world.kit_resource(1) >= 60. {
+                    break;
+                }
+            }
+            room.world.command(1, Command::Stop).unwrap();
+            room.world
+                .entities
+                .set_position(0, Position { x: 0., y: 4. });
+            room.world
+                .entities
+                .set_position(1, Position { x: 1.5, y: 4. });
+            let request =
+                |target, selector| RequestTargetAbilityBody { target, selector }.encode_padded();
+            room.receive(0, 0, request(u32::MAX, 2)).unwrap();
+            let mut sent = Vec::new();
+            for _ in 0..6 * TICK_HZ {
+                sent.extend(advance(room));
+                if room
+                    .ability_wire
+                    .rona_whirlwinds
+                    .get(&1)
+                    .is_some_and(|w| !w.channeling)
+                {
+                    break;
+                }
+            }
+            let channel = sent
+                .iter()
+                .find_map(|m| match m.fields().ok()? {
+                    Fields::BuffApplication(b)
+                        if b.prefix.definition == BuffDefinition::RonaWhirlwind.as_raw() =>
+                    {
+                        Some(b.prefix.instance)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let cancel = |m: &&Message| {
+                m.buff_mutation().is_some_and(|b| {
+                    b.target == 1500 && b.instance == channel && b.change == BuffChange::Cancel
+                })
+            };
+            assert_eq!(sent.iter().filter(cancel).count(), 1);
+            assert_eq!(room.world.kit_resource(1), 0.);
+            // Foesplitter only dashes to targets outside melee reach.
+            room.world
+                .entities
+                .set_position(1, Position { x: 3., y: 4. });
+            let mut follow = room.receive(0, 0, request(1501, 1)).unwrap();
+            for _ in 0..5 {
+                follow.extend(advance(room));
+            }
+            assert_eq!(follow.iter().filter(cancel).count(), 1);
+            let at = follow.iter().position(|m| cancel(&m)).unwrap();
+            assert_eq!(follow[at - 4], Message::ability_target_used(1500, 1501, 1));
+            assert!(follow[at - 3].is(Opcode::MoveToCorrection));
+            for (message, def) in follow[at - 2..at]
+                .iter()
+                .zip([BuffDefinition::Revealed, BuffDefinition::GloballyVisible])
+            {
+                assert!(
+                    matches!(message.fields(), Ok(Fields::BuffApplication(b)) if b.prefix.definition == def.as_raw())
+                );
+            }
+            assert!(follow[at + 1..].iter().any(|m| m.is(Opcode::AutoMoveTo)));
+            assert!(!follow.iter().any(|m| m.is(Opcode::ModifyCooldown)));
+        });
+    }
 }

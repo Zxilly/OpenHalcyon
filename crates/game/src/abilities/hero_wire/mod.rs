@@ -1249,6 +1249,7 @@ struct RonaWhirlwindWire {
     fortification: u32,
     stacks: u32,
     channeling: bool,
+    exhausted: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -4028,6 +4029,7 @@ fn sync_rona_whirlwind(
                 fortification,
                 stacks: 1,
                 channeling: tail.is_none(),
+                exhausted: false,
             },
         );
     }

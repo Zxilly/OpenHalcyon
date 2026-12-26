@@ -1,7 +1,7 @@
 //! Per-cast presentation for the legacy ARAL adapter. The simulation chooses
 //! when the play is owed. This module turns that one decision into one
 //! ordered delivery, regardless of player or AI control.
-use super::super::{hero_wire, publish_projected};
+use super::super::{catalog, hero_wire, publish_projected};
 use super::{energy, followups};
 use crate::replication::messages::wire_id;
 use crate::{Message, Opcode, Room};
@@ -212,6 +212,10 @@ impl Cast {
                         );
                     }
                 }
+                let foesplitter = hero == Some(Hero::Rona)
+                    && slot == AbilitySlot::B
+                    && catalog::reply_selector(&play)
+                        == catalog::primary_selector(Hero::Rona.as_raw(), slot);
                 batch.push(play);
                 if matches!(motion, Motion::Position | Motion::StopAndPosition) {
                     if matches!(motion, Motion::Position)
@@ -229,6 +233,9 @@ impl Cast {
                     Sight::Global => {
                         hero_wire::field::global_sight(source, &mut room.ability_wire, &mut batch)
                     }
+                }
+                if foesplitter {
+                    hero_wire::red_mist::foesplitter(room, source, &mut batch);
                 }
             }
             Cue::Celeste => hero_wire::celeste::aral_cast(room, index, slot, play, &mut batch),
