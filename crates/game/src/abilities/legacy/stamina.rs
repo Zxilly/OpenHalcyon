@@ -1,5 +1,5 @@
-//! Casual ARAL ff8a37e1 and b98d3255. Lance A/B/C and Idris A use the
-//! existing resource-3 debit. Shimmer Strike and its leap are free.
+//! Casual ARAL point plays paid with resource 3 (stamina or Focus).
+//! Shimmer Strike and its leap are free.
 use super::super::{catalog, hero_wire};
 use crate::Message;
 use halcyon_data::EntityTemplate;
@@ -8,7 +8,12 @@ use halcyon_sim::{AbilitySlot, CastTarget, CombatEvent, Event, ProgressionEvent,
 pub(in crate::abilities) fn plays_after_debit(hero: u16, slot: AbilitySlot) -> bool {
     matches!(
         (EntityTemplate::from_raw(hero), slot),
-        (Some(EntityTemplate::Lance), _) | (Some(EntityTemplate::Idris), AbilitySlot::A)
+        (Some(EntityTemplate::Lance), _)
+            | (Some(EntityTemplate::Idris), AbilitySlot::A)
+            | (
+                Some(EntityTemplate::Blackfeather),
+                AbilitySlot::B | AbilitySlot::C
+            )
     )
 }
 
@@ -38,7 +43,7 @@ pub(crate) struct Play {
     pub(crate) messages: Vec<Message>,
 }
 
-/// Stamina follows the accepted start or the validated release and cast.
+/// The spend follows the accepted start or the validated release and cast.
 /// Keep that debit, including rank and talent adjustments, as the only charge.
 /// A regen, a replayed balance or a different actor's cast cannot start a play.
 pub(in crate::abilities) fn after_debit(
@@ -96,12 +101,18 @@ pub(in crate::abilities) fn after_debit(
     if !plays_after_debit(hero, *slot) {
         return None;
     }
-    let play = seats
+    let pending = seats
         .get(index)
         .and_then(|seat| seat.native_abilities.catalog_cast.as_ref())
         .filter(|p| p.matches(*id, *slot, *target))
-        .map(|p| p.reply.clone())
-        .or_else(|| catalog::default_cast_message(world, *id, hero, *slot, *target))?;
+        .map(|p| p.reply.clone());
+    // Native On Point and Rose Offensive retain the accepted aim, including
+    // its height. Automated Focus plays are projected by aral_contacts.
+    let play = if hero == EntityTemplate::Blackfeather.as_raw() {
+        pending?
+    } else {
+        pending.or_else(|| catalog::default_cast_message(world, *id, hero, *slot, *target))?
+    };
     // ff8a37e1 #9264 and #9270 reuse the identical aim. A weapon-path
     // blink already has its own selector and must not launch a dash too.
     let dash = hero_wire::point_sub_ability(world, *id, hero, *slot, &play);
@@ -221,6 +232,46 @@ mod tests {
         ResourceChange::read(message).is_some_and(|r| {
             r.actor == 1500 && r.resource() == ActorResource::SecondaryResource && r.value < 0.
         })
+    }
+
+    #[tokio::test]
+    async fn aral_native_blackfeather_spends_focus_once_before_the_accepted_point_play() {
+        use halcyon_protocol::RequestPointAbilityBody;
+
+        // On Point (8454884c #7282) and Rose Offensive (2f7085e8 #22250).
+        for (selector, cost) in [(1, 60.), (2, 45.)] {
+            abilities::aral_input_tests::aral(EntityTemplate::Blackfeather, |room, rx| {
+                room.world.entities.set_ability_ranks(0, [1; 3]);
+                let request = RequestPointAbilityBody {
+                    coordinates: [5., 0.125, 4.],
+                    selector,
+                }
+                .encode_padded();
+                room.receive(0, 0, request).unwrap();
+                let pending = &room.seats[0].native_abilities.catalog_cast;
+                let mut expected = pending.as_ref().unwrap().reply.clone();
+                expected.pad_transport_body();
+                let mut frames = Vec::new();
+                for _ in 0..TICK_HZ {
+                    room.tick();
+                    frames.extend(drain(rx));
+                }
+                let actions: Vec<_> = frames
+                    .iter()
+                    .filter(|m| {
+                        is_debit(m)
+                            || (m.is(Opcode::PlayPointAbility)
+                                && PlayPointAbilityBody::read_body(&m.body)
+                                    .is_ok_and(|p| p.actor == 1500))
+                    })
+                    .collect();
+                assert_eq!(actions.len(), 2, "{selector}: {actions:?}");
+                assert!(is_debit(actions[0]), "{selector}: {actions:?}");
+                assert_eq!(ResourceChange::read(actions[0]).unwrap().value, -cost);
+                assert_eq!(*actions[1], expected);
+                assert!(room.seats[0].native_abilities.catalog_cast.is_none());
+            });
+        }
     }
 
     #[tokio::test]

@@ -184,7 +184,7 @@ pub(super) fn publish_from(room: &mut Room, event: &Event, origin: Option<halcyo
             return;
         }
     }
-    // A stamina spend carries its own 0416 after the resource-3 debit.
+    // Stamina and Focus point plays travel with the resource-3 debit.
     if super::stamina::plays_after_debit(hero, slot) {
         return;
     }
