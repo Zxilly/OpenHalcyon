@@ -1078,6 +1078,45 @@ fn wire_to_sim_id(wire: u32) -> Option<u32> {
         .then(|| wire - 1499)
 }
 
+/// Whether `actor` had yet to pay for this tick's cast when the flask pulse at
+/// `pulse` landed. A tick whose cast events all follow an earlier payment (start
+/// debits, or a release settling a cost held since its windup) reports `false`.
+fn flask_pulse_precedes_payment(events: &[Event], pulse: usize, actor: u32) -> bool {
+    use halcyon_sim::{CombatEvent, HeroAbilityEvent};
+
+    let mut casts = false;
+    for (index, event) in events.iter().enumerate() {
+        let (source, pays) = match *event {
+            Event::Combat(
+                CombatEvent::CastStarted {
+                    source,
+                    energy_spent,
+                    ..
+                }
+                | CombatEvent::CastReleased {
+                    source,
+                    energy_spent,
+                    ..
+                },
+            ) => (source, energy_spent.is_some_and(|spent| spent > 0.0)),
+            Event::HeroAbility(
+                HeroAbilityEvent::HellfireStarted { source, .. }
+                | HeroAbilityEvent::VaryaSpearStarted { source, .. }
+                | HeroAbilityEvent::VaryaStormStarted { source, .. },
+            ) => (source, true),
+            _ => continue,
+        };
+        if source != actor {
+            continue;
+        }
+        if pays && index > pulse {
+            return true;
+        }
+        casts = true;
+    }
+    !casts
+}
+
 /// Move pre-cast `ItemEvent::FlaskPulse` energy deltas (`0x041D`, `set_mode == 0`)
 /// ahead of same-tick Phase 3 relative ability energy spends (`set_mode == 0`,
 /// `value < 0`).
@@ -1087,6 +1126,10 @@ fn wire_to_sim_id(wire: u32) -> Option<u32> {
 /// cost is debited. Delivering the Phase 3 debit before the Phase 4 flask delta
 /// otherwise lets the client add the full flask pulse after the debit and drift
 /// above authoritative energy.
+///
+/// A cast accepted between steps is paid before `advance_flask` runs, so its
+/// debit already precedes the pulse. Staging that pulse first would clamp it at
+/// the client's still-full pool and leave the client below authoritative energy.
 fn stage_pre_cast_flask_energy(
     events: &[Event],
     seat_frames: &mut [crate::replication::SeatTickFrame],
@@ -1095,9 +1138,10 @@ fn stage_pre_cast_flask_energy(
 
     let mut flask_energy_by_actor: std::collections::BTreeMap<u32, Vec<f32>> =
         std::collections::BTreeMap::new();
-    for event in events {
+    for (index, event) in events.iter().enumerate() {
         if let Event::Item(halcyon_sim::ItemEvent::FlaskPulse { actor, energy, .. }) = *event
             && energy > 0.0
+            && flask_pulse_precedes_payment(events, index, actor)
         {
             let wire_actor = u32::from(crate::replication::messages::wire_id(actor));
             flask_energy_by_actor
@@ -1702,5 +1746,73 @@ mod surrender_tail_tests {
                 .resource(),
             ActorResource::Hp
         );
+    }
+
+    #[test]
+    fn flask_energy_stays_after_a_cast_paid_before_the_pulse() {
+        use halcyon_protocol::{ActorResource, ResourceChange};
+        use halcyon_sim::{AbilitySlot, CastTarget, CombatEvent, ItemEvent};
+
+        let hero_wire = u32::from(crate::replication::messages::wire_id(1));
+        let energy = |value: f32| {
+            ResourceChange {
+                actor: hero_wire,
+                value,
+                index: ActorResource::Energy.raw(),
+                set_mode: 0,
+                flags: [1, 0],
+            }
+            .message()
+        };
+        let pulse = Event::Item(ItemEvent::FlaskPulse {
+            actor: 1,
+            energy: 7.38,
+            heal: 25.5,
+            shields: None,
+        });
+        let started = |energy_spent| {
+            Event::Combat(CombatEvent::CastStarted {
+                source: 1,
+                slot: AbilitySlot::A,
+                selector_override: None,
+                target: CastTarget::SelfCast,
+                windup_ticks: 0,
+                aim_height: None,
+                energy_spent,
+            })
+        };
+        let released = |energy_spent| {
+            Event::Combat(CombatEvent::CastReleased {
+                source: 1,
+                slot: AbilitySlot::A,
+                target: CastTarget::SelfCast,
+                energy_spent,
+            })
+        };
+        let staged = |events: &[Event]| {
+            let mut frames = vec![crate::replication::SeatTickFrame {
+                phase3_cast_launch: vec![energy(-125.0)],
+                phase4_impacts_health: vec![energy(7.38)],
+                ..Default::default()
+            }];
+            stage_pre_cast_flask_energy(events, &mut frames);
+            assert_eq!(
+                frames[0].phase2b_pre_cast_progress.len() + frames[0].phase4_impacts_health.len(),
+                1
+            );
+            !frames[0].phase2b_pre_cast_progress.is_empty()
+        };
+
+        // Paid between steps, then the pulse, then the free release.
+        assert!(!staged(&[
+            started(Some(125.0)),
+            pulse.clone(),
+            released(None)
+        ]));
+        // Paid at an earlier tick's windup; only the release lands here.
+        assert!(!staged(&[pulse.clone(), released(None)]));
+        // Paid after the pulse, at release or at an in-step start.
+        assert!(staged(&[pulse.clone(), released(Some(125.0))]));
+        assert!(staged(&[pulse, started(Some(125.0)), released(None)]));
     }
 }
