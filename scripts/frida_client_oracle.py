@@ -580,8 +580,18 @@ REAPPLY_REFRESH_DEFS = frozenset({
 })
 # River aura checker and river lockout, granted by the map.
 MAP_DEFS_KEPT_BY_DEATH = frozenset({186, 187})
-# Self-applied persistent combat stances cleared on death (f2c=0, not passives).
-DEATH_CLEAR_SELF_STANCE_DEFS = frozenset({1365, 1372})
+# Self-applied persistent combat stances cleared on death (f2c=0 in NATIVE_BUFF_FLAGS,
+# unlike passive/item/map controllers). Mirrors `DEATH_CLEAR_SELF_STANCE_DEFS` in oracle.rs.
+DEATH_CLEAR_SELF_STANCE_DEFS = frozenset({
+    1298,  # ViolaHarmonyNotes
+    1299,  # ViolaDiscordNotes
+    1308,  # ViolaGrantTempesta
+    1309,  # ViolaGrantBallata
+    1310,  # ViolaGrantDissonanza
+    1311,  # ViolaGrantLullaby
+    1365,  # AmaelACharged
+    1372,  # AmaelPowerReady
+})
 SKYE_TARGET_LOCK_DEF = 602
 SKYE_HARD_LOCK_DEF = 603
 

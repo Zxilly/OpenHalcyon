@@ -323,6 +323,7 @@ impl Room {
         }
         crate::replication::caine::collect_markers(self, &mut seat_frames);
         aral::announcements::collect_into_frames(self, &announcements, &mut seat_frames);
+        stage_pre_cast_flask_energy(&events, &mut seat_frames);
         defer_post_level_energy_sets(&self.world, &mut seat_frames);
         self.flush_seat_frames(seat_frames);
         if legacy {
@@ -1077,6 +1078,78 @@ fn wire_to_sim_id(wire: u32) -> Option<u32> {
         .then(|| wire - 1499)
 }
 
+/// Move pre-cast `ItemEvent::FlaskPulse` energy deltas (`0x041D`, `set_mode == 0`)
+/// ahead of same-tick Phase 3 relative ability energy spends (`set_mode == 0`,
+/// `value < 0`).
+///
+/// `World::step` runs `advance_flask` before actor turns/casts, so a flask energy
+/// pulse on a full or near-full energy pool clamps at `max_energy` before the cast
+/// cost is debited. Delivering the Phase 3 debit before the Phase 4 flask delta
+/// otherwise lets the client add the full flask pulse after the debit and drift
+/// above authoritative energy.
+fn stage_pre_cast_flask_energy(
+    events: &[Event],
+    seat_frames: &mut [crate::replication::SeatTickFrame],
+) {
+    use halcyon_protocol::{ActorResource, ResourceChange};
+
+    let mut flask_energy_by_actor: std::collections::BTreeMap<u32, Vec<f32>> =
+        std::collections::BTreeMap::new();
+    for event in events {
+        if let Event::Item(halcyon_sim::ItemEvent::FlaskPulse { actor, energy, .. }) = *event
+            && energy > 0.0
+        {
+            let wire_actor = u32::from(crate::replication::messages::wire_id(actor));
+            flask_energy_by_actor
+                .entry(wire_actor)
+                .or_default()
+                .push(energy);
+        }
+    }
+    if flask_energy_by_actor.is_empty() {
+        return;
+    }
+
+    for frame in seat_frames {
+        let mut remaining_by_actor: std::collections::BTreeMap<u32, Vec<f32>> =
+            std::collections::BTreeMap::new();
+        for msg in &frame.phase3_cast_launch {
+            if let Some(change) = ResourceChange::read(msg)
+                && change.resource() == ActorResource::Energy
+                && change.set_mode == 0
+                && change.value < 0.0
+                && let Some(pulses) = flask_energy_by_actor.get(&change.actor)
+            {
+                remaining_by_actor
+                    .entry(change.actor)
+                    .or_insert_with(|| pulses.clone());
+            }
+        }
+        if remaining_by_actor.is_empty() {
+            continue;
+        }
+        let mut staged = Vec::new();
+        frame.phase4_impacts_health.retain(|msg| {
+            if let Some(change) = ResourceChange::read(msg)
+                && change.resource() == ActorResource::Energy
+                && change.set_mode == 0
+                && change.flags == [1, 0]
+                && change.value > 0.0
+                && let Some(expected) = remaining_by_actor.get_mut(&change.actor)
+                && let Some(pos) = expected
+                    .iter()
+                    .position(|&val| (val - change.value).abs() < 1e-3)
+            {
+                expected.remove(pos);
+                staged.push(msg.clone());
+                return false;
+            }
+            true
+        });
+        frame.phase2b_pre_cast_progress.extend(staged);
+    }
+}
+
 /// Move Phase 3 absolute Energy sets (`0x041D`, `set_mode != 0`) after any same-tick
 /// Phase 4 `0x0434 LevelUp` for the same actor.
 ///
@@ -1570,5 +1643,64 @@ mod surrender_tail_tests {
         let tail_regen = ResourceChange::read(&frames[0].phase4_impacts_health[2]).unwrap();
         assert_eq!(tail_regen.set_mode, 0);
         assert_eq!(tail_regen.value, 10.0);
+    }
+
+    #[test]
+    fn phase4_flask_energy_is_staged_before_same_tick_phase3_cast_debit() {
+        use halcyon_protocol::{ActorResource, ResourceChange};
+
+        let hero_wire = u32::from(crate::replication::messages::wire_id(1));
+        let cast_debit = ResourceChange {
+            actor: hero_wire,
+            value: -125.0,
+            index: ActorResource::Energy.raw(),
+            set_mode: 0,
+            flags: [1, 0],
+        }
+        .message();
+        let flask_energy = ResourceChange {
+            actor: hero_wire,
+            value: 7.38,
+            index: ActorResource::Energy.raw(),
+            set_mode: 0,
+            flags: [1, 0],
+        }
+        .message();
+        let other_regen = ResourceChange {
+            actor: hero_wire,
+            value: 5.0,
+            index: ActorResource::Hp.raw(),
+            set_mode: 0,
+            flags: [1, 0],
+        }
+        .message();
+
+        let events = vec![Event::Item(halcyon_sim::ItemEvent::FlaskPulse {
+            actor: 1,
+            energy: 7.38,
+            heal: 25.5,
+            shields: None,
+        })];
+        let mut frames = vec![crate::replication::SeatTickFrame {
+            phase3_cast_launch: vec![cast_debit],
+            phase4_impacts_health: vec![flask_energy, other_regen],
+            ..Default::default()
+        }];
+
+        stage_pre_cast_flask_energy(&events, &mut frames);
+        assert_eq!(frames[0].phase2b_pre_cast_progress.len(), 1);
+        let staged = ResourceChange::read(&frames[0].phase2b_pre_cast_progress[0]).unwrap();
+        assert_eq!(staged.actor, hero_wire);
+        assert_eq!(staged.resource(), ActorResource::Energy);
+        assert_eq!(staged.set_mode, 0);
+        assert!((staged.value - 7.38).abs() < 1e-4);
+        assert_eq!(frames[0].phase3_cast_launch.len(), 1);
+        assert_eq!(frames[0].phase4_impacts_health.len(), 1);
+        assert_eq!(
+            ResourceChange::read(&frames[0].phase4_impacts_health[0])
+                .unwrap()
+                .resource(),
+            ActorResource::Hp
+        );
     }
 }

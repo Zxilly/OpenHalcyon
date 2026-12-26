@@ -523,6 +523,24 @@ class ModelTests(unittest.TestCase):
         )
         self.assertEqual([b.definition for b in dead.persistent_buffs], [1371])
 
+    def test_viola_f2c0_note_stances_clear_on_death_while_passive_survives(self):
+        for defn in oracle.DEATH_CLEAR_SELF_STANCE_DEFS:
+            self.assertFalse(
+                oracle.buff_native_survives_death(defn),
+                f"DEATH_CLEAR_SELF_STANCE_DEFS entry {defn} must have native f2c=0",
+            )
+        dead = self.after(
+            (1.0, wire.OP_APPLY_BUFF_COMPACT, grant(1, 1298)),
+            (1.0, wire.OP_APPLY_BUFF_COMPACT, grant(2, 1299)),
+            (1.0, wire.OP_APPLY_BUFF_COMPACT, grant(3, 1308)),
+            (1.0, wire.OP_APPLY_BUFF_COMPACT, grant(4, 1309)),
+            (1.0, wire.OP_APPLY_BUFF_COMPACT, grant(5, 1310)),
+            (1.0, wire.OP_APPLY_BUFF_COMPACT, grant(6, 1311)),
+            (1.0, wire.OP_APPLY_BUFF_EXTENDED, grant(7, 1301)),
+            (2.0, wire.OP_ACTOR_DEATH, struct.pack(">II", HERO, ENEMY)),
+        )
+        self.assertEqual([b.definition for b in dead.persistent_buffs], [1301])
+
     def test_buff_timeout_vs_cancel_and_timed_death_survival_flags(self):
         # Withdraw (25) and f24=0 (174) survive TimeoutBuff (0x0446); Stunned (21, f24=1) expires.
         apply = wire.OP_APPLY_BUFF_COMPACT

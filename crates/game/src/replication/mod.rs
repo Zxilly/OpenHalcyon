@@ -4013,11 +4013,12 @@ impl Room {
                 && frame.contacts.saw_fatal_impact(ev_idx, viewer_team)
                 && matches!(*ev, Event::Combat(CombatEvent::Damage { source, target, .. })
                     if frame.fallen.contains(&target) && !known(target) && known(source));
-            // Retail ARAL captures (8033dd36 #5315/#5385, b98d3255 #11581/#11583)
-            // stream non-hero (turret/minion/neutral) 0x041E damage on fogged
-            // declared heroes so client HP tracks accurately without disclosing
-            // hero-vs-hero brush contacts.
-            let aral_fog_npc_hero_damage = legacy_aral
+            // Retail ARAL captures (8033dd36 #5315/#5385, #43991/#44021;
+            // b98d3255 #11581/#11583) stream non-hero (turret/minion/neutral)
+            // and friendly-team hero (DoT/delayed spell) 0x041E damage on
+            // fogged declared heroes so client HP tracks accurately without
+            // disclosing enemy-vs-enemy brush contacts.
+            let aral_fog_declared_hero_damage = legacy_aral
                 && matches!(
                     *ev,
                     Event::Combat(CombatEvent::Damage {
@@ -4032,12 +4033,17 @@ impl Room {
                             .entities
                             .gameplay_index(target)
                             .is_some_and(|i| self.world.entities[i].kind == Kind::Hero)
-                        && presentation.is_none_or(|d| d.source_kind != Some(Kind::Hero))
-                        && self
+                        && (self
                             .world
                             .entities
                             .gameplay_index(source)
-                            .is_none_or(|i| self.world.entities[i].kind != Kind::Hero)
+                            .is_some_and(|i| self.world.entities[i].team == viewer_team)
+                            || (presentation.is_none_or(|d| d.source_kind != Some(Kind::Hero))
+                                && self
+                                    .world
+                                    .entities
+                                    .gameplay_index(source)
+                                    .is_none_or(|i| self.world.entities[i].kind != Kind::Hero)))
                 );
             let private_shield = if let Event::Combat(CombatEvent::Damage {
                 source,
@@ -4046,7 +4052,7 @@ impl Room {
                 presentation: Some(damage),
                 ..
             }) = *ev
-                && (known(target) || revealed_fatal || aral_fog_npc_hero_damage)
+                && (known(target) || revealed_fatal || aral_fog_declared_hero_damage)
                 && let Some(hero) = hero_shields(target)
             {
                 let change = hero.impact(amount, damage);
@@ -4056,7 +4062,7 @@ impl Room {
                     &self.scene_views,
                     seat_frames,
                 );
-                if known(source) && !revealed_fatal && !aral_fog_npc_hero_damage {
+                if known(source) && !revealed_fatal && !aral_fog_declared_hero_damage {
                     for &seat in &team_seats {
                         change.append(
                             &mut seat_frames[seat].phase4_impacts_health,
@@ -4109,7 +4115,7 @@ impl Room {
                 ..
             }) = *ev
                 && (revealed_fatal
-                    || aral_fog_npc_hero_damage
+                    || aral_fog_declared_hero_damage
                     || !known(source)
                         && (current.contains(&target)
                     // A lane bolt may outlive its minion. Hero spells on a
@@ -4152,7 +4158,7 @@ impl Room {
                     && projectile.is_some()
                     && source_idx.is_some_and(|idx| self.world.entities.hp(idx) <= 0.0);
                 if dead_basic_projectile
-                    && !aral_fog_npc_hero_damage
+                    && !aral_fog_declared_hero_damage
                     && let Some(projectile) = projectile
                 {
                     // Every surviving connection that received the launch
@@ -4196,7 +4202,7 @@ impl Room {
                     // (e.g. bush ability, delayed blast, DoT, or post-death spell): always
                     // deliver 0x041E HealthImpact so the player's HUD and HP stay authoritative.
                     for &seat in &team_seats {
-                        if aral_fog_npc_hero_damage
+                        if aral_fog_declared_hero_damage
                             && (!self.scene_views[seat].knows(target)
                                 || partial_spawns.contains(&(seat, target)))
                         {

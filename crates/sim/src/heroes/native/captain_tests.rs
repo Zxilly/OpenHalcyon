@@ -273,3 +273,69 @@ fn captain_bots_choose_each_learned_slot_through_the_common_command_path() {
         w.order(0, action).unwrap();
     }
 }
+
+#[test]
+fn wolf_maw_pull_and_iron_mandate_emit_forced_move_events() {
+    use crate::{CombatEvent, ForcedMoveKind};
+
+    let mut w = room("Yates");
+    let mut pull_events = Vec::new();
+    w.entities.set_position(1, Position { x: 6.0, y: 0.0 });
+    w.entities.set_position(3, Position { x: 18.0, y: 0.0 });
+    w.entities.set_position(5, Position { x: 20.0, y: 0.0 });
+    let victim_id = w.entities[1].id;
+    let yates_id = w.entities[0].id;
+    cast(
+        &mut w,
+        AbilitySlot::A,
+        CastTarget::Point(Position { x: 9.0, y: 0.0 }),
+        1,
+        &mut pull_events,
+    );
+    for _ in 0..10 {
+        w.tick += 1;
+        w.advance_flail(0, &mut pull_events);
+    }
+    let pulls: Vec<_> = pull_events
+        .iter()
+        .filter_map(|e| match *e {
+            Event::Combat(CombatEvent::ForcedMove {
+                actor,
+                source,
+                kind: ForcedMoveKind::Pull,
+                origin,
+                destination,
+                speed,
+                duration_seconds,
+                ..
+            }) => Some((actor, source, origin, destination, speed, duration_seconds)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        pulls.len(),
+        1,
+        "Wolf's Maw pull must announce one ForcedMoveKind::Pull: {pull_events:?}"
+    );
+    assert_eq!((pulls[0].0, pulls[0].1), (victim_id, yates_id));
+    assert!((pulls[0].2.x - 6.0).abs() < 0.01);
+    assert!((pulls[0].3.x - w.entities.position(1).x).abs() < 0.01);
+    assert!(pulls[0].4 > 0.0 && pulls[0].5 > 0.0);
+
+    let mut blink_events = Vec::new();
+    let landing = Position { x: 12.0, y: 0.0 };
+    w.land_mandate(0, 0, landing, &mut blink_events);
+    assert!(
+        blink_events.iter().any(|e| matches!(
+            *e,
+            Event::Combat(CombatEvent::ForcedMove {
+                actor,
+                source,
+                kind: ForcedMoveKind::Blink,
+                destination,
+                ..
+            }) if actor == yates_id && source == yates_id && destination.dist(landing) < 0.01
+        )),
+        "Iron Mandate landing must emit ForcedMoveKind::Blink: {blink_events:?}"
+    );
+}

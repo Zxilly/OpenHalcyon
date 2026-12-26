@@ -1028,6 +1028,11 @@ async fn aral_fogged_enemy_streams_lifespring_heals_npc_damage_and_paid_casts() 
     let enemy_id = room.world.entities[enemy_idx].id;
     let enemy_wire = u32::from(messages::wire_id(enemy_id));
     let ally_id = room.world.entities[0].id;
+    let ally_wire = u32::from(messages::wire_id(ally_id));
+    let other_enemy_id = (1..6)
+        .find(|&i| i != enemy_idx && room.world.entities[i].team != team)
+        .map(|i| room.world.entities[i].id)
+        .unwrap();
     let turret_id = room
         .world
         .entities
@@ -1073,12 +1078,23 @@ async fn aral_fogged_enemy_streams_lifespring_heals_npc_damage_and_paid_casts() 
             projectile: None,
             presentation: None,
         }),
-        // Hero-vs-hero fog damage must remain hidden (verified by verify_aral_seats.py).
+        // Friendly-team hero damage on a fogged declared enemy (e.g. Reim Frostbite DoT
+        // in retail 8033dd36 #43991/#44021) streams 0x041E through fog so client HP stays
+        // authoritative, while enemy-vs-enemy brush damage remains hidden.
         Event::Combat(CombatEvent::Damage {
             source: ally_id,
             target: enemy_id,
+            amount: 50.63,
+            hp: 799.37,
+            effect: ImpactEffect::Standard,
+            projectile: None,
+            presentation: None,
+        }),
+        Event::Combat(CombatEvent::Damage {
+            source: other_enemy_id,
+            target: enemy_id,
             amount: 77.0,
-            hp: 773.0,
+            hp: 722.37,
             effect: ImpactEffect::Standard,
             projectile: None,
             presentation: None,
@@ -1120,8 +1136,14 @@ async fn aral_fogged_enemy_streams_lifespring_heals_npc_damage_and_paid_casts() 
         "ARAL must stream fogged turret 0x041E damage on declared enemy hero: {impacts:?}"
     );
     assert!(
+        impacts
+            .iter()
+            .any(|&(src, amt)| src == ally_wire && (amt + 50.63).abs() < 1e-2),
+        "ARAL must stream friendly-team hero damage on fogged declared enemy (retail 8033dd36 #43991): {impacts:?}"
+    );
+    assert!(
         !impacts.iter().any(|&(_, amt)| (amt + 77.0).abs() < 1e-3),
-        "ARAL must keep hero-vs-hero fog damage private: {impacts:?}"
+        "ARAL must keep enemy-vs-enemy fog damage private: {impacts:?}"
     );
 
     // Paid ARAL cast in fog (e.g. Varya Spear) must stream its 0x041D energy debit + 0x0416 play.
@@ -1238,5 +1260,59 @@ fn lyra_portal_supersedes_active_fixed_dash() {
     assert!(
         portal_dest.is_some(),
         "expected Lance to transit LyraPortal during dash"
+    );
+}
+
+#[tokio::test]
+async fn aral_same_tick_flask_pulse_precedes_legacy_cast_energy_debit() {
+    use halcyon_protocol::{ActorResource, ResourceChange};
+    use halcyon_sim::{AbilitySlot, CastTarget, CombatEvent, Event, ItemEvent, Position};
+
+    let shared = room_with_six_seats();
+    let mut room = shared.lock().unwrap();
+    room.phase(crate::RoomPhase::Running);
+    let data = halcyon_data::GameData::builtin();
+    room.world.select_hero(0, "Phinn", data).unwrap();
+    room.world.entities.set_max_energy(0, 420.0);
+    room.world.entities.set_energy(0, 375.0);
+    let phinn_id = room.world.entities[0].id;
+    let phinn_wire = u32::from(messages::wire_id(phinn_id));
+    let mut rx = connect(&mut room, 0);
+    let team = room.world.entities[0].team;
+    let opening = aral::opening(&mut room, 0, Some(team));
+    room.scene_views[0].declarations(&opening);
+
+    let events = vec![
+        Event::Item(ItemEvent::FlaskPulse {
+            actor: phinn_id,
+            energy: 7.56,
+            heal: 21.0,
+            shields: None,
+        }),
+        Event::Combat(CombatEvent::CastStarted {
+            source: phinn_id,
+            slot: AbilitySlot::B,
+            target: CastTarget::Point(Position::default()),
+            windup_ticks: 0,
+            energy_spent: Some(45.0),
+            selector_override: None,
+            aim_height: None,
+        }),
+    ];
+    crate::abilities::publish_before_impacts_for_tick(&mut room, &events);
+    let early: Vec<Message> = std::iter::from_fn(|| rx.try_recv().ok())
+        .flat_map(Delivery::into_records)
+        .collect();
+    assert!(
+        !early.iter().any(|m| {
+            ResourceChange::read(m).is_some_and(|r| {
+                r.actor == phinn_wire && r.resource() == ActorResource::Energy && r.value < 0.0
+            })
+        }),
+        "legacy cast debit must defer behind same-tick FlaskPulse energy instead of flushing early: {early:?}"
+    );
+    assert!(
+        !room.ability_wire.deferred_legacy_casts.is_empty(),
+        "expected legacy cast debit to be deferred for causal Phase 4 replay"
     );
 }

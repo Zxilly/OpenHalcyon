@@ -1,5 +1,8 @@
+use crate::CombatEvent;
 use crate::Command;
 use crate::Event;
+use crate::ForcedMoveInterruption;
+use crate::ForcedMoveKind;
 use crate::Kind;
 use crate::LifecycleEvent;
 use crate::Position;
@@ -27,6 +30,7 @@ pub(crate) struct Shot {
     offset: f32,
     damage: f32,
     hooked: Option<u32>,
+    pull_goal: Option<Position>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Leap {
@@ -100,6 +104,27 @@ impl Room<'_> {
             .into(),
         );
     }
+    fn flail_pull_goal(
+        &self,
+        start: Position,
+        origin: Position,
+        offset: f32,
+        step: f32,
+    ) -> Position {
+        let mut cur = start;
+        for _ in 0..64 {
+            let remaining = (cur.dist(origin) - offset).max(0.);
+            if remaining <= 0.001 {
+                break;
+            }
+            let next = cur.advance(origin, step.min(remaining));
+            if next == cur || !self.spell_motion_clear(cur, next) {
+                break;
+            }
+            cur = next;
+        }
+        cur
+    }
     pub(crate) fn launch_flail(&mut self, i: usize, r: usize, aim: Position) {
         let a = self.state.abilities.flail.as_ref().unwrap();
         let start = self.entities.position(i);
@@ -118,6 +143,7 @@ impl Room<'_> {
             offset: a.offset[r].abs(),
             damage: a.damage.at(r, crystal, 0.),
             hooked: None,
+            pull_goal: None,
         });
     }
     pub(crate) fn advance_flail(&mut self, i: usize, events: &mut Vec<Event>) {
@@ -143,14 +169,60 @@ impl Room<'_> {
             if self.entities.hp(j) <= 0. {
                 return;
             }
+            let step = s.pull / TICK_HZ as f32;
             let remaining = (start.dist(origin) - s.offset).max(0.);
-            let next = start.advance(origin, (s.pull / TICK_HZ as f32).min(remaining));
+            let next = start.advance(origin, step.min(remaining));
             if next == start || !self.spell_motion_clear(start, next) {
+                if s.pull_goal.is_some() {
+                    events.push(
+                        CombatEvent::ForcedMoveInterrupted {
+                            actor: id,
+                            position: start,
+                            reason: ForcedMoveInterruption::Unspecified,
+                        }
+                        .into(),
+                    );
+                }
                 return;
+            }
+            if s.pull_goal.is_none() && s.pull > 0. {
+                let goal = self.flail_pull_goal(start, origin, s.offset, step);
+                let dist = start.dist(goal);
+                if dist > 0.01 {
+                    let duration_seconds = dist / s.pull;
+                    let ticks = (duration_seconds * TICK_HZ as f32).ceil() as u64;
+                    self.replace_motion(j, ticks);
+                    events.push(
+                        CombatEvent::ForcedMove {
+                            actor: id,
+                            source: src,
+                            kind: ForcedMoveKind::Pull,
+                            origin: start,
+                            destination: goal,
+                            speed: s.pull,
+                            height: 0.,
+                            duration_seconds,
+                            lock: None,
+                        }
+                        .into(),
+                    );
+                    s.pull_goal = Some(goal);
+                }
             }
             self.place_spell_actor(j, next, events);
             if next.dist(origin) > s.offset + 0.001 {
                 self.entities.status_mut(i).captain_effects.arm().flail = Some(s)
+            } else if let Some(announced) = s.pull_goal
+                && next.dist(announced) > 0.05
+            {
+                events.push(
+                    CombatEvent::ForcedMoveInterrupted {
+                        actor: id,
+                        position: next,
+                        reason: ForcedMoveInterruption::Unspecified,
+                    }
+                    .into(),
+                );
             }
             return;
         }
@@ -236,7 +308,24 @@ impl Room<'_> {
         );
         let slow_end = self.tick + (a.slow_duration[r] * TICK_HZ as f32).round() as u64;
         let barrier_end = self.tick + (a.barrier_duration[r] * TICK_HZ as f32).round() as u64;
+        let start = self.entities.position(i);
         self.place_spell_actor(i, pos, events);
+        if pos != start {
+            events.push(
+                CombatEvent::ForcedMove {
+                    actor: src,
+                    source: src,
+                    kind: ForcedMoveKind::Blink,
+                    origin: start,
+                    destination: pos,
+                    speed: 80.,
+                    height: 0.,
+                    duration_seconds: 0.,
+                    lock: None,
+                }
+                .into(),
+            );
+        }
         for j in 0..self.entities.len() {
             let t = &self.entities[j];
             let t_pos = self.entities.position(j);

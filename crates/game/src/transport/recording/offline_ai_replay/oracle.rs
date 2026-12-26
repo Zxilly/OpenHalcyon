@@ -55,7 +55,16 @@ const DEATH_CLEAR_INVENTORY_DEFS: [BuffDefinition; 3] = [
     BuffDefinition::ItemStormguardBanner,
     BuffDefinition::ItemStormcrown,
 ];
-const DEATH_CLEAR_SELF_STANCE_DEFS: [BuffDefinition; 2] = [
+// Self-applied persistent combat stances cleared on death (`f2c=0` in
+// `NATIVE_BUFF_FLAGS`, unlike hero passive/item/map controllers). Mirrors
+// `DEATH_CLEAR_SELF_STANCE_DEFS` in `scripts/frida_client_oracle.py`.
+const DEATH_CLEAR_SELF_STANCE_DEFS: [BuffDefinition; 8] = [
+    BuffDefinition::ViolaHarmonyNotes,
+    BuffDefinition::ViolaDiscordNotes,
+    BuffDefinition::ViolaGrantTempesta,
+    BuffDefinition::ViolaGrantBallata,
+    BuffDefinition::ViolaGrantDissonanza,
+    BuffDefinition::ViolaGrantLullaby,
     BuffDefinition::AmaelACharged,
     BuffDefinition::AmaelPowerReady,
 ];
@@ -684,6 +693,10 @@ fn wire_buff_tracker_uses_native_flags_table_and_clears_self_stances_on_death() 
             grant(2, BuffDefinition::IdrisPostAbilityBonuses, 1.2),
             grant(3, BuffDefinition::AmaelACharged, -1.0),
             grant(4, BuffDefinition::AmaelPowerReady, -1.0),
+            grant(5, BuffDefinition::ViolaHarmonyNotes, -1.0),
+            grant(6, BuffDefinition::ViolaDiscordNotes, -1.0),
+            grant(7, BuffDefinition::ViolaGrantDissonanza, -1.0),
+            grant(8, BuffDefinition::ViolaMusicNotePlacement1, -1.0),
         ],
     );
     assert_eq!(
@@ -691,17 +704,30 @@ fn wire_buff_tracker_uses_native_flags_table_and_clears_self_stances_on_death() 
         vec![
             BuffDefinition::BlitzRegeneration.as_raw(),
             BuffDefinition::IdrisPostAbilityBonuses.as_raw(),
+            BuffDefinition::ViolaHarmonyNotes.as_raw(),
+            BuffDefinition::ViolaDiscordNotes.as_raw(),
+            BuffDefinition::ViolaMusicNotePlacement1.as_raw(),
+            BuffDefinition::ViolaGrantDissonanza.as_raw(),
             BuffDefinition::AmaelACharged.as_raw(),
             BuffDefinition::AmaelPowerReady.as_raw(),
         ]
     );
+    for def in DEATH_CLEAR_SELF_STANCE_DEFS {
+        assert!(
+            !buff_native_survives_death(def.as_raw()),
+            "{def:?} must have native f2c=0 (cleared on death)"
+        );
+    }
     // IdrisPostAbilityBonuses (825, absent from BuffDefinition::from_raw) must
     // still consult NATIVE_BUFF_FLAGS (f2c=0) and clear on death alongside Amael
-    // self-applied stances (1365/1372).
+    // and Viola self-applied stances, while ViolaMusicNotePlacement1 (passive) survives.
     tracker.observe(10, &[Message::actor_death(HERO, ENEMY)]);
     assert_eq!(
         tracker.active_defs(HERO, 10),
-        vec![BuffDefinition::BlitzRegeneration.as_raw()]
+        vec![
+            BuffDefinition::BlitzRegeneration.as_raw(),
+            BuffDefinition::ViolaMusicNotePlacement1.as_raw(),
+        ]
     );
 }
 

@@ -483,18 +483,27 @@ fn publish_before_impacts_inner(room: &mut Room, events: &[Event], defer_after_l
     }
     room.ability_wire.deferred_legacy_casts.clear();
     room.ability_wire.defer_legacy_event = None;
-    let mut leveled_actors = std::collections::HashSet::new();
+    let mut pre_cast_energy_actors = std::collections::HashSet::new();
     hero_wire::varya::expire(&mut room.ability_wire, room.world.tick);
     legacy::learned::publish(room, events);
     for (index, event) in events.iter().enumerate() {
-        if defer_after_level
-            && let Event::Progression(halcyon_sim::ProgressionEvent::Level { id, .. }) = *event
-        {
-            leveled_actors.insert(id);
+        if defer_after_level {
+            match *event {
+                Event::Progression(halcyon_sim::ProgressionEvent::Level { id, .. }) => {
+                    pre_cast_energy_actors.insert(id);
+                }
+                Event::Item(halcyon_sim::ItemEvent::FlaskPulse { actor, energy, .. })
+                    if energy > 0.0 =>
+                {
+                    pre_cast_energy_actors.insert(actor);
+                }
+                _ => {}
+            }
         }
         let defer = defer_after_level
-            && !leveled_actors.is_empty()
-            && legacy_event_actor(event).is_some_and(|actor| leveled_actors.contains(&actor));
+            && !pre_cast_energy_actors.is_empty()
+            && legacy_event_actor(event)
+                .is_some_and(|actor| pre_cast_energy_actors.contains(&actor));
         room.ability_wire.defer_legacy_event = defer.then_some(index);
         if !legacy::recasts::publish(room, &events[index..]) {
             energy::publish(room, event);

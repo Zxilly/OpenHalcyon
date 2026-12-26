@@ -25,11 +25,12 @@ struct Reference {
     // draft duration to 03EF in the complete recording.
     loading_us: u64,
     // First +15 gold 041D / 6 for actor 1505, measured from 03EF.
-    first_ordinary_seconds: f32,
+    first_ordinary_seconds: Option<f32>,
     // 03F3 in wire actor order. Teams below are zero-based simulation teams.
     heroes: [EntityTemplate; SEATS],
     // 03F3 bytes 4..8. Tracked projectiles can depend on the equipped skin.
-    skins: [u32; SEATS],
+    // `None` resolves each hero's indexed default skin from `GameData`.
+    skins: Option<[u32; SEATS]>,
     // 0481 in observed order. A missing selection differs from explicit NoTalent.
     talents: &'static [(usize, TalentSelection, u8)],
     teams: [u8; SEATS],
@@ -40,7 +41,7 @@ const REFERENCES: [Reference; 3] = [
     Reference {
         sample: 0xff8a_37e1,
         loading_us: 34_102_934,
-        first_ordinary_seconds: 30.9438,
+        first_ordinary_seconds: Some(30.9438),
         heroes: [Idris, Alpha, Lyra, Lorelai, Varya, Lance],
         talents: &[
             (0, Slot0, 5),
@@ -50,21 +51,21 @@ const REFERENCES: [Reference; 3] = [
             (3, NoTalent, 0),
             (2, Slot1, 10),
         ],
-        skins: [
+        skins: Some([
             0x39d5_d855,
             0x9a23_08ff,
             0x34bd_643e,
             0x0f1c_4fd8,
             0x8e2c_73de,
             0x0be3_631a,
-        ],
+        ]),
         teams: [0, 0, 1, 0, 1, 1],
         viewer: 3,
     },
     Reference {
         sample: 0x8033_dd36,
         loading_us: 27_395_292,
-        first_ordinary_seconds: 30.6343,
+        first_ordinary_seconds: Some(30.6343),
         heroes: [Caine, Kinetic, Celeste, Ylva, Amael, Reim],
         talents: &[
             (2, Slot0, 20),
@@ -73,21 +74,21 @@ const REFERENCES: [Reference; 3] = [
             (3, Slot2, 5),
             (5, Slot1, 10),
         ],
-        skins: [
+        skins: Some([
             0x42bf_a311,
             0x3f89_7905,
             0xc860_f103,
             0xaa0e_dcc6,
             0x4260_123e,
             0x14fe_9f03,
-        ],
+        ]),
         teams: [0, 1, 0, 1, 0, 1],
         viewer: 1,
     },
     Reference {
         sample: 0xb98d_3255,
         loading_us: 23_049_958,
-        first_ordinary_seconds: 30.9771,
+        first_ordinary_seconds: Some(30.9771),
         heroes: [Amael, Lance, Rona, Inara, Glaive, Ringo],
         talents: &[
             (5, Slot1, 10),
@@ -97,16 +98,141 @@ const REFERENCES: [Reference; 3] = [
             (3, Slot0, 20),
             (4, Slot1, 10),
         ],
-        skins: [
+        skins: Some([
             0x4260_123e,
             0xdd8e_01e6,
             0x7bd2_186c,
             0xc4d0_8943,
             0x7164_7cbd,
             0xf6a7_2bf1,
-        ],
+        ]),
         teams: [0, 1, 0, 1, 0, 1],
         viewer: 2,
+    },
+];
+
+/// Seven rotating 6-hero ARAL bot rosters covering all 41 non-reference playable heroes
+/// (every playable hero absent from `REFERENCES`) with mixed Rare/Epic/Legendary/NoTalent
+/// selections and rotated viewer seats.
+const NON_REFERENCE_SWEEP: [Reference; 7] = [
+    Reference {
+        sample: 0x1101_a101,
+        loading_us: 30_000_000,
+        first_ordinary_seconds: None,
+        heroes: [Catherine, Adagio, Saw, Ardan, Vox, Koshka],
+        talents: &[
+            (0, Slot0, 10),
+            (1, Slot1, 10),
+            (2, Slot2, 5),
+            (3, Slot0, 10),
+            (4, Slot1, 10),
+            (5, NoTalent, 0),
+        ],
+        skins: None,
+        teams: [0, 0, 0, 1, 1, 1],
+        viewer: 0,
+    },
+    Reference {
+        sample: 0x1102_a102,
+        loading_us: 30_000_000,
+        first_ordinary_seconds: None,
+        heroes: [Petal, Joule, Skaarf, Hero009, Sayoc, Fortress],
+        talents: &[
+            (0, Slot1, 10),
+            (1, Slot2, 5),
+            (2, Slot0, 10),
+            (3, Slot1, 10),
+            (4, Slot2, 5),
+            (5, Slot0, 10),
+        ],
+        skins: None,
+        teams: [0, 1, 0, 1, 0, 1],
+        viewer: 1,
+    },
+    Reference {
+        sample: 0x1103_a103,
+        loading_us: 30_000_000,
+        first_ordinary_seconds: None,
+        heroes: [Baron, Skye, Phinn, Kestrel, Ozo, Samuel],
+        talents: &[
+            (0, Slot2, 5),
+            (1, Slot0, 10),
+            (2, Slot1, 10),
+            (3, Slot2, 5),
+            (4, NoTalent, 0),
+            (5, Slot1, 10),
+        ],
+        skins: None,
+        teams: [0, 0, 1, 0, 1, 1],
+        viewer: 2,
+    },
+    Reference {
+        sample: 0x1104_a104,
+        loading_us: 30_000_000,
+        first_ordinary_seconds: None,
+        heroes: [Blackfeather, Malene, Flicker, Gwen, Grumpjaw, Tony],
+        talents: &[
+            (0, Slot0, 10),
+            (1, Slot1, 10),
+            (2, Slot2, 5),
+            (3, Slot0, 10),
+            (4, Slot1, 10),
+            (5, Slot2, 5),
+        ],
+        skins: None,
+        teams: [0, 1, 0, 1, 0, 1],
+        viewer: 3,
+    },
+    Reference {
+        sample: 0x1105_a105,
+        loading_us: 30_000_000,
+        first_ordinary_seconds: None,
+        heroes: [Baptiste, Reza, Grace, Churnwalker, Kensei, Magnus],
+        talents: &[
+            (0, Slot1, 10),
+            (1, Slot2, 5),
+            (2, Slot0, 10),
+            (3, Slot1, 10),
+            (4, Slot2, 5),
+            (5, NoTalent, 0),
+        ],
+        skins: None,
+        teams: [0, 0, 0, 1, 1, 1],
+        viewer: 4,
+    },
+    Reference {
+        sample: 0x1106_a106,
+        loading_us: 30_000_000,
+        first_ordinary_seconds: None,
+        heroes: [Anka, Silvernail, Yates, Sanfeng, Leo, Warhawk],
+        talents: &[
+            (0, Slot2, 5),
+            (1, Slot0, 10),
+            (2, Slot1, 10),
+            (3, Slot2, 5),
+            (4, Slot0, 10),
+            (5, Slot1, 10),
+        ],
+        skins: None,
+        teams: [0, 1, 1, 0, 1, 0],
+        viewer: 5,
+    },
+    Reference {
+        sample: 0x1107_a107,
+        loading_us: 30_000_000,
+        first_ordinary_seconds: None,
+        heroes: [Miho, Ishtar, Viola, Karas, Shin, Catherine],
+        talents: &[
+            (0, Slot0, 10),
+            (1, Slot1, 10),
+            (2, Slot2, 5),
+            (3, Slot0, 10),
+            (4, Slot1, 10),
+            (5, Slot2, 5),
+        ],
+        skins: None,
+        teams: [0, 0, 1, 0, 1, 1],
+        viewer: 0,
     },
 ];
 
@@ -129,9 +255,26 @@ fn drain(streams: &mut [mpsc::Receiver<Delivery>], out: &mut Deliveries) -> Rese
     reserved
 }
 
+fn resolve_skins(data: &halcyon_data::GameData, reference: &Reference) -> [u32; SEATS] {
+    std::array::from_fn(|seat| {
+        let hero = reference.heroes[seat].hero_id().unwrap();
+        match reference.skins {
+            Some(skins) => {
+                let skin = skins[seat];
+                assert_eq!(data.indexed_skin(hero, Some(skin)), Some(skin), "{hero}");
+                skin
+            }
+            None => data
+                .indexed_skin(hero, None)
+                .unwrap_or_else(|| panic!("missing default indexed skin for {hero}")),
+        }
+    })
+}
+
 fn enter_scene(
     room: &mut Room,
     reference: &Reference,
+    skins: [u32; SEATS],
 ) -> (Vec<mpsc::Receiver<Delivery>>, Deliveries) {
     room.admitted = true;
     let data = room.data.clone().unwrap();
@@ -141,9 +284,7 @@ fn enter_scene(
         let hero = template.hero_id().unwrap();
         room.world.select_hero(seat, hero, &data).unwrap();
         room.picks[seat].name = hero.into();
-        let skin = reference.skins[seat];
-        assert_eq!(data.indexed_skin(hero, Some(skin)), Some(skin), "{hero}");
-        room.picks[seat].skin = skin;
+        room.picks[seat].skin = skins[seat];
         let (tx, rx) = mpsc::channel(1024);
         let (_, _, _, draft) = room
             .attach(room.players[seat], tx, watch::channel(false).0)
@@ -436,7 +577,11 @@ fn check_live_stream(path: &Path, viewer: u32, count: usize, reference: &Referen
     }
     assert_eq!(scenes, 1);
     assert!(last.time <= next_clock);
-    assert!((first_income.unwrap() - reference.first_ordinary_seconds).abs() < 0.07);
+    if let Some(expected_income) = reference.first_ordinary_seconds {
+        assert!((first_income.unwrap() - expected_income).abs() < 0.07);
+    } else {
+        assert!(first_income.is_some());
+    }
     assert!(last.message.is(Opcode::EndMatch));
     let end = EndMatchBody::read_exact_or_padded(&last.message.body).unwrap();
     assert_eq!(end.reason, EndMatchReason::CrystalShattered);
@@ -485,15 +630,17 @@ async fn play(root: &Path, reference: &Reference) {
     // Test-only named talent simulation, with levels supplied by the fixture.
     rooms.set_unlock_all_talents(true);
     let mut talent_levels = vec![halcyon_data::TalentLevels::default(); SEATS];
-    for &(seat, selection, level) in reference.talents {
-        // All observed second-slot choices use the offline room's standard
-        // level 10. This includes Ringo, who has no ARAL inventory grant.
-        if selection == TalentSelection::Slot1 {
-            assert_eq!(level, 10);
-        } else if let Some(level) = std::num::NonZeroU8::new(level) {
-            talent_levels[seat].insert(reference.heroes[seat].as_raw(), level);
-        } else {
-            assert_eq!(selection, NoTalent);
+    if reference.skins.is_some() {
+        for &(seat, selection, level) in reference.talents {
+            // All observed second-slot choices use the offline room's standard
+            // level 10. This includes Ringo, who has no ARAL inventory grant.
+            if selection == TalentSelection::Slot1 {
+                assert_eq!(level, 10);
+            } else if let Some(level) = std::num::NonZeroU8::new(level) {
+                talent_levels[seat].insert(reference.heroes[seat].as_raw(), level);
+            } else {
+                assert_eq!(selection, NoTalent);
+            }
         }
     }
     rooms
@@ -511,9 +658,10 @@ async fn play(root: &Path, reference: &Reference) {
     let mut energy = lyra::Evidence::default();
     let mut live_streams = LiveStreams::new(viewer);
     let mut oracle = oracle::Oracle::from_env(id);
+    let skins = resolve_skins(halcyon_data::GameData::builtin(), reference);
     let (mut streams, mut recorder) = {
         let mut room = shared.lock().unwrap();
-        let (streams, opening) = enter_scene(&mut room, reference);
+        let (streams, opening) = enter_scene(&mut room, reference, skins);
         oracle.observe(0, &opening[viewer]);
         oracle.sample(&room.world);
         let metadata = RecordingMetadata {
@@ -624,7 +772,7 @@ async fn play(root: &Path, reference: &Reference) {
             .find(|body| body.actor == actor)
             .unwrap();
         assert_eq!(spawn.template, u32::from(hero.as_raw()));
-        assert_eq!(spawn.skin, reference.skins[seat]);
+        assert_eq!(spawn.skin, skins[seat]);
         assert_eq!(spawn.team, u32::from(reference.teams[seat]) + 1);
     }
     assert!(records.last().unwrap().message.is(Opcode::EndMatch));
@@ -634,6 +782,23 @@ async fn play(root: &Path, reference: &Reference) {
         manifest.chunk_count,
         records.len()
     );
+}
+
+#[test]
+fn non_reference_sweep_covers_all_remaining_playable_heroes() {
+    let reference_set: std::collections::BTreeSet<u16> = REFERENCES
+        .iter()
+        .flat_map(|r| r.heroes.iter().map(|h| h.as_raw()))
+        .collect();
+    let sweep_set: std::collections::BTreeSet<u16> = NON_REFERENCE_SWEEP
+        .iter()
+        .flat_map(|r| r.heroes.iter().map(|h| h.as_raw()))
+        .collect();
+    let expected: std::collections::BTreeSet<u16> = halcyon_data::playable_hero_ability_profiles()
+        .map(|profile| profile.template.as_raw())
+        .filter(|raw| !reference_set.contains(raw))
+        .collect();
+    assert_eq!(sweep_set, expected);
 }
 
 #[tokio::test]
@@ -647,6 +812,21 @@ async fn offline_ai_aral_reference_rosters() {
         "choose a fresh ARAL output directory"
     );
     for reference in &REFERENCES {
+        play(&root, reference).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "explicit offline non-reference ARAL sweep; set HALCYON_QA_AI_REPLAY_DIR to a fresh directory"]
+async fn offline_ai_aral_non_reference_sweep() {
+    let root = PathBuf::from(std::env::var_os("HALCYON_QA_AI_REPLAY_DIR").unwrap());
+    assert!(root.is_absolute());
+    std::fs::create_dir_all(&root).unwrap();
+    assert!(
+        root.read_dir().unwrap().next().is_none(),
+        "choose a fresh ARAL output directory"
+    );
+    for reference in &NON_REFERENCE_SWEEP {
         play(&root, reference).await;
     }
 }
