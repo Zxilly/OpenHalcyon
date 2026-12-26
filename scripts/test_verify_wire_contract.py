@@ -1,3 +1,5 @@
+import hashlib
+import json
 import math
 from pathlib import Path
 import struct
@@ -324,6 +326,65 @@ class AralWireTests(unittest.TestCase):
             for i in range(len(rows)):
                 fields.observe(rows, i)
             self.assertEqual(fields.pool_hits, set() if change else {(1500, 1501, t)}, change)
+
+    def test_fish_food_lingers_only_on_the_original_field_clock_and_victim(self):
+        from verify_wire_contract import FieldContacts
+        for change in ("", "cast", "arm", "cancel", "victim", "gap", "school", "death"):
+            rows = [(0, 1., 0x416, struct.pack(">IfffB", 1500, 0., 0., 0., int(change == "cast"))),
+                    (0, 1., 0x3f2, self.spawn(410, 1500)),
+                    (0, 1., 0x43e, self.grant(4000, 4000, 61, 2.2)),
+                    (0, 1., 0x43e, self.grant(4000, 1500, 949, .8, 43)),
+                    (0, self.at_tick(36 + (change == "arm")), 0x43e, self.grant(4000, 1500, 950, 8., 44))]
+            if change == "cancel":
+                rows.append((0, 7., 0x445, struct.pack(">II", 4000, 44)))
+            fields = FieldContacts({1500: 409})
+            for i in range(len(rows)):
+                fields.observe(rows, i)
+            hit = self.hit(2976, 1500, -25.5, 458)
+            death = 1.7 if change == "death" else 3.9
+            self.assertFalse(fields.fish_pulse(hit, self.at_tick(156), death))
+            hit = self.hit(2976 + (change == "victim"), 1500, -25.5, 458, int(change != "school"))
+            self.assertEqual(fields.fish_pulse(hit, self.at_tick(160 + (change == "gap")), death),
+                             not change, change)
+
+    def test_hidden_sprint_needs_the_owner_and_viewer_in_the_same_bundle(self):
+        from verify_wire_contract import AralEvidence, MATCH_VIEWER, ARAL_MODE, OP_MATCH_SETTINGS
+        ev = AralEvidence([self.scene], {})
+        ev.viewer = 1502
+        ev.sides.update({1501: 2, 1503: 2, 1502: 1})
+        ev.equipment[1501][2005] = 497
+        rows = [frame(0., OP_MATCH_SETTINGS, MATCH_VIEWER.pack(1501, ARAL_MODE, 2)),
+                frame(2., 0x44c, bytes.fromhex("000005dd000007d5ffffffff00000000000000000200")),
+                frame(2., 0x43e, self.grant(1501, 1501, 61, 2.2)),
+                frame(2., 0x43e, self.grant(1503, 1501, 282, 3., 43)),
+                frame(2., 0x43e, self.grant(1501, 1501, 282, 3., 44))]
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            seats = root / "outcome-seats"
+            seats.mkdir()
+            owner = seats / "1501.vgr"
+            viewer = root / "live.vgr"
+            viewer.write_bytes(frame(0., OP_MATCH_SETTINGS, MATCH_VIEWER.pack(1502, ARAL_MODE, 1)))
+            for skip in [None, *range(len(rows))]:
+                owner.write_bytes(b"".join(r for i, r in enumerate(rows) if i != skip))
+                hashes = [""] * 6
+                for index, path in [(1, owner), (2, viewer)]:
+                    hashes[index] = hashlib.sha256(path.read_bytes()).hexdigest()
+                (seats / "index.json").write_text(json.dumps(dict(viewer=1502, seat_sha256=hashes)))
+                self.assertEqual(ev.seat_sprint(root, 1501, 1., 6.), 9. if skip is None else 0., skip)
+                self.assertEqual(ev.seat_sprint(root, 1501, 1., 4.), 0.)
+                owner.write_bytes(b"".join(rows) + rows[0])
+                self.assertEqual(ev.seat_sprint(root, 1501, 1., 6.), 0.)
+
+    def test_orphan_breakdown_retains_duplicate_and_unseen_advisories(self):
+        from verify_wire_contract import buff_lifecycle_check
+        end = struct.pack(">II", 1500, 42)
+        result = buff_lifecycle_check([(0, 0., 0x43e, self.grant(1500, 1500, 747, 4.4)),
+                                       (0, 1., 0x445, end), (0, 1., 0x445, end),
+                                       (0, 60., 0x445, struct.pack(">II", 1501, 42))])
+        self.assertEqual(result["orphan_cancels_by_last_definition"], {"747": 1, "unseen": 1})
+        self.assertIn("orphan_cancels=2", result["value"])
+        self.assertTrue(result["advisory"])
 
     def test_owned_fields_require_exact_cast_child_and_contact(self):
         from verify_wire_contract import FieldContacts
@@ -854,6 +915,25 @@ class TimeoutCallbackTests(unittest.TestCase):
 
 
 class JouleBeamTests(unittest.TestCase):
+    def test_aral_paid_release_needs_the_next_step_reveal_and_facing_beam(self):
+        # 1102a102. The release, debit and first beam pulse are distinct
+        # from the ordinary 12-tick cast-start timeline.
+        for change in ("", "mode", "cost", "selector", "late", "reveal", "heading", "pulse"):
+            play = 98.75
+            start = play + (.1 if change == "late" else .05)
+            data = b"" if change == "mode" else frame(*AralWireTests.scene[1:])
+            data += frame(0, 0x3f3, hero(440, 1500, 1, 16))
+            data += frame(0, 0x3f3, hero(253, 1501, 2, 17))
+            data += frame(play, 0x41d, struct.pack(">IfBBB3x", 1501, -99. if change == "cost" else -100., 2, 0, 1))
+            data += frame(play, 0x416, struct.pack(">I3fB", 1501, 10., 0., 3., 2 + (change == "selector")))
+            data += frame(start, 0x43e, AralWireTests.grant(1501, 1501 + (change == "reveal"), 61, 2.2))
+            data += frame(start, 0x419, struct.pack(">II4f", 0x3851ef78, 1501, 1., .5, 3., float(change == "heading")))
+            for offset in (0, 3, 6, 10 + (change == "pulse")):
+                data += frame(start + offset / 20, 0x41e, AralWireTests.hit(1500, 1501, -75.3))
+            result = replay_chunks(data)["metrics"]["combat"]
+            self.assertEqual(result["joule_confirmed_player_hits"],
+                             3 if change == "pulse" else 0 if change else 4, change)
+
     @staticmethod
     def audit(*, actor=253, selector=2, pfx=0x3851EF78, angle=0., stop=None,
               last=26, word=10, same_tick=False):
@@ -2037,6 +2117,23 @@ class RiseRecallWalkTests(unittest.TestCase):
 
 
 class VanguardWalkTests(unittest.TestCase):
+    def test_empty_clip_needs_all_overrides_and_ends_with_the_speed_grant(self):
+        for change in ("", "actor", "override", "late", "duration", "cancel", "speed"):
+            actor = bytearray(hero(915 if change != "actor" else 397, 1505, 2, 16))
+            struct.pack_into(">f", actor, 74, 4.8)
+            data = frame(0, 0x03f3, actor)
+            data += frame(42., 0x43e, bytes.fromhex("000005e1000005e140000000bd6c04b8000000000000"))
+            for slot in (8, 9, 10):
+                data += frame(42., 0x41a, struct.pack(">IIIB", 1505, slot, 3, int(change == "override")))
+            data += frame(42., 0x43e, AralWireTests.grant(1505, 1505, 1209, 1. if change == "duration" else 2., 48493))
+            data += frame(42.05 if change == "late" else 42., 0x43e, AralWireTests.grant(1505, 1505, 1205, 2., 48494))
+            if change == "cancel":
+                data += frame(42.1, 0x445, struct.pack(">II", 1505, 48493))
+            data += frame(42.5, 0x42e, struct.pack(">Iff", 1505, 10., 10.))
+            data += frame(43.5, 0x3fb, struct.pack(">IfffB", 1505, 16. if change == "speed" else 15.3, 0., 10., 0))
+            metrics = replay_chunks(data)["metrics"]["movement"]
+            self.assertEqual(metrics["walk_segments_over_10pct_fast"], int(bool(change)), change)
+
     def walk(self, *, source=257, team=1, cancel=False, distance=5.181):
         # Solo Rise. Tony is slowed to 2.94 u/s. Ardan's local speed
         # buff adds 2 u/s only after he arrives at 1644.45.
@@ -3016,6 +3113,64 @@ class RangedBonusTests(unittest.TestCase):
     def test_same_frame_bonus_requires_evidence_of_prior_projectile(self):
         self.check_bonus(ranged_bonus_replay(), 1)
         self.check_bonus(ranged_bonus_replay(150, detonation_id=9999), 1)
+
+    def test_fold_gust_needs_the_cast_debit_first_contact_and_matching_slow(self):
+        # Fold 7ffb6f76. Gust is already airborne when the basic launches.
+        rows = [
+            (777.45, 0x42e, "000005dd41a0fbeb40b0310d"),
+            (777.45, 0x416, "000005dd411dc69e3be7a8f840b05d9500"),
+            (777.45, 0x428, "000005dd6caed08840e666660100"),
+            (777.55, 0x42e, "000005dc411dc69e40b05d95"),
+            (777.75, 0x40f, "0000146ab385801741a0fbeb3be7a8f840b0310dbf7ffffe3a0adccdbf7ffffe3a0adccd0000000000e21212"),
+            (778.15, 0x415, "000005dd000005dc09"),
+            (778.15, 0x40d, "0000146c33a4ce950000000000de1212110000000000"),
+            (778.15, 0x43e, "000005dc000005dd4100000042fe0023"),
+            (778.15, 0x41e, "000005dc000005ddc3bedd5a000a0100000000000000"),
+            (778.60, 0x41e, "000005dc000005ddc352a54500050000000000000000"),
+        ]
+        for change in (None, 0, 1, 2, 3, 4, 7, "extra", "source", "mode"):
+            data = frame(0, 0x3f3, hero(926, 1501, 2, 18)) + frame(0, 0x3f3, hero(245, 1500, 1, 17))
+            for j, (t, op, body) in enumerate(rows):
+                if j == change:
+                    continue
+                if j == 7 and change == "source":
+                    body = body.replace("05dd", "05de")
+                data += frame(t, op, bytes.fromhex(body))
+                if j == 8 and change == "extra":
+                    data += frame(t, op, bytes.fromhex(body))
+            mode = "5v5_bots_solo" if change == "mode" else "standard_bots_solo"
+            result = replay_chunks(data, source="manifest:" + mode)
+            self.assertEqual(result["checks"]["no_premature_0ms_ranged_bonus"]["pass"],
+                             change is None, change)
+
+    def test_wait_for_it_shockwave_needs_the_locator_release_and_silence(self):
+        from verify_wire_contract import AralEvidence
+        a = AralWireTests
+        for change in ("", "shot", "locator", "death", "late", "target", "silence", "reveal"):
+            ev = AralEvidence([a.scene], {1504: 258})
+            ev.waves[1504] = 4000, 10.
+            ev.children[4000] = 1504, 343, 10.
+            beam = bytes.fromhex("00000c5717f2cf05c114cbf33d192e1f402c600dbf7a7c283e5367ddbf7a7c283e5367d50000000000781414")
+            shot = bytes.fromhex("00000c5a00000000c183504a3fc00000408639270000000000791423")
+            grant = bytes.fromhex("00000fa0000005e0bc000000403a02230001c183504a40863927000000000000000000")
+            release = a.at_tick(218 + (change == "late"))
+            impact = a.at_tick(224)
+            rows = [
+                (0, 10., 0x40f, beam if change != "shot" else beam[:-1]),
+                (0, 10., 0x3f2, a.spawn(343, 1504)),
+                (0, 10., 0x43f, grant if change != "locator" else grant[:18]),
+                (0, release, 0x40e, shot),
+                (0, release, 0x430, struct.pack(">II", 4000 + (change == "death"), 0xffffffff)),
+                (0, impact, 0x43e, a.grant(1501 + (change == "target"), 1504,
+                                           32 + (change == "silence"), .8, 71)),
+                (0, impact, 0x40d, bytes.fromhex("00000c5b17f2cf050000000000731414110000000000")),
+                (0, impact, 0x43e, a.grant(1504, 1501, 62, 1.5, 72)),
+                (0, impact, 0x43e, a.grant(1501, 1504, 62 + (change == "reveal"), 1.5, 73)),
+                (0, impact, 0x41e, a.hit(1501, 1504, -199.5)),
+            ]
+            ev.shockwave_launch(rows, 3)
+            ev.shockwave_hit(rows, 9)
+            self.assertEqual(bool(ev.shock_hits), not change, change)
 
     def test_aral_karas_gust_cannot_excuse_an_extra_basic_bonus(self):
         # 1107a107, 713.35..714.45. Actual directed flight and target fix.

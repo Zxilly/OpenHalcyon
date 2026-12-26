@@ -96,6 +96,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict, deque
 from functools import cache
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -355,6 +356,8 @@ KINETIC_PLASMA = 1072
 INARA_DANCE = 1161
 LEO_B = 1193
 CAINE_BULLET = 1207
+CAINE_TEMPLATE, CAINE_RELOAD, CAINE_SPEED, CAINE_CONTROL = 915, 1208, 1209, 1205
+OP_OVERRIDE_ABILITY = 0x041A
 SHIN_TEMPLATE = 927
 SHIN_B_SLOW = 1357
 SHIN_B_PENALTIES = (.3, .325, .35, .375, .4)
@@ -2046,22 +2049,39 @@ class JouleBeam:
         self.aim.pop(actor, None)
         self.started.pop(actor, None)
 
-    def point(self, actor, t, body):
+    @staticmethod
+    def paid_release(rows, i):
+        # aral_handled_separately defers 0416 until release. Require the
+        # adjacent rank-specific energy debit, including the resource flags.
+        ci, t, _, body = rows[i]
+        if not i or not zero_padded(body, 17) or rows[i-1][:3] != (ci, t, OP_MOD_RES):
+            return False
+        cost = rows[i-1][3]
+        return (zero_padded(cost, 11) and cost[:4] == body[:4]
+                and struct.unpack_from(">f", cost, 4)[0] in (-100., -125., -150.)
+                and cost[8:11] == bytes((2, 0, 1)))
+
+    def point(self, actor, t, body, *, paid_release=False):
         self.cancel(actor)
         tick = simulation_tick(t)
         if tick is not None and body[16] == self.SELECTOR:
             x, _, z = struct.unpack_from(">3f", body, 4)
-            self.aim[actor] = (tick, x, z)
+            self.aim[actor] = (tick, x, z, paid_release)
 
-    def play(self, actor, t, body):
+    def play(self, actor, t, body, *, reveal=None):
         pending = self.aim.pop(actor, None)
         tick = simulation_tick(t)
         if pending is None or tick is None:
             return
-        cast, x, z = pending
+        cast, x, z, paid_release = pending
         ox, _, oz, heading = struct.unpack_from(">4f", body, 8)
-        if (tick - cast in (self.WINDUP_TICKS, self.WINDUP_TICKS + 1)
-                and math.isfinite(x + z + ox + oz + heading)
+        if paid_release:
+            if (tick != cast + 1 or not zero_padded(body, 24) or not reveal
+                    or reveal[:3] != (actor, actor, 0x4066) or not reveal[3] or reveal[4] != 61):
+                return
+        elif tick - cast not in (self.WINDUP_TICKS, self.WINDUP_TICKS + 1):
+            return
+        if (math.isfinite(x + z + ox + oz + heading)
                 and math.hypot(z - oz, x - ox) > 0.001
                 and math.cos(heading - math.atan2(z - oz, x - ox)) > 0.999):
             self.started[actor] = (tick, set())
@@ -2086,6 +2106,7 @@ class FieldContacts:
     LORELAI, POOL = 409, 410
     POOL_DELAY, POOL_ACTIVE, DELAYED_KILL = 949, 950, 38
     POOL_ARM_TICKS, POOL_LIFE_TICKS = 16, 8 * REPLAY_TICK_HZ
+    FISH_FOOD, FISH_PERIOD = 458, REPLAY_TICK_HZ // 5
     LIGHT_COOLDOWN, STAKE_COOLDOWN = 0x2C5DD12E, 0x5F70E4BF
     ARM_TICKS, LIGHT_CAST_TICKS = 8, 5
     LIGHT_INTERVAL = REPLAY_TICK_HZ // 2
@@ -2100,6 +2121,31 @@ class FieldContacts:
         self.stakes = set()
         self.pools = {}
         self.pool_hits = set()
+        self.fish_ticks = {}
+
+    def fish_pulse(self, body, t, death):
+        # Fish Food keeps pulsing every 200 ms after Lorelai dies. Require
+        # the original cast, owned child, arming and uninterrupted pulses
+        # on this victim, including one inside the ordinary death window.
+        if not self.pools or not zero_padded(body, ARAL_IMPACT.size):
+            return False
+        victim, source, value, word, school, flags = ARAL_IMPACT.unpack_from(body)
+        tick = simulation_tick(t)
+        if (tick is None or not victim or victim == source or not -math.inf < value < 0
+                or (word, school, flags) != (self.FISH_FOOD, 1, 0)):
+            return False
+        for child, (owner, due, instance) in self.pools.items():
+            start = due - self.POOL_LIFE_TICKS
+            if (instance and owner == source and start < tick < due
+                    and (tick-start) % self.FISH_PERIOD == 0
+                    and death is not None and start < death * REPLAY_TICK_HZ):
+                key = child, instance, victim
+                previous, first = self.fish_ticks.get(key, (None, tick))
+                if previous != tick - self.FISH_PERIOD:
+                    first = tick
+                self.fish_ticks[key] = tick, first
+                return first < tick and first / REPLAY_TICK_HZ <= death + DEAD_HERO_HIT_WINDOW
+        return False
 
     def observe(self, rows, i):
         ci, t, op, b = rows[i]
@@ -2559,6 +2605,9 @@ ARAL_FLAT_SPEED_REWARD, ARAL_BARRIER_REWARD = 21, 347
 ARAL_ALPHA_REFRESH = 689
 LYRA_SIGIL_CHILD, LYRA_BULWARK_CHILD = 271, 272
 ARAL_MINE, ARAL_WAVE = 438, 343
+VOX_FIRST, VOX_SHOCK, VOX_BASIC, VOX_SILENCE = 120, 121, 115, 32
+VOX_BEAM_TO_SHOCK_TICKS = 9 * REPLAY_TICK_HZ // 10
+VOX_RANGE, VOX_SPEED = 12, 30
 ARAL_BINDING_MINE = 437
 MINE_ROOT, MINE_MARK, MINE_OWNER = 1055, 1056, 1057
 SIGIL_AURA, SIGIL_SPEED, SIGIL_HEAL, SIGIL_RECAST = 712, 713, 715, 716
@@ -2612,6 +2661,55 @@ def aral_actor(body):
 def aral_grant(body):
     if zero_padded(body, ARAL_GRANT.size):
         return ARAL_GRANT.unpack_from(body)
+    return None
+
+
+def caine_reload(rows, i, actor):
+    """Rise empty clip. The local boost belongs to the two-second reload."""
+    if i < 4 or i + 1 >= len(rows):
+        return False
+    ci, t, _, _ = rows[i]
+    instances = set()
+    for idx, definition in ((i-4, CAINE_RELOAD), (i, CAINE_SPEED), (i+1, CAINE_CONTROL)):
+        row = rows[idx]
+        grant = aral_grant(row[3])
+        if (row[:3] != (ci, t, OP_APPLY_BUFF_COMPACT) or not grant
+                or grant[:3] != (actor, actor, 0x4000) or grant[4] != definition):
+            return False
+        instances.add(grant[3])
+    return len(instances) == 3 and 0 not in instances and all(
+        row[:3] == (ci, t, OP_OVERRIDE_ABILITY) and zero_padded(row[3], 13)
+        and struct.unpack_from(">IIIB", row[3]) == (actor, slot, 3, 0)
+        for slot, row in enumerate(rows[i-3:i], 8))
+
+
+def fold_gust_origin(rows, i, actor):
+    # Fold anchors before PlayPointAbility and immediately debits Gust.
+    ci, t, _, body = rows[i]
+    if not i or i+1 >= len(rows) or not zero_padded(body, 17):
+        return None
+    anchor, cooldown = rows[i-1], rows[i+1]
+    if (anchor[:3] == (ci, t, OP_MOVE_CORR) and zero_padded(anchor[3], 12)
+            and aral_actor(anchor[3]) == actor
+            and cooldown[:3] == (ci, t, OP_MOD_COOLDOWN) and zero_padded(cooldown[3], 13)
+            and NOTE_COOLDOWN.unpack_from(cooldown[3]) == (actor, 0x6CAED088, 0x40E66666, 1)):
+        return struct.unpack_from(">ff", anchor[3], 4)
+    return None
+
+
+def fold_gust_slow(rows, i):
+    # Fold attaches the generic slow directly to the swept crystal hit.
+    ci, t, _, body = rows[i]
+    if i < 2 or not zero_padded(body, ARAL_IMPACT.size):
+        return None
+    target, source, value, word, school, flag = ARAL_IMPACT.unpack_from(body)
+    fire, slow = rows[i-2], rows[i-1]
+    grant = aral_grant(slow[3])
+    if (fire[:3] == (ci, t, OP_FIRE_PROJ) and slow[:3] == (ci, t, OP_APPLY_BUFF_COMPACT)
+            and grant and grant[:2] == (target, source) and grant[3] and grant[4] == GENERIC_SLOW
+            and source != target and -math.inf < value < 0
+            and (word, school, flag) == (CRYSTAL_IMPACT_WORD, 1, 0)):
+        return struct.unpack_from(">e", slow[3], 8)[0]
     return None
 
 
@@ -2859,6 +2957,8 @@ class AralEvidence:
         self.weapon = {}
         self.victims = set()
         self.waves = {}
+        self.shockwaves = {}
+        self.shock_hits = set()
         self.resonance = set()
         self.grants = {}
         self.tails = set()
@@ -2882,6 +2982,7 @@ class AralEvidence:
         self.anchors = {}
         self.paired_at = {}
         self.viewer_team = None
+        self.viewer = None
         self.sides = {}
         self.hidden = set()
         self.origins = {}
@@ -2928,10 +3029,12 @@ class AralEvidence:
             self.checkpoint = None
         if op == OP_MATCH_SETTINGS:
             self.viewer_team = None
+            self.viewer = None
             self.hidden.clear()
             if len(b) >= MATCH_VIEWER.size and b[MATCH_VIEWER.size:] in (b"", b"\0"):
                 viewer, mode, team = MATCH_VIEWER.unpack_from(b)
                 if viewer and mode == ARAL_MODE and team in ARAL_PADS:
+                    self.viewer = viewer
                     self.viewer_team = team
         elif op == OP_HERO_SPAWN and len(b) in (746, 750):
             actor, side = struct.unpack_from(">II", b, 8)
@@ -2947,6 +3050,8 @@ class AralEvidence:
                     self.hidden.discard(actor)
                 else:
                     self.hidden.add(actor)
+        elif op == OP_FIRE_PT_PROJ and zero_padded(b, 28) and i + 1 < len(records):
+            self.shockwave_launch(records, i)
         elif op == OP_MOD_ATTR and zero_padded(b, 16) and b[12:16] == bytes((MOVEMENT_ATTRIBUTE, 1, 0, 0)):
             actor, source, speed = struct.unpack_from(">IIf", b)
             if source == 0xffffffff and math.isfinite(speed):
@@ -3096,6 +3201,63 @@ class AralEvidence:
                     and op == OP_APPLY_BUFF_EXTENDED and selector == 2 and 0 < t-cast <= .15
                     and self.children.get(target) == (source, ARAL_WAVE, t)):
                 self.waves[source] = (target, t)
+
+    def shockwave_launch(self, rows, i):
+        # Wait for It releases its second shot towards the original locator
+        # 900 ms after the initial beam. The locator dies at release.
+        ci, t, _, shot = rows[i]
+        if not aral_actor(shot) or struct.unpack_from(">H", shot, 24)[0] != VOX_SHOCK:
+            return
+        tick = simulation_tick(t)
+        if tick is None:
+            return
+        for source, (child, born) in self.waves.items():
+            start = simulation_tick(born)
+            if (self.children.get(child) != (source, ARAL_WAVE, born)
+                    or start is None or tick - start != VOX_BEAM_TO_SHOCK_TICKS):
+                continue
+            for j in range(i-1, 1, -1):
+                _, when, op, body = rows[j]
+                if when < born:
+                    break
+                if when != born or op != OP_APPLY_BUFF_EXTENDED or aral_actor(body) != child:
+                    continue
+                beam, locator = rows[j-2:j]
+                if (beam[:3] == (ci, born, OP_FIRE_DIR_PROJ) and zero_padded(beam[3], 44)
+                        and beam[3][40:44] == struct.pack(">HBB", VOX_FIRST, shot[26], shot[26])
+                        and locator[:3] == (ci, born, OP_ENTITY_SPAWN)
+                        and len(locator[3]) > ENTITY_SLOT_OFFSET and aral_actor(locator[3][8:]) == child
+                        and aral_actor(locator[3][ENTITY_OWNER_OFFSET:]) == source
+                        and locator[3][ENTITY_SLOT_OFFSET] == shot[27]
+                        and body[18:26] == shot[8:12] + shot[16:20]
+                        and any(row[:3] == (ci, t, OP_ACTOR_DEATH) and aral_actor(row[3]) == child
+                                for row in rows[i+1:i+9])):
+                    self.shockwaves[source] = tick, shot[26]
+                return
+
+    def shockwave_hit(self, rows, i):
+        ci, t, _, body = rows[i]
+        if i < 4 or not zero_padded(body, ARAL_IMPACT.size):
+            return
+        target, source, value, word, school, flag = ARAL_IMPACT.unpack_from(body)
+        tick = simulation_tick(t)
+        launch, slot = self.shockwaves.get(source, (None, None))
+        if (tick is None or launch is None or not 0 < tick-launch <= VOX_RANGE * REPLAY_TICK_HZ // VOX_SPEED
+                or (word, school, flag) != (CRYSTAL_IMPACT_WORD, 1, 0)
+                or not -math.inf < value < 0):
+            return
+        silence, basic, caster, victim = rows[i-4:i]
+        grants = [aral_grant(row[3]) for row in (silence, caster, victim)
+                  if row[:3] == (ci, t, OP_APPLY_BUFF_COMPACT)]
+        if (len(grants) == 3 and all(grants) and len({g[3] for g in grants} - {0}) == 3
+                and grants[0][:2] == (target, source) and grants[0][4] == VOX_SILENCE
+                and grants[0][2] in (0x38cc, 0x3a66, 0x3c00)
+                and grants[1][:3] == (source, target, SPELL_REVEAL_DURATION)
+                and grants[2][:3] == (target, source, SPELL_REVEAL_DURATION)
+                and grants[1][4] == grants[2][4] == SPELL_REVEAL
+                and basic[:3] == (ci, t, OP_FIRE_PROJ) and zero_padded(basic[3], 17)
+                and basic[3][12:16] == struct.pack(">HBB", VOX_BASIC, slot, slot)):
+            self.shock_hits.add((source, target, t))
 
     def duration(self, records, i):
         ci, t, _, b = records[i]
@@ -3298,6 +3460,60 @@ class AralEvidence:
         return max(self.pulse_distance(self.rallies.get(actor, ()), start, end, 2.5),
                    self.pulse_distance(self.platform.get(actor, ()), start, end,
                                        ARAL_PLATFORM_SPEED, ARAL_PLATFORM_SECONDS))
+
+    def seat_sprint(self, path, actor, start, end):
+        """Both recipients can be in fog. Require the original owner's
+        activation and both speed grants in the same recording bundle."""
+        if (actor not in range(1500, 1506) or self.viewer not in range(1500, 1506)
+                or self.sides.get(actor) not in ARAL_PADS or actor == self.viewer
+                or WAR_TREADS not in self.equipment[actor].values()):
+            return 0.
+        root = path if path.is_dir() else path.parent
+        live = root / "live.vgr"
+        seats = root / "outcome-seats"
+        if path not in (root, live) or not (seats / "index.json").is_file():
+            return 0.
+        try:
+            index = json.loads((seats / "index.json").read_text(encoding="utf-8"))
+            hashes = index["seat_sha256"]
+            if (index["viewer"] != self.viewer or not isinstance(hashes, list) or len(hashes) != 6
+                    or hashlib.sha256(live.read_bytes()).hexdigest() != hashes[self.viewer-1500]):
+                return 0.
+            data = (seats / f"{actor}.vgr").read_bytes()
+            if hashlib.sha256(data).hexdigest() != hashes[actor-1500]:
+                return 0.
+        except (OSError, ValueError, KeyError, TypeError):
+            return 0.
+        owner = False
+        recent = []
+        for t, op, body in vgr_records(data):
+            if t >= end:
+                break
+            if op == OP_MATCH_SETTINGS and len(body) >= MATCH_VIEWER.size:
+                owner = MATCH_VIEWER.unpack_from(body) == (actor, ARAL_MODE, self.sides.get(actor))
+            if t <= start or not owner:
+                continue
+            if recent and recent[0][0] != t:
+                recent.clear()
+            recent.append((t, op, body))
+            if (op != OP_APPLY_BUFF_COMPACT or len(recent) < 4
+                    or t + WAR_TREADS_SECONDS > end or simulation_tick(t) is None):
+                continue
+            action, *grants = recent[-4:]
+            if (action[1] != OP_ITEM_ACTIVATED or len(action[2]) != 22
+                    or action[2][:4] != struct.pack(">I", actor)
+                    or self.equipment[actor].get(aral_actor(action[2][4:])) != WAR_TREADS
+                    or action[2][8:] != struct.pack(">I8xH", 0xffffffff, 0x0200)
+                    or any(g[1] != OP_APPLY_BUFF_COMPACT for g in grants)):
+                continue
+            reveal, ally, caster = (aral_grant(g[2]) for g in grants)
+            if (reveal and ally and caster and reveal[:3] == (actor, actor, 0x4066) and reveal[4] == 61
+                    and ally[0] != actor and self.sides.get(ally[0]) == self.sides[actor]
+                    and ally[1:3] == caster[1:3] == (actor, 0x4200) and caster[0] == actor
+                    and ally[4] == caster[4] == WAR_TREADS_SPEED
+                    and len({reveal[3], ally[3], caster[3]} - {0}) == 3):
+                return ActionBoosts.SPRINT[WAR_TREADS_SPEED] * WAR_TREADS_SECONDS
+        return 0.
 
     def hidden_distance(self, rows, i, start):
         # Team sprint is an action speed. A hidden caster's own 282 and
@@ -3925,6 +4141,7 @@ def buff_lifecycle_check(records):
     `--strict-advisories` to reject them.
     """
     live, owners, seen = {}, {}, set()
+    last_definition, orphan_definitions = {}, Counter()
     withdraw_callbacks = {}
     pending_deaths = {}
     aral = None
@@ -3993,6 +4210,7 @@ def buff_lifecycle_check(records):
                 clears = controllers.setdefault((actor, definition), instance) != instance
             pending_deaths.pop(key, None)
             live[key] = definition, expires, clears
+            last_definition[key] = definition
             owners[instance] = actor
             seen.add(key)
             withdraw_callbacks.pop(key, None)
@@ -4014,6 +4232,7 @@ def buff_lifecycle_check(records):
                 # Only a previously unknown grant can predate the recording.
                 if key in seen or t >= first_time + ORPHAN_GRACE_SECONDS:
                     orphans.append(f"t={t:.2f} actor {key[0]} instance {key[1]}")
+                    orphan_definitions[str(last_definition.get(key, "unseen"))] += 1
                 seen.add(key)
             elif grant[0] == WITHDRAW:
                 expected = OP_CANCEL_BUFF if op == OP_TIMEOUT_BUFF else OP_TIMEOUT_BUFF
@@ -4039,6 +4258,7 @@ def buff_lifecycle_check(records):
         "advisory": (f"{len(renewed)} grants reuse a live instance, {len(orphans)} cancels name an unknown or ended grant: "
                      f"{(renewed[:2] + orphans[:2])}") if known else None,
         "samples": (invalid + known)[:6],
+        "orphan_cancels_by_last_definition": dict(orphan_definitions),
     }
 
 
@@ -4265,8 +4485,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
     spawn_boost_times: Dict[int, List[float]] = defaultdict(list)
     boot_sprint_times: Dict[int, List[float]] = defaultdict(list)
     local_speed_buff_windows: Dict[int, List[Tuple[float, float]]] = defaultdict(list)
-    vanguard_windows = defaultdict(list)
-    vanguard_active = {}
+    action_speed_windows = defaultdict(list)
+    action_speed_active = {}
     boot_passive_windows = defaultdict(list)
     boot_passive_active = {}
     river = RiverBoosts()
@@ -4295,11 +4515,11 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         return sum((b - a) * max((speed for lo, hi, speed in spans if lo <= a < hi), default=0.)
                    for a, b in zip(boundaries, boundaries[1:]))
 
-    def vanguard_distance(actor, start, end):
+    def action_speed_distance(actor, start, end):
         # ActionSpeedBoost takes the maximum, including when a seek
         # checkpoint repeats a still-active buff. Never stack applications.
         spans = [(max(start, lo), min(end, hi), speed)
-                 for lo, hi, speed in vanguard_windows.get(actor, ())
+                 for lo, hi, speed in action_speed_windows.get(actor, ())
                  if lo < end and hi > start and lo < hi]
         if not spans:
             return 0.0
@@ -4668,14 +4888,14 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         if river.active and op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF) and len(body) >= 8:
             actor, instance = struct.unpack_from(">II", body)
             river.end(actor, t, instance)
-        if vanguard_active and op == OP_ACTOR_DEATH and len(body) >= 4:
+        if action_speed_active and op == OP_ACTOR_DEATH and len(body) >= 4:
             victim = struct.unpack_from(">I", body)[0]
-            for key in [key for key in vanguard_active if key[0] == victim]:
-                window = vanguard_active.pop(key)
+            for key in [key for key in action_speed_active if key[0] == victim]:
+                window = action_speed_active.pop(key)
                 window[1] = min(window[1], t)
-        if vanguard_active and op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF) and len(body) >= 8:
+        if action_speed_active and op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF) and len(body) >= 8:
             key = struct.unpack_from(">II", body)
-            window = vanguard_active.pop(key, None)
+            window = action_speed_active.pop(key, None)
             if window is not None:
                 window[1] = min(window[1], t)
         if boot_passive_active and rise_scene_chunks and op == OP_ACTOR_DEATH and len(body) >= 4:
@@ -5026,7 +5246,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             mark_src_visual(a, t)
             if a in hero_set:
                 if hero_meta[a]["template"] == JouleBeam.TEMPLATE:
-                    joule.point(a, t, body)
+                    joule.point(a, t, body, paid_release=aral.enabled and
+                                joule.paid_release(records, record_index))
                 if hero_meta[a]["template"] == SKYE_TEMPLATE:
                     if sel == 0:
                         barrage.active[a] = t
@@ -5043,6 +5264,10 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                         and aral.cast_anchor(records, record_index+1)):
                     origin = struct.unpack_from(">ff", records[record_index+1][3], 4)
                     landings.gust_cast(a, t, sel, origin, struct.unpack_from(">3f", body, 4))
+                elif fold and entity_tpl.get(a) == KARAS:
+                    origin = fold_gust_origin(records, record_index, a)
+                    if origin is not None:
+                        landings.gust_cast(a, t, sel, origin, struct.unpack_from(">3f", body, 4))
                 ability_casts[a].append(t)
                 if sel <= 5:
                     hero_last_slot_cast_t[(a, sel)] = t
@@ -5380,17 +5605,23 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     barrier = [t, t + duration]
                     turret_evidence.vanguard_barriers[tgt].append(barrier)
                     turret_evidence.guard_instances[tgt, inst] = barrier
+            if (df == CAINE_SPEED and source_kind == "manifest:5v5_bots_solo"
+                    and entity_tpl.get(tgt) == CAINE_TEMPLATE and not is_chunk_kf_buff
+                    and caine_reload(records, record_index, tgt)):
+                window = [t, t + 2., .5]
+                action_speed_windows[tgt].append(window)
+                action_speed_active[tgt, inst] = window
             if (df == VANGUARD_SPEED and tgt in hero_set and src in hero_set
                     and entity_tpl.get(src) == ARDAN_TEMPLATE
                     and hero_meta[tgt]["team"] == hero_meta[src]["team"]):
                 duration = struct.unpack_from(">e", body, 8)[0]
                 if 0.0 < duration <= 2.0:
-                    previous = vanguard_active.get((tgt, inst))
+                    previous = action_speed_active.get((tgt, inst))
                     if previous is not None:
                         previous[1] = min(previous[1], t)
                     window = [t, t + duration, 1.0 if src == tgt else 2.0]
-                    vanguard_windows[tgt].append(window)
-                    vanguard_active[tgt, inst] = window
+                    action_speed_windows[tgt].append(window)
+                    action_speed_active[tgt, inst] = window
             if src in hero_set and df == AdagioFires.BUFF_DEF and len(body) >= 10:
                 adagio_fires.observe_buff(
                     src, tgt, df, struct.unpack_from(">e", body, 8)[0], t, hero_dead_since.get(src)
@@ -5569,7 +5800,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     walk_budget = integrate_walk_budget(a, walk_start, t, boost_extra)
                     walk_budget += boot_passive_distance(a, walk_start, t)
                     if not boost_extra:
-                        extra = max(vanguard_distance(a, walk_start, t),
+                        extra = max(action_speed_distance(a, walk_start, t),
                                     aral.hidden_distance(records, record_index, walk_start))
                         # Never stack inferred homeguard with a visible 253,
                         # boots, another action speed buff or Vanguard. Only
@@ -5585,6 +5816,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                                 ms_timeline[a],
                                 boot_speed_at=lambda ts, actor_id=a: boot_passive_speed(actor_id, ts),
                             )
+                        if (not extra and not had_sp and dist > walk_budget + 5.
+                                and aral.enabled and aral.sight_anchor(records, record_index)):
+                            extra = aral.seat_sprint(target, a, walk_start, t)
                         walk_budget += extra
                     # Unexplained snap > 5u: immediate jump (>5u and >walk_budget+1.5u in <=0.6s without dash/tp),
                     # distance exceeding client walk budget + 5u (when dt <= 10s),
@@ -5637,7 +5871,10 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             pfx_total += 1
             ek, a = struct.unpack_from(">II", body, 0)
             if ek == JouleBeam.PROTON_CANNON:
-                joule.play(a, t, body)
+                previous = records[record_index-1] if record_index else None
+                reveal = (aral_grant(previous[3]) if previous and
+                          previous[:3] == (ci, t, OP_APPLY_BUFF_COMPACT) else None)
+                joule.play(a, t, body, reveal=reveal)
             pfx_keys[ek] += 1
             pfx_by_actor[a] += 1
             if ek != HEAL_PFX_HASH:
@@ -5748,7 +5985,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     aral.arrows[pid] = shooter, t, x, z, dx, dz
             piercing.fire(shooter, t, body)
             landings.sweep(shooter, t, body)
-            if aral.enabled and entity_tpl.get(shooter) == KARAS and opd == GUST:
+            if (aral.enabled or fold) and entity_tpl.get(shooter) == KARAS and opd == GUST:
                 gust_ids.add(pid)
             if opd == FORWARD_BARRAGE_PROJECTILE:
                 barrage.fire(shooter, pid, t)
@@ -5802,7 +6039,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     aral.spell_contact(records, record_index, position)
                 landings.hit(
                     src, tgt, t, word, ty, position,
-                    aral.gust_slow(records, record_index) if entity_tpl.get(src) == KARAS else None,
+                    (fold_gust_slow if fold else aral.gust_slow)(records, record_index)
+                    if entity_tpl.get(src) == KARAS else None,
                 )
                 if tgt in barrier_balance:
                     # 041E already consumes a barrier. Keep the balance for
@@ -5872,6 +6110,10 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                         })
             child_hit = (aral.enabled and val < 0 and (src in hero_dead_since or entity_tpl.get(src) == ARAL_VOX)
                          and aral.marked_hit(records, record_index, hero_dead_since.get(src)))
+            if aral.enabled and entity_tpl.get(src) == ARAL_VOX:
+                aral.shockwave_hit(records, record_index)
+            if aral.enabled and src in hero_dead_since and entity_tpl.get(src) == LORELAI_TEMPLATE:
+                child_hit |= fields.fish_pulse(body, t, hero_dead_since[src])
             burns.observe(src, tgt, t, body, hero_dead_since.get(src))
             if src in hero_dead_since and val < 0.0 and tgt != src:
                 dt_d = t - hero_dead_since[src]
@@ -5972,7 +6214,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             seg_ms_eff = avg_decl_ms(a, walk_t0, t1, seg_ms)
             seg_ms_eff += boot_passive_distance(a, walk_t0, t1) / walk_dt
             seg_ms_eff += aral.action_distance(a, walk_t0, t1) / walk_dt
-            seg_ms_eff += vanguard_distance(a, walk_t0, t1) / walk_dt
+            seg_ms_eff += action_speed_distance(a, walk_t0, t1) / walk_dt
             seg_ms_eff += river.distance(a, walk_t0, t1, z0, z1) / walk_dt
             if op0 == "03F3" and op1 == "03FB":
                 walk_dt = walk_clocks.get((a, t0, t1), walk_dt)
@@ -6441,6 +6683,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         if (sh, tg, tp) in aral.resonance:
             continue
         if len(bonuses) == 1 and ((sh, tg, tp) in aral.ion_hits or (sh, tg, tp) in aral.arrow_hits
+                                  or (sh, tg, tp) in aral.shock_hits
                                   or (sh, tg, tp) in fields.stakes or (sh, tg, tp) in fields.pool_hits
                                   or (sh, tg, tp) in aral.ribbon_hits):
             continue
@@ -6463,7 +6706,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         # spawned child/zone) and periodic summon/DoT ticks hitting on non-AA ticks within +-2.0s.
         if any(w0 <= tp <= w1 for w0, w1 in summon_debuff_windows.get((sh, tg), ())):
             continue
-        if len(bonuses) >= 2 and not (aral.enabled and hero_meta[sh]["template"] == KARAS):
+        if len(bonuses) >= 2 and not ((aral.enabled or fold) and hero_meta[sh]["template"] == KARAS):
             continue
         if (
             any(0.30 <= tp - ct <= 4.0 for ct in hero_pt_ab_casts.get(sh, ()))
