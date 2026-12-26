@@ -83,6 +83,13 @@ impl Room<'_> {
             // ARAL 00/01/02/04/06/07/08. The measured Karas cadence
             // is different. Lyra has two interruptible releases above.
             HeroWindup::Weapon(Payload::Single)
+        } else if self.halcyon_fold_state().is_some()
+            && self.entities[source].kind == Kind::Hero
+            && matches!(Hero::from_raw(hero), Some(Hero::Kestrel | Hero::Ishtar))
+        {
+            // Their A can land on the tick its cast releases the next basic.
+            // Without a windup that damage reads as the unlaunched shot's own.
+            HeroWindup::Weapon(Payload::Single)
         } else {
             return Launch::OnPlay;
         };

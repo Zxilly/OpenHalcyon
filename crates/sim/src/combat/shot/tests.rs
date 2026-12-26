@@ -5,12 +5,16 @@ use crate::{CombatEvent, Command, Event, Position, ProjectileEnd, ProjectileId, 
 use halcyon_data::GameData;
 
 fn duel(hero: &str, haste: f32) -> World {
+    duel_on(hero, haste, |w| w.use_aral_lane().unwrap())
+}
+
+fn duel_on(hero: &str, haste: f32, select_map: fn(&mut World)) -> World {
     let data = GameData::builtin();
     let mut w = World::from_data(245, 6, data).unwrap();
     w.use_six_human_roster().unwrap();
     w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
     w.select_hero(0, hero, data).unwrap();
-    w.use_aral_lane().unwrap();
+    select_map(&mut w);
     w.enable_builtin_hero_kits();
     w.entities.set_level(0, 4);
     w.entities[0].item_stats.attack_speed = haste;
@@ -124,6 +128,28 @@ fn attack_speed_is_sampled_at_play_and_flight_begins_at_fire() {
         let before = step(&mut w, 4);
         assert!(ended(&before).is_empty(), "{hero}");
         let impact = step(&mut w, 1);
+        assert_eq!(ended(&impact), [(id, ProjectileEnd::Arrived)], "{hero}");
+        assert!(w.entities.hp(1) < hp, "{hero}");
+    }
+}
+
+#[test]
+fn fold_kestrel_and_ishtar_reserve_a_basic_before_its_projectile_launches() {
+    for hero in ["Kestrel", "Ishtar"] {
+        let mut w = duel_on(hero, 0., |w| w.use_halcyon_fold().unwrap());
+        assert_eq!(w.basic_launch(0), Some(crate::BasicLaunch::Reserved));
+        let hp = w.entities.hp(1);
+        let id = play(&mut w);
+        assert_eq!(w.entities.hp(1), hp, "{hero}: damage before the launch");
+        let played = w.tick;
+        let fire = (0..8)
+            .map(|_| step(&mut w, 1))
+            .find(|events| !launches(events).is_empty())
+            .unwrap_or_else(|| panic!("{hero}: missing launch"));
+        assert_eq!(launches(&fire), [id], "{hero}");
+        assert!(w.tick > played, "{hero}: launched on the attack tick");
+        assert_eq!(w.entities.hp(1), hp, "{hero}: damage at the launch");
+        let impact = step(&mut w, 20);
         assert_eq!(ended(&impact), [(id, ProjectileEnd::Arrived)], "{hero}");
         assert!(w.entities.hp(1) < hp, "{hero}");
     }
