@@ -262,9 +262,16 @@ impl Cast {
             }
         }
         let tick = room.world.tick;
+        let fold = !room.world.is_aral_lane() && !room.world.is_5v5_enabled();
         publish_projected(room, visible, &batch, |view| {
             let offset = anchor?;
-            let p = view.mirror.get(source)?.knockback_position(tick, origin)?;
+            let caster = view.mirror.get(source)?;
+            if fold && caster.leap_covers(tick, origin) {
+                let mut airborne = batch.clone();
+                airborne.remove(offset);
+                return Some(airborne);
+            }
+            let p = caster.knockback_position(tick, origin)?;
             let mut projected = batch.clone();
             projected[offset] = Message::position(wire_id(source), p.x, p.y);
             Some(projected)

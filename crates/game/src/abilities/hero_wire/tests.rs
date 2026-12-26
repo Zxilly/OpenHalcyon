@@ -10744,3 +10744,43 @@ async fn idris_shimmer_strike_and_lorelai_untargetability_are_independent() {
         assert!(!room.world.entities.visibility_state(0).untargetable);
     }
 }
+
+#[tokio::test]
+async fn fold_varya_cast_energy_leaves_the_same_tick_chain_debit_to_its_delta() {
+    let (shared, _owner, _ally, _enemy) = setup_room_with_two_peers(
+        KnownQueue::BlitzBotsSolo,
+        EntityTemplate::Varya.as_raw(),
+        244,
+        243,
+    );
+    let mut room = shared.lock().unwrap();
+    room.world.entities.set_max_energy(0, 1_400.);
+    room.world.entities.set_energy(0, 954.7);
+    let varya = room.world.entities[0].id;
+    let spent = [Event::HeroAbility(HeroAbilityEvent::VaryaChainSpent {
+        source: varya,
+        amount: 170.,
+    })];
+    let restored = restored_energy(&spent)[&varya];
+    let mut batch = Vec::new();
+    append_blitz_energy_set(
+        &room.world,
+        room.world.entities.view(0),
+        u32::from(wire_id(varya)),
+        AbilitySlot::C,
+        restored,
+        &mut batch,
+    );
+    let set = halcyon_protocol::ResourceChange::read(&batch[0]).unwrap();
+    assert_eq!(set.set_mode, 1);
+    assert!((set.value - 170. - 954.7).abs() < 0.01, "{}", set.value);
+}
+
+#[tokio::test]
+async fn fold_arcane_fire_buff_lasts_as_long_as_its_ranked_burn() {
+    let (shared, _owner, _ally, _enemy) =
+        setup_room_with_two_peers(KnownQueue::BlitzBotsSolo, 244, 243, 243);
+    let room = shared.lock().unwrap();
+    assert_eq!(arcane_fire_burn(&room.world, 1), (5.0, 5.0));
+    assert_eq!(arcane_fire_burn(&room.world, 4), (6.5, 5.0));
+}

@@ -4191,6 +4191,30 @@ fn append_blitz_energy_set(
     }
 }
 
+/// Duration and radius of the Arcane Fire buff. The 3v3 kit burns for the
+/// ranked `BurnDuration`, so a shorter buff would leave damage without a cause.
+fn arcane_fire_burn(world: &World, rank: u8) -> (f32, f32) {
+    use halcyon_data::AbilityParameter;
+    const FIXED_SECONDS: f32 = 3.0;
+    const FIXED_RADIUS: f32 = 4.2;
+    if world.is_aral_lane() || world.is_5v5_enabled() {
+        return (FIXED_SECONDS, FIXED_RADIUS);
+    }
+    let ranked = |parameter: AbilityParameter| {
+        halcyon_data::GameData::builtin()
+            .ability_ranks_for_slot(
+                EntityTemplate::Adagio,
+                DataAbilitySlot::A,
+                parameter.as_str(),
+            )
+            .and_then(|ranks| ranks.get(usize::from(rank.saturating_sub(1))).copied())
+    };
+    (
+        ranked(AbilityParameter::ArcaneFireDuration).unwrap_or(FIXED_SECONDS),
+        ranked(AbilityParameter::BurnRadius).unwrap_or(FIXED_RADIUS),
+    )
+}
+
 /// Phase 4 sends the same pulses with the same lower limit.
 /// Non-legacy modes stage pre-cast `EnergyRestored` (at or before a hero's
 /// pre-cast `Level` event) into `phase2b_pre_cast_progress` before Phase 3,
@@ -4239,6 +4263,11 @@ fn restored_energy(events: &[Event]) -> BTreeMap<u32, f32> {
                 if energy > 0. =>
             {
                 *restored.entry(actor).or_default() += energy;
+            }
+            // The chain debit is a later delta in this tick, not part of the
+            // absolute energy sent with the cast.
+            Event::HeroAbility(HeroAbilityEvent::VaryaChainSpent { source, amount }) => {
+                *restored.entry(source).or_default() -= amount;
             }
             _ => {}
         }
@@ -4632,11 +4661,13 @@ fn collect_cast_release_followup(
     // 3b. Explicit `0x0419` server-emitted PFX whitelist & Adagio A burn visual (verified `#76`/`#187`/`#244`).
     match slot_spec.ability_id {
         "Ability__Adagio__A" => {
+            let (burn_seconds, burn_radius) =
+                arcane_fire_burn(world, actor.ability_ranks()[sim_slot_idx(slot)]);
             for e in world.entities.iter_views() {
                 let ep = e.position();
                 if e.team != actor.team
                     && e.hp() > 0.0
-                    && (ep.x - aim_pos.x).hypot(ep.y - aim_pos.y) <= 4.2
+                    && (ep.x - aim_pos.x).hypot(ep.y - aim_pos.y) <= burn_radius
                 {
                     let inst = state.alloc_buff();
                     if let Some(m) = packets::apply_buff(
@@ -4644,7 +4675,7 @@ fn collect_cast_release_followup(
                         caster_wire,
                         inst,
                         BuffDefinition::AdagioArcaneFire,
-                        3.0,
+                        burn_seconds,
                     ) {
                         batch.push(m);
                     }

@@ -9691,3 +9691,43 @@ fn kit_slots_match_native_ability_table_metadata() {
     }
     assert_eq!(checked, 186);
 }
+
+fn fold_hero_duel(hero: &str) -> World {
+    let data = GameData::builtin();
+    let mut world = World::from_data(440, 6, data).unwrap();
+    world.use_six_human_roster().unwrap();
+    world.assign_teams(&[0, 0, 0, 1, 1, 1]).unwrap();
+    world.select_hero(0, hero, data).unwrap();
+    world.select_hero(3, "Fortress", data).unwrap();
+    world.use_blitz().unwrap();
+    world.install_map_data(data).unwrap();
+    world.enable_builtin_hero_kits();
+    world.entities.set_position(0, Position { x: 0., y: 3. });
+    world.entities.set_position(3, Position { x: 3., y: 3. });
+    world
+}
+
+#[test]
+fn fold_grumpjaw_swallow_announces_the_victims_jump() {
+    let mut world = fold_hero_duel("Grumpjaw");
+    let victim = world.entities[3].id;
+    let mut events = vec![];
+    world
+        .kit_execute_release(
+            0,
+            AbilitySlot::C,
+            1,
+            CastTarget::Entity(victim),
+            &mut events,
+        )
+        .unwrap();
+    let events = world.step();
+    let belly = world.entities.position(0);
+    assert!(events.iter().any(|event| matches!(event,
+        crate::Event::Combat(CombatEvent::ForcedMove {
+            actor,
+            kind: crate::ForcedMoveKind::Blink,
+            destination,
+            ..
+        }) if *actor == victim && destination.dist(belly) < 0.5)));
+}

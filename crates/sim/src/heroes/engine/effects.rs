@@ -16,6 +16,8 @@ pub(crate) const SKYE_BARRAGE_RADIUS: f32 = 1.3;
 pub(crate) const MOONCLOAK_RADIUS: f32 = 200.0;
 const PROJECTILE_HIT_PADDING: f32 = 0.55;
 const PROJECTILE_GOAL_TOLERANCE: f32 = 0.05;
+/// More than any hero walks in one tick.
+const DEVOUR_SNAP_DISTANCE: f32 = 1.0;
 
 impl ProjectileImpact {
     fn arrived(self, point: Position, goal: Position) -> bool {
@@ -2783,8 +2785,26 @@ impl KitEffect {
                 }
                 if *is_devour {
                     let belly_pos = world.entities.position(owner_idx);
+                    let caught_at = world.entities.position(hj);
                     world.place_spell_actor(hj, belly_pos, events);
+                    let swallowed_at = world.entities.position(hj);
+                    // Later ticks only carry the victim at walking pace. The
+                    // swallow itself is a jump, so clients need its landing.
+                    let announce = !world.is_aral_lane()
+                        && !world.is_5v5_enabled()
+                        && caught_at.dist(swallowed_at) > DEVOUR_SNAP_DISTANCE;
                     let mut ctx = HeroKitContext::new(world, events, owner_idx);
+                    if announce {
+                        ctx.emit_forced_move(
+                            *host_id,
+                            crate::ForcedMoveKind::Blink,
+                            caught_at,
+                            swallowed_at,
+                            0.0,
+                            0.0,
+                            0.0,
+                        );
+                    }
                     ctx.apply_stun_ticks(hj, 2);
                     ctx.apply_silence_ticks(hj, 2);
                 } else {

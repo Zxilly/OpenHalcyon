@@ -558,6 +558,10 @@ fn slide_speed(origin: Position, destination: Position, speed: f32, duration: f3
     (distance / seconds).max(6.)
 }
 
+/// One tick of a fast leap, so a cast sampled on either side of a tick still
+/// counts as being on the announced path.
+const LEAP_ANCHOR_TOLERANCE: f32 = 1.0;
+
 /// Encodes a `CombatEvent::ForcedMove` into its wire displacement frame(s):
 /// - `Dash` / `Knockback` / `Pull` -> `0x0403 AutoMoveTo`
 /// - `Blink` -> `0x0409 TeleportTo(flag = 1)`
@@ -963,6 +967,19 @@ impl MirroredActor {
             return None;
         }
         self.slide_position(tick)
+    }
+
+    /// A leaping hero can cast before landing (Baron's Jump Jets). The leap
+    /// already puts it at `point`, and a `0x042E` there would end the flight.
+    pub(crate) fn leap_covers(&self, tick: u64, point: Position) -> bool {
+        self.is_hero
+            && self
+                .slide
+                .is_some_and(|slide| slide.kind == ForcedMoveKind::Bounce && slide.sent.is_some())
+            && self.forced_move_dest != Some(point)
+            && self
+                .slide_position(tick)
+                .is_some_and(|at| (at.x - point.x).hypot(at.y - point.y) <= LEAP_ANCHOR_TOLERANCE)
     }
 
     /// A mid-flight contact can anchor either the delivered 0403 or the
@@ -4386,6 +4403,37 @@ mod tests {
             &mut out
         ));
         assert_eq!(out, [Message::position(1500, dest.x, dest.y)]);
+    }
+
+    #[test]
+    fn a_cast_inside_a_delivered_leap_needs_no_position_anchor() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 2, data).unwrap();
+        world.select_hero(0, "Baron", data).unwrap();
+        let mut spawn = messages::hero_spawn_body(Some(&world), world.entities.view(0), &[], None);
+        spawn.slot = 14;
+        spawn.position = [0., 0., 0.];
+        let mut mirror = ClientActorMirror::default();
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        let origin = Position { x: 0., y: 0. };
+        let landing = Position { x: 6.5, y: 0. };
+        mirror.mark_forced_move(1, ForcedMoveKind::Bounce, origin, landing, 13., 0.5, 100);
+        let airborne = Position { x: 2.6, y: 0. };
+        assert!(!mirror.get(1).unwrap().leap_covers(104, airborne));
+        mirror.observe_sent(
+            &ForcedMove {
+                actor: 1500,
+                speed: 13.,
+                destination: [landing.x, 0., landing.y],
+                mode: ForcedMoveMode::Knockback,
+            }
+            .encode_padded(),
+            100,
+        );
+        let actor = mirror.get(1).unwrap();
+        assert!(actor.leap_covers(104, airborne));
+        assert!(!actor.leap_covers(104, Position { x: 2.6, y: 4. }));
+        assert!(!actor.leap_covers(110, landing));
     }
 
     #[test]
