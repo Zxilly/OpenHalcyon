@@ -145,6 +145,13 @@ const LANCE_COMBAT_ROLL_HIT_BUFF: u16 = 746;
 const ALPHA_REBOOT_COOLDOWN_BUFF: u16 = 684;
 const REIM_VALKYRIE_IMPACT_BUFF: u16 = 658;
 const RINGO_TWIRLING_SILVER_OPERAND: u16 = 91;
+const LIFESPRING_PASSIVE_BUFF: u16 = 300;
+const REIM_IMMOBILIZE_BUFF: u16 = 654;
+const LANCE_B_STUN_PENDING_BUFF: u16 = 750;
+const STORMGUARD_BANNER_ITEM_TEMPLATE: u32 = 513;
+const STORMGUARD_BANNER_EQUIPPED_BUFF: u16 = 333;
+const STORMGUARD_BANNER_HIT_BUFF: u16 = 334;
+const BARON_MORTAR_SLOW_BUFF: u16 = 589;
 /// Body offsets shared by `0x043E` and `0x043F`.
 const BUFF_SOURCE_OFFSET: usize = 4;
 const BUFF_INSTANCE_OFFSET: usize = 10;
@@ -384,6 +391,19 @@ enum MicroAction {
     },
     /// Ringo basic attack while Twirling Silver (B) is active.
     RingoTwirlingSilverAttack,
+    /// Destroy a deployed enemy Scout Cam (`VisionTotem 392`) for its +5g bounty.
+    DestroyEnemyScoutCam,
+    /// Chill Celeste with a Frostguard basic attack, then cast Reim B (Chill Winds) to root.
+    CastReimChillWindsRoot,
+    /// Land the killing blow on an exposed enemy ARAL twin Vain Turret (301).
+    DestroyVainTurret,
+    /// Cast Lance B (Gythian Wall) to knock an attacking hero into an ARAL lane wall for a stun.
+    CastLanceGythianWallStun {
+        x: f32,
+        z: f32,
+    },
+    /// Strike a Solo Rise Big Bear (327) while holding Stormguard Banner (513) to trigger its proc.
+    StormguardHitBigBear,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -833,9 +853,14 @@ impl Replay {
                 Client::from_room(KnownQueue::CasualAral, rooms, room)
             }
             MicroMode::Rise5v5Solo => {
+                let picks: Vec<&str> = if subject_seat == TEAMMATE_SEAT {
+                    vec!["Tony", "Ringo", subject]
+                } else {
+                    vec![subject]
+                };
                 let (rooms, _, room, _, _) = confirm_solo_roster(
                     KnownQueue::SoloBots.as_str(),
-                    Some(&[subject]),
+                    Some(picks.as_slice()),
                     None,
                     None,
                 );
@@ -932,13 +957,13 @@ impl Replay {
         if fixture.level > 1 {
             let mut room = self.client.room.lock().unwrap();
             // ARAL heroes do not start at level one.
-            let start = room.world.entities.level(SUBJECT_SEAT);
+            let start = room.world.entities.level(self.subject_seat);
             if fixture.level > start {
                 room.world
                     .practice_add_levels(self.subject, fixture.level - start)
                     .unwrap();
             }
-            assert_eq!(room.world.entities.level(SUBJECT_SEAT), fixture.level);
+            assert_eq!(room.world.entities.level(self.subject_seat), fixture.level);
         }
         for &item in &state.items {
             self.grant_gold(u32::MAX / 2);
@@ -972,6 +997,8 @@ impl Replay {
             | MicroAction::LanceCombatRollStrike
             | MicroAction::CastReimValkyrieDetonate { .. } => Some((2, 1)),
             MicroAction::ReimFortifyAndTakeHit { .. }
+            | MicroAction::CastReimChillWindsRoot
+            | MicroAction::CastLanceGythianWallStun { .. }
             | MicroAction::CastVaryaArcDash { .. }
             | MicroAction::CastVaryaArcSecondDash { .. }
             | MicroAction::RingoTwirlingSilverAttack => Some((1, 1)),
@@ -1530,8 +1557,147 @@ impl Replay {
         if matches!(fixture.action, MicroAction::KillCrystalTreant) {
             self.await_neutral_template(EntityTemplate::CrystalTreant);
         }
-        if matches!(fixture.action, MicroAction::KillBigBear) {
+        if matches!(
+            fixture.action,
+            MicroAction::KillBigBear | MicroAction::StormguardHitBigBear
+        ) {
             self.await_neutral_template(EntityTemplate::BigBear);
+        }
+        if matches!(fixture.action, MicroAction::StormguardHitBigBear) {
+            let target = self.target_index();
+            let mut room = self.client.room.lock().unwrap();
+            let pos = room.world.entities.position(target);
+            room.world.entities.set_position(
+                SUBJECT_SEAT,
+                Position {
+                    x: pos.x + 1.2,
+                    y: pos.y,
+                },
+            );
+        }
+        if matches!(fixture.action, MicroAction::DestroyEnemyScoutCam) {
+            let enemy_id = self.target;
+            let cam_pos = Position { x: 1.5, y: 0.0 };
+            {
+                let mut room = self.client.room.lock().unwrap();
+                room.world
+                    .entities
+                    .set_position(TEAMMATE_SEAT, Position { x: 0.0, y: 2.0 });
+            }
+            // Deploy both enemy ScoutCam and an allied ScoutCam for true sight through stealth.
+            self.client.step(&[
+                (
+                    enemy_id,
+                    Command::DeployVisionTotem {
+                        point: cam_pos,
+                        instance: STARTER_SCOUT_CAM_INSTANCE,
+                    },
+                ),
+                (
+                    self.subject,
+                    Command::DeployVisionTotem {
+                        point: cam_pos,
+                        instance: STARTER_SCOUT_CAM_INSTANCE,
+                    },
+                ),
+            ]);
+            let cam_id = {
+                let room = self.client.room.lock().unwrap();
+                let team = room.world.entities[self.subject_seat].team;
+                room.world
+                    .vision_devices()
+                    .find(|d| d.kind == halcyon_sim::VisionDeviceKind::ScoutCam && d.team != team)
+                    .expect("enemy ScoutCam spawned")
+                    .id
+            };
+            self.target = cam_id;
+            // Standard ScoutCam takes 5 hits; deal 4 hits in setup so the action lands the lethal 5th hit.
+            for _ in 0..4 {
+                self.command(Command::HitScoutCam { device: cam_id });
+                for _ in 0..19 {
+                    self.client.step(&[]);
+                }
+            }
+            let alive = self
+                .client
+                .room
+                .lock()
+                .unwrap()
+                .world
+                .vision_devices()
+                .any(|d| d.id == cam_id);
+            assert!(
+                alive,
+                "enemy ScoutCam should survive 4 hits before lethal 5th hit"
+            );
+        }
+        if matches!(fixture.action, MicroAction::CastReimChillWindsRoot) {
+            self.command(Command::Attack(self.target));
+            for _ in 0..10 {
+                self.client.step(&[]);
+            }
+            let mut room = self.client.room.lock().unwrap();
+            room.world.entities.set_energy(self.subject_seat, 400.);
+        }
+        if matches!(fixture.action, MicroAction::DestroyVainTurret) {
+            let (vain_turret, crystal, turret_pos) = {
+                let mut room = self.client.room.lock().unwrap();
+                let entities = &mut room.world.entities;
+                let team = entities[self.subject_seat].team;
+                for index in 0..entities.len() {
+                    if entities[index].kind == Kind::Tower
+                        && entities[index].team != team
+                        && entities[index].type_id == EntityTemplate::Turret.as_raw()
+                    {
+                        entities.set_hp(index, 0.);
+                    }
+                }
+                let vain_idx = (0..entities.len())
+                    .find(|&index| {
+                        entities[index].kind == Kind::Tower
+                            && entities[index].team != team
+                            && entities[index].type_id == EntityTemplate::VainTurret.as_raw()
+                            && entities.hp(index) > 0.
+                    })
+                    .expect("expected enemy ARAL VainTurret");
+                let crystal_idx = (0..entities.len())
+                    .find(|&index| {
+                        entities[index].kind == Kind::Crystal && entities[index].team != team
+                    })
+                    .expect("expected enemy ARAL VainCrystal");
+                let pos = entities.position(vain_idx);
+                entities.set_hp(vain_idx, 1.);
+                entities.set_position(
+                    self.subject_seat,
+                    Position {
+                        x: pos.x - CLOSE_RANGE * pos.x.signum(),
+                        y: pos.y,
+                    },
+                );
+                entities.set_position(
+                    ENEMY_SEAT,
+                    Position {
+                        x: pos.x - CLOSE_RANGE * pos.x.signum(),
+                        y: pos.y - 2.,
+                    },
+                );
+                (entities[vain_idx].id, entities[crystal_idx].id, pos)
+            };
+            let _ = turret_pos;
+            self.target = vain_turret;
+            self.next_target = Some(crystal);
+            self.client.step(&[]);
+        }
+        if matches!(fixture.action, MicroAction::CastLanceGythianWallStun { .. }) {
+            let mut room = self.client.room.lock().unwrap();
+            let origin = room.world.entities.position(self.subject_seat);
+            room.world.entities.set_position(
+                ENEMY_SEAT,
+                Position {
+                    x: origin.x + 2.,
+                    y: origin.y,
+                },
+            );
         }
         if matches!(
             fixture.action,
@@ -1541,6 +1707,7 @@ impl Replay {
                     | ATLAS_PAULDRON_ITEM_TEMPLATE
             } | MicroAction::CastStunOnAttackingTarget { .. }
                 | MicroAction::CastLyraSigilOnAllies { .. }
+                | MicroAction::CastLanceGythianWallStun { .. }
         ) || (matches!(fixture.mode, MicroMode::Aral)
             && (matches!(fixture.viewer, Viewer::Enemy)
                 || matches!(
@@ -2181,8 +2348,39 @@ impl Replay {
                     }),
                 });
             }
-            MicroAction::LanceCombatRollStrike | MicroAction::RingoTwirlingSilverAttack => {
+            MicroAction::LanceCombatRollStrike
+            | MicroAction::RingoTwirlingSilverAttack
+            | MicroAction::StormguardHitBigBear => {
                 self.command(Command::Attack(self.target));
+            }
+            MicroAction::DestroyEnemyScoutCam => {
+                self.command(Command::HitScoutCam {
+                    device: self.target,
+                });
+            }
+            MicroAction::CastReimChillWindsRoot => {
+                self.command(Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: CastTarget::SelfCast,
+                });
+            }
+            MicroAction::DestroyVainTurret => {
+                self.client
+                    .step(&[(self.subject, Command::Attack(self.target))]);
+                if self.target_hp() > 0. {
+                    self.step_until_hurt();
+                }
+            }
+            MicroAction::CastLanceGythianWallStun { x, z } => {
+                let origin = self.subject_position();
+                let point = Position {
+                    x: origin.x + x,
+                    y: origin.y + z,
+                };
+                self.request_point_cast(AbilitySlot::B, point);
+                let target = self.target;
+                let subject = self.subject;
+                self.client.step(&[(target, Command::Attack(subject))]);
             }
             MicroAction::AlphaCompleteReboot => {
                 self.client.step(&[]);
@@ -5276,9 +5474,9 @@ async fn micro_trace_aral_alpha_reboot_complete() {
 #[tokio::test]
 async fn micro_trace_aral_cast_reim_c_valkyrie_detonate() {
     let actual = checked_replay("aral_cast_reim_c_valkyrie_detonate");
-    let valkyrie_hits = actual
+    let slow_idx = actual
         .iter()
-        .filter(|packet| {
+        .position(|packet| {
             packet.actor == ActorRoleOnWire::Target
                 && packet.opcode == Opcode::ApplyBuffCompact
                 && packet.detail
@@ -5286,10 +5484,10 @@ async fn micro_trace_aral_cast_reim_c_valkyrie_detonate() {
                         definition: Some(REIM_VALKYRIE_IMPACT_BUFF),
                     }
         })
-        .count();
-    let stuns = actual
+        .expect("Reim Valkyrie center detonation must apply ReimCSlow (658)");
+    let stun_idx = actual
         .iter()
-        .filter(|packet| {
+        .position(|packet| {
             packet.actor == ActorRoleOnWire::Target
                 && packet.opcode == Opcode::ApplyBuffCompact
                 && packet.detail
@@ -5297,11 +5495,10 @@ async fn micro_trace_aral_cast_reim_c_valkyrie_detonate() {
                         definition: Some(STUNNED_BUFF),
                     }
         })
-        .count();
-    assert_eq!(
-        (valkyrie_hits, stuns),
-        (1, 1),
-        "Reim Valkyrie center detonation must apply buff 658 and Stunned (22) once"
+        .expect("Reim Valkyrie center detonation must apply Stunned (22)");
+    assert!(
+        slow_idx < stun_idx,
+        "ReimCSlow (658) must precede Stunned (22) on the same tick (slow={slow_idx}, stun={stun_idx})"
     );
 }
 
@@ -5431,6 +5628,298 @@ async fn micro_trace_aral_perk_ringo_twirling_silver_attack() {
     assert!(
         shots == 1 && hits >= 2,
         "Ringo Twirling Silver attack must fire operand-91 shot once and land dual crystal+weapon impacts (shots={shots}, hits={hits})"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_breaking_point_stack() {
+    let actual = checked_replay("aral_item_breaking_point_stack");
+    let stack = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ModifyBuffStack
+                && packet.detail == PacketDetail::BuffStack { count: 1 }
+        })
+        .count();
+    assert!(
+        stack >= 1,
+        "Breaking Point attack must emit 0x0443 stack=1 with +5 WP"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_dragons_eye_stack() {
+    let actual = checked_replay("aral_item_dragons_eye_stack");
+    let stack = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ModifyBuffStack
+                && packet.detail == PacketDetail::BuffStack { count: 1 }
+        })
+        .count();
+    assert!(
+        stack >= 1,
+        "Dragon's Eye combat must emit 0x0443 stack=1 with +10 CP"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_upgrade_fountain() {
+    let actual = checked_replay("aral_item_upgrade_fountain");
+    let consumes = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::ConsumeItem
+        })
+        .count();
+    let grants = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ItemGrant
+                && packet.detail
+                    == PacketDetail::Item {
+                        item_id: FOUNTAIN_ITEM_TEMPLATE,
+                    }
+        })
+        .count();
+    let passive = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(LIFESPRING_PASSIVE_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        (consumes, grants, passive),
+        (2, 1, 1),
+        "Fountain upgrade must consume both components, grant 487, and reapply Lifespring passive 300"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_scout_cam_destroy_gold() {
+    let actual = checked_replay("aral_scout_cam_destroy_gold");
+    let gold = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && matches!(
+                    packet.detail,
+                    PacketDetail::Resource { resource, value }
+                        if ActorResource::from_raw(resource) == ActorResource::SpendableGold
+                            && (value - 5.0).abs() <= FLOAT_TOLERANCE
+                )
+        })
+        .count();
+    assert_eq!(
+        gold, 1,
+        "destroying an enemy Scout Cam must award +5 gold once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_reim_b_chill_winds_root() {
+    let actual = checked_replay("aral_cast_reim_b_chill_winds_root");
+    let roots = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(REIM_IMMOBILIZE_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        roots, 1,
+        "Reim Chill Winds on a chilled target must apply ReimImmobilize (654) once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_vain_turret_destroy_team_gold() {
+    let actual = checked_replay("aral_vain_turret_destroy_team_gold");
+    let gold_awards = actual
+        .iter()
+        .filter(|packet| {
+            matches!(
+                packet.actor,
+                ActorRoleOnWire::Subject | ActorRoleOnWire::Ally | ActorRoleOnWire::Ally2
+            ) && matches!(
+                packet.detail,
+                PacketDetail::Resource { resource, value }
+                    if ActorResource::from_raw(resource) == ActorResource::SpendableGold
+                        && (value - 100.0).abs() <= FLOAT_TOLERANCE
+            )
+        })
+        .count();
+    let decrements = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::NextTarget
+                && packet.opcode == Opcode::DecrementBuffStack
+        })
+        .count();
+    assert_eq!(
+        (gold_awards, decrements),
+        (3, 1),
+        "Vain Turret destruction must pay +100g to all 3 allies and decrement Vain Crystal shield once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_upgrade_war_treads() {
+    let actual = checked_replay("aral_item_upgrade_war_treads");
+    let consumes = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::ConsumeItem
+        })
+        .count();
+    let grants = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ItemGrant
+                && packet.detail
+                    == PacketDetail::Item {
+                        item_id: WAR_TREADS_ITEM_TEMPLATE,
+                    }
+        })
+        .count();
+    assert_eq!(
+        (consumes, grants),
+        (1, 1),
+        "War Treads upgrade must consume Sprint Boots and grant item 497 once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cc_lance_b_gythian_wall_stun() {
+    let actual = checked_replay("aral_cc_lance_b_gythian_wall_stun");
+    let pending = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(LANCE_B_STUN_PENDING_BUFF),
+                    }
+        })
+        .count();
+    let stuns = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(STUNNED_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        (pending, stuns),
+        (1, 1),
+        "Lance Gythian Wall into terrain must apply LanceBStunPending (750) and Stunned (22) once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_item_activate_flask() {
+    let actual = checked_replay("rise_solo_item_activate_flask");
+    let flask = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(HEALING_FLASK_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(flask, 1, "Solo Rise Healing Flask must apply buff 259 once");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_item_buy_stormguard_banner() {
+    let actual = checked_replay("rise_solo_item_buy_stormguard_banner");
+    let grants = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ItemGrant
+                && packet.detail
+                    == PacketDetail::Item {
+                        item_id: STORMGUARD_BANNER_ITEM_TEMPLATE,
+                    }
+        })
+        .count();
+    let passive = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(STORMGUARD_BANNER_EQUIPPED_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        (grants, passive),
+        (1, 1),
+        "Solo Rise Stormguard Banner buy must grant item 513 and apply buff 333 once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_stormguard_banner_proc() {
+    let actual = checked_replay("rise_solo_stormguard_banner_proc");
+    let procs = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(STORMGUARD_BANNER_HIT_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        procs, 1,
+        "Stormguard Banner strike on Big Bear must emit hit PFX buff 334 once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_baron_a_mortar_slow() {
+    let actual = checked_replay("rise_solo_baron_a_mortar_slow");
+    let slows = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffExtended
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(BARON_MORTAR_SLOW_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        slows, 1,
+        "Baron Porcupine Mortar must apply extended BaronASlow (589) once"
     );
 }
 

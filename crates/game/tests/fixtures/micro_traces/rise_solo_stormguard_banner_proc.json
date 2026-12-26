@@ -1,0 +1,54 @@
+{
+  "id": "rise_solo_stormguard_banner_proc",
+  "source_capture": "vgr_decoded.jsonl",
+  "source_lines": [
+    11393,
+    11395
+  ],
+  "mode": "rise5v5_solo",
+  "subject_hero": "Tony",
+  "viewer": "subject",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [
+      513
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "stormguard_hit_big_bear"
+  },
+  "step_ticks": 10,
+  "expected_sequence": [
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 334
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

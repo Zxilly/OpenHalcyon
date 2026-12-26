@@ -1,0 +1,91 @@
+{
+  "id": "aral_cc_lance_b_gythian_wall_stun",
+  "source_capture": "20260403_213752_b98d3255.jsonl",
+  "source_lines": [
+    18180,
+    18190
+  ],
+  "mode": "aral",
+  "subject_hero": "Lance",
+  "viewer": "enemy",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -44.61,
+      6.46
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Glaive",
+    "target_position": [
+      -47.73,
+      6.59
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_lance_gythian_wall_stun",
+    "x": -1.37,
+    "z": 4.29
+  },
+  "step_ticks": 25,
+  "expected_sequence": [
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 749
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 34
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 750
+      }
+    },
+    {
+      "opcode": "ActionAutoMoveTo",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 22
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

@@ -55,6 +55,14 @@
       "actor": "target",
       "matcher": {
         "kind": "buff",
+        "definition": 658
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
         "definition": 22
       }
     },

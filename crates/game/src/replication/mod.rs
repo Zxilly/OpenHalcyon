@@ -126,9 +126,57 @@ impl SeatTickFrame {
         out.extend(self.phase3_cast_launch);
         out.extend(self.phase4_impacts_health);
         out.extend(self.phase5_cleanup_clock);
+        order_pre_stun_debuffs(&mut out);
         dedup_same_tick_position_corrections(&mut out, phase1_len, aral_lane);
         dedup_same_tick_stop_actors(&mut out);
         out
+    }
+}
+
+/// Ability-applied debuffs whose simulation and retail wire order precedes a
+/// same-tick `Stunned (22)` from the same `(source, target)` contact.
+///
+/// `field::contacts` runs in `route_aral` after `project_replication_frames`
+/// has already placed `contacts::Plan` stuns, so `ReimCSlow (658)` would
+/// otherwise trail `Stunned (22) -> 0x042E -> CancelAbility` (`8033dd36`
+/// #33685..33690: `Impact -> ReimCSlow (658) -> Stunned (22) -> 0x042E -> CancelAbility`).
+/// Post-stun markers like `CelesteCoreHit (535)` (`8033dd36` #7123..7130) stay after `Stunned`.
+const fn is_pre_stun_debuff(definition: u16) -> bool {
+    definition == halcyon_protocol::BuffDefinition::ReimCSlow.as_raw()
+}
+
+fn buff_grant_key(msg: &Message) -> Option<(u32, u32, u16)> {
+    if !matches!(
+        msg.known_opcode(),
+        Some(crate::Opcode::ApplyBuffCompact | crate::Opcode::ApplyBuffExtended)
+    ) {
+        return None;
+    }
+    let Ok(halcyon_protocol::Fields::BuffApplication(buff)) = msg.fields() else {
+        return None;
+    };
+    Some((
+        buff.prefix.target,
+        buff.prefix.source,
+        buff.prefix.definition,
+    ))
+}
+
+fn order_pre_stun_debuffs(batch: &mut [Message]) {
+    let stunned = halcyon_protocol::BuffDefinition::Stunned.as_raw();
+    for idx in 0..batch.len() {
+        let Some((target, source, def)) = buff_grant_key(&batch[idx]) else {
+            continue;
+        };
+        if !is_pre_stun_debuff(def) {
+            continue;
+        }
+        if let Some(stun_idx) = batch[..idx]
+            .iter()
+            .position(|m| buff_grant_key(m) == Some((target, source, stunned)))
+        {
+            batch[stun_idx..=idx].rotate_right(1);
+        }
     }
 }
 
@@ -6471,5 +6519,107 @@ mod tests {
             room.world.entities.view(enemy_idx),
         );
         assert_eq!(aux.mask, MASK_TRUE_SIGHT);
+    }
+
+    #[test]
+    fn seat_tick_frame_orders_reim_c_slow_before_same_tick_stun_while_preserving_celeste_core_hit()
+    {
+        use halcyon_protocol::{BuffApplication, BuffDefinition, BuffPrefix, CancelAbilityBody};
+
+        let buff = |target: u32, source: u32, instance: u32, def: BuffDefinition| {
+            BuffApplication {
+                prefix: BuffPrefix {
+                    target,
+                    source,
+                    duration_bits: BuffPrefix::truncated_duration_bits(1.5),
+                    instance,
+                    definition: def.as_raw(),
+                },
+                extras: None,
+                suffix: &[],
+            }
+            .to_message()
+            .unwrap()
+        };
+        let cancel = |actor: u32| {
+            CancelAbilityBody {
+                actor,
+                reference: 0,
+                cancel_shared: 0,
+                is_item: 0,
+            }
+            .encode()
+        };
+
+        let mut frame = SeatTickFrame::default();
+        // Reim (1505) -> Caine (1500): Impact -> Stunned (22) -> 0x042E -> Cancel -> ReimCSlow (658)
+        frame.phase4_impacts_health.push(Message::health_impact(
+            1500,
+            1505,
+            -259.0,
+            impact::STANDARD_PRESENTATION,
+            halcyon_protocol::HealthImpactType::Crystal.raw(),
+            0,
+        ));
+        frame
+            .phase4_impacts_health
+            .push(buff(1500, 1505, 8380, BuffDefinition::Stunned));
+        frame
+            .phase4_impacts_health
+            .push(Message::position(1500, 4.0, 0.0));
+        frame.phase4_impacts_health.push(cancel(1500));
+        frame
+            .phase4_impacts_health
+            .push(buff(1500, 1505, 8379, BuffDefinition::ReimCSlow));
+        // Celeste (1502) -> minion (4312): Stunned (22) -> 0x042E -> Cancel -> CelesteCoreHit (535)
+        frame
+            .phase4_impacts_health
+            .push(buff(4312, 1502, 4823, BuffDefinition::Stunned));
+        frame
+            .phase4_impacts_health
+            .push(Message::position(4312, 1.0, 0.0));
+        frame.phase4_impacts_health.push(cancel(4312));
+        frame
+            .phase4_impacts_health
+            .push(buff(4312, 1502, 4824, BuffDefinition::CelesteCoreHit));
+
+        let combined = frame.into_combined_for_mode(true);
+        let reim_buffs: Vec<u16> = combined
+            .iter()
+            .filter_map(buff_grant_key)
+            .filter(|&(t, s, _)| (t, s) == (1500, 1505))
+            .map(|(_, _, d)| d)
+            .collect();
+        assert_eq!(
+            reim_buffs,
+            vec![
+                BuffDefinition::ReimCSlow.as_raw(),
+                BuffDefinition::Stunned.as_raw(),
+            ],
+            "ReimCSlow (658) must precede Stunned (22) on the same tick"
+        );
+        // Verify Stunned (22) remains directly followed by its 0x042E anchor and CancelAbility.
+        let stun_pos = combined
+            .iter()
+            .position(|m| buff_grant_key(m) == Some((1500, 1505, BuffDefinition::Stunned.as_raw())))
+            .unwrap();
+        assert!(combined[stun_pos + 1].is(crate::Opcode::MoveToCorrection));
+        assert!(combined[stun_pos + 2].is(crate::Opcode::CancelAbility));
+
+        // Verify CelesteCoreHit (535) remains AFTER Stunned (22) -> CancelAbility.
+        let celeste_buffs: Vec<u16> = combined
+            .iter()
+            .filter_map(buff_grant_key)
+            .filter(|&(t, s, _)| (t, s) == (4312, 1502))
+            .map(|(_, _, d)| d)
+            .collect();
+        assert_eq!(
+            celeste_buffs,
+            vec![
+                BuffDefinition::Stunned.as_raw(),
+                BuffDefinition::CelesteCoreHit.as_raw(),
+            ],
+            "CelesteCoreHit (535) must remain after Stunned (22)"
+        );
     }
 }

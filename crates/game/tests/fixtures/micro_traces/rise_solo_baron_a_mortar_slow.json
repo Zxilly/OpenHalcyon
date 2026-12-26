@@ -1,0 +1,79 @@
+{
+  "id": "rise_solo_baron_a_mortar_slow",
+  "source_capture": "vgr_decoded.jsonl",
+  "source_lines": [
+    9380,
+    9453
+  ],
+  "mode": "rise5v5_solo",
+  "subject_hero": "Baron",
+  "viewer": "subject",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Varya",
+    "target_position": [
+      4.0,
+      0.0
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 0,
+    "x": 4.0,
+    "z": 0.0
+  },
+  "step_ticks": 45,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Extended",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 589
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

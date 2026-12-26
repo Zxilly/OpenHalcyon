@@ -1,0 +1,61 @@
+{
+  "id": "aral_scout_cam_destroy_gold",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    20171,
+    20174
+  ],
+  "mode": "aral",
+  "subject_hero": "Alpha",
+  "viewer": "teammate",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Lance",
+    "target_position": [
+      6.0,
+      0.0
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "destroy_enemy_scout_cam"
+  },
+  "step_ticks": 15,
+  "expected_sequence": [
+    {
+      "opcode": "ActionActorDie",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 5.0
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}
