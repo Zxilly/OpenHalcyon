@@ -457,6 +457,17 @@ impl Room {
             if !hero.bot || self.world.homeguard_remaining_ticks_5v5(hero.id) == 0 {
                 continue;
             }
+            // The movement component takes the maximum action boost.
+            // Timed boot sprints are separately advertised and outrun
+            // Homeguard, so keep the route sample while one is active.
+            if self
+                .world
+                .active_actor_buffs(hero.id)
+                .iter()
+                .any(|buff| overrides_homeguard(buff.kind))
+            {
+                continue;
+            }
             for (seat, view) in self.scene_views.iter_mut().enumerate() {
                 if self.world.entities[seat].team != hero.team
                     && let Some(actor) = view.mirror.get_mut(hero.id)
@@ -1106,6 +1117,18 @@ impl Room {
             }
         }
     }
+}
+
+fn overrides_homeguard(kind: halcyon_sim::SimBuffKind) -> bool {
+    use halcyon_sim::SimBuffKind;
+    matches!(
+        kind,
+        SimBuffKind::SprintBootsSprint
+            | SimBuffKind::BootsSprint
+            | SimBuffKind::JourneyBootsSprint
+            | SimBuffKind::HalcyonChargersSprint
+            | SimBuffKind::WarTreadsSpeed
+    )
 }
 
 fn advance_hidden_departure(actor: &mut crate::replication::mirror::MirroredActor, tick: u64) {
@@ -1841,6 +1864,14 @@ mod surrender_tail_tests {
                 .resource(),
             ActorResource::Hp
         );
+    }
+
+    #[test]
+    fn advertised_sprints_override_homeguard_but_passive_boots_do_not() {
+        use halcyon_sim::SimBuffKind;
+        assert!(overrides_homeguard(SimBuffKind::WarTreadsSpeed));
+        assert!(overrides_homeguard(SimBuffKind::JourneyBootsSprint));
+        assert!(!overrides_homeguard(SimBuffKind::SprintBootsEquipped));
     }
 
     #[test]
