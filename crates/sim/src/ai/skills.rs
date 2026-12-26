@@ -646,6 +646,18 @@ impl Room<'_> {
             if detonate == Some(slot) || (slot == C && template == Some(EntityTemplate::Viola)) {
                 continue;
             }
+            // Once Power Ballad is off cooldown, spending each regeneration
+            // pulse on another Discord can indefinitely starve a prepared
+            // song. Keep Harmony available for allies who need a barrier.
+            if slot == B
+                && template == Some(EntityTemplate::Viola)
+                && hero_ranks[C.idx()] > 0
+                && self.entities.cooldown(caster)[C.idx()] <= self.tick
+                && self.viola_song_selector(hero.id).is_some()
+                && !self.can_cast(caster, C, SelfCast)
+            {
+                continue;
+            }
             let kit_recast = recast(slot);
             if let Some(k) = kit_recast {
                 match (template, slot) {
@@ -2063,6 +2075,39 @@ mod tests {
         for i in [0, 2] {
             assert_eq!(w.entities.status(i).barrier, 225. + 400. * 0.07);
         }
+    }
+
+    #[test]
+    fn viola_saves_energy_for_a_prepared_ballad_instead_of_repeating_discord() {
+        use crate::heroes::engine::MusicalNote::Discord;
+
+        let mut w = ready_hero("Viola", AbilitySlot::C);
+        w.entities.set_ability_ranks(0, [0, 1, 1]);
+        w.entities.set_position(1, Position { x: 29., y: 0. });
+        let kit = w.entities.hero_kit_or_insert(0);
+        kit.musical_notes = [Some(Discord); 3];
+        kit.musical_note_count = 3;
+        let song = Command::Cast {
+            slot: AbilitySlot::C,
+            target: CastTarget::SelfCast,
+        };
+        let cost = w
+            .preview_cast(w.entities[0].id, AbilitySlot::C, CastTarget::SelfCast)
+            .unwrap()
+            .cost;
+        w.entities.set_energy(0, cost - 1.);
+        w.entities.cooldown_mut(0)[AbilitySlot::C.idx()] = w.tick + 1;
+        assert!(matches!(
+            choose(&w, Some(1)),
+            Some(Command::Cast {
+                slot: AbilitySlot::B,
+                ..
+            })
+        ));
+        w.tick += 1;
+        assert_eq!(choose(&w, Some(1)), None);
+        w.entities.set_energy(0, cost);
+        assert_eq!(choose(&w, Some(1)), Some(song));
     }
 
     #[test]
