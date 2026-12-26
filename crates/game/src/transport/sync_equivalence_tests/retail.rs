@@ -969,3 +969,6 @@ mod interruptions;
 
 #[path = "visibility_and_progress.rs"]
 mod visibility_and_progress;
+
+#[path = "continuity_edges.rs"]
+mod continuity_edges;

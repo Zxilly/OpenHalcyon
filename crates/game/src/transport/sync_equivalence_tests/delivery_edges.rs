@@ -306,7 +306,12 @@ async fn joule_nine_pulses_reduce_only_structure_damage_at_each_rank() {
             .collect();
         assert_eq!(hits.len(), 18, "{rank} {hits:?}");
         let requested = d.seat.history[start - 1].0;
-        for (pair, offset) in hits.chunks_exact(2).zip([0, 3, 6, 10, 13, 16, 20, 23, 26]) {
+        for (pair, offset) in hits
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip([0, 3, 6, 10, 13, 16, 20, 23, 26])
+        {
             let expected = requested + 13 + offset;
             assert_eq!((pair[0].0, pair[1].0), (expected, expected));
             check_hit(
