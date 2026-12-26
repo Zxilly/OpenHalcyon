@@ -190,6 +190,17 @@ fn rise_magnus_reserves_the_weapon_until_after_attack_play() {
 }
 
 #[test]
+fn rise_basics_without_hero_kits_still_launch_on_play() {
+    use halcyon_data::EntityTemplate::{Caine, Celeste, Magnus, Vox};
+    let mut w = World::new(77, 10);
+    w.use_sovereigns_rise_5v5(None).unwrap();
+    for hero in [Caine, Celeste, Magnus, Vox] {
+        w.entities[0].type_id = hero.as_raw();
+        assert_eq!(w.basic_launch(0), Some(crate::BasicLaunch::OnPlay));
+    }
+}
+
+#[test]
 fn rise_celeste_reserves_the_weapon_until_after_attack_play() {
     check_rise_weapon_release("Celeste");
 }
