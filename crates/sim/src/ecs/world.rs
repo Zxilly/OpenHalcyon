@@ -2716,7 +2716,7 @@ impl Room<'_> {
         e.stats.range + bonus
     }
 
-    pub(crate) fn uses_ranged_basic(&self, idx: usize) -> bool {
+    pub fn uses_ranged_basic(&self, idx: usize) -> bool {
         self.entities[idx].ranged_basic_at(self.entity_attack_range(idx))
     }
 

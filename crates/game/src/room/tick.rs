@@ -359,6 +359,7 @@ impl Room {
             for (view, frame) in self.scene_views.iter().zip(&mut seat_frames) {
                 view.mirror
                     .anchor_fold_departures(&self.world, &mut frame.phase2_movement);
+                face_attack_on_arrival(&self.world, &view.mirror, frame);
             }
         }
         self.ability_wire.deferred_legacy_casts.clear();
@@ -416,7 +417,9 @@ impl Room {
                     |id| view.mirror.get(id).is_some_and(|a| a.visible),
                     frame,
                 );
-                face_lane_attack_on_arrival(&self.world, &view.mirror, frame);
+                face_attack_on_arrival(&self.world, &view.mirror, frame);
+                order_reveal_teleports(frame);
+                share_root_anchor(&self.world, frame);
             }
         }
         if legacy || self.world.is_5v5_enabled() {
@@ -1431,10 +1434,59 @@ fn anchor_suri_strike(events: &[Event], frames: &mut [crate::replication::SeatTi
     }
 }
 
-/// A bot only a step away from its lane target can finish a pursuit
+/// A blink through fog can cause its own reveal. Deliver the relocation
+/// before the sight fix so the client never slides to the exit first.
+fn order_reveal_teleports(frame: &mut crate::replication::SeatTickFrame) {
+    use halcyon_protocol::{Opcode, PositionBody, TeleportToBody};
+    let opening = &mut frame.phase1_declare_aoi;
+    let movement = &mut frame.phase2_movement;
+    for i in (0..movement.len()).rev() {
+        if movement[i].is(Opcode::TeleportTo)
+            && let Ok((tp, _)) = TeleportToBody::read_with_padding(&movement[i].body)
+            && tp.flag == 0
+            && let Some(at) = opening.iter().position(|m| {
+                m.is(Opcode::MoveToCorrection)
+                    && PositionBody::read_body(&m.body).is_ok_and(|p| {
+                        p.actor == tp.actor && (p.x, p.y) == (tp.position[0], tp.position[2])
+                    })
+            })
+        {
+            opening.insert(at, movement.remove(i));
+        }
+    }
+}
+
+/// Like a stun interrupting a lane swing, Chill Winds pins the victim
+/// immediately after the grant. Share that exact point with the swing.
+fn share_root_anchor(world: &halcyon_sim::World, frame: &mut crate::replication::SeatTickFrame) {
+    use halcyon_protocol::{BuffDefinition, Fields, Opcode, PlayTargetAbilityBody, PositionBody};
+    for pair in frame.phase5_cleanup_clock.windows(2) {
+        if pair[0].is(Opcode::ApplyBuffCompact)
+            && let Ok(Fields::BuffApplication(grant)) = pair[0].fields()
+            && grant.prefix.definition == BuffDefinition::ReimImmobilize.as_raw()
+            && pair[1].is(Opcode::MoveToCorrection)
+            && let Ok(point) = PositionBody::read_body(&pair[1].body)
+            && point.actor == grant.prefix.target
+            && let Some(id) = wire_to_sim_id(point.actor)
+            && let Some(index) = world.entities.gameplay_index(id)
+            && world.entities[index].kind == halcyon_sim::Kind::Minion
+            && world.entities[index].owner.is_none()
+            && let Some(play) = frame.phase3_cast_launch.windows(2).position(|swing| {
+                swing[1] == pair[1]
+                    && swing[0].is(Opcode::PlayTargetAbility)
+                    && PlayTargetAbilityBody::read_exact_or_padded(&swing[0].body)
+                        .is_ok_and(|b| b.actor == point.actor)
+            })
+        {
+            frame.phase3_cast_launch.remove(play + 1);
+        }
+    }
+}
+
+/// A bot only a step away from its target can finish a pursuit
 /// with MoveAndFace. Once the origin has been delivered, a second stop
 /// at the same coordinates resets the animation just before the swing.
-fn face_lane_attack_on_arrival(
+fn face_attack_on_arrival(
     world: &halcyon_sim::World,
     mirror: &crate::replication::mirror::ClientActorMirror,
     frame: &mut crate::replication::SeatTickFrame,
@@ -1457,7 +1509,9 @@ fn face_lane_attack_on_arrival(
             && !mirror.in_forced_move(id, world.tick)
             && let Some(target) = wire_to_sim_id(face.reference)
             && let Some(victim) = world.entities.gameplay_index(target)
-            && world.entities[victim].kind == halcyon_sim::Kind::Minion
+            && (world.entities[victim].kind == halcyon_sim::Kind::Minion
+                || (world.entities[victim].kind == halcyon_sim::Kind::Hero
+                    && world.uses_ranged_basic(index)))
             && frame.phase3_cast_launch.iter().any(|msg| {
                 msg.is(Opcode::PlayTargetAbility)
                     && PlayTargetAbilityBody::read_exact_or_padded(&msg.body)
@@ -2539,15 +2593,77 @@ mod surrender_tail_tests {
             phase3_cast_launch: vec![Message::ability_target_used(1500, 1501, 0)],
             ..Default::default()
         };
-        face_lane_attack_on_arrival(&world, &mirror, &mut frame);
+        face_attack_on_arrival(&world, &mirror, &mut frame);
         assert_eq!(frame.phase2_movement, [stop.clone(), face.clone()]);
         mirror.observe_sent(&Message::position(1500, pos.x, pos.y), 10);
         frame.phase3_cast_launch = vec![Message::ability_target_used(1500, 1502, 0)];
-        face_lane_attack_on_arrival(&world, &mirror, &mut frame);
-        assert_eq!(frame.phase2_movement, [stop, face.clone()]);
+        face_attack_on_arrival(&world, &mirror, &mut frame);
+        assert_eq!(frame.phase2_movement, [stop.clone(), face.clone()]);
         frame.phase3_cast_launch = vec![Message::ability_target_used(1500, 1501, 0)];
-        face_lane_attack_on_arrival(&world, &mirror, &mut frame);
+        face_attack_on_arrival(&world, &mirror, &mut frame);
+        assert_eq!(frame.phase2_movement, std::slice::from_ref(&face));
+
+        world.entities[1].kind = halcyon_sim::Kind::Hero;
+        frame.phase2_movement = vec![stop.clone(), face.clone()];
+        let data = halcyon_data::GameData::builtin();
+        world.tick = 0;
+        world.select_hero(0, "Catherine", data).unwrap();
+        world.tick = 11;
+        face_attack_on_arrival(&world, &mirror, &mut frame);
+        assert_eq!(frame.phase2_movement, [stop, face.clone()]);
+        world.tick = 0;
+        world.select_hero(0, "Celeste", data).unwrap();
+        world.tick = 11;
+        face_attack_on_arrival(&world, &mirror, &mut frame);
         assert_eq!(frame.phase2_movement, [face]);
+    }
+
+    #[test]
+    fn aral_only_moves_the_matching_blink_ahead_of_the_reveal() {
+        let blink = |actor| {
+            halcyon_protocol::TeleportToBody {
+                actor,
+                position: [1., 0., 2.],
+                flag: 0,
+            }
+            .encode_padded()
+        };
+        let fix = Message::position(1501, 1., 2.);
+        let mut frame = crate::replication::SeatTickFrame {
+            phase1_declare_aoi: vec![Message::position(1500, 1., 3.), fix.clone()],
+            phase2_movement: vec![blink(1500), blink(1501), blink(1502)],
+            ..Default::default()
+        };
+        order_reveal_teleports(&mut frame);
+        assert_eq!(frame.phase1_declare_aoi[1..], [blink(1501), fix]);
+        assert_eq!(frame.phase2_movement, [blink(1500), blink(1502)]);
+    }
+
+    #[test]
+    fn aral_root_and_lane_swing_share_only_an_identical_anchor() {
+        let mut world = halcyon_sim::World::new(3, 6);
+        world.entities[1].kind = halcyon_sim::Kind::Minion;
+        let swing = Message::ability_target_used(1501, 1500, 0);
+        let fix = Message::position(1501, 1., 2.);
+        let grant = crate::abilities::hero_wire::packets::apply_buff(
+            1501,
+            1500,
+            1234,
+            halcyon_protocol::BuffDefinition::ReimImmobilize,
+            1.,
+        )
+        .unwrap();
+        let mut frame = crate::replication::SeatTickFrame {
+            phase3_cast_launch: vec![swing.clone(), fix.clone()],
+            phase5_cleanup_clock: vec![grant.clone(), Message::position(1501, 1., 3.)],
+            ..Default::default()
+        };
+        share_root_anchor(&world, &mut frame);
+        assert_eq!(frame.phase3_cast_launch, [swing.clone(), fix.clone()]);
+        frame.phase5_cleanup_clock[1] = fix.clone();
+        share_root_anchor(&world, &mut frame);
+        assert_eq!(frame.phase3_cast_launch, [swing]);
+        assert_eq!(frame.phase5_cleanup_clock, [grant, fix]);
     }
 
     #[test]

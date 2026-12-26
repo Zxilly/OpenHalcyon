@@ -2816,7 +2816,12 @@ impl ClientActorMirror {
             let previous = sent
                 .last_lane_correction
                 .replace(Position { x: pos.x, y: pos.y });
-            if route.x != pos.x.floor() + 0.5 || route.y != pos.y.floor() + 0.5 {
+            // A minion can step over the cell edge just before turning
+            // back. The previous published origin then identifies the
+            // combat cell even though this tick starts outside it.
+            let in_cell =
+                |p: Position| route.x == p.x.floor() + 0.5 && route.y == p.y.floor() + 0.5;
+            if !in_cell(Position { x: pos.x, y: pos.y }) && !previous.is_some_and(in_cell) {
                 continue;
             }
             let Some(i) = world.entities.gameplay_index(id) else {
@@ -4216,7 +4221,7 @@ mod tests {
     }
 
     #[test]
-    fn blitz_settling_step_uses_the_live_position_only_inside_the_cell() {
+    fn blitz_settling_step_requires_a_return_to_the_current_or_last_published_cell() {
         let mut world = World::new(7, 6);
         world.use_six_human_roster().unwrap();
         world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
@@ -4273,6 +4278,15 @@ mod tests {
                 mirror.anchor_blitz_settling_steps(&world, &mut path);
                 assert_eq!(path[1], Message::position(actor, step.x, step.y));
                 assert_eq!(path[3], origin);
+                // Cross back into the last published cell from outside it.
+                let previous = Position {
+                    x: cell.x + (step.x - from.x).signum(),
+                    y: cell.y + (step.y - from.y).signum(),
+                };
+                let mut turn = vec![point_move::destination(40, previous), origin];
+                mirror.get_mut(unit.id).unwrap().last_lane_correction = Some(previous);
+                mirror.anchor_blitz_settling_steps(&world, &mut turn);
+                assert_eq!(turn[1], Message::position(actor, step.x, step.y));
                 return;
             }
         }
