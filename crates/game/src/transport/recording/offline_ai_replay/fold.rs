@@ -1,6 +1,7 @@
 //! Complete 3v3 Halcyon Fold bot matches for the client memory oracle.
 //! Set `HALCYON_ORACLE_STATE_JSONL` or `HALCYON_ORACLE_STATE_DIR` to export the
-//! authoritative snapshots beside each VGR.
+//! authoritative snapshots beside each VGR. Set `HALCYON_FOLD_SEED_OFFSET`
+//! for a different world seed on the default and all six audit rosters.
 use super::*;
 use halcyon_data::EntityTemplate;
 use halcyon_protocol::{ActorRespawnBody, DeathBody, EntitySpawnBody, ReplayRecord};
@@ -91,8 +92,22 @@ fn output_root() -> PathBuf {
     root
 }
 
+fn fold_seed(offset: u64) -> Option<u64> {
+    // Even Some(0) would select the pre-lock draft instead of the original fixture.
+    (offset != 0).then_some(offset)
+}
+
+#[test]
+fn fold_zero_offset_keeps_the_original_draft() {
+    assert_eq!(fold_seed(0), None);
+    assert_eq!(fold_seed(17), Some(17));
+}
+
 async fn fold_match(root: &Path, heroes: Option<&[&str]>, difficulty: BotDifficulty) {
-    let records = run_match(root, MODE, heroes, difficulty, false, MAX_TICKS).await;
+    let offset = rise_rosters::seed_offset("HALCYON_FOLD_SEED_OFFSET");
+    let records =
+        rise_rosters::roster_match(root, MODE, heroes, difficulty, MAX_TICKS, fold_seed(offset))
+            .await;
     let coverage = FoldCoverage::from_records(&records);
     println!("Fold coverage {coverage:?}");
     coverage.assert_complete_match();
