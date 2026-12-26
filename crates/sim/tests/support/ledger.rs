@@ -801,3 +801,64 @@ impl Duel {
         events
     }
 }
+
+/// Track every seat, including distant and opposing heroes that must not receive
+/// a share. The caller sets up purchases and starting pools before observation.
+pub(super) struct Roster {
+    heroes: Vec<(ShadowHero, Coverage)>,
+}
+
+impl Roster {
+    pub(super) fn observe(world: &World, arena: Arena, caster: &str) -> Self {
+        let heroes = (0..arena.seats())
+            .map(|seat| {
+                let name = if seat == 0 { caster } else { SUBJECT_HERO };
+                (
+                    ShadowHero::observe(world, arena, seat, name),
+                    Coverage::default(),
+                )
+            })
+            .collect();
+        Self { heroes }
+    }
+
+    pub(super) fn check(&mut self, world: &World, events: &[Event]) {
+        world.verify_shield_states_synced().unwrap();
+        let mut errors = Vec::new();
+        for (hero, coverage) in &mut self.heroes {
+            let label = format!("{:?} actor {}", hero.arena, hero.actor_id);
+            for event in events {
+                match *event {
+                    Event::Objective(halcyon_sim::ObjectiveEvent::TreantReward {
+                        actor,
+                        change: halcyon_sim::map_5v5::TreantRewardChange::Pulse { energy, .. },
+                        ..
+                    }) if actor == hero.actor_id => {
+                        // The HP credit is published separately as Heal(TreantRecovery).
+                        hero.add_energy(energy);
+                    }
+                    Event::Objective(halcyon_sim::ObjectiveEvent::GhostwingCaptured { team })
+                        if hero.arena.teams()[hero.seat] == team && hero.hp > 0. =>
+                    {
+                        let grant = 300. + 40. * f32::from(hero.level - 1);
+                        hero.barrier = hero.barrier.max(grant);
+                    }
+                    _ => {}
+                }
+                hero.apply(world, event, &label, coverage, &mut errors);
+            }
+            hero.compare(world, &label, true, &mut errors);
+        }
+        assert!(errors.is_empty(), "{}\n{events:#?}", errors.join("\n"));
+    }
+}
+
+/// Keep the fight outside spawn protection and away from normal lane traffic.
+pub(super) fn field(hero: &str) -> World {
+    let mut world = Arena::Aral.world_with_heroes(&[(0, hero)]);
+    world.entities.set_ability_ranks(0, [1, 1, 1]);
+    for (i, x) in [(0, 0.), (1, 2.), (3, 2.5)] {
+        world.entities.set_position(i, crate::Position { x, y: 5. });
+    }
+    world
+}

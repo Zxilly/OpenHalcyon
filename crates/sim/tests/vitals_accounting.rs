@@ -2035,3 +2035,480 @@ mod sequences {
         assert_eq!(d.heroes[0].energy, 1.);
     }
 }
+
+mod encounters {
+    use super::{
+        ledger::{self, Arena, Roster},
+        *,
+    };
+    use halcyon_data::CombatChildTemplate as Child;
+    use halcyon_sim::{
+        AssistShare, CombatEvent, Event, HeroAbilityEvent, ImpactEffect, ItemEvent, LifecycleEvent,
+        ObjectiveEvent, ProgressionEvent, RewardSource, TurretEffect,
+    };
+
+    fn step(w: &mut World, roster: &mut Roster) -> Vec<Event> {
+        let events = w.step();
+        roster.check(w, &events);
+        events
+    }
+
+    fn cast(w: &mut World, slot: AbilitySlot, target: CastTarget) {
+        w.command(w.entities[0].id, Command::Cast { slot, target })
+            .unwrap();
+    }
+
+    #[test]
+    fn solo_crystal_treant_pays_energy_once_per_recovery_pulse() {
+        use halcyon_sim::map_5v5::TreantRewardChange;
+        let arena = Arena::SovereignsRise;
+        let mut w = arena.world();
+        w.configure_solo_rise_owner(0);
+        w.tick = CAMP_SPAWN_TICK - 1;
+        w.step();
+        let i = w
+            .entities
+            .iter()
+            .position(|e| e.type_id == EntityTemplate::CrystalTreant.as_raw())
+            .unwrap();
+        let id = w.entities[i].id;
+        let origin = w.entities.position(i);
+        w.entities.set_position(
+            0,
+            Position {
+                x: origin.x + 1.8,
+                ..origin
+            },
+        );
+        w.entities.set_hp(i, 1.);
+        w.entities.set_energy(0, 0.);
+        w.entities.set_hp(0, 300.);
+        let mut roster = Roster::observe(&w, arena, "Ringo");
+        w.command(1, Command::Attack(id)).unwrap();
+        let mut death = None;
+        let mut pulses = Vec::new();
+        for _ in 0..18 * TICK_HZ {
+            for e in step(&mut w, &mut roster) {
+                match e {
+                    Event::Lifecycle(LifecycleEvent::Death {
+                        id: victim,
+                        killer: 1,
+                    }) if victim == id => death = Some(w.tick),
+                    Event::Objective(ObjectiveEvent::TreantReward {
+                        actor: 1,
+                        source,
+                        change: TreantRewardChange::Pulse { hp, energy },
+                    }) if source == id => {
+                        assert!(hp > 0. && energy > 0.);
+                        pulses.push(w.tick - death.unwrap());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(
+            pulses,
+            (0..15).map(|n| 18 + n * TICK_HZ).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn fortress_fortification_pays_half_the_hit_while_wolves_are_alive() {
+        let mut duel = ledger::Duel::new(ledger::field("Fortress"), Arena::Aral, "Fortress");
+        duel.cast(AbilitySlot::C, CastTarget::SelfCast);
+        let events = duel.world.step();
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                Event::Combat(CombatEvent::Cast {
+                    source: 1,
+                    slot: AbilitySlot::C,
+                    ..
+                })
+            )),
+            "{events:?}"
+        );
+        // Rank-one Attack of the Pack grants 300 for ten seconds.
+        duel.heroes[0].fortified_health = 300.;
+        duel.check(&events);
+        assert_eq!(
+            duel.world
+                .entities
+                .iter()
+                .filter(|e| e.type_id == Child::FortressMinion.as_raw())
+                .count(),
+            3
+        );
+        let before = duel.heroes[0].hp;
+        let hit = duel.world.apply_true_damage(1, 200.);
+        duel.check(&hit);
+        assert_eq!(duel.heroes[0].hp, before - 100.);
+        assert_eq!(duel.heroes[0].fortified_health, 200.);
+        assert_eq!(duel.paid[0].fortified_absorbed, 100.);
+    }
+
+    #[test]
+    fn ghostwing_barrier_absorbs_before_hp_and_survives_on_unhit_allies() {
+        let arena = Arena::SovereignsRise;
+        let mut w = arena.world();
+        w.tick = halcyon_sim::map_5v5::GHOSTWING_SPAWN_TICK - 1;
+        w.step();
+        let id = w.ghostwing_status().unwrap().0.unwrap();
+        let i = w.entities.gameplay_index(id).unwrap();
+        w.entities.set_position(0, w.entities.position(i));
+        w.entities.set_hp(i, 1.);
+        let mut roster = Roster::observe(&w, arena, "Ringo");
+        w.command(1, Command::Attack(id)).unwrap();
+        let captured = (0..2 * TICK_HZ).any(|_| {
+            step(&mut w, &mut roster).contains(&Event::Objective(
+                ObjectiveEvent::GhostwingCaptured { team: 0 },
+            ))
+        });
+        assert!(captured);
+        let shield = w.entities.shield_state(1).barrier;
+        let hp = w.entities.hp(1);
+        assert!(shield >= 300.);
+        let events = w.apply_true_damage(2, shield + 30.);
+        roster.check(&w, &events);
+        assert_eq!(w.entities.hp(1), hp - 30.);
+        assert_eq!(w.entities.shield_state(1).barrier, 0.);
+        assert_eq!(w.entities.shield_state(2).barrier, shield);
+    }
+
+    #[test]
+    fn solo_rise_turret_shield_pulses_then_spills_exact_excess_into_hp() {
+        let arena = Arena::SovereignsRise;
+        let mut w = arena.world();
+        w.configure_solo_rise_owner(0);
+        let i = w
+            .entities
+            .iter()
+            .position(|e| e.team == 1 && e.type_id == EntityTemplate::OuterTurret5v5.as_raw())
+            .unwrap();
+        let id = w.entities[i].id;
+        let hp = w.entities.hp(i);
+        let mut roster = Roster::observe(&w, arena, "Ringo");
+        let mut barrier = 0_f32;
+        for tick in 1..=8 * TICK_HZ {
+            step(&mut w, &mut roster);
+            if tick >= 5 * TICK_HZ / 2 && tick.is_multiple_of(TICK_HZ / 2) {
+                barrier = (barrier + 150.).min(1500.);
+            }
+            assert_eq!(w.entities.shield_state(i).barrier, barrier, "tick {tick}");
+            assert_eq!(w.entities.hp(i), hp);
+        }
+        for (damage, left, loss) in [(200., 1300., 0.), (1330., 0., 30.)] {
+            let events = w.apply_true_damage(id, damage);
+            roster.check(&w, &events);
+            assert_eq!(w.entities.shield_state(i).barrier, left);
+            assert_eq!(w.entities.hp(i), hp - loss);
+        }
+    }
+
+    #[test]
+    fn aral_turret_ramp_caps_then_resets_without_an_extra_hit() {
+        let mut w = Arena::Aral.world();
+        w.tick = 30 * TICK_HZ;
+        let tower = halcyon_sim::ARAL_FIRST_STATIC_ACTOR + 15;
+        let i = w.entities.gameplay_index(tower).unwrap();
+        let p = w.entities.position(i);
+        w.entities.set_max_hp(0, 5000.);
+        w.entities.set_hp(0, 5000.);
+        w.entities.set_position(
+            0,
+            Position {
+                x: p.x - 5.,
+                y: p.y,
+            },
+        );
+        w.entities.set_order(i, Command::Attack(1));
+        let mut roster = Roster::observe(&w, Arena::Aral, "Ringo");
+        let mut shots = Vec::new();
+        let mut grants = Vec::new();
+        for _ in 0..8 * TICK_HZ {
+            for e in step(&mut w, &mut roster) {
+                match e {
+                    Event::Combat(CombatEvent::Damage {
+                        source,
+                        target: 1,
+                        amount,
+                        ..
+                    }) if source == tower => shots.push(amount),
+                    Event::Combat(CombatEvent::AralTurret {
+                        tower: id,
+                        change: TurretEffect::Amplify { stacks, delta, .. },
+                    }) if id == tower => grants.push((stacks, delta)),
+                    _ => {}
+                }
+            }
+            if shots.len() == 3 {
+                break;
+            }
+        }
+        assert_eq!(grants, [(1, 0.625), (2, 0.625), (2, 0.)]);
+        assert_eq!(shots.len(), 3);
+        for (amount, mult) in shots.iter().zip([1., 1.625, 2.25]) {
+            assert!((amount - shots[0] * mult).abs() < 0.001);
+        }
+        w.entities.set_position(0, Position::default());
+        for elapsed in 1..=4 * TICK_HZ {
+            let events = step(&mut w, &mut roster);
+            assert!(!events.iter().any(|e| matches!(e,
+                Event::Combat(CombatEvent::Damage { source, target: 1, .. }) if *source == tower
+            )));
+            let reset = events.iter().any(|e| matches!(e,
+                Event::Combat(CombatEvent::AralTurret { tower: id, change: TurretEffect::Reset { .. } })
+                    if *id == tower
+            ));
+            assert_eq!(reset, elapsed == 4 * TICK_HZ);
+        }
+    }
+
+    #[test]
+    fn trap_detonates_once_revealing_and_damaging_only_enemies() {
+        let mut w = Arena::Aral.world();
+        w.entities.set_gold(0, 5000);
+        let instance = w
+            .purchase(1, BasicItem::ScoutTrap)
+            .unwrap()
+            .granted
+            .instance;
+        let p = Position { x: 0., y: 5. };
+        for i in [0, 1, 2, 3] {
+            w.entities.set_position(i, p);
+        }
+        w.command(1, Command::DeployScoutTrap { instance }).unwrap();
+        let trap = *w.vision_devices().next().unwrap();
+        assert!(w.sees_scout_device(0, &trap));
+        let mut roster = Roster::observe(&w, Arena::Aral, "Ringo");
+        let mut reveals = Vec::new();
+        let mut hits = Vec::new();
+        for _ in 0..4 * TICK_HZ {
+            for e in step(&mut w, &mut roster) {
+                match e {
+                    Event::Item(ItemEvent::ScoutTrapReveal { device, target, .. })
+                        if device == trap.id =>
+                    {
+                        reveals.push(target)
+                    }
+                    Event::Combat(CombatEvent::Damage {
+                        source: 1,
+                        target,
+                        effect: ImpactEffect::ScoutTrap,
+                        amount,
+                        ..
+                    }) => {
+                        assert!(amount > 0.);
+                        hits.push(target);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(reveals, [2, 4]);
+        assert_eq!(hits, reveals);
+        assert!(w.vision_devices().all(|v| v.id != trap.id));
+    }
+
+    #[test]
+    fn opposing_cam_reveals_a_hidden_device_and_only_the_attacker_is_paid() {
+        let mut w = Arena::Aral.world();
+        let point = Position { x: 0., y: 5. };
+        let deploy = Command::DeployVisionTotem {
+            point,
+            instance: halcyon_sim::AralStarter::VisionTotem.grant().instance,
+        };
+        for i in [0, 1] {
+            w.entities.set_position(i, point);
+        }
+        w.command(2, deploy).unwrap();
+        w.tick = 79 * TICK_HZ;
+        let cam = *w.vision_devices().next().unwrap();
+        assert!(!w.sees_scout_cam(0, &cam));
+        w.command(1, deploy).unwrap();
+        assert!(w.sees_scout_cam(0, &cam));
+        let mut roster = Roster::observe(&w, Arena::Aral, "Ringo");
+        w.command(1, Command::Attack(cam.id)).unwrap();
+        let mut rewards = Vec::new();
+        for _ in 0..7 * TICK_HZ {
+            for e in step(&mut w, &mut roster) {
+                if let Event::Progression(ProgressionEvent::GoldAward {
+                    id,
+                    amount,
+                    reward: RewardSource::ScoutCam { device },
+                }) = e
+                {
+                    rewards.push((id, amount, device));
+                }
+            }
+        }
+        assert_eq!(rewards, [(1, 5, cam.id)]);
+        assert!(!w.has_scout_cam_sight(1, point));
+    }
+
+    #[test]
+    fn munion_kill_grants_xp_without_a_lane_gold_award() {
+        let mut w = ledger::field("Petal");
+        let mut roster = Roster::observe(&w, Arena::Aral, "Petal");
+        let origin = w.entities.position(0);
+        cast(&mut w, AbilitySlot::A, CastTarget::Point(origin));
+        for _ in 0..2 * TICK_HZ {
+            step(&mut w, &mut roster);
+        }
+        let id = w
+            .entities
+            .iter()
+            .find(|e| e.type_id == Child::PetalMinion.as_raw())
+            .unwrap()
+            .id;
+        w.command(2, Command::Attack(id)).unwrap();
+        for _ in 0..8 * TICK_HZ {
+            let events = step(&mut w, &mut roster);
+            if events.contains(&Event::Lifecycle(LifecycleEvent::Death { id, killer: 2 })) {
+                assert!(events.iter().any(|e| matches!(e,
+                    Event::Progression(ProgressionEvent::XpGain { id: 2, amount, .. }) if *amount > 0.
+                )), "{events:?}");
+                assert!(!events.iter().any(|e| matches!(
+                    e,
+                    Event::Progression(ProgressionEvent::GoldAward {
+                        reward: RewardSource::LaneLastHit | RewardSource::Bounty,
+                        ..
+                    })
+                )));
+                return;
+            }
+        }
+        panic!("munion never died");
+    }
+
+    #[test]
+    fn sigil_heals_an_ally_and_damages_two_enemies_before_exhaustion() {
+        let mut w = ledger::field("Lyra");
+        let p = w.entities.position(1);
+        w.entities.set_position(2, p);
+        w.entities.set_hp(2, 100.);
+        let mut roster = Roster::observe(&w, Arena::Aral, "Lyra");
+        cast(&mut w, AbilitySlot::A, CastTarget::Point(p));
+        let mut hits = std::collections::BTreeSet::new();
+        let mut healed = false;
+        let mut exhausted = 0;
+        for _ in 0..8 * TICK_HZ {
+            for e in step(&mut w, &mut roster) {
+                match e {
+                    Event::HeroAbility(HeroAbilityEvent::LyraSigilDrain {
+                        source: 1,
+                        exhausted: true,
+                        ..
+                    }) => exhausted += 1,
+                    Event::Combat(CombatEvent::Damage {
+                        source: 1,
+                        target,
+                        effect: ImpactEffect::LyraSigilPulse { .. },
+                        ..
+                    }) => {
+                        hits.insert(target);
+                    }
+                    Event::Combat(CombatEvent::Heal {
+                        source: 1,
+                        target: 3,
+                        amount,
+                        ..
+                    }) if amount > 0. => healed = true,
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(hits.into_iter().collect::<Vec<_>>(), [2, 4]);
+        assert!(healed);
+        assert_eq!(exhausted, 1);
+        assert!(
+            !w.active_combat_children()
+                .any(|c| c.template == Child::LyraSigil)
+        );
+    }
+
+    #[test]
+    fn two_contributors_split_one_assist_pool_on_the_finishing_attack() {
+        let mut w = ledger::field("Ringo");
+        w.tick = 30 * TICK_HZ;
+        w.entities.set_hp(1, 170.);
+        for i in [2, 4] {
+            w.entities.set_position(i, Position { x: 0., y: 5. });
+        }
+        let mut roster = Roster::observe(&w, Arena::Aral, "Ringo");
+        for attacker in [3, 5, 1] {
+            w.command(attacker, Command::Attack(2)).unwrap();
+            let events = (0..2*TICK_HZ).map(|_| step(&mut w, &mut roster))
+                .find(|events| events.iter().any(|e| matches!(e,
+                    Event::Combat(CombatEvent::Damage { source, target: 2, .. }) if *source == attacker
+                )))
+                .expect("each attacker must land a hit");
+            w.command(attacker, Command::Stop).unwrap();
+            if attacker != 1 {
+                assert!(w.entities.hp(1) > 0.);
+                continue;
+            }
+            assert!(events.contains(&Event::Lifecycle(LifecycleEvent::Death {
+                id: 2,
+                killer: 1
+            })));
+            let assists: Vec<_> = events
+                .iter()
+                .filter_map(|e| match *e {
+                    Event::Progression(ProgressionEvent::Assist { id, share, gold }) => {
+                        Some((id, share, gold))
+                    }
+                    _ => None,
+                })
+                .collect();
+            // Each helper receives half of the 187.5 first-blood assist pool.
+            assert_eq!(
+                assists,
+                [
+                    (3, AssistShare::Half, Some(93.75)),
+                    (5, AssistShare::Half, Some(93.75)),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn consecutive_deaths_restore_both_pools_once_per_life_in_every_arena() {
+        for arena in Arena::ALL {
+            let mut w = arena.world();
+            w.tick = 60 * TICK_HZ;
+            w.entities.set_energy(0, 1.);
+            let mut roster = Roster::observe(&w, arena, "Ringo");
+            for _ in 0..2 {
+                w.entities.set_position(0, Position { x: 0., y: 5. });
+                let events = w.apply_true_damage(1, 100_000.);
+                roster.check(&w, &events);
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|e| matches!(
+                            e,
+                            Event::Lifecycle(LifecycleEvent::Death { id: 1, .. })
+                        ))
+                        .count(),
+                    1,
+                    "{arena:?}"
+                );
+                let deadline = w.entities.respawn_tick(0);
+                assert!((w.tick + 1..=w.tick + 60 * TICK_HZ).contains(&deadline));
+                let mut respawns = 0;
+                while w.tick < deadline {
+                    respawns += step(&mut w, &mut roster)
+                        .iter()
+                        .filter(|e| {
+                            matches!(e, Event::Lifecycle(LifecycleEvent::Respawn { id: 1, .. }))
+                        })
+                        .count();
+                }
+                assert_eq!(respawns, 1, "{arena:?}");
+                assert_eq!(w.entities.hp(0), w.entities.max_hp(0));
+                assert_eq!(w.entities.energy(0), w.entities.max_energy(0));
+            }
+        }
+    }
+}

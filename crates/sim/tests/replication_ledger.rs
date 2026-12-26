@@ -4147,3 +4147,542 @@ fn adagio_ranked_arcane_fire_pays_heal_burn_and_renewal() {
         );
     }
 }
+
+mod encounters {
+    use super::*;
+    use halcyon_data::CombatChildTemplate as Child;
+    use halcyon_sim::{ImpactEffect, TurretEffect};
+
+    fn checked_step(ledger: &mut NonHeroLedger) -> Vec<Event> {
+        let events = ledger.step();
+        assert!(ledger.mismatches.is_empty(), "{:?}", ledger.mismatches);
+        events
+    }
+
+    /// Use a real hero attack so the map resolves ownership, rewards and
+    /// replacement actors. Replay every frame for both the heroes and victim.
+    fn last_hit(ledger: &mut NonHeroLedger, arena: Arena, index: usize) -> Vec<Event> {
+        let w = &mut ledger.world;
+        let victim = w.entities[index].id;
+        let p = w.entities.position(index);
+        for (seat, offset) in [(0, 1.), (arena.ally_seat(0), 2.)] {
+            w.entities.set_position(
+                seat,
+                Position {
+                    x: p.x + offset,
+                    y: p.y,
+                },
+            );
+        }
+        let killer = w.entities[0].id;
+        let mut roster = ledger::Roster::observe(w, arena, SUBJECT_HERO);
+        w.command(killer, Command::Attack(victim)).unwrap();
+        // A neutral damaged before engaging can leash back to full health.
+        if w.entities[index].kind == Kind::Neutral {
+            let mut engaged = false;
+            for _ in 0..2 * TICK_HZ {
+                let events = checked_step(ledger);
+                roster.check(&ledger.world, &events);
+                if events.iter().any(|e| {
+                    matches!(e,
+                        Event::Combat(CombatEvent::Damage { source, target, .. })
+                            if *source == killer && *target == victim
+                    )
+                }) {
+                    engaged = true;
+                    break;
+                }
+            }
+            assert!(engaged, "{arena:?} did not engage {victim}");
+        }
+        let chip = ledger.world.entities.hp(index) - 1.;
+        let events = ledger.apply_direct_damage(victim, chip);
+        roster.check(&ledger.world, &events);
+        for _ in 0..2 * TICK_HZ {
+            let events = checked_step(ledger);
+            roster.check(&ledger.world, &events);
+            if events.contains(&Event::Lifecycle(LifecycleEvent::Death {
+                id: victim,
+                killer,
+            })) {
+                assert!(!ledger.actors[&victim].alive);
+                ledger.world.command(killer, Command::Stop).unwrap();
+                return events;
+            }
+        }
+        panic!(
+            "{arena:?} missing last hit on {victim}: {:?} hp {}, hero hp {}",
+            ledger.world.entities.order(0),
+            ledger.world.entities.hp(index),
+            ledger.world.entities.hp(0)
+        );
+    }
+
+    fn spawn(arena: Arena, tick: u64) -> NonHeroLedger {
+        let mut w = arena.world();
+        w.tick = tick - 1;
+        let mut ledger = NonHeroLedger::observe(w, format!("{arena:?}"), false);
+        checked_step(&mut ledger);
+        ledger
+    }
+
+    fn capture(arena: Arena, tick: u64, template: EntityTemplate) -> (NonHeroLedger, Vec<Event>) {
+        let mut ledger = spawn(arena, tick);
+        let i = ledger
+            .world
+            .entities
+            .iter()
+            .position(|e| e.type_id == template.as_raw())
+            .unwrap();
+        let events = last_hit(&mut ledger, arena, i);
+        (ledger, events)
+    }
+
+    fn bounty(events: &[Event]) -> Vec<(u32, u32)> {
+        events
+            .iter()
+            .filter_map(|e| match *e {
+                Event::Progression(ProgressionEvent::GoldAward {
+                    id,
+                    amount,
+                    reward: RewardSource::Bounty,
+                }) => Some((id, amount)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ghostwing_pays_each_teammate_and_grants_only_the_capturing_side_a_barrier() {
+        let (ledger, events) = capture(
+            Arena::SovereignsRise,
+            GHOSTWING_SPAWN_TICK,
+            EntityTemplate::Ghostwing,
+        );
+        assert_eq!(ledger.world.ghostwing_status().unwrap(), (None, [1, 0]));
+        assert_eq!(
+            bounty(&events),
+            [(1, 160), (2, 160), (3, 160), (4, 160), (5, 160)]
+        );
+        assert!(
+            events.contains(&Event::Objective(ObjectiveEvent::GhostwingCaptured {
+                team: 0
+            }))
+        );
+    }
+
+    #[test]
+    fn blackclaw_pays_on_capture_before_the_allied_spawn() {
+        let (mut ledger, events) = capture(
+            Arena::SovereignsRise,
+            BLACKCLAW_SPAWN_TICK,
+            EntityTemplate::BlackclawUncaptured,
+        );
+        assert!(
+            events.contains(&Event::Objective(ObjectiveEvent::BlackclawCaptured {
+                team: 0
+            }))
+        );
+        assert_eq!(
+            bounty(&events),
+            [(1, 160), (2, 160), (3, 160), (4, 160), (5, 160)]
+        );
+        assert_eq!(
+            ledger.world.blackclaw_status().unwrap(),
+            (None, None, [1, 0])
+        );
+        ledger.world.tick += BLACKCLAW_DESCENT_TICKS - 1;
+        let release = checked_step(&mut ledger);
+        let id = ledger.world.blackclaw_status().unwrap().1.unwrap();
+        assert!(
+            release.contains(&Event::Objective(ObjectiveEvent::BlackclawUnleashed {
+                id,
+                team: 0
+            }))
+        );
+        assert!(release.contains(&Event::Lifecycle(LifecycleEvent::Spawn { id })));
+        assert!(ledger.actors[&id].alive);
+        assert!(bounty(&release).is_empty());
+    }
+
+    #[test]
+    fn kraken_capture_replaces_the_neutral_without_minting_gold() {
+        let (mut ledger, events) = capture(
+            Arena::HalcyonFold,
+            KRAKEN_SPAWN_TICK,
+            EntityTemplate::HfKrakenJungle,
+        );
+        let id = events
+            .iter()
+            .find_map(|e| match *e {
+                Event::Objective(ObjectiveEvent::ObjectiveCaptured {
+                    team: 0,
+                    actor,
+                    gold: 0,
+                }) => Some(actor),
+                _ => None,
+            })
+            .unwrap();
+        assert!(events.contains(&Event::Lifecycle(LifecycleEvent::Spawn { id })));
+        assert_eq!(ledger.actors[&id].kind, Kind::Minion);
+        assert!(bounty(&events).is_empty());
+        ledger.apply_direct_damage(id, 100_000.);
+        assert!(!ledger.actors[&id].alive);
+        assert!(ledger.mismatches.is_empty(), "{:?}", ledger.mismatches);
+    }
+
+    #[test]
+    fn fold_gold_miner_splits_the_stored_pool_with_remainder_to_the_killer() {
+        let (_, events) = capture(
+            Arena::HalcyonFold,
+            halcyon_sim::map_3v3::GOLD_MINE_FIRST_SPAWN_TICK,
+            EntityTemplate::HfGoldMiner,
+        );
+        let total = events
+            .iter()
+            .find_map(|e| match *e {
+                Event::Objective(ObjectiveEvent::ObjectiveCaptured { team: 0, gold, .. }) => {
+                    Some(gold)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(total, 50);
+        assert_eq!(bounty(&events), [(1, 18), (3, 16), (5, 16)]);
+    }
+
+    #[test]
+    fn fold_treant_shares_xp_with_the_nearby_ally() {
+        let (_, events) = capture(
+            Arena::HalcyonFold,
+            FOLD_CAMP_FIRST_SPAWN_TICK,
+            EntityTemplate::HfTreant,
+        );
+        let xp: Vec<_> = events
+            .iter()
+            .filter_map(|e| match *e {
+                Event::Progression(ProgressionEvent::XpGain { id, amount, .. }) => {
+                    Some((id, amount))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(xp.len(), 2);
+        assert!(xp[0].1 > 0.);
+        assert_eq!(xp, [(1, xp[0].1), (3, xp[0].1)]);
+        assert!(
+            bounty(&events)
+                .iter()
+                .any(|&(id, gold)| id == 1 && gold > 0)
+        );
+    }
+
+    #[test]
+    fn wave_last_hits_publish_gold_and_xp_in_each_arena() {
+        for arena in Arena::ALL {
+            let mut ledger = spawn(
+                arena,
+                match arena {
+                    Arena::HalcyonFold => FOLD_MINION_WAVE_START,
+                    Arena::Aral => ARAL_PREP_TICKS,
+                    Arena::Blitz => BLITZ_WAVE_START,
+                    Arena::SovereignsRise => SOVEREIGNS_5V5_PREP_TICKS,
+                },
+            );
+            for _ in 0..40 * TICK_HZ {
+                if ledger.coverage.minions_spawned > 0 {
+                    break;
+                }
+                checked_step(&mut ledger);
+            }
+            let i = ledger
+                .world
+                .entities
+                .iter()
+                .position(|e| e.kind == Kind::Minion && e.team == 1)
+                .unwrap_or_else(|| panic!("{arena:?} no wave"));
+            if arena == Arena::Blitz {
+                while ledger.world.tick < BLITZ_PREP_TICKS {
+                    checked_step(&mut ledger);
+                }
+            }
+            ledger
+                .world
+                .entities
+                .set_position(i, Position { x: 0., y: 4. });
+            let events = last_hit(&mut ledger, arena, i);
+            let mut gold = Vec::new();
+            let mut xp = Vec::new();
+            for e in &events {
+                match *e {
+                    Event::Progression(ProgressionEvent::GoldAward {
+                        id,
+                        amount,
+                        reward: RewardSource::Bounty | RewardSource::LaneLastHit,
+                    }) => gold.push((id, 2 * amount)),
+                    Event::Progression(ProgressionEvent::AmbientGold { id, payout }) => {
+                        gold.push((id, payout.half_coins));
+                    }
+                    Event::Progression(ProgressionEvent::XpGain {
+                        id,
+                        amount,
+                        reward: RewardSource::Bounty,
+                    }) => {
+                        xp.push((id, amount));
+                    }
+                    _ => {}
+                }
+            }
+            // Half-coins preserve the fractional proximity payouts. Only Blitz
+            // shares the opening wave's XP with the third, distant teammate.
+            let (coins, recipients, share): (_, &[u32], _) = match arena {
+                Arena::HalcyonFold => ([(1, 80), (3, 40)], &[1, 3], 4.8),
+                Arena::Aral => ([(1, 140), (3, 105)], &[1, 3], 12_f32 * 1.2 / 2.),
+                Arena::Blitz => ([(1, 70), (3, 52)], &[1, 3, 5], 10.5),
+                Arena::SovereignsRise => ([(1, 70), (2, 35)], &[1, 2], 4.8),
+            };
+            assert_eq!(gold, coins, "{arena:?}");
+            assert_eq!(
+                xp,
+                recipients.iter().map(|&id| (id, share)).collect::<Vec<_>>(),
+                "{arena:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_aral_vain_turret_removes_one_guard_in_either_order() {
+        let base = halcyon_sim::ARAL_FIRST_STATIC_ACTOR + u32::from(halcyon_sim::ARAL_SIDE_SLOTS);
+        let crystal = base + 1;
+        for order in [[3, 4], [4, 3]] {
+            let mut ledger = NonHeroLedger::observe(Arena::Aral.world(), "Vain", false);
+            for slot in [7, 6, 5].into_iter().chain(order) {
+                let blocked = ledger.apply_direct_damage(crystal, 50.);
+                assert!(blocked.iter().any(|e| matches!(e,
+                    Event::Combat(CombatEvent::Feedback {
+                        actor,
+                        feedback: halcyon_sim::CombatFeedback::Timed {
+                            effect: halcyon_sim::FeedbackEffect::StructureProtection, ..
+                        },
+                    }) if *actor == crystal
+                )));
+                assert_eq!(ledger.actors[&crystal].hp, ledger.actors[&crystal].max_hp);
+                let tower = base + slot;
+                let events = ledger.apply_direct_damage(tower, 100_000.);
+                assert!(events.iter().any(|e| matches!(e,
+                    Event::Combat(CombatEvent::AralTurret { tower: id, change: TurretEffect::Fall { .. } })
+                        if *id == tower
+                )));
+                assert!(!ledger.actors[&tower].alive);
+            }
+            assert_eq!(ledger.coverage.towers_killed, 5);
+            ledger.apply_direct_damage(crystal, 100_000.);
+            assert_eq!(ledger.coverage.crystals_killed, 1);
+            assert!(ledger.mismatches.is_empty(), "{:?}", ledger.mismatches);
+        }
+    }
+
+    fn cast(ledger: &mut NonHeroLedger, slot: AbilitySlot, target: CastTarget) {
+        ledger
+            .world
+            .command(ledger.world.entities[0].id, Command::Cast { slot, target })
+            .unwrap();
+    }
+
+    #[test]
+    fn armed_trap_retains_ownership_after_the_caster_dies() {
+        let mut w = Arena::Aral.world();
+        w.entities.set_gold(0, STARTING_GOLD);
+        let instance = w
+            .purchase(1, BasicItem::ScoutTrap)
+            .unwrap()
+            .granted
+            .instance;
+        let point = Position { x: 0., y: 5. };
+        w.entities.set_position(0, point);
+        w.command(1, Command::DeployScoutTrap { instance }).unwrap();
+        let trap = *w.vision_devices().next().unwrap();
+        let mut roster = ledger::Roster::observe(&w, Arena::Aral, SUBJECT_HERO);
+        for _ in 0..2 * TICK_HZ {
+            let events = w.step();
+            roster.check(&w, &events);
+        }
+        assert!(w.scout_device_stealthed(&trap));
+        assert!(w.sees_scout_device(0, &trap));
+        assert!(!w.sees_scout_device(1, &trap));
+        let death = w.apply_true_damage(1, 100_000.);
+        roster.check(&w, &death);
+        assert_eq!(w.entities.hp(0), 0.);
+        w.entities.set_position(1, point);
+        let mut hit_ticks = vec![];
+        for _ in 0..2 * TICK_HZ {
+            let events = w.step();
+            roster.check(&w, &events);
+            for e in events {
+                if let Event::Combat(CombatEvent::Damage {
+                    source: 1,
+                    target: 2,
+                    effect: ImpactEffect::ScoutTrap,
+                    ..
+                }) = e
+                {
+                    hit_ticks.push(w.tick);
+                }
+            }
+        }
+        assert_eq!(hit_ticks, [67]);
+        assert!(w.vision_devices().all(|d| d.id != trap.id));
+    }
+
+    #[test]
+    fn fortress_wolves_expire_once_without_reaping_a_killed_wolf_twice() {
+        let mut ledger = NonHeroLedger::observe(ledger::field("Fortress"), "wolves", false);
+        cast(&mut ledger, AbilitySlot::C, CastTarget::SelfCast);
+        let mut deaths = Vec::new();
+        for _ in 0..TICK_HZ {
+            checked_step(&mut ledger);
+        }
+        let wolves: Vec<_> = ledger
+            .actors
+            .iter()
+            .filter(|(_, a)| a.type_id == Child::FortressMinion.as_raw())
+            .map(|(&id, _)| id)
+            .collect();
+        assert_eq!(wolves.len(), 3);
+        let mut record = |events: Vec<Event>| {
+            for e in events {
+                if let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = e
+                    && wolves.contains(&id)
+                {
+                    deaths.push(id);
+                }
+            }
+        };
+        record(ledger.apply_direct_damage(wolves[0], 100_000.));
+        for _ in 0..10 * TICK_HZ {
+            record(checked_step(&mut ledger));
+        }
+        deaths.sort_unstable();
+        assert_eq!(deaths, wolves);
+        assert!(wolves.iter().all(|id| !ledger.actors[id].alive));
+    }
+
+    #[test]
+    fn petal_combustion_retires_only_the_consumed_munion_and_reseeds() {
+        let mut ledger = NonHeroLedger::observe(ledger::field("Petal"), "munion", false);
+        let origin = ledger.world.entities.position(0);
+        cast(&mut ledger, AbilitySlot::A, CastTarget::Point(origin));
+        for _ in 0..2 * TICK_HZ {
+            checked_step(&mut ledger);
+        }
+        let id = *ledger
+            .actors
+            .iter()
+            .find(|(_, a)| a.type_id == Child::PetalMinion.as_raw() && a.alive)
+            .unwrap()
+            .0;
+        cast(&mut ledger, AbilitySlot::C, CastTarget::SelfCast);
+        let events: Vec<_> = (0..TICK_HZ / 2)
+            .flat_map(|_| checked_step(&mut ledger))
+            .collect();
+        let retirement = Event::Lifecycle(LifecycleEvent::Death { id, killer: 1 });
+        assert_eq!(events.iter().filter(|e| **e == retirement).count(), 1);
+        assert!(!ledger.actors[&id].alive);
+        assert!(
+            ledger
+                .world
+                .active_combat_children()
+                .any(|c| c.template == Child::PetalSeed && c.owner == 1)
+        );
+    }
+
+    #[test]
+    fn igniting_goop_keeps_the_child_and_publishes_burning_contacts() {
+        let mut ledger = NonHeroLedger::observe(ledger::field("Hero010"), "Goop", false);
+        let mut roster = ledger::Roster::observe(&ledger.world, Arena::Aral, "Hero010");
+        let point = CastTarget::Point(ledger.world.entities.position(1));
+        cast(&mut ledger, AbilitySlot::B, point);
+        let mut pool = None;
+        let mut burning = false;
+        let mut hits = 0;
+        for tick in 0..10 * TICK_HZ {
+            if tick == TICK_HZ {
+                cast(&mut ledger, AbilitySlot::A, point);
+            }
+            let events = checked_step(&mut ledger);
+            roster.check(&ledger.world, &events);
+            if let Some(c) = ledger
+                .world
+                .active_combat_children()
+                .find(|c| c.template == Child::SkaarfGoop)
+            {
+                assert_eq!(*pool.get_or_insert(c.id), c.id);
+                if tick < TICK_HZ {
+                    assert!(!c.active_phase);
+                }
+                burning |= c.active_phase;
+            }
+            hits += events
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        Event::HeroAbility(HeroAbilityEvent::SkaarfPoolContact {
+                            target: 2,
+                            burning: true,
+                            ..
+                        })
+                    )
+                })
+                .count();
+        }
+        assert!(
+            pool.is_some() && burning && hits > 0,
+            "{pool:?} {burning} {hits}"
+        );
+        assert!(
+            ledger
+                .world
+                .active_combat_children()
+                .all(|c| Some(c.id) != pool)
+        );
+    }
+
+    #[test]
+    fn fish_food_snaps_before_periodic_damage_on_both_targets() {
+        let mut ledger = NonHeroLedger::observe(ledger::field("Lorelai"), "Fish Food", false);
+        let mut roster = ledger::Roster::observe(&ledger.world, Arena::Aral, "Lorelai");
+        let point = CastTarget::Point(ledger.world.entities.position(1));
+        cast(&mut ledger, AbilitySlot::A, point);
+        let mut hits = Vec::new();
+        let mut spawned = false;
+        for _ in 0..10 * TICK_HZ {
+            let events = checked_step(&mut ledger);
+            roster.check(&ledger.world, &events);
+            spawned |= ledger
+                .world
+                .active_combat_children()
+                .any(|c| c.template == Child::LorelaiFishFood);
+            for event in events {
+                if let Event::Combat(CombatEvent::Damage {
+                    source: 1,
+                    target,
+                    effect: ImpactEffect::LorelaiFishFood { snap, .. },
+                    ..
+                }) = event
+                {
+                    hits.push((target, snap));
+                }
+            }
+        }
+        assert!(spawned);
+        assert_eq!(&hits[..4], &[(2, true), (4, true), (2, false), (4, false)]);
+        assert!(hits[4..].iter().all(|&(_, snap)| !snap));
+        assert!(
+            !ledger
+                .world
+                .active_combat_children()
+                .any(|c| c.template == Child::LorelaiFishFood)
+        );
+    }
+}
