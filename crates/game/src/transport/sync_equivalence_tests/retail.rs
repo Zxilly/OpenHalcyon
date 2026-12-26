@@ -944,3 +944,6 @@ async fn rejoining_camera_retains_both_shreds_and_their_separate_deadlines() {
         );
     }
 }
+
+#[path = "combat_continuity.rs"]
+mod combat_continuity;

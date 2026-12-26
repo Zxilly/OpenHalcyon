@@ -4079,6 +4079,22 @@ pub(super) fn replay_client(id: &str) -> (Client, usize) {
     (replay.client, start)
 }
 
+/// Pause a captured sequence before the next server tick for interruption tests.
+pub(super) fn replay_client_until(id: &str, ticks: u64, purchases: &[u32]) -> (Client, usize) {
+    let mut fixture = load(id);
+    assert!(ticks <= fixture.step_ticks);
+    fixture.step_ticks = ticks;
+    fixture.pre_state.items.extend_from_slice(purchases);
+    let (replay, start) = run_action(&fixture);
+    (replay.client, start)
+}
+
+/// Read the recording seat's messages when a private reply differs from the broadcast.
+pub(super) fn replay_observer(id: &str) -> Vec<Message> {
+    let (mut replay, _) = run_action(&load(id));
+    replay.observer.as_mut().unwrap().drain()
+}
+
 fn assert_micro_trace(id: &str) {
     let fixture = load(id);
     if let Err(diff) = check(&fixture, &replay(&fixture)) {
