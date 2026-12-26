@@ -1,0 +1,139 @@
+{
+  "id": "aral_blackfeather_level_11_departure",
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    88285,
+    88625
+  ],
+  "mode": "aral",
+  "subject_hero": "Blackfeather",
+  "viewer": "enemy",
+  "level": 11,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "advance_to_respawn"
+  },
+  "step_ticks": 41,
+  "expected_sequence": [
+    {
+      "opcode": "ActionActorRespawn",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Extended",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 251
+      },
+      "duration_bits": 16384,
+      "grant_stacks": 7,
+      "capture_instance": 12716
+    },
+    {
+      "opcode": "ActionApplyBuff_Extended",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 174
+      },
+      "duration_bits": 15872,
+      "grant_stacks": 1,
+      "capture_instance": 12717
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 173
+      },
+      "duration_bits": 48128,
+      "capture_instance": 12718
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 253
+      },
+      "duration_bits": 17664,
+      "capture_instance": 12724
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 253
+      },
+      "duration_bits": 17664,
+      "capture_instance": 12730
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 253
+      },
+      "duration_bits": 17664,
+      "capture_instance": 12740
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 253
+      },
+      "duration_bits": 17664,
+      "capture_instance": 12747
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 253
+      },
+      "duration_bits": 17664,
+      "capture_instance": 12752
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 253
+      },
+      "duration_bits": 17664,
+      "capture_instance": 12761
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 253
+      },
+      "duration_bits": 17664,
+      "capture_instance": 12764
+    }
+  ],
+  "forbidden_opcodes": []
+}

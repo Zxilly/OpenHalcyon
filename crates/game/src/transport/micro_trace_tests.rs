@@ -259,6 +259,8 @@ struct MicroPreState {
     #[serde(default)]
     target_last_hits: u8,
     #[serde(default)]
+    target_rebooting: bool,
+    #[serde(default)]
     target_deaths: u8,
     target_hero: Option<String>,
     target_position: Option<[f32; 2]>,
@@ -426,6 +428,9 @@ enum MicroAction {
     ReenterSight,
     /// The subject lands the last hit on a minion of the first enemy wave.
     KillLaneMinion,
+    KillLeadMinion,
+    KillRangedMinion,
+    KillSiegeMinion,
     /// The subject learns or upgrades an ability slot (`0x043A`).
     LearnAbility {
         slot: u8,
@@ -1777,6 +1782,9 @@ impl Replay {
                     } | MicroAction::ChargersThenFountain { .. }
                         | MicroAction::CastStunOnAttackingTarget { .. }
                         | MicroAction::KillLaneMinion
+                        | MicroAction::KillLeadMinion
+                        | MicroAction::KillRangedMinion
+                        | MicroAction::KillSiegeMinion
                         | MicroAction::BasicAttack
                 )
             {
@@ -2274,17 +2282,43 @@ impl Replay {
             }));
             assert_ne!(self.subject_position(), from, "the subject never walked");
         }
-        if matches!(
-            fixture.action,
-            MicroAction::KillLaneMinion | MicroAction::TurretKillMinion
-        ) {
-            self.await_enemy_minion(fixture.mode);
+        match fixture.action {
+            MicroAction::KillLaneMinion | MicroAction::TurretKillMinion => {
+                self.await_enemy_minion(fixture.mode)
+            }
+            MicroAction::KillLeadMinion => self.await_enemy_wave(Some(EntityTemplate::LeadMinion)),
+            MicroAction::KillRangedMinion => {
+                self.await_enemy_wave(Some(EntityTemplate::MinionRange5v5))
+            }
+            MicroAction::KillSiegeMinion => {
+                self.await_enemy_wave(Some(EntityTemplate::MinionSiege5v5))
+            }
+            _ => {}
         }
         if matches!(
             fixture.action,
             MicroAction::KillHeroWithTwoAssists | MicroAction::KillHeroWithOneAssist
         ) {
             let target = self.target;
+            if state.target_rebooting {
+                let events = self
+                    .client
+                    .room
+                    .lock()
+                    .unwrap()
+                    .world
+                    .apply_true_damage(target, f32::MAX);
+                self.publish(events);
+                assert!(matches!(
+                    self.client
+                        .room
+                        .lock()
+                        .unwrap()
+                        .world
+                        .alpha_reboot_timer(target),
+                    Some(halcyon_sim::AlphaRebootTimer::Rebooting { .. })
+                ));
+            }
             let ally = self.ally;
             let ally2 = self.ally2;
             let target_seat = self.target_index();
@@ -3020,6 +3054,12 @@ impl Replay {
 
     /// Take the first enemy minion to spawn as the target.
     fn await_enemy_minion(&mut self, mode: MicroMode) {
+        let template =
+            matches!(mode, MicroMode::Rise5v5Solo).then_some(EntityTemplate::MinionMelee5v5);
+        self.await_enemy_wave(template);
+    }
+
+    fn await_enemy_wave(&mut self, template: Option<EntityTemplate>) {
         for _ in 0..FIRST_WAVE_LIMIT_TICKS {
             {
                 let room = self.client.room.lock().unwrap();
@@ -3029,8 +3069,7 @@ impl Replay {
                     entities[index].kind == Kind::Minion
                         && entities[index].team != team
                         && entities.hp(index) > 0.
-                        && (!matches!(mode, MicroMode::Rise5v5Solo)
-                            || entities[index].type_id == EntityTemplate::MinionMelee5v5.as_raw())
+                        && template.is_none_or(|t| entities[index].type_id == t.as_raw())
                 }) {
                     self.target = entities[minion].id;
                     return;
@@ -3787,7 +3826,10 @@ impl Replay {
             }
             MicroAction::CrossFog => self.cross_fog(false),
             MicroAction::ReenterSight => self.cross_fog(true),
-            MicroAction::KillLaneMinion => self.kill_lane_minion(),
+            MicroAction::KillLaneMinion
+            | MicroAction::KillLeadMinion
+            | MicroAction::KillRangedMinion
+            | MicroAction::KillSiegeMinion => self.kill_lane_minion(),
             MicroAction::LearnAbility { slot } => self.command(Command::Learn(ability_slot(slot))),
             MicroAction::FlaskAbsorbHits { hits } => self.flask_absorb_hits(hits),
             MicroAction::CastStunOnAttackingTarget { slot, x, z } => {
@@ -10579,4 +10621,274 @@ async fn micro_trace_aral_ylva_reappears() {
 #[tokio::test]
 async fn micro_trace_aral_blackfeather_reappears() {
     assert_reentry("aral_blackfeather_reappears");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_varya_siege_credit() {
+    assert_micro_trace("rise_solo_varya_siege_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_varya_ranged_credit() {
+    assert_micro_trace("rise_solo_varya_ranged_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_baron_ranged_credit() {
+    assert_micro_trace("rise_solo_baron_ranged_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_baron_siege_credit() {
+    assert_micro_trace("rise_solo_baron_siege_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_idris_ranged_credit() {
+    assert_micro_trace("rise_solo_idris_ranged_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_breaks_idris_opening() {
+    assert_stun_interrupts("aral_varya_breaks_idris_opening", 21);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_lead_credit() {
+    assert_micro_trace("aral_idris_lead_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_lead_credit() {
+    assert_micro_trace("aral_lance_lead_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_level_9_departure() {
+    assert_public_shop("aral_lyra_level_9_departure", 11731);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_chargers_lifespring() {
+    assert_micro_trace("aral_lyra_chargers_lifespring");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_level_9_departure() {
+    assert_public_shop("aral_varya_level_9_departure", 12042);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_level_10_departure() {
+    assert_public_shop("aral_lance_level_10_departure", 12337);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_level_10_departure() {
+    assert_respawn_pulses("aral_alpha_level_10_departure");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_level_12_departure() {
+    assert_respawn_pulses("aral_idris_level_12_departure");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_interrupts_idris_final_build() {
+    assert_stun_interrupts("aral_varya_interrupts_idris_final_build", 20);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_interrupts_ylva() {
+    assert_stun_interrupts("aral_amael_interrupts_ylva", 16);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_reim_lead_credit() {
+    assert_micro_trace("aral_reim_lead_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_reappears() {
+    assert_reentry("aral_amael_reappears");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_second_reim_punch() {
+    assert_stun_interrupts("aral_amael_second_reim_punch", 13);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_level_6_departure() {
+    assert_respawn_pulses("aral_ylva_level_6_departure");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_reim_level_9_departure() {
+    assert_respawn_pulses("aral_reim_level_9_departure");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_opening_upgrades() {
+    assert_micro_trace("aral_lance_opening_upgrades");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_level_4_departure() {
+    assert_respawn_pulses("aral_rona_level_4_departure");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_glaive_level_7_departure() {
+    assert_respawn_pulses("aral_glaive_level_7_departure");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_lead_credit() {
+    assert_micro_trace("aral_amael_lead_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_level_7_departure() {
+    assert_public_shop("aral_ringo_level_7_departure", 8416);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_steel_sins() {
+    assert_micro_trace("aral_lorelai_steel_sins");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_twin_bits() {
+    assert_micro_trace("aral_ringo_twin_bits");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_opening_upgrades() {
+    assert_micro_trace("aral_blackfeather_opening_upgrades");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_salvo_infusion() {
+    assert_micro_trace("aral_ringo_salvo_infusion");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_lead_credit() {
+    assert_micro_trace("aral_karas_lead_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_lead_credit() {
+    assert_micro_trace("aral_rona_lead_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_level_10_departure() {
+    assert_public_shop("aral_karas_level_10_departure", 9295);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_level_11_departure() {
+    assert_public_shop("aral_blackfeather_level_11_departure", 12718);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_level_12_departure() {
+    assert_respawn_pulses("aral_lorelai_level_12_departure");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_opening_pair() {
+    assert_micro_trace("aral_baptiste_opening_pair");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_magnus_second_saw_stun() {
+    assert_stun_interrupts("aral_magnus_second_saw_stun", 14);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_saw_level_5_departure() {
+    assert_respawn_pulses("aral_saw_level_5_departure");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_salvo_eulogies() {
+    assert_micro_trace("aral_caine_salvo_eulogies");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_level_6_departure() {
+    assert_public_shop("aral_varya_level_6_departure", 6788);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_yates_level_6_departure() {
+    assert_respawn_pulses("aral_yates_level_6_departure");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_reappears() {
+    assert_reentry("aral_skaarf_reappears");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_lead_credit() {
+    assert_micro_trace("aral_skaarf_lead_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_lead_credit() {
+    assert_micro_trace("aral_caine_lead_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_level_8_departure() {
+    assert_public_shop("aral_skaarf_level_8_departure", 9558);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_level_10_departure() {
+    assert_respawn_pulses("aral_caine_level_10_departure");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skye_salvo_boots() {
+    assert_micro_trace("aral_skye_salvo_boots");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_level_7_departure() {
+    assert_public_shop("aral_ylva_level_7_departure", 9654);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_level_7_departure() {
+    assert_public_shop("aral_gwen_level_7_departure", 10004);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_shatterglass_chargers() {
+    assert_micro_trace("aral_gwen_shatterglass_chargers");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skye_level_7_departure() {
+    assert_respawn_pulses("aral_skye_level_7_departure");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_lead_credit() {
+    assert_micro_trace("aral_blackfeather_lead_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skye_lead_credit() {
+    assert_micro_trace("aral_skye_lead_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_lyra_varya_first_alpha() {
+    assert_micro_trace("aral_lance_lyra_varya_first_alpha");
 }

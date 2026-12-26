@@ -228,6 +228,7 @@ class Slice(NamedTuple):
     check_cast_fields: bool = False
     stack_definition: int | None = None
     respawn_pulses: bool = False
+    check_resource_mode: bool = False
 
 
 def state(**changes) -> dict:
@@ -278,14 +279,16 @@ def assisted_kill(name: str, capture: str, rows: tuple[int, int], actor: int, he
                   level: int, target: int, victim: str, ally: int, second: int | None = None,
                   *, first_blood: bool = False, last_hits: int = 0,
                   prior_victim: str | None = None, prior_deaths: int = 0,
-                  double_kill: bool = False, subject_died: bool = False) -> Slice:
+                  double_kill: bool = False, subject_died: bool = False,
+                  rebooting: bool = False) -> Slice:
     counters = (GOLD, KILLS, DEATHS, ASSISTS, ASSIST_STREAK)
-    if prior_victim or prior_deaths:
+    if prior_victim or prior_deaths or rebooting:
         counters += (TOTAL_CS,)
     return Slice(name, capture, rows, actor,
                  (ACTOR_DEATH, APPLY_BUFF_COMPACT, MODIFY_ATTRIBUTE, MODIFY_RESOURCE),
                  "aral", hero, level, state(position=[0., 0.], target_hero=victim, target_position=[1.5, 0.],
                                             first_blood_taken=not first_blood and not prior_deaths,
+                                            **({"target_rebooting": True} if rebooting else {}),
                                             **({"prior_double_kill": True} if double_kill else {}),
                                             **({"subject_died": True} if subject_died else {}),
                                             **({"target_deaths": prior_deaths} if prior_deaths else {}),
@@ -297,7 +300,7 @@ def assisted_kill(name: str, capture: str, rows: tuple[int, int], actor: int, he
                  ally=ally, second_ally=second, ally_opcodes=(MODIFY_RESOURCE,),
                  buffs=frozenset({61}), bind_instances=frozenset({61}), check_grant_durations=True,
                  attributes=frozenset({41, 42}), resources=frozenset((r, 1) for r in counters),
-                 exact_resources=counters, check_delta_bits=True)
+                 exact_resources=counters, check_delta_bits=True, check_resource_mode=rebooting)
 
 
 def flask_pulses(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str,
@@ -385,6 +388,12 @@ def lane_bounty(name: str, capture: str, rows: tuple[int, int], actor: int, hero
                  target_opcodes=(ACTOR_DEATH, APPLY_BUFF_COMPACT), check_killer=True,
                  buffs=frozenset({61}), bind_instances=frozenset({61}), check_grant_durations=True,
                  resources=frozenset((r, 1) for r in counters), exact_resources=counters, check_delta_bits=True)
+
+
+def wave_credit(name: str, capture: str, row: int, actor: int, hero: str, level: int,
+                viewer: str, minion: int, kind: str) -> Slice:
+    spec = lane_bounty(name, capture, (row, row + 5), actor, hero, level, viewer, minion)
+    return spec._replace(action={"kind": kind}, check_resource_mode=True)
 
 
 SLICES = (
@@ -3042,6 +3051,106 @@ SLICES = (
     Slice("aral_blackfeather_reappears", ARAL_2F70, (35527, 35752), 1505,
           (MODIFY_VISIBILITY,), "aral", "Idris", 7, state(target_hero="Blackfeather"),
           {"kind": "reenter_sight"}, 1, target=1501, target_opcodes=(MODIFY_VISIBILITY,)),
+    wave_credit("rise_solo_varya_siege_credit", RISE, 16473, 1518, "Varya", 1,
+                "subject", 8470, "kill_siege_minion"),
+    wave_credit("rise_solo_varya_ranged_credit", RISE, 16804, 1518, "Varya", 1,
+                "subject", 8506, "kill_ranged_minion"),
+    wave_credit("rise_solo_baron_ranged_credit", RISE, 40872, 1523, "Baron", 2,
+                "subject", 11855, "kill_ranged_minion"),
+    wave_credit("rise_solo_baron_siege_credit", RISE, 41840, 1523, "Baron", 2,
+                "subject", 11777, "kill_siege_minion"),
+    wave_credit("rise_solo_idris_ranged_credit", RISE, 42728, 1522, "Idris", 2,
+                "subject", 9808, "kill_ranged_minion"),
+    stun_sweep("aral_varya_breaks_idris_opening", ARAL, (7799, 7821), 1504, "Varya", 4,
+               1500, "Idris", [512, 459, 472, 477], [477, 459, 459, 459, 459, 494],
+               {"kind": "cast_point_ability", "slot": 0, "rank": 2, "x": 10.0, "z": 0.0}, "enemy",
+               origin=(-8.949708938598633, 0.5452708601951599), talent_slot=0, talent_level=20),
+    wave_credit("aral_idris_lead_credit", ARAL, 16376, 1500, "Idris", 5,
+                "teammate", 4916, "kill_lead_minion"),
+    wave_credit("aral_lance_lead_credit", ARAL, 43994, 1505, "Lance", 8,
+                "enemy", 8773, "kill_lead_minion"),
+    respawn_run("aral_lyra_level_9_departure", ARAL, (61764, 62191), 1502, "Lyra", 9, "enemy"),
+    shop_pair("aral_lyra_chargers_lifespring", ARAL, (62322, 63404), 1502, "Lyra", 9,
+              "enemy", [538, 462, 472, 473, 523, 509, 477], (490, 504), (273, 275, 277, 300), upgrade=True),
+    respawn_run("aral_varya_level_9_departure", ARAL, (64992, 65367), 1504, "Varya", 9, "enemy"),
+    respawn_run("aral_lance_level_10_departure", ARAL, (67585, 67889), 1505, "Lance", 10, "enemy"),
+    respawn_run("aral_alpha_level_10_departure", ARAL, (73435, 73924), 1501, "Alpha", 10, "teammate"),
+    respawn_run("aral_idris_level_12_departure", ARAL, (96811, 97179), 1500, "Idris", 12, "teammate"),
+    stun_sweep("aral_varya_interrupts_idris_final_build", ARAL, (100964, 100985), 1504, "Varya", 12,
+               1500, "Idris", [512, 459, 472, 477, 465, 509, 474, 511, 459, 459], [477, 459, 459, 459, 459, 494, 512, 509, 478, 501, 539, 511, 462, 496, 509],
+               {"kind": "cast_point_ability", "slot": 0, "rank": 5, "x": 10.0, "z": 0.0}, "enemy",
+               origin=(-65.91912841796875, 19.05315399169922), talent_slot=0, talent_level=20, target_consumed_infusion=2007),
+    stun_sweep("aral_amael_interrupts_ylva", ARAL_8033, (6464, 6484), 1504, "Amael", 4,
+               1503, "Ylva", [502, 518, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495], [505, 500],
+               {"kind": "cast_amael_super_punch_release", "rank": 2, "x": 5.0, "z": 0.0, "empowered": True}, "enemy",
+               origin=(-0.10081449151039124, 3.061352491378784), talent_slot=0, talent_level=20),
+    wave_credit("aral_reim_lead_credit", ARAL_8033, 12483, 1505, "Reim", 5,
+                "teammate", 4708, "kill_lead_minion"),
+    Slice("aral_amael_reappears", ARAL_8033, (17807, 18150), 1501,
+          (MODIFY_VISIBILITY,), "aral", "Kinetic", 5, state(target_hero="Amael"),
+          {"kind": "reenter_sight"}, 1, target=1504, target_opcodes=(MODIFY_VISIBILITY,)),
+    stun_sweep("aral_amael_second_reim_punch", ARAL_8033, (19787, 19801), 1504, "Amael", 6,
+               1505, "Reim", [502, 518, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495], [490, 459, 459],
+               {"kind": "cast_amael_super_punch_release", "rank": 3, "x": 5.0, "z": 0.0, "empowered": True}, "enemy",
+               origin=(43.130462646484375, 5.7118940353393555), talent_slot=0, talent_level=20),
+    respawn_run("aral_ylva_level_6_departure", ARAL_8033, (21381, 21683), 1503, "Ylva", 6, "teammate"),
+    respawn_run("aral_reim_level_9_departure", ARAL_8033, (42938, 43240), 1505, "Reim", 9, "teammate"),
+    shop_pair("aral_lance_opening_upgrades", ARAL_B98D, (2821, 2860), 1501, "Lance", 4,
+              "enemy", [], (505, 500), (327, 325, 329)),
+    respawn_run("aral_rona_level_4_departure", ARAL_B98D, (8274, 8602), 1502, "Hero016", 4, "subject"),
+    respawn_run("aral_glaive_level_7_departure", ARAL_B98D, (22119, 22512), 1504, "Glaive", 7, "teammate"),
+    wave_credit("aral_amael_lead_credit", ARAL_B98D, 23750, 1500, "Amael", 6,
+                "teammate", 6439, "kill_lead_minion"),
+    respawn_run("aral_ringo_level_7_departure", ARAL_B98D, (25400, 25661), 1505, "Ringo", 7, "enemy"),
+    shop_pair("aral_lorelai_steel_sins", ARAL_8454, (1746, 1799), 1502, "Lorelai", 4,
+              "subject", [], (505, 461)),
+    shop_pair("aral_ringo_twin_bits", ARAL_8454, (1840, 1878), 1503, "Ringo", 4,
+              "teammate", [490], (459, 459)),
+    shop_pair("aral_blackfeather_opening_upgrades", ARAL_8454, (2680, 2721), 1505, "Blackfeather", 4,
+              "enemy", [], (505, 500), (327, 325, 329)),
+    shop_pair("aral_ringo_salvo_infusion", ARAL_8454, (45844, 46036), 1503, "Ringo", 9,
+              "teammate", [490, 459, 459, 465, 465], (463, 494)),
+    wave_credit("aral_karas_lead_credit", ARAL_8454, 47021, 1504, "Karas", 9,
+                "enemy", 7993, "kill_lead_minion"),
+    wave_credit("aral_rona_lead_credit", ARAL_8454, 54437, 1501, "Hero016", 11,
+                "teammate", 8518, "kill_lead_minion"),
+    respawn_run("aral_karas_level_10_departure", ARAL_8454, (56412, 56727), 1504, "Karas", 10, "enemy"),
+    respawn_run("aral_blackfeather_level_11_departure", ARAL_8454, (88285, 88625), 1505, "Blackfeather", 11, "enemy"),
+    respawn_run("aral_lorelai_level_12_departure", ARAL_8454, (97643, 98017), 1502, "Lorelai", 12, "subject"),
+    shop_pair("aral_baptiste_opening_pair", ARAL_36D9, (3038, 3288), 1500, "Baptiste", 4,
+              "enemy", [], (505, 499), (326, 325, 329)),
+    stun_sweep("aral_magnus_second_saw_stun", ARAL_36D9, (7594, 7609), 1502, "Magnus", 4,
+               1505, "SAW", [462, 512, 472], [505, 500],
+               {"kind": "cast_point_ability", "slot": 1, "rank": 2, "x": 8.0, "z": 0.0}, "enemy",
+               origin=(20.36033058166504, 3.6608502864837646)),
+    respawn_run("aral_saw_level_5_departure", ARAL_36D9, (11678, 12050), 1505, "SAW", 5, "teammate"),
+    shop_pair("aral_caine_salvo_eulogies", ARAL_2BEC, (20659, 20701), 1503, "Caine", 7,
+              "teammate", [505, 461, 481, 481, 481, 481, 464], (463, 499), (326, 325, 329)),
+    respawn_run("aral_varya_level_6_departure", ARAL_2BEC, (23255, 23532), 1502, "Varya", 6, "enemy"),
+    respawn_run("aral_yates_level_6_departure", ARAL_2BEC, (25637, 26034), 1504, "Yates", 6, "subject"),
+    Slice("aral_skaarf_reappears", ARAL_2BEC, (25744, 26122), 1504,
+          (MODIFY_VISIBILITY,), "aral", "Yates", 6, state(target_hero="Hero010"),
+          {"kind": "reenter_sight"}, 1, target=1501, target_opcodes=(MODIFY_VISIBILITY,)),
+    wave_credit("aral_skaarf_lead_credit", ARAL_2BEC, 27706, 1501, "Hero010", 7,
+                "enemy", 6619, "kill_lead_minion"),
+    wave_credit("aral_caine_lead_credit", ARAL_2BEC, 36180, 1503, "Caine", 8,
+                "teammate", 7410, "kill_lead_minion"),
+    respawn_run("aral_skaarf_level_8_departure", ARAL_2BEC, (36883, 37218), 1501, "Hero010", 8, "enemy"),
+    respawn_run("aral_caine_level_10_departure", ARAL_2BEC, (51204, 51655), 1503, "Caine", 10, "teammate"),
+    shop_pair("aral_skye_salvo_boots", ARAL_2F70, (20688, 21988), 1502, "Skye", 6,
+              "teammate", [512, 475, 538], (463, 477), (274,)),
+    respawn_run("aral_ylva_level_7_departure", ARAL_2F70, (31043, 31259), 1504, "Ylva", 7, "enemy"),
+    respawn_run("aral_gwen_level_7_departure", ARAL_2F70, (33208, 33513), 1503, "Gwen", 7, "enemy"),
+    shop_pair("aral_gwen_shatterglass_chargers", ARAL_2F70, (33458, 34080), 1503, "Gwen", 7,
+              "enemy", [512, 462, 472], (465, 490), (273,), upgrade=True),
+    respawn_run("aral_skye_level_7_departure", ARAL_2F70, (34200, 34534), 1502, "Skye", 7, "teammate"),
+    wave_credit("aral_blackfeather_lead_credit", ARAL_2F70, 34780, 1501, "Blackfeather", 8,
+                "enemy", 8987, "kill_lead_minion"),
+    wave_credit("aral_skye_lead_credit", ARAL_2F70, 36933, 1502, "Skye", 8,
+                "teammate", 8988, "kill_lead_minion"),
+    # Alpha banks five last hits, then opens her alternate pool at row 12080.
+    assisted_kill("aral_lance_lyra_varya_first_alpha", ARAL, (13483, 13498), 1505, "Lance", 5,
+                  1501, "Alpha", 1502, 1504, last_hits=5, rebooting=True),
 )
 
 
@@ -3443,7 +3552,7 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
         if spec.check_delta_bits and opcode in (MODIFY_RESOURCE, MODIFY_ATTRIBUTE):
             offset = RESOURCE_DELTA_OFFSET if opcode == MODIFY_RESOURCE else ATTRIBUTE_DELTA_OFFSET
             entry["delta_bits"] = struct.unpack_from(">I", body, offset)[0]
-        if opcode == MODIFY_RESOURCE and (spec.pre_state.get("prior_victim")
+        if opcode == MODIFY_RESOURCE and (spec.check_resource_mode or spec.pre_state.get("prior_victim")
                                           or spec.pre_state.get("target_deaths")
                                           or (SELL_ITEM in spec.opcodes and spec.check_item_instances)):
             entry["resource_mode"] = body[RESOURCE_MODE_OFFSET]
