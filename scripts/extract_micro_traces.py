@@ -5,11 +5,16 @@ Each slice names a capture, the rows holding one short cause-and-effect chain
 and the acting hero. The expected sequence is always decoded from those rows,
 so a fixture cannot drift from the capture by hand edits.
 
-Row numbers are 0-based and ranges include both ends.
+Row numbers are 0-based and ranges include both ends. For packets.bin,
+count server frames only, including the plaintext acknowledgement at row
+zero. Reading these archives requires PyCryptodome.
 """
 from __future__ import annotations
 
 import argparse
+from array import array
+from functools import lru_cache
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -24,6 +29,10 @@ OPCODES = Path("crates/protocol/src/opcode.rs")
 ARAL = "20260403_150848_ff8a37e1.jsonl"
 ARAL_8033 = "20260403_192414_8033dd36.jsonl"
 ARAL_B98D = "20260403_213752_b98d3255.jsonl"
+ARAL_8454 = "20260404_192117_8454884c/packets.bin"
+ARAL_36D9 = "20260404_195042_36d93919/packets.bin"
+ARAL_2BEC = "20260404_195459_2becf48d/packets.bin"
+ARAL_2F70 = "20260404_200352_2f7085e8/packets.bin"
 RISE = "vgr_decoded.jsonl"
 
 ENTITY_SPAWN = 0x03F2
@@ -48,6 +57,7 @@ CREATE_ZONE_OF_CONTROL = 0x0421
 DESTROY_ZONE_OF_CONTROL = 0x0423
 MODIFY_COOLDOWN = 0x0428
 MODIFY_VISIBILITY = 0x042B
+MOVE_TO_CORRECTION = 0x042E
 ACTOR_UNDEAD = 0x042F
 ACTOR_DEATH = 0x0430
 ACTOR_RESPAWN = 0x0432
@@ -73,6 +83,7 @@ BUFF_REMOVALS = (CANCEL_BUFF, TIMEOUT_BUFF)
 
 # Body offsets, counted after the opcode.
 BUFF_INSTANCE_OFFSET = 10
+SPAWN_ACTOR_OFFSET = 8
 BUFF_DEFINITION_OFFSET = 14
 REMOVED_INSTANCE_OFFSET = 4
 IMPACT_SOURCE_OFFSET = 4
@@ -87,6 +98,7 @@ ZONE_RADIUS_OFFSET = 12
 ZONE_FLAG_OFFSET = 24
 PROJECTILE_OPERAND_OFFSET = 12
 POINT_PROJECTILE_OPERAND_OFFSET = 24
+DIRECTED_PROJECTILE_OPERAND_OFFSET = 40
 POINT_PROJECTILE_Y_OFFSET = 12
 POINT_PLAY_Y_OFFSET = 8
 POINT_PLAY_SELECTOR_OFFSET = 16
@@ -158,6 +170,11 @@ class Slice(NamedTuple):
     reveal_after: Optional[int] = None
     # Guard-link traces also verify the size of each decrement.
     check_decrements: bool = False
+    # Only the position and reveal immediately attached to the point cast.
+    point_cast_anchor: bool = False
+    exact_resources: tuple[int, ...] = ()
+    # Associate a gain with a hit on the tracked victim, excluding other attacks.
+    impact_resource: Optional[int] = None
 
 
 def state(**changes) -> dict:
@@ -1296,6 +1313,95 @@ SLICES = (
           (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, ITEM_GRANT),
           "aral", "Amael", 1, state(gold=2000, items=[518]),
           {"kind": "buy_item", "item_id": 516}, 27, viewer="enemy", resources=frozenset({(GOLD, -1)})),
+    # Server frame indexes include the ACK. The ground effect has its own actor.
+    Slice("aral_rona_ruptured_ground", ARAL_8454, (3180, 3358), 1501,
+          (PLAY_POINT_ABILITY, HEALTH_IMPACT, ENTITY_SPAWN, APPLY_BUFF_COMPACT, MODIFY_RESOURCE),
+          "aral", "Hero016", 4, state(position=[0.0, 0.0], target_hero="Ardan", talent_slot=2,
+                                     target_position=[6.0, 0.0], child_template=381),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 2, "x": 6.0, "z": 0.0}, 34, viewer="teammate",
+          target=1500, buffs=frozenset({574, 575, 576}), resources=frozenset({(STAMINA, 1), (FORTIFIED_HEALTH, 1)}),
+          exact_resources=(STAMINA, FORTIFIED_HEALTH), impact_resource=STAMINA),
+    Slice("aral_rona_foesplitter_overrides", ARAL_8454, (6702, 6880), 1501,
+          (PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, HEALTH_IMPACT, OVERRIDE_ABILITY, MODIFY_COOLDOWN),
+          "aral", "Hero016", 4, state(position=[0.0, 0.0], target_hero="Karas", target_position=[2.0, 0.0]),
+          {"kind": "cast_target_ability", "slot": 1}, 24, viewer="teammate", target=1504,
+          buffs=frozenset({61, 578})),
+    Slice("aral_rona_journey_boots_then_salvo", ARAL_8454, (62245, 62400), 1501,
+          (BUY_ITEM, MODIFY_RESOURCE, CANCEL_BUFF, CONSUME_ITEM, ITEM_GRANT, MODIFY_ATTRIBUTE, APPLY_BUFF_COMPACT),
+          "aral", "Hero016", 1, state(gold=2000, items=[477]),
+          {"kind": "buy_pair", "first": 489, "second": 463}, 12, viewer="teammate",
+          buffs=frozenset({274, 276, 273}), resources=frozenset({(GOLD, -1)})),
+    Slice("aral_ardan_reflex_then_travel", ARAL_8454, (72273, 72486), 1500,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, TIMEOUT_BUFF),
+          "aral", "Ardan", 12, state(position=[0.0, 0.0], items=[485, 478]),
+          {"kind": "activate_pair", "first": 485, "second": 478, "delay_ticks": 14}, 20,
+          viewer="enemy", buffs=frozenset({61, 268, 18, 279}), resources=frozenset({(BARRIER, 1)}),
+          forbidden=((CANCEL_BUFF, 268),)),
+    Slice("aral_ardan_crucible_then_seraphic_shell", ARAL_8454, (81478, 81948), 1500,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, ITEM_GRANT, APPLY_BUFF_COMPACT),
+          "aral", "Ardan", 1, state(gold=3000, items=[485, 501]),
+          {"kind": "buy_pair", "first": 488, "second": 539}, 12, viewer="enemy",
+          buffs=frozenset({341}), resources=frozenset({(GOLD, -1)})),
+    # Ardan receives the first block. Karas's timeout precedes Ardan's.
+    Slice("aral_crucible_ally_timeout", ARAL_8454, (96600, 96872), 1500,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, TIMEOUT_BUFF),
+          "aral", "Ardan", 12, state(position=[0.0, 0.0], items=[488]),
+          {"kind": "activate_item", "item_id": 488}, 34, viewer="enemy", ally=1504,
+          ally_opcodes=(APPLY_BUFF_COMPACT, MODIFY_RESOURCE, TIMEOUT_BUFF), buffs=frozenset({61, 268, 18}),
+          resources=frozenset({(BARRIER, 1)}), exact_resources=(BARRIER,), forbidden=((CANCEL_BUFF, 268),)),
+    # The two corrections at 5417..18 begin the following basic attack.
+    Slice("aral_vox_sonic_zoom_double_shot", ARAL_36D9, (5156, 5416), 1503,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, AUTO_MOVE_TO, PLAY_TARGET_ABILITY, FIRE_PROJECTILE),
+          "aral", "Vox", 4, state(position=[0.0, 0.0], target_hero="SAW", target_position=[4.0, 0.0],
+                                 talent_slot=2, pulse_before_zoom=True),
+          {"kind": "cast_point_ability", "slot": 0, "x": 2.0, "z": 0.0}, 30, viewer="enemy",
+          resources=frozenset({(ENERGY, -1)}), projectile_operands=frozenset({119})),
+    Slice("aral_vox_pulse_resonance", ARAL_36D9, (6195, 6371), 1503,
+          (MODIFY_RESOURCE, PLAY_TARGET_ABILITY, ENTITY_SPAWN, APPLY_BUFF_COMPACT, APPLY_BUFF_EXTENDED),
+          "aral", "Vox", 4, state(position=[0.0, 0.0], target_hero="SAW", talent_slot=2,
+                                 target_position=[5.0, 0.0], child_template=343),
+          {"kind": "cast_self_ability", "slot": 1, "rank": 3}, 26, viewer="enemy", target=1505,
+          target_opcodes=BUFF_GRANTS, buffs=frozenset({543, 545, 544, 548}), resources=frozenset({(ENERGY, -1)})),
+    Slice("aral_vox_wait_for_it", ARAL_36D9, (17781, 17920), 1503,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT,
+           FIRE_DIRECTED_PROJECTILE, ENTITY_SPAWN, APPLY_BUFF_EXTENDED),
+          "aral", "Vox", 6, state(position=[0.0, 0.0], child_template=343, talent_slot=2),
+          {"kind": "cast_point_ability", "slot": 2, "x": 8.0, "z": 0.0}, 24, viewer="enemy",
+          buffs=frozenset({61, 547}), point_cast_anchor=True, projectile_operands=frozenset({120}),
+          resources=frozenset({(ENERGY, -1)})),
+    Slice("aral_skaarf_spitfire_pool", ARAL_2BEC, (3173, 3375), 1501,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, FIRE_DIRECTED_PROJECTILE, ENTITY_SPAWN),
+          "aral", "Hero010", 4, state(position=[0.0, 0.0], child_template=375, talent_slot=2),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 3, "x": 7.0, "z": 0.0}, 30, viewer="enemy",
+          buffs=frozenset({61, 491, 492, 39}), projectile_operands=frozenset({107}),
+          resources=frozenset({(ENERGY, -1)}), forbidden=((DETONATE_PROJECTILE, None),)),
+    Slice("aral_gwen_buckshot_skye", ARAL_2F70, (7908, 8230), 1503,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, HEALTH_IMPACT),
+          "aral", "Gwen", 4, state(position=[0.0, 0.0], target_hero="Skye", target_position=[4.0, 0.0],
+                                  talent_slot=0, items=[512, 462, 472], attack_lead_ticks=15),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 3, "x": 5.0, "z": 0.0}, 32, viewer="enemy",
+          target=1502, target_opcodes=(APPLY_BUFF_COMPACT,), buffs=frozenset({61, 810, 67, 69, 809}),
+          resources=frozenset({(ENERGY, -1)})),
+    Slice("aral_alpha_bonesaw_then_breaking_point", ARAL, (69473, 69664), 1501,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, ITEM_GRANT, APPLY_BUFF_COMPACT),
+          "aral", "Alpha", 1, state(gold=4000, items=[460, 505, 460]),
+          {"kind": "buy_pair", "first": 482, "second": 507}, 4, viewer="teammate",
+          buffs=frozenset({264, 330, 332, 257, 258}), resources=frozenset({(GOLD, -1)})),
+    Slice("aral_reim_crystal_infusion_stacks", ARAL_8033, (43649, 43875), 1505,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, MODIFY_BUFF_STACK, MODIFY_ATTRIBUTE, CONSUME_ITEM),
+          "aral", "Reim", 9, state(items=[494]), {"kind": "activate_item", "item_id": 494}, 25,
+          viewer="teammate", buffs=frozenset({284}), attributes=frozenset({5, 25, 7, 8})),
+    Slice("aral_lance_serpent_mask_then_chargers", ARAL_B98D, (20021, 20165), 1501,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CANCEL_BUFF, CONSUME_ITEM, ITEM_GRANT,
+           APPLY_BUFF_COMPACT, APPLY_BUFF_EXTENDED),
+          "aral", "Lance", 1, state(gold=3000, items=[505, 500]),
+          {"kind": "buy_pair", "first": 479, "second": 490}, 8, viewer="enemy",
+          buffs=frozenset({327, 325, 329, 328, 306, 305, 273, 275, 277}),
+          resources=frozenset({(GOLD, -1)}), attributes=frozenset({4, 0, 25, 2, 43, 3})),
+    Slice("rise_solo_varya_swift_shooter_then_salvo", RISE, (38124, 38474), 1518,
+          (MODIFY_RESOURCE, ITEM_GRANT, MODIFY_ATTRIBUTE, CONSUME_ITEM),
+          "rise5v5_solo", "Varya", 1, state(gold=1000),
+          {"kind": "buy_pair", "first": 460, "second": 463}, 6, resources=frozenset({(GOLD, -1)})),
 )
 
 
@@ -1304,8 +1410,73 @@ def opcode_names(root: Path = ROOT) -> dict[int, str]:
     return {int(raw, 16): name for raw, name in re.findall(r'=\s*(0x[0-9a-fA-F]+)\s*=>\s*"(\w+)"', source)}
 
 
+# HackedGlory stores TCP segments as timestamp, direction, byte count.
+SEGMENT_HEADER = struct.Struct(">dBI")
+SERVER_TO_CLIENT = 1
+FRAME_LENGTH = struct.Struct(">H")
+SERVER_ACK = bytes.fromhex("0003 0006 00")
+# MatchCipher::new in crates/protocol/src/codec/cipher.rs, in network order.
+MATCH_SALT = bytes.fromhex(
+    "467c46341a2f5f1ea778c8d74b1ca88b459d33ab9685e0e3f378e7b493322ceb"
+    "4036be8b31396d3330ddaa6d7031415efe903f60be8834c53299e3e8877c3a26"
+)
+
+
+@lru_cache(maxsize=1)
+def server_frames(path: Path) -> list[bytes]:
+    """Reassemble before framing, including prefixes split across segments."""
+    try:
+        from Crypto.Cipher import Blowfish
+    except ImportError as error:
+        raise CaptureError("packets.bin requires pycryptodome") from error
+    metadata = json.loads(path.with_name("match_meta.json").read_text(encoding="utf-8"))
+    match_id = metadata["match_id"]
+    if not path.parent.name.endswith("_" + match_id.split("-")[0]):
+        raise CaptureError(f"{path}: archive and match ID disagree")
+    stream = bytearray()
+    with path.open("rb") as source:
+        while header := source.read(SEGMENT_HEADER.size):
+            if len(header) != SEGMENT_HEADER.size:
+                raise CaptureError(f"{path}: truncated segment header")
+            _, direction, length = SEGMENT_HEADER.unpack(header)
+            data = source.read(length)
+            if len(data) != length or direction not in (0, SERVER_TO_CLIENT):
+                raise CaptureError(f"{path}: invalid TCP segment")
+            if direction == SERVER_TO_CLIENT:
+                stream.extend(data)
+    if not stream.startswith(SERVER_ACK):
+        raise CaptureError(f"{path}: missing server acknowledgement")
+    offset = len(SERVER_ACK)
+    frames = [SERVER_ACK[FRAME_LENGTH.size:]]
+    key = hashlib.md5(MATCH_SALT + match_id.encode("ascii")).digest()
+    cipher = Blowfish.new(key, Blowfish.MODE_ECB)
+    while offset < len(stream):
+        if len(stream) - offset < FRAME_LENGTH.size:
+            raise CaptureError(f"{path}: truncated length at frame {len(frames)}")
+        length, = FRAME_LENGTH.unpack_from(stream, offset)
+        offset += FRAME_LENGTH.size
+        if not length or length % cipher.block_size or offset + length > len(stream):
+            raise CaptureError(f"{path}: invalid length at frame {len(frames)}")
+        # MatchCipher uses little-endian 32-bit halves of the standard block.
+        words = array("I", stream[offset:offset + length])
+        words.byteswap()
+        block = memoryview(words).cast("B")
+        cipher.decrypt(block, output=block)
+        words.byteswap()
+        frames.append(words.tobytes())
+        offset += length
+    return frames
+
+
 def read_rows(path: Path, first: int, last: int) -> Iterator[tuple[int, bytes]]:
     """Yield (row, packet) for both capture layouts; the opcode leads the packet."""
+    if path.name == "packets.bin":
+        frames = server_frames(path)
+        if last >= len(frames):
+            raise CaptureError(f"{path} ends before frame {last}")
+        for row in range(first, last + 1):
+            yield row, frames[row]
+        return
     seen = first - 1
     with path.open(encoding="utf-8") as source:
         for row, line in enumerate(source):
@@ -1350,8 +1521,16 @@ def actor_role(
     directed_projectiles: set[int],
     orbit_children: set[int],
     zones: set[int],
+    children: set[int],
 ) -> Optional[str]:
     """Role of a packet in the slice, or `None` when it belongs to something else."""
+    if opcode == ENTITY_SPAWN and (template := spec.pre_state.get("child_template")) is not None:
+        if actor != template:
+            return None
+        children.add(struct.unpack_from(">I", body, SPAWN_ACTOR_OFFSET)[0])
+        return "child"
+    if actor in children and opcode in BUFF_GRANTS:
+        return "child"
     if opcode == ENTITY_SPAWN:
         return "any"
     if opcode in (FIRE_PROJECTILE, FIRE_POINT_PROJECTILE) and (
@@ -1369,7 +1548,11 @@ def actor_role(
                 directed_projectiles.add(actor)
         # A projectile packet names the projectile, not its owner.
         return "any"
-    if opcode == FIRE_DIRECTED_PROJECTILE and spec.target is not None:
+    if opcode == FIRE_DIRECTED_PROJECTILE and (spec.target is not None or spec.projectile_operands is not None):
+        if spec.projectile_operands is not None:
+            operand = struct.unpack_from(">H", body, DIRECTED_PROJECTILE_OPERAND_OFFSET)[0]
+            if operand not in spec.projectile_operands:
+                return None
         directed_projectiles.add(actor)
         return "any"
     if opcode == DETONATE_PROJECTILE:
@@ -1433,6 +1616,7 @@ def constraint(
     *,
     check_decrements: bool = False,
     check_point_play: bool = False,
+    exact_resources: tuple[int, ...] = (),
 ) -> dict:
     if opcode == PLAY_POINT_ABILITY and check_point_play:
         return {"kind": "point_play", "selector": body[POINT_PLAY_SELECTOR_OFFSET],
@@ -1443,9 +1627,11 @@ def constraint(
                 "y_bits": struct.unpack_from(">I", body, POINT_PROJECTILE_Y_OFFSET)[0]}
     if opcode == FIRE_PROJECTILE and projectile_operands is not None:
         return {"kind": "projectile", "operand": struct.unpack_from(">H", body, PROJECTILE_OPERAND_OFFSET)[0]}
+    if opcode == FIRE_DIRECTED_PROJECTILE and projectile_operands is not None:
+        return {"kind": "projectile", "operand": struct.unpack_from(">H", body, DIRECTED_PROJECTILE_OPERAND_OFFSET)[0]}
     if opcode == MODIFY_RESOURCE:
         value, index = struct.unpack_from(">fB", body, 4)
-        exact = number(value) if index == GOLD else None
+        exact = number(value) if index == GOLD or index in exact_resources else None
         return {"kind": "resource", "resource": index, "sign": -1 if value < 0 else 1, "exact_delta": exact}
     if opcode == MODIFY_ATTRIBUTE:
         value, index, layer = struct.unpack_from(">fBB", body, 8)
@@ -1498,24 +1684,33 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
     directed_projectiles: set[int] = set()
     orbit_children: set[int] = set()
     zones: set[int] = set()
+    children: set[int] = set()
     granted = granted_buffs(path, spec) if set(BUFF_REMOVALS) & set(spec.opcodes) else {}
     previous = None
-    for _, packet in read_rows(path, *spec.rows):
+    anchor = None
+    for row, packet in read_rows(path, *spec.rows):
         if len(packet) < 6:
             continue
         opcode, actor = struct.unpack_from(">HI", packet)
         prior, previous = previous, (opcode, actor)
+        if spec.point_cast_anchor and actor == spec.actor and opcode == MOVE_TO_CORRECTION:
+            if prior != (PLAY_POINT_ABILITY, actor):
+                continue
+            anchor = row
         if opcode not in spec.opcodes:
             continue
         body = packet[OPCODE_WIDTH:]
-        role = actor_role(spec, opcode, actor, body, directed_projectiles, orbit_children, zones)
+        role = actor_role(spec, opcode, actor, body, directed_projectiles, orbit_children, zones, children)
         if role is None:
             continue
         matcher = constraint(
             opcode, actor, body, granted, spec.projectile_operands, check_decrements=spec.check_decrements,
+            exact_resources=spec.exact_resources,
             check_point_play=spec.capture == RISE and FIRE_POINT_PROJECTILE in spec.opcodes,
         )
         if matcher["kind"] == "projectile" and matcher["operand"] not in spec.projectile_operands:
+            continue
+        if spec.point_cast_anchor and matcher.get("definition") == REVEALED and anchor != row - 1:
             continue
         if (spec.reveal_after is not None and opcode in BUFF_GRANTS and matcher["definition"] == REVEALED
                 and prior != (spec.reveal_after, actor)):
@@ -1524,6 +1719,9 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
             continue
         if (matcher["kind"] == "resource" and spec.resources is not None
                 and (matcher["resource"], matcher["sign"]) not in spec.resources):
+            continue
+        if (matcher["kind"] == "resource" and matcher["resource"] == spec.impact_resource
+                and prior != (HEALTH_IMPACT, spec.target)):
             continue
         if (matcher["kind"] == "resource" and matcher["resource"] == GOLD
                 and spec.gold_values is not None and matcher["exact_delta"] not in spec.gold_values):
@@ -1575,7 +1773,7 @@ def default_analysis_dir(root: Path) -> Path:
 
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("captures", type=Path, nargs="*", help="capture files; defaults to all four under --analysis-dir")
+    parser.add_argument("captures", type=Path, nargs="*", help="JSONL or packets.bin files; defaults to all captures")
     parser.add_argument("--analysis-dir", type=Path, help="capture root (default: ../vg/_ana beside the main checkout)")
     parser.add_argument("--repo-root", type=Path, default=ROOT)
     parser.add_argument("--slice", action="append", dest="slices", help="limit to these slice IDs")
@@ -1584,8 +1782,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     if not args.captures:
         analysis = args.analysis_dir or default_analysis_dir(args.repo_root)
         aral = analysis / "HackedGlory" / "reports" / "decoded_matches"
-        args.captures = [analysis / RISE, aral / ARAL, aral / ARAL_8033, aral / ARAL_B98D]
-    captures = {path.name: path for path in args.captures}
+        matches = analysis / "HackedGlory" / "mitm" / "matches"
+        args.captures = [analysis / RISE, aral / ARAL, aral / ARAL_8033, aral / ARAL_B98D,
+                         matches / ARAL_8454, matches / ARAL_36D9, matches / ARAL_2BEC, matches / ARAL_2F70]
+    captures = {f"{path.parent.name}/{path.name}" if path.name == "packets.bin" else path.name: path
+                for path in args.captures}
     selected = [spec for spec in SLICES if spec.capture in captures and spec.id in (args.slices or [spec.id])]
     if not selected:
         parser.error("no slice uses these captures")

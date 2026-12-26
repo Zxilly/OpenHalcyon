@@ -39,6 +39,76 @@ use std::collections::{BTreeSet, HashSet};
 
 pub(crate) type Batch = Vec<Message>;
 
+/// Into the Fray resolves its contacts and Bloodrage before it creates the
+/// ground warning (8454884c #3240..43, #6344..52). The ability pass emits
+/// the child before phase four. Keep its declaration, marker and visibility
+/// together, moving them only past contacts this viewer actually received.
+fn order_ruptured_ground(batch: &mut [Message]) {
+    use halcyon_data::CombatChildTemplate;
+    use halcyon_protocol::{
+        ActorResource, BuffDefinition, EntitySpawnBody, Fields, ImpactBody, Opcode, ResourceChange,
+    };
+
+    for start in (0..batch.len().saturating_sub(1)).rev() {
+        let message = &batch[start];
+        if !message.is(Opcode::EntitySpawn) {
+            continue;
+        }
+        let Ok((child, _)) = EntitySpawnBody::read_padded(&message.body) else {
+            continue;
+        };
+        if child.template != u32::from(CombatChildTemplate::RonaRupturedGround.as_raw()) {
+            continue;
+        }
+        let Ok(Fields::BuffApplication(warning)) = batch[start + 1].fields() else {
+            continue;
+        };
+        if warning.prefix.target != child.actor
+            || warning.prefix.definition != BuffDefinition::RonaRuptureWarning.as_raw()
+        {
+            continue;
+        }
+        let source = warning.prefix.source;
+        let mut end = start + 2;
+        while batch.get(end).is_some_and(|m| {
+            m.is(Opcode::ModifyVisibility)
+                && VisibilityBody::read_body(&m.body).is_ok_and(|v| v.actor == child.actor)
+        }) {
+            end += 1;
+        }
+        let contact = batch[end..].iter().enumerate().rev().find_map(|(i, m)| {
+            if !m.is(Opcode::HealthImpact) {
+                return None;
+            }
+            let hit = ImpactBody::read_body(&m.body).ok()?;
+            (hit.source == source).then_some((end + i, hit.target))
+        });
+        // A tower's reciprocal targeting grant closes the contact (#50666..69).
+        // Rage earned from its return shot belongs after the warning (#78018..25).
+        if let Some((i, target)) = contact
+            && let Some(next) = batch.get(i + 1)
+            && let Ok(Fields::BuffApplication(grant)) = next.fields()
+            && grant.prefix.target == source
+            && grant.prefix.source == target
+            && grant.prefix.definition == BuffDefinition::TurretAttackableTarget.as_raw()
+        {
+            batch[start..=i + 1].rotate_left(end - start);
+            continue;
+        }
+        // A spell shield can suppress the impact but still award rage (#93434..39).
+        let after = contact.map_or(end, |(i, _)| i + 1);
+        let gain = batch[after..].iter().position(|m| {
+            ResourceChange::read(m).is_some_and(|gain| {
+                gain.actor == source
+                    && gain.resource() == ActorResource::SecondaryResource
+                    && gain.value > 0.
+            })
+        });
+        let stop = gain.map_or(after, |i| after + i + 1);
+        batch[start..stop].rotate_left(end - start);
+    }
+}
+
 /// In ff8a37e1 (#74466..69, #100091..94) the two Fountain orbs grant
 /// 270 in ascending seat order, then heal in descending order. The simulation
 /// visits both allies in ascending order for each pulse. Only swap adjacent
@@ -304,6 +374,7 @@ fn jawbreaker_teardown(batch: &[Message], source: u32) -> Option<std::ops::Range
 /// with that movement. Cleanup and the world clock close the tick.
 #[derive(Clone, Default)]
 pub(crate) struct SeatTickFrame {
+    pub(crate) rona_landing: bool,
     /// Actors who died this tick and were actually in sight immediately
     /// beforehand. A retained declaration or visibility hold does not qualify.
     pub(crate) visible_deaths: Vec<u32>,
@@ -1380,6 +1451,22 @@ impl Room {
             facing_targets,
         };
         let mut seat_frames = vec![SeatTickFrame::default(); self.seats.len()];
+        if profile.uses_legacy_aral()
+            && events.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::Combat(CombatEvent::Damage {
+                        effect: halcyon_sim::ImpactEffect::RonaIntoTheFray,
+                        ..
+                    })
+                )
+            })
+        {
+            self.hold_observers();
+            for frame in &mut seat_frames {
+                frame.rona_landing = true;
+            }
+        }
         if self.world.is_5v5_enabled() && !frame.fallen.is_empty() {
             let finishes: Vec<_> = events
                 .iter()
@@ -1435,7 +1522,13 @@ impl Room {
                 }
             });
         }
-        self.release_observers(crate::abilities::hero_wire::order_treant_orbs);
+        let rona_landing = seat_frames.first().is_some_and(|frame| frame.rona_landing);
+        self.release_observers(|batch| {
+            crate::abilities::hero_wire::order_treant_orbs(batch);
+            if rona_landing {
+                order_ruptured_ground(batch);
+            }
+        });
         let tick = self.world.tick;
         let mut combined_per_seat: Vec<Option<(u8, Batch)>> = Vec::with_capacity(seat_frames.len());
         let standard_blitz = self.is_standard_blitz();
@@ -1469,6 +1562,9 @@ impl Room {
                 .count();
             let finishes = frame.camp_finishers.take();
             let mut combined = frame.into_combined_for_mode(self.world.is_aral_lane());
+            if rona_landing {
+                order_ruptured_ground(&mut combined);
+            }
             crate::abilities::hero_wire::order_dash_plays(&self.world, &mut combined);
             if let Some(view) = self.scene_views.get(seat_idx) {
                 crate::abilities::hero_wire::afterburn::order(&self.world, view, &mut combined);

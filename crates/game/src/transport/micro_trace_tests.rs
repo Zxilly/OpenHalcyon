@@ -50,6 +50,7 @@ const STARTER_FLASK_INSTANCE: u32 = 2000;
 const STARTER_SCOUT_CAM_INSTANCE: u32 = 2001;
 const HEALING_FLASK_BUFF: u16 = 259;
 const FOUNTAIN_ITEM_TEMPLATE: u32 = 487;
+const CRUCIBLE_ITEM_TEMPLATE: u32 = 488;
 const FOUNTAIN_BUFF: u16 = 270;
 const WAR_TREADS_ITEM_TEMPLATE: u32 = 497;
 const WAR_TREADS_BUFF: u16 = 282;
@@ -210,6 +211,15 @@ enum Viewer {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MicroPreState {
+    /// Follow the spawned ability entity and the buffs addressed to its allocated actor.
+    #[serde(default)]
+    child_template: Option<u32>,
+    /// Start an attack before the cast so its perk recharge remains in flight.
+    #[serde(default)]
+    attack_lead_ticks: Option<u64>,
+    /// Mark the victim with Resonance before Sonic Zoom selects its targets.
+    #[serde(default)]
+    pulse_before_zoom: bool,
     hp: Option<f32>,
     energy: Option<f32>,
     gold: Option<f32>,
@@ -251,6 +261,11 @@ enum MicroAction {
     ChargersThenFountain {
         delay_ticks: u64,
     },
+    ActivatePair {
+        first: u32,
+        second: u32,
+        delay_ticks: u64,
+    },
     BaronMortarThenAttack {
         coordinates: [f32; 3],
         delay_ticks: u64,
@@ -283,6 +298,7 @@ enum MicroAction {
     },
     CastPointAbility {
         slot: u8,
+        rank: Option<u8>,
         x: f32,
         z: f32,
     },
@@ -454,6 +470,7 @@ enum MicroAction {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum ActorRole {
+    Child,
     Subject,
     Ally,
     Ally2,
@@ -635,6 +652,7 @@ struct ActualPacket {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActorRoleOnWire {
+    Child,
     Subject,
     Ally,
     Ally2,
@@ -766,6 +784,7 @@ impl ExpectedPacket {
     fn accepts(self, packet: ActualPacket) -> bool {
         let actor = match self.actor {
             ActorRole::Any => true,
+            ActorRole::Child => packet.actor == ActorRoleOnWire::Child,
             ActorRole::Subject => packet.actor == ActorRoleOnWire::Subject,
             ActorRole::Ally => packet.actor == ActorRoleOnWire::Ally,
             ActorRole::Ally2 => packet.actor == ActorRoleOnWire::Ally2,
@@ -899,6 +918,7 @@ impl Observer {
 }
 
 struct Replay {
+    child_template: Option<u32>,
     client: Client,
     /// Present when someone other than the subject recorded the capture.
     observer: Option<Observer>,
@@ -998,6 +1018,7 @@ impl Replay {
         Self {
             client,
             observer,
+            child_template: fixture.pre_state.child_template,
             subject_seat,
             subject,
             ally,
@@ -1087,11 +1108,11 @@ impl Replay {
         }
         let learned = match fixture.action {
             MicroAction::ActivateThenCast { slot, .. }
-            | MicroAction::CastPointAbility { slot, .. }
             | MicroAction::CastTargetAbility { slot }
             | MicroAction::CastAllyAbility { slot }
             | MicroAction::CastStunOnAttackingTarget { slot, .. } => Some((slot, 1)),
-            MicroAction::CastSelfAbility { slot, rank } => Some((slot, rank.unwrap_or(1))),
+            MicroAction::CastSelfAbility { slot, rank }
+            | MicroAction::CastPointAbility { slot, rank, .. } => Some((slot, rank.unwrap_or(1))),
             MicroAction::CastIdrisShimmerOnAllyAndLeap { .. }
             | MicroAction::CastGlaiveBloodsongWithStack
             | MicroAction::CastInaraSpiritWalkDash { .. }
@@ -1178,6 +1199,18 @@ impl Replay {
         }
         let subject_seat = self.subject_seat;
         let target_seat = self.target_index();
+        if matches!(
+            fixture.action,
+            MicroAction::ActivateItem {
+                item_id: CRUCIBLE_ITEM_TEMPLATE
+            }
+        ) {
+            let mut room = self.client.room.lock().unwrap();
+            let ally_level = room.world.entities.level(TEAMMATE_SEAT);
+            room.world
+                .practice_add_levels(self.ally, fixture.level - ally_level)
+                .unwrap();
+        }
         {
             let mut room = self.client.room.lock().unwrap();
             let entities = &mut room.world.entities;
@@ -1204,7 +1237,7 @@ impl Replay {
             if matches!(
                 fixture.action,
                 MicroAction::ActivateItem {
-                    item_id: WAR_TREADS_ITEM_TEMPLATE
+                    item_id: WAR_TREADS_ITEM_TEMPLATE | CRUCIBLE_ITEM_TEMPLATE
                 } | MicroAction::CastIdrisShimmerOnAllyAndLeap { .. }
             ) {
                 let origin = entities.position(subject_seat);
@@ -2009,6 +2042,7 @@ impl Replay {
             MicroAction::ActivateItem {
                 item_id: FOUNTAIN_ITEM_TEMPLATE
                     | WAR_TREADS_ITEM_TEMPLATE
+                    | CRUCIBLE_ITEM_TEMPLATE
                     | ATLAS_PAULDRON_ITEM_TEMPLATE
             } | MicroAction::CastStunOnAttackingTarget { .. }
                 | MicroAction::CastLyraSigilOnAllies { .. }
@@ -2022,6 +2056,25 @@ impl Replay {
         {
             // Recompute team sight after placing actors near the action.
             self.client.step(&[]);
+        }
+        if state.pulse_before_zoom {
+            for _ in 0..3 {
+                self.command(Command::Learn(AbilitySlot::B));
+            }
+            self.command(Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::SelfCast,
+            });
+            for _ in 0..15 {
+                self.client.step(&[]);
+            }
+        }
+        if let Some(lead) = state.attack_lead_ticks {
+            self.command(Command::Attack(self.target));
+            for _ in 1..lead {
+                self.client.step(&[]);
+            }
+            self.command(Command::MoveTo(self.subject_position()));
         }
         self.packets_since(0);
         for definition in &state.active_buffs {
@@ -2626,11 +2679,18 @@ impl Replay {
                 self.buy_after_one_second(bought);
             }
             MicroAction::ChargersThenFountain { delay_ticks } => {
-                self.activate(HALCYON_CHARGERS_ITEM_TEMPLATE);
-                for _ in 1..delay_ticks {
-                    self.client.step(&[]);
-                }
-                self.activate(FOUNTAIN_ITEM_TEMPLATE);
+                self.activate_pair(
+                    HALCYON_CHARGERS_ITEM_TEMPLATE,
+                    FOUNTAIN_ITEM_TEMPLATE,
+                    delay_ticks,
+                );
+            }
+            MicroAction::ActivatePair {
+                first,
+                second,
+                delay_ticks,
+            } => {
+                self.activate_pair(first, second, delay_ticks);
             }
             MicroAction::ActivateThenCast {
                 item_id,
@@ -2689,7 +2749,7 @@ impl Replay {
                 }
                 self.command(Command::Attack(self.target));
             }
-            MicroAction::CastPointAbility { slot, x, z } => {
+            MicroAction::CastPointAbility { slot, x, z, .. } => {
                 let origin = self.subject_position();
                 let point = Position {
                     x: origin.x + x,
@@ -2981,6 +3041,14 @@ impl Replay {
         panic!("the subject did not finish the recall");
     }
 
+    fn activate_pair(&mut self, first: u32, second: u32, delay_ticks: u64) {
+        self.activate(first);
+        for _ in 1..delay_ticks {
+            self.client.step(&[]);
+        }
+        self.activate(second);
+    }
+
     /// Decode what the viewer received. The subject's client is read from one
     /// recorded tick onwards, an observer's since the previous call.
     fn packets_since(&mut self, start: usize) -> Vec<ActualPacket> {
@@ -3004,7 +3072,17 @@ impl Replay {
         let mut packets = Vec::new();
         for message in &received {
             let detail = decode(message, &mut self.definitions);
-            let actor = word(&message.body, 0);
+            let actor = if let Some(template) = self.child_template
+                && message.is(Opcode::EntitySpawn)
+                && word(&message.body, 0) == Some(template)
+            {
+                let (spawn, _) =
+                    halcyon_protocol::EntitySpawnBody::read_padded(&message.body).unwrap();
+                roles.push((spawn.actor, ActorRoleOnWire::Child));
+                Some(spawn.actor)
+            } else {
+                word(&message.body, 0)
+            };
             let role = roles
                 .iter()
                 .find(|(id, _)| Some(*id) == actor)
@@ -3192,6 +3270,14 @@ fn decode(message: &Message, definitions: &mut BTreeMap<u32, u16>) -> PacketDeta
             }
             Some(Opcode::FireProjectile) => match message.fields() {
                 Ok(Fields::Projectile(ProjectileAction::FireTracked(fire))) => {
+                    Some(PacketDetail::Projectile {
+                        operand: fire.operand,
+                    })
+                }
+                _ => None,
+            },
+            Some(Opcode::FireDirectedProjectile) => match message.fields() {
+                Ok(Fields::Projectile(ProjectileAction::FireDirected(fire))) => {
                     Some(PacketDetail::Projectile {
                         operand: fire.operand,
                     })
@@ -6920,6 +7006,81 @@ async fn micro_trace_aral_piercing_shard_then_eclipse_prism() {
 #[tokio::test]
 async fn micro_trace_aral_item_upgrade_contraption() {
     assert_micro_trace("aral_item_upgrade_contraption");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_ruptured_ground() {
+    assert_micro_trace("aral_rona_ruptured_ground");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_foesplitter_overrides() {
+    assert_micro_trace("aral_rona_foesplitter_overrides");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_journey_boots_then_salvo() {
+    assert_micro_trace("aral_rona_journey_boots_then_salvo");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_reflex_then_travel() {
+    assert_micro_trace("aral_ardan_reflex_then_travel");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_crucible_then_seraphic_shell() {
+    assert_micro_trace("aral_ardan_crucible_then_seraphic_shell");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_crucible_ally_timeout() {
+    assert_micro_trace("aral_crucible_ally_timeout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_vox_sonic_zoom_double_shot() {
+    assert_micro_trace("aral_vox_sonic_zoom_double_shot");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_vox_pulse_resonance() {
+    assert_micro_trace("aral_vox_pulse_resonance");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_vox_wait_for_it() {
+    assert_micro_trace("aral_vox_wait_for_it");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_spitfire_pool() {
+    assert_micro_trace("aral_skaarf_spitfire_pool");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_buckshot_skye() {
+    assert_micro_trace("aral_gwen_buckshot_skye");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_bonesaw_then_breaking_point() {
+    assert_micro_trace("aral_alpha_bonesaw_then_breaking_point");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_reim_crystal_infusion_stacks() {
+    assert_micro_trace("aral_reim_crystal_infusion_stacks");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_serpent_mask_then_chargers() {
+    assert_micro_trace("aral_lance_serpent_mask_then_chargers");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_varya_swift_shooter_then_salvo() {
+    assert_micro_trace("rise_solo_varya_swift_shooter_then_salvo");
 }
 
 #[tokio::test]

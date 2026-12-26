@@ -1,0 +1,108 @@
+{
+  "id": "aral_ardan_reflex_then_travel",
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    72273,
+    72486
+  ],
+  "mode": "aral",
+  "subject_hero": "Ardan",
+  "viewer": "enemy",
+  "level": 12,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      485,
+      478
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "activate_pair",
+    "first": 485,
+    "second": 478,
+    "delay_ticks": 14
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 268
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 4,
+        "sign": 1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 18
+      }
+    },
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 279
+      }
+    },
+    {
+      "opcode": "ActionTimeoutBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 268
+      }
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionCancelBuff",
+      "definition": 268
+    }
+  ]
+}

@@ -1,0 +1,94 @@
+{
+  "id": "aral_vox_wait_for_it",
+  "source_capture": "20260404_195042_36d93919/packets.bin",
+  "source_lines": [
+    17781,
+    17920
+  ],
+  "mode": "aral",
+  "subject_hero": "Vox",
+  "viewer": "enemy",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "child_template": 343,
+    "talent_slot": 2
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 2,
+    "x": 8.0,
+    "z": 0.0
+  },
+  "step_ticks": 24,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_FullVector",
+      "actor": "any",
+      "matcher": {
+        "kind": "projectile",
+        "operand": 120
+      }
+    },
+    {
+      "opcode": "ActionEntitySpawn",
+      "actor": "child",
+      "matcher": {
+        "kind": "entity_spawn",
+        "template": 343
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Extended",
+      "actor": "child",
+      "matcher": {
+        "kind": "buff",
+        "definition": 547
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

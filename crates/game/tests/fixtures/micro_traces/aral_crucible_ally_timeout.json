@@ -1,0 +1,124 @@
+{
+  "id": "aral_crucible_ally_timeout",
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    96600,
+    96872
+  ],
+  "mode": "aral",
+  "subject_hero": "Ardan",
+  "viewer": "enemy",
+  "level": 12,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      488
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "activate_item",
+    "item_id": 488
+  },
+  "step_ticks": 34,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 268
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 4,
+        "sign": 1,
+        "exact_delta": 600.0
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 18
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "ally",
+      "matcher": {
+        "kind": "buff",
+        "definition": 268
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "ally",
+      "matcher": {
+        "kind": "resource",
+        "resource": 4,
+        "sign": 1,
+        "exact_delta": 600.0
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "ally",
+      "matcher": {
+        "kind": "buff",
+        "definition": 18
+      }
+    },
+    {
+      "opcode": "ActionTimeoutBuff",
+      "actor": "ally",
+      "matcher": {
+        "kind": "buff",
+        "definition": 268
+      }
+    },
+    {
+      "opcode": "ActionTimeoutBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 268
+      }
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionCancelBuff",
+      "definition": 268
+    }
+  ]
+}
