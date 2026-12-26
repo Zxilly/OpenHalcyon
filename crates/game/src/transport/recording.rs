@@ -1889,16 +1889,20 @@ mod offline_ai_replay {
         }
     }
 
+    fn solo_difficulty() -> Option<BotDifficulty> {
+        match std::env::var("HALCYON_QA_SOLO_DIFFICULTY") {
+            Ok(name) => Some(BotDifficulty::from_wire(&name).expect("unknown Solo bot difficulty")),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(error) => panic!("invalid Solo bot difficulty: {error}"),
+        }
+    }
+
     #[tokio::test]
     #[ignore = "explicit 5v5 reference roster QA; set HALCYON_QA_AI_REPLAY_DIR"]
     async fn offline_ai_5v5_reference_roster() {
         let root = PathBuf::from(std::env::var_os("HALCYON_QA_AI_REPLAY_DIR").unwrap());
         assert!(root.is_absolute());
-        let difficulty = match std::env::var("HALCYON_QA_SOLO_DIFFICULTY") {
-            Ok(name) => BotDifficulty::from_wire(&name).expect("unknown Solo bot difficulty"),
-            Err(std::env::VarError::NotPresent) => BotDifficulty::Medium,
-            Err(error) => panic!("invalid Solo bot difficulty: {error}"),
-        };
+        let difficulty = solo_difficulty().unwrap_or(BotDifficulty::Medium);
         std::fs::create_dir(&root).expect("choose a fresh QA output directory");
         eprintln!("Solo Rise reference difficulty {}", difficulty.as_str());
         run_match(
@@ -1931,6 +1935,7 @@ mod offline_ai_replay {
     mod campaign;
     mod fold;
     mod oracle;
+    mod rise_rosters;
 
     async fn run_match(
         root: &Path,
