@@ -371,19 +371,39 @@ fn is_recordable(spawn: &EntitySpawnBody) -> bool {
                 && spawn.skin == EntitySpawnBody::STRUCTURE_SKIN
                 && spawn.actor == 2000 + u32::from(spawn.slot)
         }
-        (kind, [22..=199, 1, 2..=12, 0, 1] | [22..=199, 1, 2..=12, 1, 2])
+        // ARAL uses lane = team - 1 on both pristine births and late
+        // declarations. In particular, a running team-two unit still
+        // occupies lane 1, outside the three-lane recorder's 3..=5.
+        (kind, [22..=199, _, 2..=12, 0, 1] | [22..=199, _, 2..=12, 1, 2])
             if kind.is_aral_lane_minion() =>
         {
             life == EntityLifeState::Alive
                 && spawn.skin == EntitySpawnBody::MINION_SKIN
-                && spawn.hp.to_bits() == 0
-                && spawn.max_hp.to_bits() == 0
                 && spawn.reserved_44 == [0; 8]
-                && spawn.radius.to_bits() == 0
                 && spawn.reserved_56 == [0; 8]
-                && spawn.word64.to_bits() == 0
                 && spawn.reserved_68 == [0; 16]
-                && spawn.word84.to_bits() == 0
+                && match spawn.stat_mask() {
+                    EntityStatMask::Pristine => [
+                        spawn.hp,
+                        spawn.max_hp,
+                        spawn.move_speed(),
+                        spawn.attack_speed(),
+                        spawn.stat_level(),
+                    ]
+                    .iter()
+                    .all(|v| v.to_bits() == 0),
+                    EntityStatMask::Full => {
+                        spawn.hp > 0.
+                            && spawn.hp <= spawn.max_hp
+                            && spawn.max_hp.is_finite()
+                            && spawn.stat_level() == f32::from(spawn.level)
+                            && spawn.move_speed().is_finite()
+                            && spawn.move_speed() > 0.
+                            && spawn.attack_speed().is_finite()
+                            && spawn.attack_speed() > 0.
+                    }
+                    EntityStatMask::Unknown(_) => false,
+                }
         }
         _ => false,
     }
@@ -586,6 +606,15 @@ pub(crate) mod tests {
             assert_eq!(fresh.body[120], entity.team);
             assert_eq!(fresh.body[12..16], entity.position().x.to_be_bytes());
             assert_eq!(fresh.body[20..24], entity.position().y.to_be_bytes());
+
+            let mut running = lane_snapshot(entity, 22 + entity.team).unwrap();
+            assert_eq!(running.stat_mask(), EntityStatMask::Full);
+            assert!(recordable(&running.encode().body));
+            running.lane_index ^= 1;
+            assert!(!recordable(&running.encode().body));
+            running.lane_index ^= 1;
+            running.hp = running.max_hp + 1.;
+            assert!(!recordable(&running.encode().body));
         }
         let first_id = first.id;
         world
@@ -598,6 +627,7 @@ pub(crate) mod tests {
         assert_eq!(restored.opcode, crate::wire_opcode::EntitySpawn);
         assert!(InitialVisibility::read(&restored).is_none());
         let restored_body = EntitySpawnBody::read_body(&restored.body).unwrap();
+        assert!(recordable(&restored.body));
         assert_eq!(restored_body.slot, 22);
         assert_eq!(restored_body.hp, damaged.hp());
         assert_eq!(restored_body.max_hp, damaged.max_hp());
