@@ -7,10 +7,10 @@ use super::{
 };
 use crate::replication::messages::movement_point;
 use halcyon_protocol::{
-    ActorResource, DestroyEntityBody, EntitySpawnBody, EntityStatMask, HealthImpactType,
-    MASK_BRUSH, MASK_FULL, MASK_HIDDEN, MASK_NORMAL, MASK_TRUE_SIGHT, MoveAndFaceBody,
-    PlayPointAbilityBody, PlayTargetAbilityBody, ResourceChange, VISIBILITY_BIT_BRUSH,
-    VISIBILITY_BIT_STEALTH, VisibilityBody,
+    ActorResource, AttributeChange, DestroyEntityBody, EntitySpawnBody, EntityStatMask,
+    HealthImpactType, MASK_BRUSH, MASK_FULL, MASK_HIDDEN, MASK_NORMAL, MASK_TRUE_SIGHT,
+    MoveAndFaceBody, PlayPointAbilityBody, PlayTargetAbilityBody, ResourceChange,
+    VISIBILITY_BIT_BRUSH, VISIBILITY_BIT_STEALTH, VisibilityBody,
 };
 use halcyon_sim::{ItemEvent, Position, VisionDevice, VisionDeviceKind};
 
@@ -194,6 +194,95 @@ impl Sight {
     }
 }
 
+// 2f7085e8 #36774..76 through #37441. The child is outside the
+// ordinary actor table. Each 265 has its own expiry, but every 041C
+// refers to the first application, even when the last hit kills it.
+#[derive(Debug, Clone, Default)]
+struct ArmorShred {
+    anchor: Option<u32>,
+    layers: Vec<Layer>,
+}
+
+#[derive(Debug, Clone)]
+struct Layer {
+    instance: u32,
+    source: u32,
+    expires: u64,
+    amount: f32,
+}
+
+impl Layer {
+    fn grant(&self, actor: u32, tick: u64) -> Message {
+        packets::grant_effect(
+            actor,
+            wire_id(self.source).into(),
+            self.instance,
+            BuffDefinition::ItemBonesawArmorShred,
+            self.expires.saturating_sub(tick) as f32 / TICK_HZ as f32,
+            None,
+        )
+    }
+}
+
+impl ArmorShred {
+    fn delta(&self, actor: u32, value: f32) -> Message {
+        AttributeChange {
+            actor,
+            source: self.anchor.expect("active armor layer"),
+            value,
+            index: halcyon_sim::NativeItemStat::Armor.wire_index(),
+            layer: 2,
+            set_mode: 0,
+        }
+        .message()
+    }
+
+    fn expire(&mut self, actor: u32, tick: u64, out: &mut Vec<Message>) {
+        let mut restore = 0.;
+        self.layers.retain(|layer| {
+            if layer.expires <= tick {
+                restore += layer.amount;
+                false
+            } else {
+                true
+            }
+        });
+        if restore > 0. {
+            out.push(self.delta(actor, restore));
+        }
+        if self.layers.is_empty() {
+            self.anchor = None;
+        }
+    }
+
+    fn hit(
+        &mut self,
+        actor: u32,
+        world: &World,
+        state: &mut AbilityWireState,
+        item: &ItemEvent,
+        out: &mut Vec<Message>,
+    ) {
+        let Some(effect) = item.scout_cam_shred(world) else {
+            return;
+        };
+        let layer = Layer {
+            instance: state.alloc_buff(),
+            source: effect.source,
+            expires: effect.expires,
+            amount: effect.per_stack,
+        };
+        self.anchor.get_or_insert(layer.instance);
+        out.push(layer.grant(actor, world.tick));
+        if self.layers.len() == effect.capacity {
+            self.layers.remove(0);
+        } else {
+            out.push(self.delta(actor, -layer.amount));
+        }
+        self.layers.push(layer);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct ScoutDevice {
     pub(super) slot: u8,
@@ -206,6 +295,7 @@ pub(super) struct ScoutDevice {
     trap_reveal: Option<(u32, u64)>,
     sight: Sight,
     last_second: u64,
+    shred: ArmorShred,
     destroy_at: Option<u64>,
 }
 
@@ -346,6 +436,10 @@ impl ScoutDevice {
             out.push(exposure.message(self.actor()));
         }
         if self.device.kind == VisionDeviceKind::ScoutCam {
+            for layer in self.shred.layers.iter().filter(|l| l.expires > world.tick) {
+                out.push(layer.grant(self.actor(), world.tick));
+                out.push(self.shred.delta(self.actor(), -layer.amount));
+            }
             let health = self
                 .device
                 .cam_health(world.tick - self.device.age(world.tick) % TICK_HZ);
@@ -465,6 +559,7 @@ impl ScoutDevice {
         out: &mut Vec<Message>,
     ) {
         let actor = self.actor();
+        self.shred.expire(actor, world.tick, out);
         for event in events {
             match *event {
                 Event::Item(ItemEvent::ScoutTrapReveal {
@@ -519,11 +614,13 @@ impl ScoutDevice {
                         .encode_padded(),
                     );
                 }
-                Event::Item(ItemEvent::ScoutCamHit {
-                    device,
-                    source,
-                    killed,
-                }) if device == self.device.id => {
+                Event::Item(
+                    ref hit @ ItemEvent::ScoutCamHit {
+                        device,
+                        source,
+                        killed,
+                    },
+                ) if device == self.device.id => {
                     let source = u32::from(wire_id(source));
                     out.push(Message::health_impact(
                         actor,
@@ -533,12 +630,14 @@ impl ScoutDevice {
                         HealthImpactType::True.raw(),
                         0,
                     ));
+                    self.shred.hit(actor, world, state, hit, out);
                     if killed {
                         out.push(Message::actor_death(actor, source));
                         let partial = self.device.age(world.tick) % TICK_HZ;
                         if partial != 0 {
                             out.push(self.drain(partial as f32 / TICK_HZ as f32));
                         }
+                        self.shred.expire(actor, u64::MAX, out);
                         out.extend(packets::apply_buff(
                             actor,
                             actor,
@@ -649,6 +748,7 @@ pub(super) fn collect(
             stealth: None,
             trap_reveal: None,
             sight: Sight::current(world, device, None),
+            shred: ArmorShred::default(),
             last_second: device.age(world.tick) / TICK_HZ,
             destroy_at: None,
         };
@@ -840,6 +940,121 @@ mod tests {
             view.mirror.observe_flush(batch, world.tick);
         }
         batches
+    }
+
+    #[test]
+    fn camera_shred_rejoin_preserves_remaining_times_and_staggered_decay() {
+        let mut world = world_with_cam();
+        world.enable_independent_bonesaw_stacks();
+        world.entities.set_gold(1, 50_000);
+        world.purchase(2, halcyon_sim::BasicItem::Bonesaw).unwrap();
+        let mut state = AbilityWireState::default();
+        tick(&world, &mut state, &mut [], &[]);
+        let (device, mut cam) = state.scouts.pop_first().unwrap();
+        for _ in 0..2 {
+            cam.combat(
+                &world,
+                &mut state,
+                &[ItemEvent::ScoutCamHit {
+                    source: 2,
+                    device,
+                    killed: false,
+                }
+                .into()],
+                &mut Vec::new(),
+            );
+            world.tick += TICK_HZ;
+        }
+        let mut snapshot = Vec::new();
+        cam.snapshot(&world, &mut snapshot);
+        let grants: Vec<_> = snapshot
+            .iter()
+            .filter_map(|m| match m.fields() {
+                Ok(Fields::BuffApplication(g)) if g.prefix.definition == 265 => {
+                    Some((g.prefix.instance, g.prefix.duration()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(grants.len(), 2);
+        assert_eq!((grants[0].1, grants[1].1), (1., 2.));
+        for remaining in [1, 0] {
+            world.tick += TICK_HZ;
+            let mut out = Vec::new();
+            cam.combat(&world, &mut state, &[], &mut out);
+            assert_eq!(out.len(), 1);
+            let change = AttributeChange::read(&out[0]).unwrap();
+            assert_eq!((change.source, change.value), (grants[0].0, 0.1));
+            assert_eq!(cam.shred.layers.len(), remaining);
+        }
+        assert_eq!(cam.shred.anchor, None);
+    }
+
+    #[test]
+    fn bonesaw_camera_hits_stack_on_the_first_handle_and_restore_after_death() {
+        let mut world = world_with_cam();
+        world.enable_independent_bonesaw_stacks();
+        world.entities.set_gold(1, 50_000);
+        world.purchase(2, halcyon_sim::BasicItem::Bonesaw).unwrap();
+        let mut state = AbilityWireState::default();
+        tick(&world, &mut state, &mut [], &[]);
+        let (device, mut camera) = state.scouts.pop_first().unwrap();
+        let actor = camera.actor();
+        let mut instances = BTreeSet::new();
+        let mut anchor = None;
+        for count in 1..=5 {
+            world.tick += TICK_HZ / 2;
+            let mut batch = Vec::new();
+            camera.combat(
+                &world,
+                &mut state,
+                &[ItemEvent::ScoutCamHit {
+                    source: 2,
+                    device,
+                    killed: count == 5,
+                }
+                .into()],
+                &mut batch,
+            );
+            assert!(batch[0].is(Opcode::HealthImpact));
+            let Ok(Fields::BuffApplication(grant)) = batch[1].fields() else {
+                panic!("missing shred")
+            };
+            assert_eq!(
+                (
+                    grant.prefix.target,
+                    grant.prefix.source,
+                    grant.prefix.definition
+                ),
+                (actor, u32::from(wire_id(2)), 265)
+            );
+            assert_eq!(grant.prefix.duration(), 3.);
+            assert!(instances.insert(grant.prefix.instance));
+            let first = *anchor.get_or_insert(grant.prefix.instance);
+            let change = AttributeChange::read(&batch[2]).unwrap();
+            assert_eq!(
+                (
+                    change.actor,
+                    change.source,
+                    change.index,
+                    change.layer,
+                    change.value
+                ),
+                (actor, first, 7, 2, -0.1)
+            );
+            if count == 5 {
+                assert!(batch[3].is(Opcode::ActorDeath));
+                let restore = batch
+                    .iter()
+                    .skip(4)
+                    .find_map(AttributeChange::read)
+                    .unwrap();
+                assert_eq!((restore.source, restore.value), (first, 0.5));
+                assert!(camera.shred.layers.is_empty());
+            } else {
+                assert_eq!(batch.len(), 3);
+            }
+        }
     }
 
     #[test]

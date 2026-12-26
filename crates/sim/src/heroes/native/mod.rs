@@ -16,6 +16,7 @@ pub(crate) mod pursuit;
 pub(crate) mod reboot;
 pub(crate) mod reflex;
 pub(crate) mod reim;
+mod scout_cam;
 pub(crate) mod sigil;
 pub(crate) mod skedaddle;
 pub(crate) mod twister;
