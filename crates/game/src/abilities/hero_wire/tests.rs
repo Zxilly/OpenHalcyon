@@ -7716,6 +7716,7 @@ async fn mage_wire_skaarf_updates_goop_child_from_491_to_492() {
     assert!(ignited && burn);
 }
 
+mod reim_frostguard;
 mod rise_energy;
 mod rise_reveals;
 

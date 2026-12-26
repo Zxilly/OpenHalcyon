@@ -3620,6 +3620,16 @@ pub(crate) fn resolve_sim_buff_for_actor(
         {
             return None;
         }
+        // Frostguard is a permanent controller declared with the hero scene.
+        // Its pool travels as a fortified health delta, so a hit must neither
+        // grant a second controller nor refresh its timer.
+        if hero == Some(EntityTemplate::Reim)
+            && kind == SimBuffKind::FortifiedHealth
+            && target_id == source_id
+            && world.is_5v5_enabled()
+        {
+            return None;
+        }
         let mapped_kind = match kind {
             SimBuffKind::AttackSpeedBoost => Some(BuffKind::AttackSpeed),
             SimBuffKind::MoveSpeedBoost => Some(BuffKind::Speed),
