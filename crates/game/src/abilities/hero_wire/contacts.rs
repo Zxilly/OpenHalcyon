@@ -95,6 +95,16 @@ enum Action<'a> {
     },
 }
 
+fn devour_contact(world: &World, buff: &halcyon_sim::ActiveSimBuff) -> bool {
+    // On natural expiry the attachment places its victim one last time
+    // and clears Eaten in the same tick. Its silence still names the carrier.
+    buff.kind == SimBuffKind::GrumpjawEaten
+        || (buff.kind == SimBuffKind::Silence
+            && world.entities.gameplay_index(buff.source).is_some_and(|i| {
+                world.entities[i].type_id == halcyon_data::EntityTemplate::Grumpjaw.as_raw()
+            }))
+}
+
 // Stuffed moves a stunned hero without a walk order. The victim has
 // no path to predict, including on the first step into Grumpjaw's belly.
 fn carry_position(view: &View, target: u32, position: halcyon_sim::Position) -> Option<Message> {
@@ -242,7 +252,7 @@ impl<'a> Plan<'a> {
                         && world
                             .active_actor_buffs(*id)
                             .iter()
-                            .any(|b| b.kind == SimBuffKind::GrumpjawEaten) =>
+                            .any(|b| devour_contact(world, b)) =>
                 {
                     at.schedule(
                         PlacementAt::After,

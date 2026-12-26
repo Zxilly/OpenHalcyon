@@ -266,6 +266,25 @@ fn sigil_child(id: u64, actor: u32, slot: u8) -> super::super::ActiveReconnectCh
 }
 
 #[test]
+fn devour_final_placement_outlives_the_eaten_mark() {
+    let mut world = aral();
+    world
+        .select_hero(0, "Grumpjaw", GameData::builtin())
+        .unwrap();
+    let mut buff = ActiveSimBuff {
+        source: world.entities[0].id,
+        target: world.entities[1].id,
+        kind: SimBuffKind::Silence,
+        instance: 10,
+        stacks: 1,
+        remaining_seconds: 0.1,
+    };
+    assert!(devour_contact(&world, &buff));
+    buff.source = world.entities[2].id;
+    assert!(!devour_contact(&world, &buff));
+}
+
+#[test]
 fn devour_tracks_the_carried_hero_without_disclosing_a_hidden_position() {
     let world = aral();
     let actor = 2;
