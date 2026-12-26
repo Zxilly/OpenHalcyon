@@ -505,25 +505,22 @@ async fn client(
             view.observer_guard_links(&r.world, &mut b);
         } else {
             r.solo_structure_snapshot.append(&mut b);
-            if r.world.is_5v5_enabled() {
-                crate::replication::aral_towers::resume(
-                    &r.world,
-                    &view,
-                    &|id| view.knows(id),
-                    &mut b,
-                );
-            }
-            if let Some(tower_aggro::ObserverScene::Solo(slots)) = &mut scene {
-                scene::rise_shop::declare(
-                    r.known_queue,
-                    &r.world,
-                    slots,
-                    &mut view,
-                    &mut b,
-                    scene::rise_shop::KeeperPhase::Snapshot,
-                );
-                r.ability_wire.append_inara_spectator(&view, &mut b);
-            }
+        }
+        // Restore the live ramp handle, stacks and both additive layers
+        // after registering the tower, before the next contact or reset.
+        if r.world.is_aral_lane() || r.world.is_5v5_enabled() {
+            crate::replication::aral_towers::resume(&r.world, &view, &|id| view.knows(id), &mut b);
+        }
+        if let Some(tower_aggro::ObserverScene::Solo(slots)) = &mut scene {
+            scene::rise_shop::declare(
+                r.known_queue,
+                &r.world,
+                slots,
+                &mut view,
+                &mut b,
+                scene::rise_shop::KeeperPhase::Snapshot,
+            );
+            r.ability_wire.append_inara_spectator(&view, &mut b);
         }
         r.ability_wire
             .resume_children(&r.world, &view, None, &mut b);
@@ -1665,3 +1662,116 @@ impl Room {
 #[cfg(test)]
 #[path = "observer_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod aral_ramp_tests {
+    use super::*;
+    use crate::replication::aral_towers::tests::ramp_changes;
+    use crate::transport::sync_equivalence_tests::aral_room_with_heroes;
+    use halcyon_protocol::{BuffDefinition, EntitySpawnBody};
+    use halcyon_sim::{Position, TICK_HZ, TurretEffect};
+
+    const TOWER: u32 = 2015;
+
+    async fn opening(rooms: &Rooms, id: Uuid) -> Batch {
+        let (_socket, history) = rooms.attach_test_spectator(id).await;
+        history.lock().unwrap().frames[0].batch.clone()
+    }
+
+    fn ramps(batch: &[Message]) -> Vec<(usize, u32, f32, u16)> {
+        batch
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| match m.fields() {
+                Ok(Fields::BuffApplication(b))
+                    if b.prefix.target == TOWER
+                        && b.prefix.definition == BuffDefinition::TurretDamageAmp.as_raw() =>
+                {
+                    assert_eq!(b.prefix.source, TOWER);
+                    Some((
+                        i,
+                        b.prefix.instance,
+                        b.prefix.duration(),
+                        b.extras.unwrap().stacks,
+                    ))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn ramped_room() -> (Rooms, Shared, Uuid, u32, u32) {
+        // ff8a37e1 #9351..9354: one contact adds 0.625 to attributes 13 and 14.
+        let (rooms, shared) =
+            aral_room_with_heroes(193, ["Lance", "Baptiste", "Ardan", "Gwen", "Lyra", "Ringo"]);
+        let mut room = shared.lock().unwrap();
+        room.tutorial_paused = true;
+        room.world.tick = 35 * TICK_HZ;
+        room.world
+            .entities
+            .set_position(0, Position { x: 15.06, y: 1.93 });
+        for _ in 0..2 * TICK_HZ {
+            room.world.step();
+            for (tower, change) in room.world.active_turret_effects() {
+                if u32::from(wire_id(tower)) == TOWER
+                    && let TurretEffect::Amplify {
+                        instance,
+                        ticks,
+                        stacks,
+                        ..
+                    } = change
+                {
+                    assert_eq!((ticks, stacks), (4 * TICK_HZ, 1));
+                    return (
+                        rooms,
+                        shared.clone(),
+                        room.id,
+                        tower,
+                        instance + u32::from(wire_id(0)),
+                    );
+                }
+            }
+        }
+        panic!("no turret contact");
+    }
+
+    #[tokio::test]
+    async fn late_aral_observer_restores_the_remaining_ramp_until_its_deadline() {
+        let (rooms, room, id, _, instance) = ramped_room();
+        room.lock().unwrap().world.tick += TICK_HZ;
+        let batch = opening(&rooms, id).await;
+        let declaration = batch
+            .iter()
+            .position(|m| {
+                m.is(Opcode::EntitySpawn)
+                    && EntitySpawnBody::read_padded(&m.body).is_ok_and(|(b, _)| b.actor == TOWER)
+            })
+            .unwrap();
+        let grants = ramps(&batch);
+        let &[(index, handle, remaining, stacks)] = grants.as_slice() else {
+            panic!("expected one ramp, got {grants:?}");
+        };
+        assert!(declaration < index);
+        assert_eq!((handle, remaining, stacks), (instance, 3., 1));
+        assert_eq!(ramp_changes(&batch, TOWER), [(13, 0.625), (14, 0.625)]);
+
+        room.lock().unwrap().world.tick += 3 * TICK_HZ;
+        let expired = opening(&rooms, id).await;
+        assert!(ramps(&expired).is_empty());
+        assert!(ramp_changes(&expired, TOWER).is_empty());
+    }
+
+    #[tokio::test]
+    async fn late_aral_observer_omits_the_ramp_after_tower_death() {
+        let (rooms, room, id, tower, _) = ramped_room();
+        {
+            let mut room = room.lock().unwrap();
+            room.world.apply_true_damage(tower, 100000.);
+            let i = room.world.entities.gameplay_index(tower).unwrap();
+            assert_eq!(room.world.entities.hp(i), 0.);
+        }
+        let batch = opening(&rooms, id).await;
+        assert!(ramps(&batch).is_empty());
+        assert!(ramp_changes(&batch, TOWER).is_empty());
+    }
+}
