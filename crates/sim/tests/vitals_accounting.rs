@@ -1595,3 +1595,355 @@ fn war_treads_wearer_swap_retires_only_the_previous_grant() {
     assert_eq!(sources, wearers.map(|(id, _)| id));
     assert_eq!(removals, [(TICK_HZ, false), (4 * TICK_HZ - 1, true)]);
 }
+
+#[path = "support/ledger.rs"]
+mod ledger;
+
+mod sequences {
+    use super::{
+        ledger::{Arena, Duel},
+        *,
+    };
+    use halcyon_sim::{
+        CombatEvent, Event, HeroAbilityEvent, ImpactEffect, ItemEvent, ProgressionEvent,
+    };
+
+    fn prepare(hero: &str) -> World {
+        let mut w = aral_accounting_world(hero);
+        w.entities.set_ability_ranks(0, [1, 1, 0]);
+        w.entities.set_hp(0, 300.);
+        w
+    }
+
+    fn lane(mut w: World, hero: &str) -> Duel {
+        w.entities.set_position(0, Position { x: 0., y: 4. });
+        w.entities.set_position(1, Position { x: 2., y: 4. });
+        Duel::new(w, Arena::Aral, hero)
+    }
+
+    fn damage(d: &mut Duel, amount: f32) {
+        let events = d.world.apply_true_damage(d.heroes[0].actor_id, amount);
+        d.check(&events);
+    }
+
+    #[test]
+    fn flask_and_potion_overlap_during_two_spells() {
+        let mut w = prepare("Adagio");
+        let id = w.entities[0].id;
+        let potion = w.purchase(id, BasicItem::HalcyonPotion).unwrap().granted;
+        let mut d = lane(w, "Adagio");
+        d.cast(AbilitySlot::A, CastTarget::Entity(id));
+        let mut casts = vec![];
+        let mut pulses = 0;
+        for step in 0..7 * TICK_HZ {
+            if step == 10 {
+                d.world
+                    .command(
+                        id,
+                        Command::ActivateItem {
+                            instance: potion.instance,
+                            target: ItemTarget::SelfCast,
+                        },
+                    )
+                    .unwrap();
+                d.world.activate_healing_flask(id, 2000).unwrap();
+            }
+            if step == TICK_HZ {
+                d.cast(AbilitySlot::B, CastTarget::SelfCast);
+            }
+            for event in d.step() {
+                match event {
+                    Event::Combat(CombatEvent::CastReleased { slot, .. }) => casts.push(slot),
+                    Event::Item(ItemEvent::FlaskPulse { .. }) => pulses += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(casts, [AbilitySlot::A, AbilitySlot::B]);
+        assert!(pulses > 1 && d.paid[0].hp_gained > 200. && d.paid[0].energy_gained > 0.);
+        assert_eq!(d.heroes[0].barrier, 0.);
+    }
+
+    #[test]
+    fn reim_reflex_break_spends_barrier_then_fortification_before_hp() {
+        let mut w = prepare("Reim");
+        let id = w.entities[0].id;
+        let block = w.purchase(id, BasicItem::ReflexBlock).unwrap().granted;
+        let mut d = lane(w, "Reim");
+        d.world
+            .command(id, Command::Attack(d.heroes[1].actor_id))
+            .unwrap();
+        for _ in 0..TICK_HZ {
+            d.step();
+            if d.heroes[0].fortified_health > 0. {
+                break;
+            }
+        }
+        d.world.command(id, Command::Stop).unwrap();
+        d.world
+            .command(
+                id,
+                Command::ActivateReflexBlock {
+                    instance: block.instance,
+                },
+            )
+            .unwrap();
+        d.step();
+        let h = d.heroes[0];
+        assert!(h.barrier > 0. && h.fortified_health > 0.);
+        damage(&mut d, h.barrier + h.fortified_health * 2. + 10.);
+        assert!((d.paid[0].barrier_absorbed - h.barrier).abs() < 0.001);
+        assert!((d.paid[0].fortified_absorbed - h.fortified_health).abs() < 0.001);
+        assert!((d.heroes[0].hp - h.hp + h.fortified_health + 10.).abs() < 0.001);
+    }
+
+    #[test]
+    fn lethal_hit_cancels_flask_and_respawn_refills_after_dead_growth() {
+        let mut d = lane(prepare("Ringo"), "Ringo");
+        let id = d.heroes[0].actor_id;
+        d.world.activate_healing_flask(id, 2000).unwrap();
+        d.step();
+        damage(&mut d, 5000.);
+        assert_eq!((d.paid[0].deaths, d.heroes[0].barrier), (1, 0.));
+        let xp = d.world.native_xp_required(d.heroes[0].level).unwrap() - d.heroes[0].xp;
+        let award = d.world.award_mode_pace(37, xp);
+        d.check(&award);
+        assert_eq!((d.paid[0].levels_gained, d.paid[0].gold_gained), (1, 37));
+        assert_eq!(d.heroes[0].hp, 0.);
+        for _ in 0..60 * TICK_HZ {
+            assert!(
+                !d.step().iter().any(
+                    |e| matches!(e,Event::Item(ItemEvent::FlaskPulse{actor,..}) if *actor==id)
+                )
+            );
+            if d.paid[0].respawns > 0 {
+                break;
+            }
+        }
+        assert_eq!(d.paid[0].respawns, 1);
+        let h = d.heroes[0];
+        assert_eq!((h.hp, h.energy), (h.max_hp, h.max_energy));
+    }
+
+    #[test]
+    fn potion_receipts_and_periodic_income_survive_mid_second_damage() {
+        for arena in Arena::ALL {
+            let mut w = arena.world();
+            let id = w.entities[0].id;
+            w.entities.set_gold(0, 20_000);
+            let potion = w.purchase(id, BasicItem::HalcyonPotion).unwrap().granted;
+            w.entities.set_position(0, Position { x: 0., y: 4. });
+            w.entities.set_energy(0, 10.);
+            w.entities.set_hp(0, 250.);
+            w.tick = 45 * TICK_HZ;
+            let mut d = Duel::new(w, arena, "Ringo");
+            d.world
+                .command(
+                    id,
+                    Command::ActivateItem {
+                        instance: potion.instance,
+                        target: ItemTarget::SelfCast,
+                    },
+                )
+                .unwrap();
+            for t in 0..6 * TICK_HZ {
+                d.step();
+                if t == 7 || t == 31 {
+                    damage(&mut d, 50.);
+                }
+            }
+            let c = d.paid[0];
+            assert!(
+                c.hp_gained > 100. && c.energy_gained > 0. && c.gold_gained > 0 && c.xp_gained > 0.,
+                "{arena:?} {c:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn skaarf_unpaid_burn_fraction_survives_caster_death() {
+        let mut d = lane(prepare("Hero010"), "Hero010");
+        let id = d.heroes[0].actor_id;
+        d.cast(
+            AbilitySlot::A,
+            CastTarget::Point(d.world.entities.position(1)),
+        );
+        let mut ticks = vec![];
+        let mut refresh = None;
+        for t in 0..8 * TICK_HZ {
+            if t == 2 * TICK_HZ {
+                d.world
+                    .command(id, Command::Attack(d.heroes[1].actor_id))
+                    .unwrap();
+            }
+            for e in d.step() {
+                if let Event::Combat(CombatEvent::Damage {
+                    source,
+                    target,
+                    amount,
+                    effect,
+                    ..
+                }) = e
+                    && source == id
+                    && target == d.heroes[1].actor_id
+                {
+                    if effect == ImpactEffect::SkaarfBurn {
+                        ticks.push((d.world.tick, amount));
+                    } else if t >= 2 * TICK_HZ && refresh.is_none() {
+                        refresh = Some(d.world.tick);
+                        damage(&mut d, 5000.);
+                    }
+                }
+            }
+        }
+        assert_eq!(d.paid[0].deaths, 1);
+        let tail = ticks.pop().unwrap();
+        assert_eq!(tail.0, refresh.unwrap() + 4 * TICK_HZ);
+        let fraction = tail.0 - ticks.last().unwrap().0;
+        assert!((1..TICK_HZ / 2).contains(&fraction), "{ticks:?} {tail:?}");
+        assert!((tail.1 - ticks[0].1 * fraction as f32 / (TICK_HZ / 2) as f32).abs() < 0.0001);
+    }
+
+    #[test]
+    fn arc_recursion_expires_after_another_ability_spends_its_refund() {
+        let mut d = lane(prepare("Varya"), "Varya");
+        let id = d.heroes[0].actor_id;
+        d.cast(AbilitySlot::B, CastTarget::SelfCast);
+        let mut expires = None;
+        let mut spear = false;
+        for t in 0..4 * TICK_HZ {
+            if t == 4 {
+                d.world
+                    .command(id, Command::MoveTo(Position { x: 4., y: 4. }))
+                    .unwrap();
+            }
+            if t == TICK_HZ {
+                d.cast(
+                    AbilitySlot::A,
+                    CastTarget::Point(d.world.entities.position(1)),
+                );
+            }
+            if expires == Some(d.world.tick + 1) {
+                assert!(d.heroes[0].barrier > 0.);
+            }
+            for e in d.step() {
+                match e {
+                    Event::HeroAbility(HeroAbilityEvent::VaryaArcHit { energy, .. }) => {
+                        assert!(energy > 0.);
+                        expires = Some(d.world.tick + 2 * TICK_HZ);
+                    }
+                    Event::Combat(CombatEvent::CastReleased {
+                        slot: AbilitySlot::A,
+                        ..
+                    }) => spear = true,
+                    _ => {}
+                }
+            }
+        }
+        assert!(expires.is_some() && spear);
+        assert_eq!(d.heroes[0].barrier, 0.);
+    }
+
+    #[test]
+    fn baron_basic_attack_advances_only_the_running_jump_timer() {
+        let mut d = lane(prepare("Baron"), "Baron");
+        let id = d.heroes[0].actor_id;
+        d.cast(AbilitySlot::B, CastTarget::Point(Position { x: 1., y: 4. }));
+        for _ in 0..2 * TICK_HZ {
+            d.step();
+        }
+        let mut clocks = d.world.actor_cooldowns(id).unwrap();
+        assert!(clocks[1] > d.world.tick);
+        d.world
+            .command(id, Command::Attack(d.heroes[1].actor_id))
+            .unwrap();
+        let mut cuts = 0;
+        for _ in 0..3 * TICK_HZ {
+            for event in d.step() {
+                if let Event::HeroAbility(HeroAbilityEvent::AbilityCooldownReduction {
+                    source,
+                    slot,
+                    seconds,
+                }) = event
+                {
+                    assert_eq!((source, slot, seconds), (id, AbilitySlot::B, 1.5));
+                    clocks[1] -= 3 * TICK_HZ / 2;
+                    cuts += 1;
+                }
+            }
+            assert_eq!(d.world.actor_cooldowns(id), Some(clocks));
+        }
+        assert!(cuts > 0);
+    }
+
+    #[test]
+    fn fold_clockwork_publishes_the_actual_cut_on_spitfire_impact() {
+        let mut w = Arena::HalcyonFold.world_with_heroes(&[(0, "Hero010")]);
+        let id = w.entities[0].id;
+        w.entities.set_gold(0, 20_000);
+        w.purchase(id, BasicItem::Clockwork).unwrap();
+        w.entities.set_ability_ranks(0, [1, 0, 0]);
+        for (i, x) in [(0, 0.), (1, 4.)] {
+            w.entities.set_position(i, Position { x, y: 4. });
+        }
+        let mut d = Duel::new(w, Arena::HalcyonFold, "Hero010");
+        d.cast(
+            AbilitySlot::A,
+            CastTarget::Point(d.world.entities.position(1)),
+        );
+        let mut cuts = vec![];
+        for _ in 0..2 * TICK_HZ {
+            let before = d.world.actor_cooldowns(id).unwrap()[0];
+            for e in d.step() {
+                if let Event::HeroAbility(HeroAbilityEvent::AbilityCooldownReduction {
+                    source,
+                    slot,
+                    seconds,
+                }) = e
+                {
+                    let after = d.world.actor_cooldowns(id).unwrap()[0];
+                    assert_eq!((source, slot), (id, AbilitySlot::A));
+                    assert!(after < before);
+                    assert_eq!(seconds, (before - after) as f32 / TICK_HZ as f32);
+                    cuts.push(seconds);
+                }
+            }
+        }
+        assert_eq!(cuts.len(), 1);
+    }
+
+    #[test]
+    fn potion_at_a_one_point_energy_cap_reports_exactly_one_credit() {
+        let mut w = prepare("Ringo");
+        let id = w.entities[0].id;
+        let potion = w.purchase(id, BasicItem::HalcyonPotion).unwrap().granted;
+        w.entities.set_max_energy(0, 1.);
+        w.entities.set_energy(0, 0.25);
+        let mut d = lane(w, "Ringo");
+        d.world
+            .command(
+                id,
+                Command::ActivateItem {
+                    instance: potion.instance,
+                    target: ItemTarget::SelfCast,
+                },
+            )
+            .unwrap();
+        let mut amounts = vec![];
+        for _ in 0..TICK_HZ {
+            for e in d.step() {
+                if let Event::Progression(ProgressionEvent::EnergyRestored {
+                    id: actor,
+                    amount,
+                    ..
+                }) = e
+                    && actor == id
+                {
+                    amounts.push(amount);
+                }
+            }
+        }
+        assert_eq!(amounts, [0.75]);
+        assert_eq!(d.heroes[0].energy, 1.);
+    }
+}

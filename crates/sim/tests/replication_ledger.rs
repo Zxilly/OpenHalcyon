@@ -13,8 +13,8 @@ use halcyon_data::{EntityTemplate, GameData, all_hero_ability_profiles};
 use halcyon_sim::{
     ARAL_PREP_TICKS, AbilitySlot, ActorShieldState, BLITZ_PREP_TICKS, BasicItem, CastTarget,
     CombatEvent, Command, Event, HeroAbilityEvent, ItemEvent, ItemTarget, Kind, LifecycleEvent,
-    NativeItemStat, ObjectiveEvent, Position, ProgressionEvent, PurchaseDelivery, RewardSource,
-    SOVEREIGNS_5V5_PREP_TICKS, TICK_HZ, World,
+    ObjectiveEvent, Position, ProgressionEvent, RewardSource, SOVEREIGNS_5V5_PREP_TICKS, TICK_HZ,
+    World,
     map_3v3::{
         CAMP_FIRST_SPAWN_TICK as FOLD_CAMP_FIRST_SPAWN_TICK,
         CAMP_RESPAWN_TICKS as FOLD_CAMP_RESPAWN_TICKS, KRAKEN_RESPAWN_TICKS, KRAKEN_SPAWN_TICK,
@@ -28,13 +28,9 @@ use halcyon_sim::{
 };
 
 const SUBJECT: usize = 0;
-const SUBJECT_HERO: &str = "Ringo";
+
 /// Long enough for several regen pulses, flask/potion windows and income settles.
 const OBSERVED_SECONDS: u64 = 10;
-/// Float accumulation tolerance across per-tick additions and proportional pool scaling.
-const BAR_TOLERANCE: f32 = 0.05;
-const SHIELD_TOLERANCE: f32 = 0.05;
-const XP_TOLERANCE: f32 = 0.05;
 const DRAINED_MAX_HP: f32 = 5000.;
 const DRAINED_HP: f32 = 1500.;
 const DRAINED_MAX_ENERGY: f32 = 2000.;
@@ -42,73 +38,23 @@ const DRAINED_ENERGY: f32 = 200.;
 const STARTING_GOLD: u32 = 20_000;
 /// Starter Healing Flask instance held by seat 0 in ARAL and Blitz.
 const STARTER_FLASK_INSTANCE: u32 = 2000;
-/// Exact coin sub-unit denominator matching `GoldIncome::PARTS_PER_COIN` (96ths).
-const COIN_PARTS: i64 = 96;
-const HALF_COIN_PARTS: i64 = COIN_PARTS / 2;
-const QUARTER_COIN_PARTS: i64 = COIN_PARTS / 4;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Arena {
-    HalcyonFold,
-    Aral,
-    Blitz,
-    SovereignsRise,
+#[path = "support/ledger.rs"]
+mod ledger;
+use ledger::{
+    Arena, BAR_TOLERANCE, COIN_PARTS, Coverage, SHIELD_TOLERANCE, SUBJECT_HERO, ShadowHero,
+};
+impl ShadowHero {
+    /// Mirror phase-4 non-event shield grants/expiries (e.g., `grant_barrier`,
+    /// `grant_fortified`, timed expiries) from the authoritative `ActorShieldState`
+    /// after `verify_shield_states_synced()` has confirmed bit-exact source parity.
+    fn sync_shield_delta(&mut self, world: &World) {
+        let shields = world.entities.shield_state(self.seat);
+        self.barrier = shields.barrier;
+        self.fortified_health = shields.fortified_health;
+    }
 }
 
 impl Arena {
-    const ALL: [Self; 4] = [
-        Self::HalcyonFold,
-        Self::Aral,
-        Self::Blitz,
-        Self::SovereignsRise,
-    ];
-
-    const fn seats(self) -> usize {
-        match self {
-            Self::SovereignsRise => 10,
-            _ => 6,
-        }
-    }
-
-    const fn teams(self) -> &'static [u8] {
-        match self {
-            Self::SovereignsRise => &[0, 0, 0, 0, 0, 1, 1, 1, 1, 1],
-            _ => &[0, 1, 0, 1, 0, 1],
-        }
-    }
-
-    fn world(self) -> World {
-        self.world_with_heroes(&[])
-    }
-
-    fn world_with_heroes(self, overrides: &[(usize, &str)]) -> World {
-        let data = GameData::builtin();
-        let seats = u8::try_from(self.seats()).expect("seat count fits a byte");
-        let mut world = World::from_data(71, seats, data).unwrap();
-        if self != Self::SovereignsRise {
-            world.use_six_human_roster().unwrap();
-        }
-        world.assign_teams(self.teams()).unwrap();
-        world.enable_builtin_hero_kits();
-        for seat in 0..self.seats() {
-            let hero = overrides
-                .iter()
-                .find_map(|&(slot, name)| (slot == seat).then_some(name))
-                .unwrap_or(SUBJECT_HERO);
-            world.select_hero(seat, hero, data).unwrap();
-        }
-        match self {
-            Self::HalcyonFold => world.use_halcyon_fold().unwrap(),
-            Self::Aral => world.use_aral_lane().unwrap(),
-            Self::Blitz => world.use_blitz().unwrap(),
-            Self::SovereignsRise => world.use_sovereigns_rise_5v5(Some(data)).unwrap(),
-        }
-        for seat in 0..self.seats() {
-            world.entities[seat].bot = false;
-        }
-        world
-    }
-
     fn enemy_seat(self, seat: usize) -> usize {
         let team = self.teams()[seat];
         (0..self.seats())
@@ -154,669 +100,6 @@ const LOADOUTS: [Loadout; 7] = [
     Loadout::Potion,
     Loadout::StarterFlask,
 ];
-
-/// Static per-hero growth & baseline values a wire client knows from hero definitions.
-#[derive(Clone, Copy, Debug)]
-struct HeroGrowth {
-    base_hp: f32,
-    hp_per_level: f32,
-    base_energy: f32,
-    energy_per_level: f32,
-}
-
-impl HeroGrowth {
-    fn for_name(name: &str) -> Self {
-        let data = GameData::builtin();
-        let unit = data
-            .unit(name)
-            .unwrap_or_else(|| panic!("builtin unit {name}"));
-        Self {
-            base_hp: unit.hp,
-            hp_per_level: unit.hp_per_level,
-            base_energy: unit.energy,
-            energy_per_level: unit.energy_per_level,
-        }
-    }
-
-    fn aral_base_hp(self, level: u8) -> f32 {
-        self.hp_per_level
-            .mul_add(f32::from(level.saturating_sub(1)), self.base_hp)
-    }
-
-    fn alpha_reboot_max_hp(self, level: u8, max_energy: f32) -> f32 {
-        let lvl = level.clamp(1, 12);
-        let base = (600. + 2000. * f64::from(lvl - 1) / 11.) as f32;
-        let base_en = self.base_energy + f32::from(lvl - 1) * self.energy_per_level;
-        base + 0.65 * (max_energy - base_en).max(0.)
-    }
-}
-
-/// Client-side pool resize matching `0x041C` (`resize_pool` in `items/shop.rs`).
-fn resize_pool(current: f32, maximum: f32, delta: f32) -> f32 {
-    if delta <= 0. {
-        current.min(maximum + delta).max(0.)
-    } else if current > 0. && maximum > 0. {
-        current + current * (delta / maximum)
-    } else {
-        current
-    }
-}
-
-/// Client-side level-up pool scaling matching `0x0434` (`level_up_pool` in `ecs/actors.rs`).
-fn level_up_pool(current: f32, maximum: f32, gained: f32) -> f32 {
-    let share = if maximum > 0. { current / maximum } else { 1. };
-    gained.mul_add(share, current).min(maximum + gained)
-}
-
-/// One actor's complete 9-channel state as reconstructed purely from published events.
-#[derive(Clone, Copy, Debug)]
-struct ShadowHero {
-    arena: Arena,
-    seat: usize,
-    actor_id: u32,
-    growth: HeroGrowth,
-    hp: f32,
-    max_hp: f32,
-    bonus_hp: f32,
-    energy: f32,
-    max_energy: f32,
-    barrier: f32,
-    fortified_health: f32,
-    gold_96ths: i64,
-    xp: f32,
-    level: u8,
-    rebooting: bool,
-    secondary_resource: Option<(f32, f32)>,
-}
-
-impl ShadowHero {
-    fn observe(world: &World, arena: Arena, seat: usize, hero_name: &str) -> Self {
-        let growth = HeroGrowth::for_name(hero_name);
-        let level = world.entities.level(seat);
-        let max_hp = world.entities.max_hp(seat);
-        let bonus_hp = if arena == Arena::Aral {
-            max_hp - growth.aral_base_hp(level)
-        } else {
-            0.0
-        };
-        let shields = world.entities.shield_state(seat);
-        let gold_whole = i64::from(world.entities.gold(seat));
-        let half_coin = world
-            .ambient_gold(world.entities[seat].id)
-            .is_some_and(|a| a.half_coin);
-        Self {
-            arena,
-            seat,
-            actor_id: world.entities[seat].id,
-            growth,
-            hp: world.entities.hp(seat) - world.entities.pending_hp_regen(seat),
-            max_hp,
-            bonus_hp,
-            energy: world.entities.energy(seat) - world.entities.pending_energy_regen(seat),
-            max_energy: world.entities.max_energy(seat),
-            barrier: shields.barrier,
-            fortified_health: shields.fortified_health,
-            gold_96ths: gold_whole * COIN_PARTS + if half_coin { HALF_COIN_PARTS } else { 0 },
-            xp: world.entities.xp(seat),
-            level,
-            rebooting: false,
-            secondary_resource: world.actor_secondary_resource(world.entities[seat].id),
-        }
-    }
-
-    fn whole_gold(&self) -> i64 {
-        self.gold_96ths.div_euclid(COIN_PARTS)
-    }
-
-    fn add_hp(&mut self, delta: f32) {
-        if self.hp > 0. && !self.rebooting {
-            self.hp = (self.hp + delta).clamp(0., self.max_hp);
-        }
-    }
-
-    fn add_energy(&mut self, delta: f32) {
-        self.energy = (self.energy + delta).clamp(0., self.max_energy);
-    }
-
-    fn apply_item_delta(&mut self, health_delta: f32, energy_delta: f32) {
-        self.bonus_hp += health_delta;
-        let alive = self.hp > 0.;
-        if alive {
-            self.hp = resize_pool(self.hp, self.max_hp, health_delta);
-        }
-        self.max_hp += health_delta;
-        let full_energy = self.energy > 0. && (self.energy - self.max_energy).abs() < 1e-4;
-        if alive || (self.arena == Arena::Aral && full_energy) {
-            self.energy = resize_pool(self.energy, self.max_energy, energy_delta);
-        }
-        self.max_energy += energy_delta;
-    }
-
-    fn apply_level_up(
-        &mut self,
-        world: &World,
-        new_level: u8,
-        mismatches: &mut Vec<String>,
-        label: &str,
-    ) {
-        if let Some(need) = world.native_xp_required(self.level) {
-            self.xp -= need;
-        }
-        self.level += 1;
-        if self.level != new_level {
-            mismatches.push(format!(
-                "{label} tick {}: Level event reported {new_level}, shadow expected {}",
-                world.tick, self.level
-            ));
-            self.level = new_level;
-        }
-        if self.arena == Arena::Aral {
-            let new_max_hp = self.growth.aral_base_hp(self.level) + self.bonus_hp;
-            if !self.rebooting && self.hp > 0. && self.max_hp > 0. {
-                self.hp = self
-                    .growth
-                    .hp_per_level
-                    .mul_add(self.hp / self.max_hp, self.hp)
-                    .min(new_max_hp);
-            }
-            self.max_hp = new_max_hp;
-            let old_max_en = self.max_energy;
-            let en_growth = self.growth.energy_per_level;
-            self.max_energy += en_growth;
-            if old_max_en > 0. && self.energy < old_max_en && en_growth != 0. {
-                self.energy = en_growth.mul_add(self.energy / old_max_en, self.energy);
-            } else {
-                self.energy += en_growth;
-            }
-        } else {
-            if !self.rebooting && self.hp > 0. {
-                self.hp = level_up_pool(self.hp, self.max_hp, self.growth.hp_per_level);
-            }
-            self.max_hp += self.growth.hp_per_level;
-            self.energy = level_up_pool(self.energy, self.max_energy, self.growth.energy_per_level);
-            self.max_energy += self.growth.energy_per_level;
-        }
-    }
-
-    fn apply(
-        &mut self,
-        world: &World,
-        event: &Event,
-        label: &str,
-        coverage: &mut Coverage,
-        mismatches: &mut Vec<String>,
-    ) {
-        let id = self.actor_id;
-        match *event {
-            Event::Combat(CombatEvent::Damage {
-                target,
-                amount,
-                hp,
-                presentation,
-                ..
-            }) if target == id => {
-                if let Some(pres) = presentation {
-                    let barrier_spent =
-                        (pres.shield_before.barrier - pres.shield_after.barrier).max(0.0);
-                    let fort_spent = (pres.shield_before.fortified_health
-                        - pres.shield_after.fortified_health)
-                        .max(0.0);
-                    if (pres.absorbed - (barrier_spent + fort_spent)).abs() > SHIELD_TOLERANCE {
-                        mismatches.push(format!(
-                            "{label} tick {}: Damage absorbed {} != barrier_spent({barrier_spent}) + fort_spent({fort_spent}); pres={pres:?}",
-                            world.tick, pres.absorbed
-                        ));
-                    }
-                    // Barrier must absorb 100% before any damage reaches HP or fortified health.
-                    if pres.shield_before.barrier > 0.0
-                        && (pres.unclamped_hp_damage > SHIELD_TOLERANCE
-                            || fort_spent > SHIELD_TOLERANCE)
-                        && pres.shield_after.barrier > SHIELD_TOLERANCE
-                    {
-                        mismatches.push(format!(
-                            "{label} tick {}: Barrier left {} unspent while hp_dmg={} fort_spent={fort_spent}; pres={pres:?}",
-                            world.tick, pres.shield_after.barrier, pres.unclamped_hp_damage
-                        ));
-                    }
-                    // Fortified health absorbs at most 50% of post-barrier damage.
-                    let post_barrier = pres.unclamped_hp_damage + fort_spent;
-                    if fort_spent > post_barrier * 0.5 + SHIELD_TOLERANCE {
-                        mismatches.push(format!(
-                            "{label} tick {}: Fortified absorbed {fort_spent} > 50% of post-barrier {post_barrier}; pres={pres:?}",
-                            world.tick
-                        ));
-                    }
-                    // A true delta client applies `-pres.unclamped_hp_damage` directly (without
-                    // peeking at `pending_hp_regen`). Only check `hp` consistency within the
-                    // pending regen window so pre- vs post-turn ordering never false-positives.
-                    let pending_hp = world.entities.pending_hp_regen(self.seat);
-                    let min_expected = (self.hp - pres.unclamped_hp_damage).max(0.0);
-                    let max_expected = (self.hp + pending_hp - pres.unclamped_hp_damage).max(0.0);
-                    if hp < min_expected - BAR_TOLERANCE || hp > max_expected + BAR_TOLERANCE {
-                        mismatches.push(format!(
-                            "{label} tick {}: Damage hp={hp} (amount={amount}) outside [{min_expected}, {max_expected}] (shadow_hp={}, pending={pending_hp}, unclamped={})",
-                            world.tick, self.hp, pres.unclamped_hp_damage
-                        ));
-                    }
-                    self.barrier = pres.shield_after.barrier;
-                    self.fortified_health = pres.shield_after.fortified_health;
-                    coverage.barrier_absorbed += barrier_spent;
-                    coverage.fortified_absorbed += fort_spent;
-                    self.hp = min_expected;
-                } else {
-                    self.hp = hp;
-                }
-            }
-            Event::Combat(CombatEvent::Heal { target, amount, .. }) if target == id => {
-                self.add_hp(amount);
-                coverage.hp_gained += amount;
-            }
-            Event::Progression(ProgressionEvent::HealthRegenerated { id: healed, delta })
-                if healed == id =>
-            {
-                self.add_hp(delta);
-                coverage.hp_gained += delta;
-            }
-            Event::Progression(ProgressionEvent::EnergyRestored {
-                id: restored,
-                amount,
-                ..
-            }) if restored == id => {
-                // Retail ARAL repeats nominal EnergyRestored writes during death without
-                // changing the fallen hero's energy pool until respawn.
-                if !(self.arena == Arena::Aral && self.hp <= 0.0) {
-                    self.add_energy(amount);
-                }
-                coverage.energy_gained += amount;
-            }
-            Event::Item(ItemEvent::FlaskPulse {
-                actor,
-                energy,
-                shields,
-                ..
-            }) if actor == id => {
-                self.add_energy(energy);
-                coverage.energy_gained += energy;
-                if let Some(s) = shields {
-                    self.barrier = s.barrier;
-                    self.fortified_health = s.fortified_health;
-                }
-            }
-            Event::Item(ItemEvent::ReflexActivated { actor, barrier, .. }) if actor == id => {
-                self.barrier += barrier;
-            }
-            Event::HeroAbility(HeroAbilityEvent::ReimFortified {
-                source,
-                amount,
-                after,
-            }) if source == id => {
-                self.fortified_health += amount;
-                if (self.fortified_health - after).abs() > SHIELD_TOLERANCE {
-                    mismatches.push(format!(
-                        "{label} tick {}: ReimFortified after={after} != shadow {}",
-                        world.tick, self.fortified_health
-                    ));
-                    self.fortified_health = after;
-                }
-            }
-            Event::HeroAbility(HeroAbilityEvent::AlphaTerminationStarted {
-                source,
-                hp,
-                amount,
-                after,
-                ..
-            }) if source == id => {
-                self.hp = hp;
-                self.barrier += amount;
-                if (self.barrier - after).abs() > SHIELD_TOLERANCE {
-                    mismatches.push(format!(
-                        "{label} tick {}: AlphaTerminationStarted after={after} != shadow {}",
-                        world.tick, self.barrier
-                    ));
-                    self.barrier = after;
-                }
-            }
-            Event::HeroAbility(HeroAbilityEvent::RonaRedMistLayer {
-                source,
-                amount,
-                after,
-                ..
-            }) if source == id => {
-                self.fortified_health += amount;
-                if (self.fortified_health - after).abs() > SHIELD_TOLERANCE {
-                    mismatches.push(format!(
-                        "{label} tick {}: RonaRedMistLayer after={after} != shadow {}",
-                        world.tick, self.fortified_health
-                    ));
-                    self.fortified_health = after;
-                }
-            }
-            Event::Combat(
-                CombatEvent::CastStarted {
-                    source,
-                    energy_spent: Some(spent),
-                    ..
-                }
-                | CombatEvent::CastReleased {
-                    source,
-                    energy_spent: Some(spent),
-                    ..
-                },
-            ) if source == id => self.add_energy(-spent),
-            Event::Combat(CombatEvent::LyraProjectile {
-                source,
-                heavy: Some(heavy),
-                ..
-            }) if source == id => {
-                self.add_energy(-heavy.energy_spent);
-            }
-            Event::HeroAbility(HeroAbilityEvent::AlphaCoreChargeStarted {
-                source,
-                health_cost,
-            }) if source == id => {
-                self.hp = (self.hp - health_cost).max(0.0);
-            }
-            Event::HeroAbility(
-                HeroAbilityEvent::HellfireStarted { source, cost, .. }
-                | HeroAbilityEvent::VaryaSpearStarted { source, cost, .. }
-                | HeroAbilityEvent::VaryaStormStarted { source, cost },
-            ) if source == id => {
-                self.add_energy(-cost);
-            }
-            Event::HeroAbility(HeroAbilityEvent::VaryaArcHit {
-                source,
-                energy,
-                barrier,
-                ..
-            }) if source == id => {
-                self.add_energy(energy);
-                self.barrier += barrier;
-            }
-            Event::Progression(ProgressionEvent::Bloodrage { id: actor, delta }) if actor == id => {
-                if let Some((cur, max)) = &mut self.secondary_resource {
-                    *cur = (*cur + delta).clamp(0.0, *max);
-                }
-            }
-            Event::Progression(ProgressionEvent::SecondaryResource {
-                id: actor,
-                current,
-                max,
-                delta,
-                ..
-            }) if actor == id => {
-                if let Some((cur, cur_max)) = &mut self.secondary_resource {
-                    *cur_max = max;
-                    let expected = (*cur + delta).clamp(0.0, max);
-                    if (expected - current).abs() > BAR_TOLERANCE {
-                        mismatches.push(format!(
-                            "{label} tick {}: SecondaryResource current={current} != shadow {expected} (prev={}, delta={delta})",
-                            world.tick, *cur
-                        ));
-                    }
-                    *cur = current;
-                } else {
-                    self.secondary_resource = Some((current, max));
-                }
-            }
-            Event::HeroAbility(HeroAbilityEvent::VaryaChainSpent { source, amount })
-                if source == id =>
-            {
-                self.add_energy(-amount);
-            }
-            Event::Progression(ProgressionEvent::GoldAward {
-                id: paid,
-                amount,
-                reward,
-            }) if paid == id => {
-                let extra_quarters = match reward {
-                    RewardSource::HeroKill { extra_quarters, .. } => i64::from(extra_quarters),
-                    _ => 0,
-                };
-                self.gold_96ths +=
-                    i64::from(amount) * COIN_PARTS + extra_quarters * QUARTER_COIN_PARTS;
-                coverage.gold_gained += amount;
-            }
-            Event::Progression(ProgressionEvent::AmbientGold { id: paid, payout })
-                if paid == id =>
-            {
-                self.gold_96ths += i64::from(payout.half_coins) * HALF_COIN_PARTS;
-                coverage.ambient_payouts += 1;
-            }
-            Event::Progression(ProgressionEvent::Assist {
-                id: paid,
-                gold: Some(amount),
-                ..
-            }) if paid == id => {
-                self.gold_96ths += (f64::from(amount) * COIN_PARTS as f64).round() as i64;
-            }
-            Event::Progression(ProgressionEvent::XpGain {
-                id: gained, amount, ..
-            }) if gained == id => {
-                self.xp += amount;
-                coverage.xp_gained += amount;
-            }
-            Event::Progression(ProgressionEvent::Level { id: leveled, level }) if leveled == id => {
-                self.apply_level_up(world, level, mismatches, label);
-                coverage.levels_gained += 1;
-            }
-            Event::Item(ItemEvent::Purchase(ref purchase)) if purchase.actor == id => {
-                self.gold_96ths -= i64::from(purchase.paid) * COIN_PARTS;
-                if purchase.delivery != PurchaseDelivery::UseImmediately {
-                    for used in &purchase.consumed {
-                        let (hp_d, en_d) = item_pool_deltas(world, used.kind);
-                        self.apply_item_delta(-hp_d, -en_d);
-                    }
-                    let (hp_d, en_d) = item_pool_deltas(world, purchase.granted.kind);
-                    self.apply_item_delta(hp_d, en_d);
-                }
-            }
-            Event::Item(ItemEvent::ItemSold(ref sale)) if sale.actor == id => {
-                self.gold_96ths += i64::from(sale.refund) * COIN_PARTS;
-                if self.whole_gold() != i64::from(sale.balance) {
-                    mismatches.push(format!(
-                        "{label} tick {}: ItemSold balance={} != shadow gold {}",
-                        world.tick,
-                        sale.balance,
-                        self.whole_gold()
-                    ));
-                }
-                let (hp_d, en_d) = item_pool_deltas(world, sale.sold.kind);
-                self.apply_item_delta(-hp_d, -en_d);
-            }
-            Event::HeroAbility(HeroAbilityEvent::RebootStarted { actor, .. }) if actor == id => {
-                self.rebooting = true;
-                self.hp = self.growth.alpha_reboot_max_hp(self.level, self.max_energy);
-                self.barrier = 0.0;
-                coverage.reboots_started += 1;
-            }
-            Event::HeroAbility(HeroAbilityEvent::RebootRecovered { actor, hp, .. })
-                if actor == id =>
-            {
-                self.rebooting = false;
-                let expected = self.max_hp * 0.4;
-                if (hp - expected).abs() > BAR_TOLERANCE {
-                    mismatches.push(format!(
-                        "{label} tick {}: RebootRecovered hp={hp} != 40% of shadow max_hp ({expected})",
-                        world.tick
-                    ));
-                }
-                self.hp = hp;
-                // Alpha's RebootRecovered owns the zero SET between the reboot drain
-                // series and the recharge series (reboot.rs / ff8a37e1 #11807..12592).
-                if let Some((cur, _)) = &mut self.secondary_resource {
-                    *cur = 0.0;
-                }
-                coverage.reboots_recovered += 1;
-            }
-            Event::Lifecycle(LifecycleEvent::Death { id: actor, .. }) if actor == id => {
-                self.hp = 0.0;
-                if self.rebooting
-                    && let Some((cur, _)) = &mut self.secondary_resource
-                {
-                    *cur = 0.0;
-                }
-                self.rebooting = false;
-                self.barrier = 0.0;
-                self.fortified_health = 0.0;
-                coverage.deaths += 1;
-            }
-            Event::Lifecycle(LifecycleEvent::Respawn { id: actor, .. }) if actor == id => {
-                self.hp = self.max_hp;
-                self.energy = self.max_energy;
-                self.rebooting = false;
-                self.barrier = 0.0;
-                self.fortified_health = 0.0;
-                coverage.respawns += 1;
-            }
-            _ => {}
-        }
-    }
-
-    /// Mirror phase-4 non-event shield grants/expiries (e.g., `grant_barrier`,
-    /// `grant_fortified`, timed expiries) from the authoritative `ActorShieldState`
-    /// after `verify_shield_states_synced()` has confirmed bit-exact source parity.
-    fn sync_shield_delta(&mut self, world: &World) {
-        let shields = world.entities.shield_state(self.seat);
-        self.barrier = shields.barrier;
-        self.fortified_health = shields.fortified_health;
-    }
-
-    /// Compare all 9 state variables against the authoritative world.
-    /// `check_shields`: set true when every shield transition is driven by events tracked directly,
-    /// or sync non-event shield grants/expiries through `sync_shield_delta` separately.
-    fn compare(
-        &mut self,
-        world: &World,
-        label: &str,
-        check_shields: bool,
-        mismatches: &mut Vec<String>,
-    ) {
-        let idx = self.seat;
-        let tick = world.tick;
-        let owed_hp = world.entities.pending_hp_regen(idx);
-        let owed_en = world.entities.pending_energy_regen(idx);
-        let hp = world.entities.hp(idx) - owed_hp;
-        let max_hp = world.entities.max_hp(idx);
-        let energy = world.entities.energy(idx) - owed_en;
-        let max_energy = world.entities.max_energy(idx);
-        let shields = world.entities.shield_state(idx);
-        let gold = i64::from(world.entities.gold(idx));
-        let xp = world.entities.xp(idx);
-        let level = world.entities.level(idx);
-
-        if (hp - self.hp).abs() > BAR_TOLERANCE {
-            mismatches.push(format!(
-                "{label} tick {tick}: hp {hp} (owed {owed_hp}) != shadow {}",
-                self.hp
-            ));
-            self.hp = hp;
-        }
-        if (max_hp - self.max_hp).abs() > BAR_TOLERANCE {
-            mismatches.push(format!(
-                "{label} tick {tick}: max_hp {max_hp} != shadow {}",
-                self.max_hp
-            ));
-            self.max_hp = max_hp;
-        }
-        if (energy - self.energy).abs() > BAR_TOLERANCE {
-            mismatches.push(format!(
-                "{label} tick {tick}: energy {energy} (owed {owed_en}) != shadow {}",
-                self.energy
-            ));
-            self.energy = energy;
-        }
-        if (max_energy - self.max_energy).abs() > BAR_TOLERANCE {
-            mismatches.push(format!(
-                "{label} tick {tick}: max_energy {max_energy} != shadow {}",
-                self.max_energy
-            ));
-            self.max_energy = max_energy;
-        }
-        if check_shields {
-            if (shields.barrier - self.barrier).abs() > SHIELD_TOLERANCE {
-                mismatches.push(format!(
-                    "{label} tick {tick}: barrier {} != shadow {}",
-                    shields.barrier, self.barrier
-                ));
-                self.barrier = shields.barrier;
-            }
-            if (shields.fortified_health - self.fortified_health).abs() > SHIELD_TOLERANCE {
-                mismatches.push(format!(
-                    "{label} tick {tick}: fortified_health {} != shadow {}",
-                    shields.fortified_health, self.fortified_health
-                ));
-                self.fortified_health = shields.fortified_health;
-            }
-        }
-        if gold != self.whole_gold() {
-            mismatches.push(format!(
-                "{label} tick {tick}: gold {gold} != shadow {}",
-                self.whole_gold()
-            ));
-            self.gold_96ths = gold * COIN_PARTS;
-        }
-        if (xp - self.xp).abs() > XP_TOLERANCE {
-            mismatches.push(format!(
-                "{label} tick {tick}: xp {xp} != shadow {}",
-                self.xp
-            ));
-            self.xp = xp;
-        }
-        if level != self.level {
-            mismatches.push(format!(
-                "{label} tick {tick}: level {level} != shadow {}",
-                self.level
-            ));
-            self.level = level;
-        }
-        if let Some((actual_sec, actual_max)) = world.actor_secondary_resource(self.actor_id) {
-            if let Some((shadow_sec, shadow_max)) = self.secondary_resource {
-                // Skip Alpha's Reboot meter (tracked via RebootStarted/RebootRecovered, not SecondaryResource).
-                if world.entities[idx].type_id != EntityTemplate::Alpha.as_raw()
-                    && ((actual_sec - shadow_sec).abs() > BAR_TOLERANCE
-                        || (actual_max - shadow_max).abs() > BAR_TOLERANCE)
-                {
-                    mismatches.push(format!(
-                        "{label} tick {tick}: secondary_resource ({actual_sec}/{actual_max}) != shadow ({shadow_sec}/{shadow_max})"
-                    ));
-                    self.secondary_resource = Some((actual_sec, actual_max));
-                }
-            } else {
-                self.secondary_resource = Some((actual_sec, actual_max));
-            }
-        }
-    }
-}
-
-fn item_pool_deltas(world: &World, kind: BasicItem) -> (f32, f32) {
-    let mut hp = 0.0_f32;
-    let mut energy = 0.0_f32;
-    for (stat, value) in world.item_modifiers(kind) {
-        match stat {
-            NativeItemStat::Health => hp += value,
-            NativeItemStat::Energy => energy += value,
-            _ => {}
-        }
-    }
-    (hp, energy)
-}
-
-/// Totals that prove a scenario exercised the paths it claims to cover.
-#[derive(Clone, Copy, Debug, Default)]
-struct Coverage {
-    hp_gained: f32,
-    energy_gained: f32,
-    barrier_absorbed: f32,
-    fortified_absorbed: f32,
-    gold_gained: u32,
-    ambient_payouts: u32,
-    xp_gained: f32,
-    levels_gained: u32,
-    deaths: u32,
-    respawns: u32,
-    reboots_started: u32,
-    reboots_recovered: u32,
-}
 
 struct LedgerRun {
     world: World,
@@ -4373,4 +3656,494 @@ fn blitz_alpha_keeps_body_and_reboot_capacity_separate_during_upgrades_and_growt
     }
     assert_eq!(run.coverage.reboots_recovered, 1);
     check(&mut run, 0.);
+}
+
+fn lane_duel(hero: &str, ranks: [u8; 3]) -> World {
+    let mut w = Arena::Aral.world_with_heroes(&[(0, hero)]);
+    w.entities.set_ability_ranks(0, ranks);
+    w.entities.set_gold(0, STARTING_GOLD);
+
+    w
+}
+
+fn face_enemy(mut w: World, hero: &str) -> ledger::Duel {
+    for (i, x) in [(0, 0.), (1, 3.)] {
+        w.entities.set_position(i, Position { x, y: 4. });
+    }
+    ledger::Duel::new(w, Arena::Aral, hero)
+}
+
+fn flames(duel: &mut ledger::Duel, ticks: u64) -> Vec<(u64, f32)> {
+    let mut hits = vec![];
+    for _ in 0..ticks {
+        for e in duel.step() {
+            if let Event::Combat(CombatEvent::Damage {
+                target,
+                amount,
+                effect: halcyon_sim::ImpactEffect::SkaarfBurn,
+                ..
+            }) = e
+                && target == duel.heroes[1].actor_id
+            {
+                hits.push((duel.world.tick, amount));
+            }
+        }
+    }
+    hits
+}
+
+fn ignite() -> ledger::Duel {
+    let mut w = lane_duel("Hero010", [1, 1, 0]);
+    w.entities[0].item_stats.crystal = 75.;
+    let mut d = face_enemy(w, "Hero010");
+    d.cast(
+        AbilitySlot::A,
+        CastTarget::Point(d.world.entities.position(1)),
+    );
+    d
+}
+
+#[test]
+fn skaarf_samples_level_after_award_during_fan_the_flames() {
+    let mut d = ignite();
+    let level = d.heroes[0].level;
+    let shield = d.world.entities[1].shield();
+    let before = flames(&mut d, 2 * TICK_HZ);
+    let events = d.world.award_mode_pace(
+        13,
+        d.world.native_xp_required(level).unwrap() - d.heroes[0].xp,
+    );
+    d.check(&events);
+    assert_eq!(d.heroes[0].level, level + 1);
+    let after = flames(&mut d, 4 * TICK_HZ);
+    let half = (12. + 2. * f32::from(level - 1) + 0.15 * 75.) * 0.5;
+    assert!(!before.is_empty() && !after.is_empty());
+    assert_eq!(before.len() + after.len(), 8);
+    let expected_before = half * 100. / (100. + shield);
+    let expected_after = (half + 1.) * 100. / (100. + d.world.entities[1].shield());
+    for (hits, expected) in [(before, expected_before), (after, expected_after)] {
+        assert!(
+            hits.iter()
+                .all(|(_, amount)| (amount - expected).abs() < 0.0001),
+            "{expected} {hits:?}"
+        );
+    }
+}
+
+#[test]
+fn skaarf_basic_refresh_preserves_phase_and_pays_exact_expiry_tail() {
+    let mut d = ignite();
+    let mut hits = flames(&mut d, 2 * TICK_HZ);
+    let id = d.heroes[0].actor_id;
+    d.world
+        .command(id, Command::Attack(d.heroes[1].actor_id))
+        .unwrap();
+    let mut refresh = None;
+    for _ in 0..6 * TICK_HZ {
+        for ev in d.step() {
+            if let Event::Combat(CombatEvent::Damage {
+                source,
+                effect,
+                amount,
+                ..
+            }) = ev
+                && source == id
+            {
+                if effect == halcyon_sim::ImpactEffect::SkaarfBurn {
+                    hits.push((d.world.tick, amount));
+                } else if refresh.is_none() {
+                    refresh = Some(d.world.tick);
+                    d.world.command(id, Command::Stop).unwrap();
+                }
+            }
+        }
+    }
+    let tail = hits.pop().unwrap();
+    assert_eq!(tail.0, refresh.unwrap() + 4 * TICK_HZ);
+    assert!(
+        hits.len() > 8
+            && hits
+                .windows(2)
+                .all(|w| w[1].0 - w[0].0 == TICK_HZ / 2 && w[1].1 == w[0].1)
+    );
+    let unpaid = tail.0 - hits.last().unwrap().0;
+    assert!((1..TICK_HZ / 2).contains(&unpaid), "{hits:?} {tail:?}");
+    assert!((tail.1 - hits[0].1 * 2. * unpaid as f32 / TICK_HZ as f32).abs() < 0.0001);
+}
+
+#[test]
+fn alpha_core_overload_heals_from_bonus_weapon_after_charge() {
+    for wp in [0., 45.] {
+        let mut w = lane_duel("Alpha", [1, 1, 0]);
+        if wp > 0. {
+            w.purchase(w.entities[0].id, BasicItem::HeavySteel).unwrap();
+        }
+        w.entities.set_hp(0, 400.);
+        let mut d = face_enemy(w, "Alpha");
+        let id = d.heroes[0].actor_id;
+        let enemy = d.heroes[1].actor_id;
+        d.cast(AbilitySlot::B, CastTarget::Entity(enemy));
+        let mut heals = vec![];
+        let mut costs = vec![];
+        for step in 0..3 * TICK_HZ {
+            if step == TICK_HZ {
+                d.world.command(id, Command::Attack(enemy)).unwrap();
+            }
+            for ev in d.step() {
+                match ev {
+                    Event::HeroAbility(HeroAbilityEvent::AlphaCoreChargeStarted {
+                        health_cost,
+                        ..
+                    }) => costs.push(health_cost),
+                    Event::Combat(CombatEvent::Heal {
+                        source,
+                        target,
+                        amount,
+                        kind: halcyon_sim::HealKind::AbilityImpact,
+                        ..
+                    }) if source == id && target == id => heals.push(amount),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(costs, [8.]);
+        assert!(
+            !heals.is_empty() && heals.iter().all(|h| (*h - 7. - wp * 0.03).abs() < 0.001),
+            "{heals:?}"
+        );
+    }
+}
+
+#[test]
+fn baptiste_flask_between_bad_mojo_release_and_launch() {
+    let mut w = lane_duel("Baptiste", [1, 1, 0]);
+    w.entities.set_hp(0, 400.);
+    let mut d = face_enemy(w, "Baptiste");
+    d.cast(
+        AbilitySlot::A,
+        CastTarget::Point(d.world.entities.position(1)),
+    );
+    let mut release = None;
+    let mut launch = None;
+    let mut hit = None;
+    let mut flask = None;
+    for _ in 0..6 * TICK_HZ {
+        for ev in d.step() {
+            let tick = d.world.tick;
+            match ev {
+                Event::Combat(CombatEvent::CastReleased {
+                    slot: AbilitySlot::A,
+                    ..
+                }) => {
+                    assert!(release.replace(tick).is_none());
+                    d.world
+                        .activate_healing_flask(d.heroes[0].actor_id, STARTER_FLASK_INSTANCE)
+                        .unwrap();
+                }
+                Event::Item(ItemEvent::FlaskActivated { .. }) => flask = Some(tick),
+                Event::Combat(CombatEvent::ProjectileSpawned {
+                    def_override: Some(halcyon_sim::ProjectileDefinition::BaptisteBadMojo),
+                    ..
+                }) => assert!(launch.replace(tick).is_none()),
+                Event::Combat(CombatEvent::Damage {
+                    effect: halcyon_sim::ImpactEffect::BaptisteBadMojo { .. },
+                    ..
+                }) => hit = Some(tick),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(launch.unwrap(), release.unwrap() + TICK_HZ / 10);
+    assert!(release < flask && flask < launch && launch < hit);
+    assert_eq!(d.heroes[0].barrier, 0.);
+    assert!(d.paid[0].energy_gained > 0. && d.paid[0].hp_gained > 0.);
+}
+
+#[test]
+fn varya_early_arc_grants_one_extra_share_and_clips_hero_recovery() {
+    let mut w = lane_duel("Varya", [1, 2, 0]);
+    w.entities.set_max_hp(0, 1182.);
+    w.entities.set_max_energy(0, 2000.);
+    w.entities.set_energy(0, 2000.);
+    let mut d = face_enemy(w, "Varya");
+    d.cast(AbilitySlot::B, CastTarget::SelfCast);
+    let mut hits = vec![];
+    for step in 0..TICK_HZ {
+        if step == 4 {
+            d.world
+                .command(
+                    d.heroes[0].actor_id,
+                    Command::MoveTo(Position { x: 4., y: 4. }),
+                )
+                .unwrap();
+        }
+        let before = d.heroes[0].energy;
+        for ev in d.step() {
+            if let Event::HeroAbility(HeroAbilityEvent::VaryaArcHit {
+                charges,
+                barrier,
+                energy,
+                ..
+            }) = ev
+            {
+                assert_eq!(energy, 2000. - before);
+                assert!(energy > 0. && energy < 200.);
+                hits.push((charges, barrier));
+            }
+        }
+    }
+    assert_eq!(hits, [(2, 35.46)]);
+    assert_eq!(d.heroes[0].barrier, 3. * 35.46);
+    assert_eq!(d.heroes[0].energy, 2000.);
+    assert!(
+        d.world
+            .actor_ability_recast_stage(d.heroes[0].actor_id, AbilitySlot::B)
+            .is_none()
+    );
+}
+
+#[test]
+fn feint_pays_focus_once_then_refunds_before_vamp_on_contact() {
+    let mut w = lane_duel("Blackfeather", [3, 1, 0]);
+    let id = w.entities[0].id;
+    for template in [505, 500] {
+        w.purchase(id, BasicItem::from_template(template).unwrap())
+            .unwrap();
+    }
+    w.entities.set_hp(0, 500.);
+    let mut d = face_enemy(w, "Blackfeather");
+    let enemy = d.heroes[1].actor_id;
+    d.cast(AbilitySlot::A, CastTarget::Entity(enemy));
+    let mut changes = vec![];
+    for _ in 0..TICK_HZ {
+        for e in d.step() {
+            match e {
+                Event::Progression(ProgressionEvent::SecondaryResource {
+                    id: actor,
+                    delta,
+                    ..
+                }) if actor == id && delta.abs() > 1. => changes.push((d.world.tick, delta)),
+                Event::Combat(CombatEvent::Heal { target, amount, .. }) if target == id => {
+                    assert_eq!(changes.last(), Some(&(d.world.tick, 10.)));
+                    assert!(amount > 0.);
+                    changes.push((d.world.tick, amount));
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(changes.len(), 3, "{changes:?}");
+    assert_eq!(changes[0].1, -50.);
+    assert!(changes[0].0 < changes[1].0);
+}
+
+#[test]
+fn joule_beam_half_damage_is_confined_to_structures_at_each_rank() {
+    let tower = halcyon_sim::ARAL_FIRST_STATIC_ACTOR + halcyon_sim::ARAL_SIDE_SLOTS as u32 + 7;
+    for (rank, base) in [(1, 100.), (2, 150.), (3, 200.)] {
+        let mut w = lane_duel("Joule", [1, 1, rank]);
+        w.entities.set_level(0, 12);
+        w.entities.set_max_hp(1, 5000.);
+        w.entities.set_hp(1, 5000.);
+        let index = w.entities.gameplay_index(tower).unwrap();
+        for (i, x) in [(0, 0.), (index, 4.), (1, 8.)] {
+            w.entities.set_position(i, Position { x, y: 30. });
+        }
+        let mut d = ledger::Duel::new(w, Arena::Aral, "Joule");
+        let mut hp = d.world.entities.hp(index);
+        d.cast(
+            AbilitySlot::C,
+            CastTarget::Point(Position { x: 12., y: 30. }),
+        );
+        let mut pulses = 0;
+        for _ in 0..4 * TICK_HZ {
+            let mut hits = vec![];
+            for ev in d.step() {
+                if let Event::Combat(CombatEvent::Damage {
+                    source,
+                    target,
+                    amount,
+                    ..
+                }) = ev
+                    && source == d.heroes[0].actor_id
+                {
+                    hits.push((target, amount));
+                }
+            }
+            if !hits.is_empty() {
+                hits.sort_by_key(|h| h.0);
+                assert_eq!(hits.len(), 2, "{hits:?}");
+                for ((id, amount), (seat, raw)) in hits.iter().zip([(1, base), (index, base / 2.)])
+                {
+                    assert_eq!(*id, d.world.entities[seat].id);
+                    assert!(
+                        (*amount - raw * 100. / (100. + d.world.entities[seat].shield())).abs()
+                            < 0.0001,
+                        "{hits:?}"
+                    );
+                }
+                pulses += 1;
+                hp -= hits[1].1;
+            }
+            assert_eq!(d.world.entities.hp(index), hp);
+        }
+        assert!(pulses > 1);
+    }
+}
+
+#[test]
+fn bonesaw_cam_hits_keep_independent_deadlines_and_a_single_bounty() {
+    let mut w = lane_duel("Ringo", [1, 1, 0]);
+    w.enable_independent_bonesaw_stacks();
+    let id = w.entities[0].id;
+    w.purchase(id, BasicItem::Bonesaw).unwrap();
+    let point = Position { x: 0., y: 10. };
+    for i in [1, 0] {
+        w.entities.set_position(i, point);
+        w.command(
+            w.entities[i].id,
+            Command::DeployVisionTotem {
+                point,
+                instance: halcyon_sim::AralStarter::VisionTotem.grant().instance,
+            },
+        )
+        .unwrap();
+    }
+    let cam = *w.vision_devices().next().unwrap();
+    w.tick = 79 * TICK_HZ;
+    let mut d = ledger::Duel::new(w, Arena::Aral, "Ringo");
+    d.world.command(id, Command::Attack(cam.id)).unwrap();
+    let mut layers = vec![];
+    let mut bounties = vec![];
+    for _ in 0..8 * TICK_HZ {
+        for ev in d.step() {
+            match ev {
+                Event::Item(ref item @ ItemEvent::ScoutCamHit { device, killed, .. })
+                    if device == cam.id =>
+                {
+                    let layer = item.scout_cam_shred(&d.world).unwrap();
+                    assert_eq!(layer.source, id);
+                    assert_eq!(layer.expires, d.world.tick + 3 * TICK_HZ);
+                    layers.push(layer.expires);
+                    assert_eq!(killed, layers.len() == 3);
+                }
+                Event::Progression(ProgressionEvent::GoldAward {
+                    id: actor,
+                    amount,
+                    reward: RewardSource::ScoutCam { device },
+                }) => bounties.push((actor, device, layers.len(), amount)),
+                Event::Combat(CombatEvent::Damage { target, .. }) => assert_ne!(target, cam.id),
+                _ => {}
+            }
+        }
+        let remaining = cam.cam_health(d.world.tick) - layers.len() as f32;
+        assert_eq!(
+            d.world
+                .vision_devices()
+                .find(|c| c.id == cam.id)
+                .map(|c| c.cam_health(d.world.tick)),
+            (remaining > 0.).then_some(remaining)
+        );
+    }
+    assert_eq!(layers.len(), 3);
+    assert!(layers.windows(2).all(|w| w[0] < w[1]));
+    assert_eq!(bounties, [(id, cam.id, 3, 5)]);
+}
+
+#[test]
+fn full_flask_absorption_still_advances_the_turret_ramp() {
+    let mut w = lane_duel("Ringo", [1, 1, 0]);
+    w.install_map_data(GameData::builtin()).unwrap();
+    w.tick = 30 * TICK_HZ;
+    let tower = halcyon_sim::ARAL_FIRST_STATIC_ACTOR + 15;
+    let i = w.entities.gameplay_index(tower).unwrap();
+    w.entities.set_level(0, 12);
+    let shot = w.entities[i].weapon_power() * 100.
+        / (100. + 0.25 * (w.entities[0].armor() + w.entities[0].shield()));
+    let pos = w.entities.position(i);
+    w.entities.set_position(
+        0,
+        Position {
+            x: pos.x - 5.,
+            y: pos.y,
+        },
+    );
+    let actor = w.entities[0].id;
+    w.entities.set_order(i, Command::Attack(actor));
+    let mut d = ledger::Duel::new(w, Arena::Aral, "Ringo");
+    d.world
+        .activate_healing_flask(actor, STARTER_FLASK_INSTANCE)
+        .unwrap();
+    d.step();
+    let hp = d.heroes[0].hp;
+    let mut remaining = d.heroes[0].barrier;
+    assert_eq!(remaining, 500.);
+    let mut shots = 0;
+    for _ in 0..5 * TICK_HZ {
+        let events = d.world.step();
+        for ev in &events {
+            if let Event::Combat(CombatEvent::AralTurret {
+                tower: id,
+                change: halcyon_sim::TurretEffect::Amplify { delta, .. },
+            }) = *ev
+                && id == tower
+            {
+                assert_eq!(delta, 0.625);
+                remaining -= shot * [1., 1.625][shots];
+                d.heroes[0].barrier = remaining.max(0.);
+                shots += 1;
+            }
+        }
+        d.check(&events);
+        if shots == 1 {
+            assert_eq!(d.heroes[0].hp, hp);
+            assert!(remaining > 0.);
+        }
+        if shots == 2 {
+            break;
+        }
+    }
+    assert_eq!(shots, 2);
+    assert!(remaining < 0.);
+    assert!(
+        (d.heroes[0].hp - hp - remaining - d.paid[0].hp_gained).abs() < 0.001,
+        "{hp} {remaining} {shot} {:?} {:?}",
+        d.heroes[0],
+        d.paid[0]
+    );
+}
+
+#[test]
+fn adagio_ranked_arcane_fire_pays_heal_burn_and_renewal() {
+    for (rank, raw, count) in [(1, 10., 5), (3, 30., 6), (5, 60., 7)] {
+        let mut w = lane_duel("Adagio", [rank, 1, 0]);
+        w.entities.set_hp(0, 200.);
+        w.entities.set_max_energy(0, 1000.);
+        w.entities.set_energy(0, 300.);
+        let mut d = face_enemy(w, "Adagio");
+        d.cast(AbilitySlot::A, CastTarget::Entity(d.heroes[0].actor_id));
+        let mut burns = vec![];
+        for _ in 0..8 * TICK_HZ {
+            for ev in d.step() {
+                if let Event::Combat(CombatEvent::Damage {
+                    source,
+                    target,
+                    amount,
+                    ..
+                }) = ev
+                    && source == d.heroes[0].actor_id
+                    && target == d.heroes[1].actor_id
+                {
+                    burns.push(amount);
+                }
+            }
+        }
+        assert!(d.paid[0].hp_gained > 0. && d.paid[0].energy_gained > 0.);
+        let expected = raw * 100. / (100. + d.world.entities[1].shield());
+        assert_eq!(burns.len(), count);
+        assert!(
+            burns.iter().all(|hit| (hit - expected).abs() < 0.0001),
+            "{rank} {expected} {burns:?}"
+        );
+    }
 }
