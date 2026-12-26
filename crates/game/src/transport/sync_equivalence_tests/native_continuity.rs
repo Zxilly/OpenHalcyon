@@ -929,3 +929,6 @@ async fn aral_goop_keeps_the_burn_clock_across_lost_sight() {
     let g = active(&c.model, ENEMY, Def::SkaarfBurn).unwrap();
     assert_eq!((g.prefix.instance, g.expires), (30055, Some(438)));
 }
+
+#[path = "delivery_boundaries.rs"]
+mod delivery_boundaries;
