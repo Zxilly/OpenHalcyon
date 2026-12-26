@@ -25,6 +25,26 @@ pub use utility::{
     HeroKitIntent, TargetPattern,
 };
 
+/// Side lanes bend around the jungle. Crossing the front minion's
+/// distance from base can still leave a long walk to the lane. Keep an
+/// existing rally to a stationary front through that crossing instead of
+/// turning back to spawn. A moving wave still needs to be ahead to follow.
+fn rally_to_wave(
+    side: i8,
+    home: Position,
+    hero: Position,
+    front: Position,
+    order: Command,
+) -> bool {
+    let wave_radius = front.dist(home);
+    let hero_radius = hero.dist(home);
+    wave_radius > hero_radius + 1.0
+        || (side != 0
+            && wave_radius >= hero_radius - 1.0
+            && hero.dist(front) > 1.8
+            && matches!(order, Command::MoveTo(prev) if prev == front))
+}
+
 impl Room<'_> {
     pub(crate) fn update_rally(&mut self) {
         self.rally = [None; 2];
@@ -492,9 +512,7 @@ impl Room<'_> {
                 })
             {
                 let minion_pos = self.entities.position(fi);
-                // Only rally to a lane minion that is ahead of us (further from home); never
-                // reverse 19u backwards toward base when opening Homeguard outruns the wave!
-                if minion_pos.dist(home) > e_pos.dist(home) + 1.0 {
+                if rally_to_wave(side, home, e_pos, minion_pos, self.entities.order(i)) {
                     return self.stabilized_move_to_with_hold(i, minion_pos, bb);
                 }
             }
@@ -647,6 +665,43 @@ mod tests {
     use crate::Event;
     use crate::World;
     use halcyon_data::BotDifficulty;
+
+    #[test]
+    fn side_lane_rally_survives_crossing_the_wave_radius_but_does_not_start_behind() {
+        let home = Position { x: 0., y: 0. };
+        let front = Position { x: 0., y: 40. };
+        let rally = Command::MoveTo(front);
+        for side in [-1, 1] {
+            for x in [39.2, 39.8, 40.3] {
+                let pos = Position { x, y: 0. };
+                assert!(rally_to_wave(side, home, pos, front, rally));
+                assert!(!rally_to_wave(
+                    side,
+                    home,
+                    pos,
+                    front,
+                    Command::MoveTo(home)
+                ));
+                assert!(!rally_to_wave(0, home, pos, front, rally));
+                assert!(!rally_to_wave(
+                    side,
+                    home,
+                    pos,
+                    front,
+                    Command::MoveTo(Position { x: 0., y: 39.9 })
+                ));
+            }
+            assert!(!rally_to_wave(side, home, front, front, rally));
+            assert!(!rally_to_wave(
+                side,
+                home,
+                Position { x: 42., y: 0. },
+                front,
+                rally
+            ));
+            assert!(rally_to_wave(side, home, home, front, Command::Stop));
+        }
+    }
 
     #[test]
     fn rise_bot_finishes_a_live_melee_swing_before_retargeting() {
