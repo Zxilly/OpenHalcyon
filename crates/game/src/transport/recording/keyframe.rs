@@ -146,9 +146,7 @@ impl Snapshot {
                         .and_then(|sent| sent.slide_snapshot(tick))
                 {
                     position[0] = point.x;
-                    if aral && actor.kind == Kind::Hero {
-                        position[1] = point_move::aral_hero_height(&room.world, actor.team, point);
-                    } else if !room.world.is_5v5_enabled() && actor.kind == Kind::Hero {
+                    if !aral && !room.world.is_5v5_enabled() && actor.kind == Kind::Hero {
                         position[1] = messages::fold_ground_height(&room.world, point, position[1]);
                     }
                     position[2] = point.y;
@@ -168,11 +166,8 @@ impl Snapshot {
                     // Live coordinates and pending routes remain private under fog.
                     if hidden && let Some(last) = view.mirror.get(actor.id) {
                         let pos = last.last_known_pos;
-                        hero.position = [
-                            pos.x,
-                            point_move::aral_hero_height(&room.world, actor.team, pos),
-                            pos.y,
-                        ];
+                        hero.position[0] = pos.x;
+                        hero.position[2] = pos.y;
                         // The next reveal adds the missed balance relative to
                         // this seat's last 03F3 or 041D, even after a seek.
                         if let Some(sent) = &last.hero
@@ -294,6 +289,20 @@ impl Snapshot {
                     body.move_speed_pct = sent.move_speed_pct;
                 }
                 resume(&mut body.position);
+                if aral {
+                    // The shop polygon includes the sloping exit. Only the
+                    // registration pad has an authored Y. Sample the same
+                    // terrain as StopActor at the final seat-visible point.
+                    let [x, _, y] = body.position;
+                    let point = halcyon_sim::Position { x, y };
+                    body.position[1] = if room.world.aral_hero_pad(actor.id) == Some(point) {
+                        point_move::aral_pad_height(actor.team)
+                    } else {
+                        room.world
+                            .ground_height(point)
+                            .unwrap_or_else(|| point_move::aral_pad_height(actor.team))
+                    };
+                }
                 let mut message = body.encode();
                 if solo_rise {
                     message.body.truncate(HeroSpawnBody::UNPADDED_LEN);
@@ -1914,7 +1923,11 @@ mod tests {
     }
 
     fn aral_seek_room() -> (Rooms, Uuid) {
-        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+        aral_seek_room_with_data(None)
+    }
+
+    fn aral_seek_room_with_data(data: Option<Arc<halcyon_data::GameData>>) -> (Rooms, Uuid) {
+        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, data);
         let id = Uuid::new_v4();
         rooms
             .reserve(Reservation {
@@ -2157,6 +2170,48 @@ mod tests {
         assert_eq!(hero.move_speed_pct + 0.6, 0.);
         assert_eq!(hero.move_speed_bonus, 0.5);
         assert_eq!(hero.move_speed, 3.6);
+    }
+
+    #[tokio::test]
+    async fn aral_seek_uses_stop_height_on_the_shop_ramp_and_keeps_the_opening_pad() {
+        let (rooms, id) =
+            aral_seek_room_with_data(Some(Arc::clone(halcyon_data::GameData::builtin())));
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        let initial = aral::opening(&mut room, 0, None);
+        room.scene_views[0].declarations(&initial);
+        // ff8a37e1 +193 at 550s. This point still permits shopping.
+        let ramp = halcyon_sim::Position {
+            x: -81.302_79,
+            y: 6.088_506,
+        };
+        assert!(room.world.in_spawn_stage(0, ramp));
+        let terrain = room.world.ground_height(ramp).unwrap();
+        assert_ne!(terrain, point_move::aral_pad_height(0));
+        room.world.entities.set_position(0, ramp);
+        let stop = point_move::stop(&room.world, 1, ramp);
+        room.scene_views[1].declarations(&initial);
+        room.scene_views[1].mirror.observe_sent(&stop, 1);
+        let hero = |room: &Room, seat| {
+            Snapshot::capture(room, seat, 2)
+                .actors
+                .iter()
+                .filter(|m| m.is(Opcode::HeroSpawn))
+                .map(|m| HeroSpawnBody::read_body(&m.body).unwrap())
+                .find(|hero| hero.actor == 1500)
+                .unwrap()
+                .position
+        };
+        let expected = [ramp.x, terrain, ramp.y];
+        assert_eq!(hero(&room, 0), expected);
+        let pad = room.world.aral_hero_pad(1).unwrap();
+        room.world.entities.set_position(0, pad);
+        assert_eq!(
+            hero(&room, 0),
+            [pad.x, point_move::aral_pad_height(0), pad.y]
+        );
+        assert!(!room.world.visible_index(1, 0));
+        assert_eq!(hero(&room, 1), expected);
     }
 
     #[tokio::test]
