@@ -346,7 +346,7 @@ impl Room<'_> {
             let chase_into_undefended_turret = t.kind == Kind::Hero
                 && !immediate_safe_execute
                 && self.point_inside_undefended_enemy_turret(e.team, t_pos)
-                && self.bot_would_chase(i, ti);
+                && self.attack_requires_chase(i, ti);
             if ((threat.in_enemy_turret_range && !threat.allied_minion_tanking_turret)
                 || chase_into_undefended_turret)
                 && !immediate_safe_execute

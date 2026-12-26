@@ -92,7 +92,7 @@ impl Room<'_> {
         if actor.type_id != EntityTemplate::Ylva.as_raw()
             || self.entities[target].kind != Kind::Hero
             || self.kit_mark_stacks(actor.id, marks::YLVA_CHARGING) == 0
-            || self.bot_would_chase(caster, target)
+            || self.attack_requires_chase(caster, target)
             || self.entities.status(target).blocks_debuffs(self.tick)
             || self
                 .entities
@@ -322,7 +322,7 @@ impl Room<'_> {
             self.index(victim).is_some_and(|j| {
                 self.entities[j].kind == Kind::Hero
                     && self.bot_can_target(team, j)
-                    && !self.bot_would_chase(i, j)
+                    && !self.attack_requires_chase(i, j)
             })
         });
         useful.then_some(Command::Cast { slot, target })

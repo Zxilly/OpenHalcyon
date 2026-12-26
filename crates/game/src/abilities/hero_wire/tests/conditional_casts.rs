@@ -18,6 +18,100 @@ pub(super) fn tick_peers(
 }
 
 #[tokio::test]
+async fn catherine_self_buffs_continue_the_walk_on_both_seats() {
+    use halcyon_protocol::StopActorBody;
+    use halcyon_sim::Command;
+
+    for slot in ALL_SLOTS {
+        let (shared, mut owner, mut ally, _enemy) = setup_5v5_room_with_two_peers(
+            EntityTemplate::Catherine.as_raw(),
+            EntityTemplate::Glaive.as_raw(),
+            EntityTemplate::Sayoc.as_raw(),
+        );
+        let mut room = shared.lock().unwrap();
+        room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+        let caster = room.world.entities[0].id;
+        // Walk away from the other two heroes so collision avoidance does
+        // not stop the path independently of the cast.
+        let goal = Position { x: 10., y: 9. };
+        let walk = Command::MoveTo(goal);
+        let start = room.world.entities.position(0);
+        room.world.command(caster, walk).unwrap();
+        tick_peers(&mut room, &mut owner, &mut ally, 12);
+        let before = room.world.entities.position(0);
+        assert!(before.y > start.y);
+        // The direct sim command bypasses the client's route request. Give
+        // both projectors the same outstanding destination before casting.
+        let tick = room.world.tick;
+        for view in &mut room.scene_views[..2] {
+            assert!(view.movement.record_move_request(caster, goal, tick, false));
+        }
+        let tremor = slot == AbilitySlot::C;
+        let target = if tremor {
+            CastTarget::Point(room.world.entities.position(5))
+        } else {
+            CastTarget::SelfCast
+        };
+        mage_cast(&mut room, slot, target);
+        let batches = tick_peers(&mut room, &mut owner, &mut ally, 1);
+        assert_eq!(
+            room.world.entities.order(0),
+            if tremor { Command::Stop } else { walk }
+        );
+        assert_eq!(
+            room.world.entities.position(0).y > before.y,
+            !tremor,
+            "{slot:?}"
+        );
+        for (seat, batch) in batches.into_iter().enumerate() {
+            let stopped = batch.iter().any(|m| {
+                m.is(Opcode::StopActor)
+                    && StopActorBody::read_exact_or_padded(&m.body).is_ok_and(|s| s.actor == 1500)
+            });
+            assert_eq!(stopped, tremor, "{slot:?} seat {seat}: {batch:?}");
+            if !tremor {
+                assert!(batch.iter().any(|m| {
+                    m.is(Opcode::PlayTargetAbility)
+                        && PlayTargetAbilityBody::read_exact_or_padded(&m.body)
+                            .is_ok_and(|play| play.actor == 1500)
+                }));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn catherine_can_keep_chasing_during_self_buffs() {
+    use halcyon_sim::Command;
+
+    for slot in [AbilitySlot::A, AbilitySlot::B] {
+        let (shared, mut owner, mut ally, _enemy) = setup_5v5_room_with_two_peers(
+            EntityTemplate::Catherine.as_raw(),
+            EntityTemplate::Glaive.as_raw(),
+            EntityTemplate::Sayoc.as_raw(),
+        );
+        let mut room = shared.lock().unwrap();
+        // The peer fixture swaps templates without loading melee stats.
+        room.world
+            .select_hero(0, "Catherine", halcyon_data::GameData::builtin())
+            .unwrap();
+        room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+        room.world
+            .entities
+            .set_position(5, Position { x: 10., y: 7. });
+        tick_peers(&mut room, &mut owner, &mut ally, 1);
+        let caster = room.world.entities[0].id;
+        let chase = Command::Attack(room.world.entities[5].id);
+        room.world.command(caster, chase).unwrap();
+        let before = room.world.entities.position(0);
+        mage_cast(&mut room, slot, CastTarget::SelfCast);
+        tick_peers(&mut room, &mut owner, &mut ally, 1);
+        assert_eq!(room.world.entities.order(0), chase);
+        assert!(room.world.entities.position(0).y > before.y);
+    }
+}
+
+#[tokio::test]
 async fn celeste_bot_plays_each_released_cast_once_on_both_seats() {
     // ARAL 01 point plays #3489, #3682 and #17325.
     for (slot, selector) in ALL_SLOTS.into_iter().zip([0, 1, 2]) {

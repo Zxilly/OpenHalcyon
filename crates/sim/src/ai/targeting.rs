@@ -30,7 +30,7 @@ impl Room<'_> {
             && self.visible_index(team, index)
     }
 
-    pub(super) fn bot_would_chase(&self, caster: usize, target: usize) -> bool {
+    pub(crate) fn attack_requires_chase(&self, caster: usize, target: usize) -> bool {
         let t = &self.entities[target];
         let range = self.entity_attack_range(caster)
             + self.armed_pursuit(caster, t.kind).map_or(0., |p| p.range);
@@ -52,7 +52,7 @@ impl Room<'_> {
             && self.entities.hp(target) < self.entities.max_hp(target) * 0.18
             && self.entities.hp(caster) > self.entities.max_hp(caster) * 0.45
             && self.entities.combat_clock(caster).next_attack <= self.tick
-            && !self.bot_would_chase(caster, target)
+            && !self.attack_requires_chase(caster, target)
     }
 
     pub(crate) fn opening_ranged_march(&self, actor: usize) -> bool {
@@ -433,7 +433,7 @@ impl Room<'_> {
                 MacroMode::Retreat => {
                     // Only finish an immediate lethal hero target while escaping if safe.
                     if t.kind == Kind::Hero
-                        && !self.bot_would_chase(caster, target)
+                        && !self.attack_requires_chase(caster, target)
                         && t_vitals.hp <= e.stats.weapon * 1.5
                         && !threat.in_enemy_turret_range
                         && !threat.targeted_by_enemy_turret
@@ -603,7 +603,7 @@ mod tests {
         world.entities.combat_clock_mut(0).next_attack = until;
         assert!(!world.can_finish_under_turret(0, 1, &threat));
         world.entities.set_position(1, Position { x: -7.5, y: 0. });
-        assert!(world.bot_would_chase(0, 1));
+        assert!(world.attack_requires_chase(0, 1));
     }
 
     #[test]

@@ -181,6 +181,12 @@ enum Prepared {
     Kit(ValidatedKitCast),
 }
 
+// Merciless Pursuit and Stormguard apply to the moving caster. Only
+// Blast Tremor has pre/post cast locks in Catherine's ability data.
+fn mobile_self_buff(hero: u16, slot: AbilitySlot) -> bool {
+    hero == Hero::Catherine.as_raw() && matches!(slot, AbilitySlot::A | AbilitySlot::B)
+}
+
 struct CastPlan {
     policy: CastPolicy,
     preview: CastPreview,
@@ -601,7 +607,15 @@ impl Room<'_> {
             && self
                 .blitz_state()
                 .is_some_and(|blitz| blitz.variant == crate::maps::blitz::BlitzVariant::Standard);
-        if !keep_attack && !kit.is_some_and(|kit| kit.ability.castable_during_movement) {
+        let keep_walk = mobile_self_buff(hero, slot)
+            && matches!(
+                self.entities.order(i),
+                Command::MoveTo(_) | Command::Attack(_)
+            );
+        if !keep_attack
+            && !keep_walk
+            && !kit.is_some_and(|kit| kit.ability.castable_during_movement)
+        {
             self.entities.set_order(i, Command::Stop);
         }
         self.entities.combat_clock_mut(i).interrupt_attack();
@@ -754,6 +768,25 @@ impl Room<'_> {
         self.entities.take_cast(i, self.state.tick);
         if self.try_release_cast(i, c, events).is_err() {
             events.push(self.cancellation(i, c.slot));
+        } else if mobile_self_buff(self.entities[i].type_id, c.slot) {
+            // The normal cast loop walks only while a windup remains. An
+            // instant buff has already released, so take this tick's step here.
+            match self.entities.order(i) {
+                Command::MoveTo(goal) => self.walk(i, goal, events),
+                Command::Attack(id) => {
+                    // Pursuit itself changes melee reach. Recheck it before
+                    // following a moving target, and never chase through fog.
+                    if let Some(j) = self.index(id)
+                        && self.entities.hp(j) > 0.
+                        && self.visible_index(self.entities[i].team, j)
+                        && !self.is_untargetable(j)
+                        && self.attack_requires_chase(i, j)
+                    {
+                        self.walk(i, self.entities.position(j), events);
+                    }
+                }
+                _ => {}
+            }
         }
     }
 

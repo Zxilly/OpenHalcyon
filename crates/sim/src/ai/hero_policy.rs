@@ -131,7 +131,7 @@ impl Room<'_> {
                 Command::Attack(tid) => {
                     let j = room.index(tid)?;
                     let t_pos = room.entities.position(j);
-                    if room.bot_would_chase(i, j) {
+                    if room.attack_requires_chase(i, j) {
                         t_pos
                     } else {
                         return None;
