@@ -13,6 +13,93 @@ use halcyon_protocol::{
 };
 use halcyon_sim::NativeItemStat;
 
+// 8033dd36 #6019..24: each victim receives its Star Hit immediately
+// after its own impact, even when the same pulse catches a whole wave.
+fn order_star_hits(actor: u32, batch: &mut [Message]) {
+    for i in 0..batch.len() {
+        let Some((target, source, definition)) = buff_grant_key(&batch[i]) else {
+            continue;
+        };
+        if source == actor
+            && definition == Def::CelesteStarHit.as_raw()
+            && let Some(hit) = batch[..i].iter().rposition(|m| {
+                m.is(Opcode::HealthImpact)
+                    && ImpactBody::read_body(&m.body)
+                        .is_ok_and(|h| h.source == actor && h.target == target && h.operand < 0.)
+            })
+        {
+            batch[hit + 1..=i].rotate_right(1);
+        }
+    }
+}
+
+// Multi-contact Arc Recursion rewards are spliced from the last impact
+// backwards. A later contact's own shield delta can strand the earlier
+// rewards at the end of the group. Move the residual back only across
+// the matching outgoing beams, never across an incoming hit or a set.
+fn order_arc_rewards(actor: u32, batch: &mut Batch) {
+    let barrier = |m: &Message| {
+        ResourceChange::read(m).filter(|c| {
+            c.actor == actor
+                && c.resource() == ActorResource::Barrier
+                && c.set_mode == 0
+                && c.value > 0.
+        })
+    };
+    let Some(last) = batch
+        .iter()
+        .rposition(|m| grant(m, actor, Def::VaryaBBarrier))
+    else {
+        return;
+    };
+    let Some(share) = batch.get(last + 1).and_then(barrier) else {
+        return;
+    };
+    let Some(rest) = batch.get(last + 2).and_then(barrier) else {
+        return;
+    };
+    let mut previous = last;
+    let mut anchors = Vec::new();
+    while let Some(i) = batch[..previous]
+        .iter()
+        .rposition(|m| grant(m, actor, Def::VaryaBBarrier))
+    {
+        let group = &batch[i + 1..previous];
+        let [beam, hit, refund] = group else { break };
+        let Some((target, source, def)) = buff_grant_key(beam) else {
+            break;
+        };
+        if source != actor
+            || def != Def::VaryaBDamageBeam.as_raw()
+            || !hit.is(Opcode::HealthImpact)
+            || !ImpactBody::read_body(&hit.body)
+                .is_ok_and(|h| h.source == actor && h.target == target && h.operand < 0.)
+            || !ResourceChange::read(refund).is_some_and(|c| {
+                c.actor == actor && c.resource() == ActorResource::Energy && c.value > 0.
+            })
+        {
+            break;
+        }
+        anchors.push(i);
+        previous = i;
+    }
+    if anchors.is_empty() {
+        return;
+    }
+    // 2becf48d #16614..23: the first layer pays twice on opening.
+    let extra = rest.value - share.value * anchors.len() as f32;
+    if extra.abs() > 0.001 && (extra - share.value).abs() > 0.001 {
+        return;
+    }
+    batch.remove(last + 2);
+    for i in anchors {
+        batch.insert(i + 1, share.message());
+    }
+    if extra > 0.001 {
+        batch.insert(previous + 1, share.message());
+    }
+}
+
 fn grant(m: &Message, actor: u32, def: Def) -> bool {
     buff_grant_key(m) == Some((actor, actor, def.as_raw()))
 }
@@ -108,7 +195,8 @@ pub(crate) fn finish(
         matches!(
             m.known_opcode(),
             Some(
-                Opcode::PlayTargetAbility
+                Opcode::ApplyBuffExtended
+                    | Opcode::PlayTargetAbility
                     | Opcode::PlayPointAbility
                     | Opcode::EntitySpawn
                     | Opcode::CancelBuff
@@ -131,6 +219,8 @@ pub(crate) fn finish(
     {
         let actor = u32::from(wire_id(hero.id));
         match EntityTemplate::from_raw(hero.type_id) {
+            Some(EntityTemplate::Varya) => order_arc_rewards(actor, batch),
+            Some(EntityTemplate::Celeste) => order_star_hits(actor, batch),
             Some(EntityTemplate::Saw) => saw(room, seat, index, batch, grants),
             Some(EntityTemplate::Skye) => skye(room, seat, index, batch, before, grants),
             Some(EntityTemplate::Gwen) => gwen(room, seat, index, batch),
@@ -901,4 +991,52 @@ fn dragon_breath(room: &Room, seat: usize, batch: &mut Batch, grants: &mut Grant
             ]);
         }
     }
+}
+
+#[test]
+fn arc_rewards_follow_their_own_beams_without_crossing_incoming_damage() {
+    // 2becf48d, #16614..23 including the original padding and instance IDs.
+    let actor = 1502;
+    let retail = [
+        Message::from_plain(b"\x04\x1e\x00\x00\x13\xc8\x00\x00\x05\xde\xc2\x42\x00\x00\x00\x4a\x01\x00\x00\x00\x00\x00\x00\x00").unwrap(),
+        Message::from_plain(b"\x04\x1d\x00\x00\x05\xde\x42\x66\x00\x00\x02\x00\x01\x00\x00\x00").unwrap(),
+        Message::from_plain(b"\x04\x3e\x00\x00\x05\xde\x00\x00\x05\xde\x40\x00\x00\x00\x15\xda\x03\xcf\x00\x00\x00\x00\x00\x00").unwrap(),
+        Message::from_plain(b"\x04\x1d\x00\x00\x05\xde\x42\x0d\xd7\x0a\x04\x00\x01\x00\x00\x00").unwrap(),
+        Message::from_plain(b"\x04\x1d\x00\x00\x05\xde\x42\x0d\xd7\x0a\x04\x00\x01\x00\x00\x00").unwrap(),
+        Message::from_plain(b"\x04\x3f\x00\x00\x13\xe9\x00\x00\x05\xde\x34\xcc\x00\x00\x15\xd8\x03\xd0\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x05\xde\x00\x00\x00\x00\x00\x00\x00\x00").unwrap(),
+        Message::from_plain(b"\x04\x1e\x00\x00\x13\xe9\x00\x00\x05\xde\xc2\x42\x00\x00\x00\x4a\x01\x00\x00\x00\x00\x00\x00\x00").unwrap(),
+        Message::from_plain(b"\x04\x1d\x00\x00\x05\xde\x42\x66\x00\x00\x02\x00\x01\x00\x00\x00").unwrap(),
+        Message::from_plain(b"\x04\x3e\x00\x00\x05\xde\x00\x00\x05\xde\x40\x00\x00\x00\x15\xdb\x03\xcf\x00\x00\x00\x00\x00\x00").unwrap(),
+        Message::from_plain(b"\x04\x1d\x00\x00\x05\xde\x42\x0d\xd7\x0a\x04\x00\x01\x00\x00\x00").unwrap(),
+
+    ];
+    let share = ResourceChange::read(&retail[3]).unwrap();
+    let mut projected = retail[..3].to_vec();
+    projected.extend_from_slice(&retail[5..]);
+    projected.push(
+        ResourceChange {
+            value: 2. * share.value,
+            ..share
+        }
+        .message(),
+    );
+    let mut interrupted = projected.clone();
+    let mut incoming = ImpactBody::read_body(&retail[0].body).unwrap();
+    std::mem::swap(&mut incoming.source, &mut incoming.target);
+    interrupted.insert(
+        3,
+        Message::health_impact(
+            incoming.target,
+            incoming.source,
+            incoming.operand,
+            incoming.word,
+            incoming.byte,
+            incoming.flag,
+        ),
+    );
+    let original = interrupted.clone();
+    order_arc_rewards(actor, &mut interrupted);
+    assert_eq!(interrupted, original);
+    order_arc_rewards(actor, &mut projected);
+    assert_eq!(projected, retail);
 }

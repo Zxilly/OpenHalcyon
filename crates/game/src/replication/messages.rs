@@ -910,6 +910,17 @@ fn heal_routes_to_hp_resource_only(
     if world.is_aral_lane() && kind == halcyon_sim::HealKind::Lifesteal {
         return false;
     }
+    // Rise #10516 and #11334 show Core Overload as positive impacts
+    // even on minions, where the reduced heal is just 1.75 or 3.5 HP.
+    if source == target
+        && kind == halcyon_sim::HealKind::Ability
+        && world.is_5v5_enabled()
+        && world.entities.gameplay_index(source).is_some_and(|i| {
+            world.entities[i].type_id == halcyon_data::EntityTemplate::Alpha.as_raw()
+        })
+    {
+        return false;
+    }
     kind.is_continuous_regen()
         || amount < MIN_HEAL_IMPACT_AMOUNT
         || (source == target && amount < MIN_SELF_HEAL_IMPACT_AMOUNT)
