@@ -90,7 +90,7 @@ impl Snapshot {
             })
             .collect();
         let mut actors = Vec::new();
-        let mut hidden_shop_icons = Vec::new();
+        let mut opening_shop_icons = Vec::new();
         let mut ability_timers = RiseAbilityTimers::default();
         room.camp_markers
             .append_keyframe(&mut actors, &room.world, viewer.team + 1);
@@ -388,7 +388,13 @@ impl Snapshot {
                             view.aral_shop
                                 .checkpoint_icon(index, u32::from(wire), room.world.tick)
                     {
-                        hidden_shop_icons.push(icon);
+                        // Only extended opening icons can refer to a keeper.
+                        // Compact respawn icons stay beside the hero.
+                        if icon.is(Opcode::ApplyBuffExtended) {
+                            opening_shop_icons.push(icon);
+                        } else {
+                            actors.push(icon);
+                        }
                     }
                     if aral && in_sight {
                         // Only the local caster loses its own input history on
@@ -508,7 +514,7 @@ impl Snapshot {
                     actors.push(message);
                 }
             }
-            actors.extend(hidden_shop_icons);
+            actors.extend(opening_shop_icons);
         }
         scouts::append(room, viewer.team, &mut actors, &mut visible);
         // Orient any visible living turret toward its current visible target so seeking to a
