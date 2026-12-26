@@ -4,7 +4,8 @@ A `041E` carries no projectile ID. Elapsed time alone cannot separate a bonus pa
 out at launch from an earlier shot landing on that tick, so each rule names the
 exact shot and its landing. Everything else stays with the caller's check.
 
-* Magnus: a homing shard of A, detonated by ID on the tick of the hit.
+* Magnus: a homing shard of A detonated by ID, or B crossing the target
+  on its outbound leg and applying Arcane Mark before returning.
 * Samuel: the perk rides a basic that is still in flight. Homing basics have no
   `0410`. Their landing is the `0005` hit immediately before the bonus.
 * Ishtar: a Living Blade sweep ordered by A. The blade must first touch the
@@ -30,6 +31,13 @@ GUST_REACH = 1.2 + 0.7  # Blade radius plus ordinary hero collision radius.
 GUST_RANGES = {1.5: 7., 1.75: 7.5, 2.: 8., 2.25: 8.5, 2.5: 10.}
 KARAS_BASICS = (222, 223)
 MAGNUS_SHARD = 139
+MAGNUS_BASIC = 135
+BINDING = 140
+BINDING_MUZZLE = 0x84E975E6
+BINDING_SELECTOR = 1
+BINDING_SPEED = 16.
+BINDING_RANGE = 10.
+BINDING_REACH = 1.4 + .55
 LIVING_BLADE = 205
 BLADE_SPEED = 24.0
 BLADE_SELECTOR = 0
@@ -70,11 +78,22 @@ class LandingEvidence:
         self.riders = set()
         self.positions = {}
         self.blade_steps = {}
+        self.binding_casts = {}
+        self.binding_hits = {}
         self.previous = None
 
     def cast(self, actor, time, selector):
         if self.templates.get(actor) == ISHTAR and selector == BLADE_SELECTOR:
             self.casts.add((actor, self.tick(time)))
+
+    def binding_cast(self, actor, time, selector, aim):
+        tick = self.tick(time)
+        if self.templates.get(actor) == MAGNUS and selector == BINDING_SELECTOR and tick is not None:
+            self.binding_casts[actor, tick] = aim
+
+    def binding_mark(self, actor, target, time, previous):
+        key = actor, target, self.tick(time)
+        self.binding_hits[key] = previous if key not in self.binding_hits else None
 
     def home(self, pid, actor, target, time, definition):
         if (tick := self.tick(time)) is not None:
@@ -87,11 +106,22 @@ class LandingEvidence:
 
     def sweep(self, actor, time, body):
         template = self.templates.get(actor)
-        if template not in (ISHTAR, KARAS) or len(body) < LAUNCH.size:
+        if template not in (ISHTAR, KARAS, MAGNUS) or len(body) < LAUNCH.size:
             return
         pid, muzzle, x, y, z, dx, dz, aim_x, aim_z, speed, definition, owner, source = (
             LAUNCH.unpack_from(body))
         tick = self.tick(time)
+        if template == MAGNUS:
+            if (tick is None or not pid or owner != source or definition != BINDING
+                    or muzzle != BINDING_MUZZLE or speed != BINDING_SPEED
+                    or (dx, dz) != (aim_x, aim_z) or any(body[LAUNCH.size:])):
+                return
+            aim = self.binding_casts.get((actor, tick - self.hz // 4))
+            if aim and (length := math.dist((x, z), aim)) > 0:
+                unit = ((aim[0] - x) / length, (aim[1] - z) / length)
+                if math.dist((dx, dz), unit) < 1e-5:
+                    self.sweeps[actor].append(Sweep(pid, tick, (x, z), (dx, dz)))
+            return
         if template == KARAS:
             # ARAL 04 #5470..5521. The first vector is the elevated facing,
             # the second the ground trajectory. Speed comes from A_BladeSpeed.
@@ -143,7 +173,8 @@ class LandingEvidence:
             return False
         template = self.templates.get(actor)
         if template == MAGNUS:
-            return self.shard(actor, target, tick)
+            return self.shard(actor, target, tick) or (
+                definition == MAGNUS_BASIC and self.binding(actor, target, tick))
         if template == SAMUEL:
             return self.rides_basic(actor, target, tick, definition)
         if template == KARAS and definition in KARAS_BASICS:
@@ -179,6 +210,31 @@ class LandingEvidence:
             and [end[0] for end in self.ends.get(shot.pid, ())] == [tick]
             for shot in self.shots[actor, target]
         )
+
+    def binding(self, actor, target, tick):
+        previous = self.binding_hits.get((actor, target, tick))
+        position = self.positions.get((target, tick))
+        if previous is None or position is None:
+            return False
+        step = BINDING_SPEED / self.hz
+        leg = math.ceil(BINDING_RANGE / step)
+        for shot in self.sweeps[actor]:
+            age = tick - shot.tick
+            if not 0 < age <= leg:
+                continue
+            # Require a single return to the launch point on this projectile ID.
+            if self.ends.get(shot.pid) != [(shot.tick + 2 * leg, shot.origin, 1)]:
+                continue
+
+            def touches(steps, point):
+                offset = [p - o for p, o in zip(point, shot.origin)]
+                along = sum(v * d for v, d in zip(offset, shot.direction))
+                front = min(max(0., along), steps * step, BINDING_RANGE)
+                return math.dist(offset, [d * front for d in shot.direction]) <= BINDING_REACH
+
+            if touches(age, position) and not touches(age - 1, previous):
+                return True
+        return False
 
     def rides_basic(self, actor, target, tick, definition):
         earlier = [s.tick for s in self.shots[actor, target]

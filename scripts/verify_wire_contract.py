@@ -107,7 +107,7 @@ from rise_entities import (
     NEUTRAL_DRAGON_SPAWN_S,
     RISE_BASE_SHOPS, RISE_RIVER_OPEN_S, RISE_RIVER_SHOPS, RISE_STATIC_ACTORS, spawn_problem,
 )
-from wire_landings import GUST, ISHTAR, KARAS, LandingEvidence
+from wire_landings import GUST, ISHTAR, KARAS, MAGNUS, LandingEvidence
 from wire_piercing import PiercingEvidence
 
 
@@ -354,6 +354,9 @@ KINETIC_PLASMA = 1072
 INARA_DANCE = 1161
 LEO_B = 1193
 CAINE_BULLET = 1207
+SHIN_TEMPLATE = 927
+SHIN_B_SLOW = 1357
+SHIN_B_PENALTIES = (.3, .325, .35, .375, .4)
 PHINN_TEMPLATE = 279
 GRUMPJAW_TEMPLATE = 396
 SLOW_OPERAND_OFFSET = BUFF_PREFIX.size + 2  # extended application's stack count
@@ -429,6 +432,10 @@ class SlowStats:
             return min(bonus * 0.003, 0.6)
         if definition == KINETIC_PLASMA and 1 <= self.b <= 5:
             return 0.3 + 0.05 * (self.b - 1)
+        if (definition == SHIN_B_SLOW and template == SHIN_TEMPLATE
+                and 1 <= self.b <= len(SHIN_B_PENALTIES)
+                and duration == (3.5 if self.b == len(SHIN_B_PENALTIES) else 3.)):
+            return SHIN_B_PENALTIES[self.b - 1]
         if 1 <= self.a <= 5:
             if definition == RINGO_ACHILLES and template == RINGO_TEMPLATE:
                 return 0.30 + 0.05 * (self.a - 1)
@@ -2444,6 +2451,31 @@ ARAL_RED_MIST_COOLDOWN = 0xF3AD2EDC
 ARAL_LYRA_COOLDOWN = 0x589C2E36
 ARAL_IMPACT = struct.Struct(">IIfHBB")
 ARAL_GRANT = struct.Struct(">IIHIH")
+MAGNUS_ARCANE_MARK = 1013
+
+
+def binding_payment(records, index):
+    """A Binding impact can pay crystal leech before granting the victim's mark."""
+    ci, t, op, body = records[index]
+    if op != OP_HEALTH_IMPACT or not zero_padded(body, ARAL_IMPACT.size):
+        return False
+    target, source, damage, word, kind, flags = ARAL_IMPACT.unpack_from(body)
+    if (word, kind, flags) != (CRYSTAL_IMPACT_WORD, 1, 0) or not -math.inf < damage < 0:
+        return False
+    for offset, (chunk, when, action, data) in enumerate(records[index+1:index+3]):
+        if (chunk, when) != (ci, t):
+            return False
+        if action == OP_APPLY_BUFF_COMPACT and zero_padded(data, TIMED_BUFF.size):
+            victim, owner, duration, instance, definition = TIMED_BUFF.unpack_from(data)
+            return bool(instance and (victim, owner, duration, definition)
+                        == (target, source, 4., MAGNUS_ARCANE_MARK))
+        if offset or action != OP_HEALTH_IMPACT or not zero_padded(data, ARAL_IMPACT.size):
+            return False
+        receiver, payer, heal, word, kind, flags = ARAL_IMPACT.unpack_from(data)
+        if ((receiver, payer, word, kind, flags) != (source, source, BASIC_ATTACK_IMPACT_WORD, 0, 0)
+                or not 0 < heal < -damage):
+            return False
+    return False
 
 
 def aral_actor(body):
@@ -4500,6 +4532,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                         volleys.cast(a, t)
                 piercing.cast(a, t, sel)
                 landings.cast(a, t, sel)
+                if fold and entity_tpl.get(a) == MAGNUS and zero_padded(body, 17):
+                    x, _, z = struct.unpack_from(">3f", body, 4)
+                    landings.binding_cast(a, t, sel, (x, z))
                 if (aral.enabled and entity_tpl.get(a) == KARAS
                         and record_index + 1 < len(records)
                         and records[record_index+1][2] == OP_MOVE_CORR
@@ -5243,6 +5278,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     impact_self_small_heal += 1
             elif val < 0.0:
                 position = walking_position(tgt, t) if word == CRYSTAL_IMPACT_WORD and src in hero_set else None
+                if (fold and entity_tpl.get(src) == MAGNUS and tgt in hero_sim
+                        and hero_sim[tgt][2] <= tick_start(t) and binding_payment(records, record_index)):
+                    landings.binding_mark(src, tgt, t, walking_position(tgt, tick_start(t)))
                 if aral.enabled and entity_tpl.get(src) in (ARAL_KESTREL, ARAL_BARON):
                     aral.spell_contact(records, record_index, position)
                 landings.hit(

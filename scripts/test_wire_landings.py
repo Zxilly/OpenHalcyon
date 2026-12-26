@@ -38,6 +38,31 @@ class GustTests(unittest.TestCase):
                 self.assertFalse(self.confirms(**change))
 
 
+class BindingTests(unittest.TestCase):
+    def confirms(self, selector=1, direction=1., speed=16., launch=5, definition=140,
+                 hit=10, before=5.25, current=5.4, mark=True, ends=1, end=31, pid=5600, basic=135):
+        e = LandingEvidence({1502: {"template": 418}}, lambda t: t, 20)
+        e.binding_cast(1502, 0, selector, (5., 0.))
+        e.sweep(1502, launch, struct.pack(
+            ">II8fHBB", 5600, 0x84e975e6, 0., 0., 0., direction, 0., direction, 0., speed,
+            definition, 19, 19))
+        e.hit(1502, 1505, hit, 10, 1, (current, 0.))
+        if mark:
+            e.binding_mark(1502, 1505, hit, (before, 0.))
+        for _ in range(ends):
+            e.detonate(pid, end, struct.pack(">I3fB", pid, 0., .5, 0., 1))
+        return e.confirms(1502, 1505, hit, basic, 1)
+
+    def test_binding_needs_outbound_first_contact_mark_and_return(self):
+        self.assertTrue(self.confirms())
+        for change in [dict(selector=0), dict(direction=-1.), dict(speed=15.), dict(launch=6),
+                       dict(definition=139), dict(hit=9), dict(before=5.), dict(current=6.),
+                       dict(mark=False), dict(ends=0), dict(ends=2), dict(end=30),
+                       dict(pid=5602), dict(basic=139)]:
+            with self.subTest(change=change):
+                self.assertFalse(self.confirms(**change))
+
+
 class LivingBladeTests(unittest.TestCase):
     """Late releases Rise, 747.75 s: a blade ordered by A lands five ticks later."""
 

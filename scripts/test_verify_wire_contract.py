@@ -11,11 +11,37 @@ if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from verify_wire_contract import (
+    SlowStats, binding_payment,
     BUFF_DEFS_CLEARED_BY_DEATH,
     ActionBoosts, HERO_MOVE_SPEED_OFFSET, HERO_RANKS_OFFSET, HERO_TEMPLATE_NAMES,
     OP_ACTOR_DEAD, OP_ACTOR_DEATH, OP_ACTOR_RESPAWN, OP_DESTROY_ENTITY,
     RiverBoosts, WalkSlows, absorb_damage, buff_lifecycle_check, live_vgr_records, verify_replay, vgr_records,
 )
+
+
+class FoldBindingTests(unittest.TestCase):
+    def test_shin_slow_requires_matching_caster_rank_and_timer(self):
+        body = bytearray(HERO_RANKS_OFFSET + 12)
+        for rank, duration, strength in [(1, 3., .3), (4, 3., .375), (5, 3.5, .4)]:
+            struct.pack_into(">3I", body, HERO_RANKS_OFFSET, 1, rank, 1)
+            stats = SlowStats(body)
+            self.assertEqual(stats.strength(1357, b"", 927, duration), strength)
+            self.assertIsNone(stats.strength(1357, b"", 926, duration))
+            self.assertIsNone(stats.strength(1357, b"", 927, 1.))
+
+    def test_binding_mark_pays_only_the_adjacent_crystal_hit(self):
+        hit = (100, 1003.15, 0x041e, struct.pack(">IIfHBB", 1505, 1502, -169.13, 10, 1, 0))
+        leech = (100, 1003.15, 0x041e, struct.pack(">IIfHBB", 1502, 1502, 25.45, 5, 0, 0))
+        mark = (100, 1003.15, 0x043e, bytes.fromhex("000005e1000005de44000000504003f5"))
+        self.assertTrue(binding_payment([hit, leech, mark], 0))
+        self.assertTrue(binding_payment([hit, mark], 0))
+        for tail in [[leech], [hit, mark], [leech, leech, mark], [(101, *mark[1:])],
+                     [(100, 1003.2, *mark[2:])]]:
+            self.assertFalse(binding_payment([hit, *tail], 0))
+        for index in [3, 7, 8, 15]:
+            bad = bytearray(mark[3])
+            bad[index] ^= 1
+            self.assertFalse(binding_payment([hit, (*mark[:3], bad)], 0))
 
 
 class RecordingClock(unittest.TestCase):
