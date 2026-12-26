@@ -835,6 +835,8 @@ pub(crate) struct MirroredActor {
     // Pursuit can advertise only the armed attack, without its speed grant.
     pursuit_until: u64,
     pursuit_extra_distance: f32,
+    // Rally is a local, decaying speed grant. Its latest pulse can outlast sight.
+    rally_speed: Option<u32>,
     // First short leg out of the fountain, as seen without local Homeguard.
     departure_walk: Option<Position>,
     pub(crate) inventory_instances: halcyon_protocol::ItemStacks,
@@ -1078,6 +1080,12 @@ impl MirroredActor {
             && self.predicted_pos == self.last_known_pos
             && distance > 0.
             && distance <= path.speed / TICK_HZ as f32 + 0.00001
+    }
+
+    fn has_rally_speed(&self, tick: u64) -> bool {
+        self.rally_speed
+            .and_then(|id| self.active_buffs.get(&id))
+            .is_some_and(|&end| end > tick)
     }
 
     fn needs_pursuit_anchor(&self, position: Position, tick: u64) -> bool {
@@ -1495,6 +1503,7 @@ impl ClientActorMirror {
                 flat_decay_active: false,
                 pursuit_until: 0,
                 pursuit_extra_distance: 0.,
+                rally_speed: None,
                 departure_walk: None,
                 inventory_instances: Default::default(),
                 shields: ActorShieldState::default(),
@@ -2165,6 +2174,9 @@ impl ClientActorMirror {
                         }
                         Some(BuffDefinition::CatherineMercilessPursuitSpeed) => {
                             actor.pursuit_until = 0;
+                        }
+                        Some(BuffDefinition::InaraCSpeedBoost) => {
+                            actor.rally_speed = Some(buff.prefix.instance);
                         }
                         Some(BuffDefinition::LanceCircleStrafing) => {
                             // Refreshes extend the first grant this connection
@@ -2889,7 +2901,8 @@ impl ClientActorMirror {
             if actor.visible
                 && !actor.dead
                 && !self.in_forced_move(hero.id, world.tick)
-                && ((hero.type_id == halcyon_data::EntityTemplate::Catherine.as_raw()
+                && (((hero.type_id == halcyon_data::EntityTemplate::Catherine.as_raw()
+                    || actor.has_rally_speed(world.tick))
                     && actor.needs_pursuit_anchor(position, world.tick))
                     || (hero.bot && actor.needs_turn_anchor(position, world.tick)))
             {
@@ -3838,6 +3851,26 @@ mod tests {
             }
             assert_eq!(out.len(), usize::from(!explicit_speed));
         }
+    }
+
+    #[test]
+    fn aral_rally_refresh_keeps_the_latest_walk_boost_until_its_deadline() {
+        let (_, mut mirror) = blitz_hero(700., 1000., 0.);
+        let pulse = |id| {
+            crate::abilities::hero_wire::packets::apply_buff(
+                1500,
+                1503,
+                id,
+                BuffDefinition::InaraCSpeedBoost,
+                9.,
+            )
+            .unwrap()
+        };
+        mirror.observe_sent(&pulse(31), 1);
+        mirror.observe_sent(&pulse(32), 5);
+        let actor = mirror.get(1).unwrap();
+        assert!(actor.has_rally_speed(181));
+        assert!(!actor.has_rally_speed(185));
     }
 
     #[test]

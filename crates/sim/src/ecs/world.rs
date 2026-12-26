@@ -2753,7 +2753,7 @@ impl Room<'_> {
             // Barrage. Retain the recovery chase margin until the channel
             // ends, or a retreating target repeatedly stops and restarts it.
             || (self.tick >= self.entities.combat_clock(attacker).next_attack
-                && !(actor.bot && self.is_aral_lane() && actor.type_id == EntityTemplate::Skye.as_raw()
+                && !(actor.bot && actor.type_id == EntityTemplate::Skye.as_raw()
                     && self.skye_barrage_remaining_ticks(actor.id).is_some()))
         {
             return edge > range;
@@ -6734,11 +6734,27 @@ mod tests {
 
     #[test]
     fn aral_barrage_keeps_the_chase_margin_until_basics_can_resume() {
+        check_barrage_approach(false);
+    }
+
+    #[test]
+    fn rise_barrage_keeps_the_chase_margin_until_basics_can_resume() {
+        check_barrage_approach(true);
+    }
+
+    fn check_barrage_approach(rise: bool) {
         let data = halcyon_data::GameData::builtin();
-        let mut w = World::from_data(37, 6, data).unwrap();
-        w.use_six_human_roster().unwrap();
+        let mut w = World::from_data(37, if rise { 10 } else { 6 }, data).unwrap();
+        if !rise {
+            w.use_six_human_roster().unwrap();
+        }
         w.select_hero(0, "Skye", data).unwrap();
-        w.use_aral_lane().unwrap();
+        if rise {
+            w.use_sovereigns_rise_5v5(Some(data)).unwrap();
+            w.set_external_bot_driver(true);
+        } else {
+            w.use_aral_lane().unwrap();
+        }
         w.enable_builtin_hero_kits();
         w.tick = 40 * TICK_HZ;
         w.entities.set_level(0, 9);
