@@ -1,0 +1,147 @@
+{
+  "id": "aral_vox_expanding_pulse",
+  "source_capture": "20260404_195042_36d93919/packets.bin",
+  "source_lines": [
+    4430,
+    4620
+  ],
+  "mode": "aral",
+  "subject_hero": "Vox",
+  "viewer": "enemy",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "lane_pair": [
+      [
+        4.0,
+        0.0
+      ],
+      [
+        5.0,
+        0.0
+      ]
+    ],
+    "talent_slot": 2,
+    "child_template": 343,
+    "attack_after_ticks": 5,
+    "alternate_swing": true
+  },
+  "action": {
+    "kind": "cast_self_ability",
+    "slot": 1,
+    "rank": 3
+  },
+  "step_ticks": 26,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -80.0
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 1
+      }
+    },
+    {
+      "opcode": "ActionEntitySpawn",
+      "actor": "child",
+      "matcher": {
+        "kind": "entity_spawn",
+        "template": 343
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "child",
+      "matcher": {
+        "kind": "buff",
+        "definition": 543
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 11
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 545
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Extended",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 544
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 548
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target2",
+      "matcher": {
+        "kind": "buff",
+        "definition": 545
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Extended",
+      "actor": "target2",
+      "matcher": {
+        "kind": "buff",
+        "definition": 544
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target2",
+      "matcher": {
+        "kind": "buff",
+        "definition": 548
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 548
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

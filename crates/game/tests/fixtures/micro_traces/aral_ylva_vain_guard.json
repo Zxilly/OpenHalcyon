@@ -1,0 +1,121 @@
+{
+  "id": "aral_ylva_vain_guard",
+  "source_capture": "20260404_195459_2becf48d/packets.bin",
+  "source_lines": [
+    47430,
+    47618
+  ],
+  "mode": "aral",
+  "subject_hero": "Ylva",
+  "viewer": "enemy",
+  "level": 9,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "subject_seat": 4,
+    "turret_stacks": 2
+  },
+  "action": {
+    "kind": "destroy_vain_turret"
+  },
+  "step_ticks": 22,
+  "expected_sequence": [
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 197
+      }
+    },
+    {
+      "opcode": "ActionActorDie",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "target",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 13,
+        "layer": 1,
+        "exact_delta": -1.25
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "target",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 14,
+        "layer": 1,
+        "exact_delta": -1.25
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 100.0
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "ally",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 100.0
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "ally2",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 100.0
+      }
+    },
+    {
+      "opcode": "ActionDecrementBuffStack",
+      "actor": "next_target",
+      "matcher": {
+        "kind": "buff_stack",
+        "count": 1
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

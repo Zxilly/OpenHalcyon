@@ -1,0 +1,171 @@
+{
+  "id": "aral_caine_sprint_quick_draw",
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    15934,
+    16120
+  ],
+  "mode": "aral",
+  "subject_hero": "Caine",
+  "viewer": "enemy",
+  "level": 5,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      477,
+      505,
+      499,
+      473
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "talent_slot": 2
+  },
+  "action": {
+    "kind": "sprint_quick_draw",
+    "delay_ticks": 18
+  },
+  "step_ticks": 26,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 278
+      },
+      "duration_bits": 16384
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 0,
+        "y_bits": 0
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486
+    },
+    {
+      "opcode": "ActionFireProjectile_Point",
+      "actor": "any",
+      "matcher": {
+        "kind": "point_launch",
+        "operand": 194,
+        "y_bits": 0
+      }
+    },
+    {
+      "opcode": "ActionModifyBuffStack",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff_stack",
+        "count": 11
+      },
+      "capture_instance": 5547
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1205
+      },
+      "duration_bits": 16384
+    },
+    {
+      "opcode": "ActionFireProjectile_Point",
+      "actor": "any",
+      "matcher": {
+        "kind": "point_launch",
+        "operand": 194,
+        "y_bits": 0
+      }
+    },
+    {
+      "opcode": "ActionModifyBuffStack",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff_stack",
+        "count": 10
+      },
+      "capture_instance": 5547
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1205
+      },
+      "duration_bits": 16384
+    },
+    {
+      "opcode": "ActionFireProjectile_Point",
+      "actor": "any",
+      "matcher": {
+        "kind": "point_launch",
+        "operand": 194,
+        "y_bits": 0
+      }
+    },
+    {
+      "opcode": "ActionModifyBuffStack",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff_stack",
+        "count": 9
+      },
+      "capture_instance": 5547
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1205
+      },
+      "duration_bits": 16384
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionDetonateProjectile",
+      "definition": null
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "definition": 1207
+    }
+  ]
+}

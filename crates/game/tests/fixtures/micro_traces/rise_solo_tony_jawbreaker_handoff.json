@@ -1,0 +1,348 @@
+{
+  "id": "rise_solo_tony_jawbreaker_handoff",
+  "source_capture": "vgr_decoded.jsonl",
+  "source_lines": [
+    20102,
+    20430
+  ],
+  "mode": "rise5v5_solo",
+  "subject_hero": "Tony",
+  "viewer": "subject",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Ringo",
+    "target_position": [
+      1.5,
+      0.0
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "tony_jawbreaker_punch"
+  },
+  "step_ticks": 32,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 1
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5
+      }
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 860
+      }
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 16,
+        "layer": 1,
+        "exact_delta": -1.8
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 861
+      },
+      "duration_bits": 17408
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 1,
+        "ability": 2
+      }
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 3,
+        "ability": 2
+      }
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 10,
+        "ability": 2
+      }
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 11,
+        "ability": 2
+      }
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 12,
+        "ability": 2
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 16,
+        "layer": 1,
+        "exact_delta": 1.8
+      }
+    },
+    {
+      "opcode": "ActionModifyBuffDuration",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 2
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5
+      }
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 861
+      }
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionClearAbilityOverride",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 16,
+        "layer": 1,
+        "exact_delta": -1.8
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 862
+      },
+      "duration_bits": 17408
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 1,
+        "ability": 3
+      }
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 2,
+        "ability": 3
+      }
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 10,
+        "ability": 3
+      }
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 11,
+        "ability": 3
+      }
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 12,
+        "ability": 3
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 16,
+        "layer": 1,
+        "exact_delta": 1.8
+      }
+    },
+    {
+      "opcode": "ActionModifyBuffDuration",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

@@ -179,6 +179,8 @@ class Slice(NamedTuple):
     check_decrements: bool = False
     # Only the position and reveal immediately attached to the point cast.
     point_cast_anchor: bool = False
+    # Keep child reveals while excluding later walk corrections.
+    cast_corrections_only: bool = False
     exact_resources: tuple[int, ...] = ()
     # Associate a gain with a hit on the tracked victim, excluding other attacks.
     impact_resource: Optional[int] = None
@@ -1786,6 +1788,168 @@ SLICES = (
           projectile_operands=frozenset({192}), resources=frozenset({(ENERGY, -1)}),
           exact_resources=(ENERGY,), exclude_target_reveals=True, check_grant_durations=True,
           check_impact_words=True, check_cast_fields=True),
+    # Two consecutive punches on the same camp. Stage two is both equipped and consumed.
+    Slice("rise_solo_tony_jawbreaker_handoff", RISE, (20102, 20430), 1517,
+          (PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, HEALTH_IMPACT, CANCEL_BUFF,
+           CLEAR_ABILITY_OVERRIDE, MODIFY_ATTRIBUTE, OVERRIDE_ABILITY, MODIFY_BUFF_DURATION),
+          "rise5v5_solo", "Tony", 1, state(position=[0., 0.], target_hero="Ringo", target_position=[1.5, 0.]),
+          {"kind": "tony_jawbreaker_punch"}, 32, target=9205, buffs=frozenset({61, 860, 861, 862}),
+          check_grant_durations=True, check_cast_fields=True, check_impact_words=True),
+    # The first normal attack after Core Charge refreshes both Overload handles.
+    Slice("rise_solo_alpha_overload_refresh", RISE, (9900, 10650), 1520,
+          (PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, AUTO_MOVE_TO, HEALTH_IMPACT,
+           MODIFY_COOLDOWN, MODIFY_BUFF_DURATION), "rise5v5_solo", "Alpha", 1,
+          state(position=[0., 0.], lane_pair=[[3., 0.], [12., 0.]], attack_after_ticks=34),
+          {"kind": "cast_target_ability", "slot": 1}, 48, target=8412, self_impact_sources=frozenset({1520}),
+          buffs=frozenset({61, 689, 690, 693}), resources=frozenset({(HEALTH, -1)}),
+          bind_instances=frozenset({689, 690}), check_impact_words=True, check_cast_fields=True),
+    # One ally and one enemy inside Imperial Sigil. Each healing pulse precedes its damage pulse.
+    Slice("aral_lyra_contested_sigil", ARAL, (6307, 6566), 1502,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, ENTITY_SPAWN, APPLY_BUFF_COMPACT,
+           APPLY_BUFF_EXTENDED, HEALTH_IMPACT), "aral", "Lyra", 4,
+          state(position=[0., 0.], target_hero="Alpha", target_position=[4., 0.], child_template=271),
+          {"kind": "cast_lyra_sigil_on_allies", "x": 4., "z": 0.}, 40, viewer="enemy",
+          ally=1505, ally_opcodes=(HEALTH_IMPACT, APPLY_BUFF_COMPACT), target=1501,
+          target_opcodes=BUFF_GRANTS, buffs=frozenset({712, 714, 715, 716}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), check_impact_words=True),
+    Slice("aral_skaarf_single_assist", ARAL_2BEC, (21923, 22170), 1501,
+          (ACTOR_DEATH, APPLY_BUFF_COMPACT, RESPAWN_TIMER, MODIFY_ATTRIBUTE, MODIFY_RESOURCE),
+          "aral", "Hero010", 6, state(position=[0., 0.], target_hero="Ardan", target_position=[3., 0.],
+                                      first_blood_taken=True, subject_seat=4),
+          {"kind": "kill_hero_with_one_assist"}, 24, viewer="enemy", target=1504,
+          target_opcodes=(ACTOR_DEATH, APPLY_BUFF_COMPACT, RESPAWN_TIMER, MODIFY_ATTRIBUTE, MODIFY_RESOURCE),
+          ally=1505, ally_opcodes=(MODIFY_RESOURCE,), buffs=frozenset({61}),
+          attributes=frozenset({41, 42}), gold_values=frozenset({250, 125}),
+          resources=frozenset({(GOLD, 1), (KILLS, 1), (DEATHS, 1), (ASSISTS, 1), (ASSIST_STREAK, 1)}),
+          exact_resources=(KILLS, DEATHS, ASSISTS, ASSIST_STREAK)),
+    # Rank two Shattered Fang releases one mine on an unstunned victim.
+    Slice("aral_ylva_single_mine", ARAL_2BEC, (9843, 10100), 1505,
+          (MODIFY_RESOURCE, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, AUTO_MOVE_TO, ENTITY_SPAWN,
+           HEALTH_IMPACT, MODIFY_ATTRIBUTE, MODIFY_COOLDOWN), "aral", "Ylva", 5,
+          state(position=[0., 0.], items=[512, 462, 472], talent_slot=2, child_template=438,
+                target_hero="Caine", target_position=[4., 0.]),
+          {"kind": "cast_target_ability", "slot": 1, "rank": 2}, 24, viewer="enemy", target=1503,
+          buffs=frozenset({61, 66, 1050, 1051, 1052}), attributes=frozenset({15}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), check_impact_words=True,
+          check_grant_durations=True, check_cast_fields=True),
+    # Ardan is inside both radii. Karas only enters the delayed rupture.
+    Slice("aral_rona_double_fortification", ARAL_8454, (6248, 6470), 1501,
+          (PLAY_POINT_ABILITY, AUTO_MOVE_TO, HEALTH_IMPACT, ENTITY_SPAWN, APPLY_BUFF_COMPACT, MODIFY_RESOURCE),
+          "aral", "Hero016", 4, state(position=[0., 0.], target_hero="Karas", target_position=[8.5, 0.],
+                                      target2_hero="Ardan", target2_position=[6., 0.], target2_hp=500., talent_slot=2, child_template=381),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 2, "x": 6., "z": 0., "y_bits": 0x3532C0A2},
+          34, viewer="teammate", target=1504, second_target=1500, buffs=frozenset({61, 574, 575, 576}),
+          resources=frozenset({(STAMINA, 1), (FORTIFIED_HEALTH, 1)}), impact_resource=STAMINA,
+          exact_resources=(STAMINA, FORTIFIED_HEALTH), check_impact_words=True, check_cast_fields=True),
+    Slice("aral_ardan_blood_for_blood", ARAL_8454, (6858, 7035), 1500,
+          (PLAY_TARGET_ABILITY, AUTO_MOVE_TO, HEALTH_IMPACT, MODIFY_COOLDOWN), "aral", "Ardan", 4,
+          state(position=[0., 0.], target_hero="Hero016", target_position=[3., 0.], items=[504, 501, 469]),
+          {"kind": "cast_target_ability", "slot": 1, "rank": 3}, 22, viewer="enemy", target=1501,
+          check_cast_fields=True, check_impact_words=True),
+    Slice("aral_gwen_buckshot_wave", ARAL_2F70, (9340, 9479), 1503,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT, HEALTH_IMPACT),
+          "aral", "Gwen", 4, state(position=[0., 0.], lane_pair=[[3., 0.], [4., 0.]], talent_slot=0,
+                                    items=[512, 462, 472]),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 3, "x": 5., "z": 0., "y_bits": 0xB58CB668},
+          22, viewer="enemy", target=5022, second_target=4983, point_cast_anchor=True,
+          buffs=frozenset({61}), resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,),
+          check_cast_fields=True, check_impact_words=True),
+    Slice("aral_caine_sprint_quick_draw", ARAL_8033, (15934, 16120), 1500,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION,
+           FIRE_POINT_PROJECTILE, MODIFY_BUFF_STACK), "aral", "Caine", 5,
+          state(position=[0., 0.], items=[477, 505, 499, 473], talent_slot=2),
+          {"kind": "sprint_quick_draw", "delay_ticks": 18}, 26, viewer="enemy", point_cast_anchor=True,
+          buffs=frozenset({278, 61, 1205}), projectile_operands=frozenset({194}), stack_definition=1204,
+          bind_instances=frozenset({1204}), check_grant_durations=True, check_cast_fields=True,
+          forbidden=((DETONATE_PROJECTILE, None), (APPLY_BUFF_COMPACT, 1207))),
+    Slice("aral_ylva_sorrowblade_bonesaw", ARAL_2F70, (31524, 31720), 1504,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, ITEM_GRANT,
+           APPLY_BUFF_COMPACT), "aral", "Ylva", 7,
+          state(gold=5500, items=[461, 458, 518, 469]), {"kind": "buy_pair", "first": 464, "second": 482},
+          20, viewer="teammate", buffs=frozenset({264, 330, 332}), resources=frozenset({(GOLD, -1)})),
+    Slice("aral_ylva_vain_guard", ARAL_2BEC, (47430, 47618), 1505,
+          (HEALTH_IMPACT, ACTOR_DEATH, MODIFY_ATTRIBUTE, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, DECREMENT_BUFF_STACK),
+          "aral", "Ylva", 9, state(subject_seat=4, turret_stacks=2), {"kind": "destroy_vain_turret"}, 22,
+          viewer="enemy", target=2004, target_opcodes=(ACTOR_DEATH, MODIFY_ATTRIBUTE, APPLY_BUFF_COMPACT),
+          next_target=2001, next_target_opcodes=(DECREMENT_BUFF_STACK,), check_decrements=True,
+          ally=1502, second_ally=1501, ally_opcodes=(MODIFY_RESOURCE,), attributes=frozenset({13, 14}),
+          buffs=frozenset({61, 197}), resources=frozenset({(GOLD, 1)}), gold_values=frozenset({100}),
+          check_impact_words=True),
+    # Pulse reaches the front minion first, then slows both on the next ring.
+    Slice("aral_vox_expanding_pulse", ARAL_36D9, (4430, 4620), 1503,
+          (MODIFY_RESOURCE, PLAY_TARGET_ABILITY, ENTITY_SPAWN, APPLY_BUFF_COMPACT, APPLY_BUFF_EXTENDED),
+          "aral", "Vox", 4, state(position=[0., 0.], lane_pair=[[4., 0.], [5., 0.]],
+                                   talent_slot=2, child_template=343, attack_after_ticks=5, alternate_swing=True),
+          {"kind": "cast_self_ability", "slot": 1, "rank": 3}, 26, viewer="enemy", target=3891,
+          second_target=3949, target_opcodes=BUFF_GRANTS, buffs=frozenset({543, 545, 544, 548}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), check_cast_fields=True),
+    Slice("aral_ringo_achilles_followup", ARAL_B98D, (15166, 15345), 1505,
+          (MODIFY_RESOURCE, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, FIRE_PROJECTILE, HEALTH_IMPACT),
+          "aral", "Ringo", 5, state(position=[0., 0.], target_hero="Glaive", target_position=[5., 0.],
+                                     attack_after_ticks=2),
+          {"kind": "cast_target_ability", "slot": 0, "rank": 2}, 24, viewer="enemy", target=1504,
+          target_opcodes=BUFF_GRANTS, exclude_target_reveals=True, buffs=frozenset({61, 66, 380}),
+          projectile_operands=frozenset({93, 89}), resources=frozenset({(ENERGY, -1)}),
+          exact_resources=(ENERGY,), check_impact_words=True, check_grant_durations=True),
+    Slice("aral_celeste_star_wave", ARAL_8033, (5530, 6030), 1502,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT, ENTITY_SPAWN,
+           APPLY_BUFF_EXTENDED, HEALTH_IMPACT), "aral", "Celeste", 4, state(position=[0., 0.], lane_pair=[[4., 0.], [5., 0.]],
+                                                      items=[512, 459, 472, 477], child_template=379, formed_star=[4.5, 0.]),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 3, "x": 4.5, "z": 0., "y_bits": 0x3BCA73BD},
+          24, viewer="teammate", target=4312, second_target=4290, target_opcodes=BUFF_GRANTS,
+          cast_corrections_only=True, exclude_target_reveals=True, buffs=frozenset({61, 526, 528, 532}), resources=frozenset({(ENERGY, -1)}),
+          exact_resources=(ENERGY,), check_cast_fields=True, check_impact_words=True, check_grant_durations=True),
+    Slice("aral_karas_gust_pierces_wave", ARAL_8454, (5468, 5660), 1504,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT,
+           FIRE_DIRECTED_PROJECTILE, HEALTH_IMPACT), "aral", "Karas", 4,
+          state(position=[0., 0.], items=[459, 460, 477, 463], lane_pair=[[3., 0.], [5., 0.]]),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 2, "x": 6.7, "z": 0., "y_bits": 0x35553424},
+          28, viewer="enemy", target=3508, second_target=3559, point_cast_anchor=True,
+          buffs=frozenset({61, 1346}), projectile_operands=frozenset({226}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), check_impact_words=True,
+          check_cast_fields=True, check_grant_durations=True),
+    # Twisted Stroke's weapon and crystal components land before the wave bounty.
+    Slice("aral_glaive_twisted_last_hit", ARAL_B98D, (13744, 13950), 1504,
+          (MODIFY_RESOURCE, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, HEALTH_IMPACT, ACTOR_DEATH),
+          "aral", "Glaive", 5, state(position=[0., 0.], hp=500., items=[505, 500],
+                                     lane_pair=[[1.5, 0.], [10., 0.]], target_hp=240.),
+          {"kind": "cast_target_ability", "slot": 1, "rank": 2}, 22, viewer="teammate",
+          target=4963, target_opcodes=(ACTOR_DEATH, APPLY_BUFF_COMPACT), buffs=frozenset({61, 406}),
+          resources=frozenset({(ENERGY, -1), (GOLD, 1), (JUNGLE_CS, 1), (TOTAL_CS, 1)}),
+          exact_resources=(ENERGY, JUNGLE_CS, TOTAL_CS), gold_values=frozenset({70}),
+          check_impact_words=True, check_cast_fields=True),
+    # Sprint Boots followed by a Scout Cam. Neither activation consumes an item.
+    Slice("aral_caine_sprint_scout", ARAL_2BEC, (34744, 34940), 1503,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, ENTITY_SPAWN), "aral", "Caine", 8,
+          state(position=[0., 0.], items=[477], child_template=392),
+          {"kind": "sprint_then_scout", "delay_ticks": 14}, 20, viewer="teammate",
+          buffs=frozenset({278, 287}), check_grant_durations=True, forbidden=((CONSUME_ITEM, None),)),
+    # Heavy Steel is already equipped. Book of Eulogies installs the vamp
+    # controllers before Swift Shooter increases attack speed.
+    Slice("aral_baptiste_vamp_speed", ARAL_36D9, (3230, 3400), 1500,
+          (BUY_ITEM, MODIFY_RESOURCE, ITEM_GRANT, MODIFY_ATTRIBUTE, APPLY_BUFF_COMPACT),
+          "aral", "Baptiste", 4, state(gold=900, items=[505]),
+          {"kind": "buy_pair", "first": 499, "second": 460}, 20, viewer="enemy",
+          buffs=frozenset({326, 325, 329}), attributes=frozenset({4, 15}),
+          resources=frozenset({(GOLD, -1)}), exact_resources=(GOLD,), check_grant_durations=True),
+    # The sprint begins between the second and third flask heal.
+    Slice("aral_rona_flask_then_sprint", ARAL_8454, (7209, 7500), 1501,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, HEALTH_IMPACT),
+          "aral", "Hero016", 4, state(position=[0., 0.], hp=500., items=[513, 477, 475]),
+          {"kind": "activate_pair", "first": 2000, "second": 477, "delay_ticks": 16}, 22,
+          viewer="enemy", buffs=frozenset({259, 278}), resources=frozenset({(BARRIER, 1)}),
+          exact_resources=(BARRIER,), self_impact_sources=frozenset({1501}),
+          check_grant_durations=True, check_impact_words=True),
+    # Stormforged Spear passes through a minion wave without a hit or detonation.
+    Slice("aral_varya_spear_through_wave", ARAL_2BEC, (6648, 6945), 1502,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT,
+           FIRE_POINT_PROJECTILE, APPLY_BUFF_EXTENDED), "aral", "Varya", 4,
+          state(position=[0., 0.], items=[512, 475, 460], lane_pair=[[3., 0.], [5., 0.]]),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 2, "x": 12., "z": 0., "y_bits": 0x3D192E1F},
+          39, viewer="subject", point_cast_anchor=True, buffs=frozenset({61, 965, 55}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), projectile_operands=frozenset({132}),
+          check_grant_durations=True, check_cast_fields=True,
+          forbidden=((DETONATE_PROJECTILE, None), (APPLY_BUFF_COMPACT, 966))),
 )
 
 
@@ -2075,7 +2239,7 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
     orbit_children: set[int] = set()
     zones: set[int] = set()
     children: set[int] = set()
-    needs_grants = spec.stack_definition is not None or set(BUFF_REMOVALS) & set(spec.opcodes)
+    needs_grants = spec.bind_instances or spec.stack_definition is not None or set(BUFF_REMOVALS) & set(spec.opcodes)
     granted = granted_buffs(path, spec) if needs_grants else {}
     previous = None
     anchor = None
@@ -2091,7 +2255,7 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
             instance = struct.unpack_from(">I", packet, 2 + REMOVED_INSTANCE_OFFSET)[0]
             if granted[(actor, instance)] != spec.stack_definition:
                 continue
-        if spec.point_cast_anchor and actor == spec.actor and opcode == MOVE_TO_CORRECTION:
+        if (spec.point_cast_anchor or spec.cast_corrections_only) and actor == spec.actor and opcode == MOVE_TO_CORRECTION:
             if prior != (PLAY_POINT_ABILITY, actor):
                 continue
             anchor = row
@@ -2127,7 +2291,7 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
                 and (matcher["resource"], matcher["sign"]) not in spec.resources):
             continue
         if (matcher["kind"] == "resource" and matcher["resource"] == spec.impact_resource
-                and prior != (HEALTH_IMPACT, spec.target)):
+                and prior not in ((HEALTH_IMPACT, spec.target), (HEALTH_IMPACT, spec.second_target))):
             continue
         if (matcher["kind"] == "resource" and matcher["resource"] == GOLD
                 and spec.gold_values is not None and matcher["exact_delta"] not in spec.gold_values):

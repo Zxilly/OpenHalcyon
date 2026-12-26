@@ -1,0 +1,148 @@
+{
+  "id": "aral_varya_spear_through_wave",
+  "source_capture": "20260404_195459_2becf48d/packets.bin",
+  "source_lines": [
+    6648,
+    6945
+  ],
+  "mode": "aral",
+  "subject_hero": "Varya",
+  "viewer": "subject",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      512,
+      475,
+      460
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "lane_pair": [
+      [
+        3.0,
+        0.0
+      ],
+      [
+        5.0,
+        0.0
+      ]
+    ]
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 0,
+    "rank": 2,
+    "x": 12.0,
+    "z": 0.0,
+    "y_bits": 1025060383
+  },
+  "step_ticks": 39,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -475.0
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 0,
+        "y_bits": 1025060383
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 1,
+        "y_bits": 1025060383
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 965
+      },
+      "duration_bits": 15462
+    },
+    {
+      "opcode": "ActionFireProjectile_Point",
+      "actor": "any",
+      "matcher": {
+        "kind": "point_launch",
+        "operand": 132,
+        "y_bits": 1025060383
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Extended",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 55
+      },
+      "duration_bits": 16486
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionDetonateProjectile",
+      "definition": null
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "definition": 966
+    }
+  ]
+}

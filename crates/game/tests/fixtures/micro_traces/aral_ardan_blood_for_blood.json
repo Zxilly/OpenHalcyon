@@ -1,0 +1,83 @@
+{
+  "id": "aral_ardan_blood_for_blood",
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    6858,
+    7035
+  ],
+  "mode": "aral",
+  "subject_hero": "Ardan",
+  "viewer": "enemy",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      504,
+      501,
+      469
+    ],
+    "active_buffs": [],
+    "target_hero": "Hero016",
+    "target_position": [
+      3.0,
+      0.0
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_target_ability",
+    "slot": 1,
+    "rank": 3
+  },
+  "step_ticks": 22,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 1
+      }
+    },
+    {
+      "opcode": "ActionAutoMoveTo",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 15
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 3
+      }
+    },
+    {
+      "opcode": "ActionModifyCooldown",
+      "actor": "subject",
+      "matcher": {
+        "kind": "cooldown",
+        "key": 3591133195,
+        "value": 0.4458599,
+        "mode": 1
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

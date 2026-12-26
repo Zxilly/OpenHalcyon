@@ -101,6 +101,7 @@ const VARYA_DOUBLE_DASH_BUFF: u16 = 974;
 const AMAEL_CHARGE_CONTROL_BUFF: u16 = 1363;
 const TREANT_RECOVERY_BUFF: u16 = 220;
 const STUNNED_BUFF: u16 = 22;
+const SPRINT_BOOTS_ITEM_TEMPLATE: u32 = 477;
 const SPRINT_BOOTS_BUFF: u16 = 274;
 const TRAVEL_BOOTS_BUFF: u16 = 275;
 const TRAVEL_PASSIVE_BUFF: u16 = 273;
@@ -218,6 +219,12 @@ struct MicroPreState {
     /// Start an attack before the cast so its perk recharge remains in flight.
     #[serde(default)]
     attack_lead_ticks: Option<u64>,
+    /// Follow a cast with an explicit basic attack on the same target.
+    attack_after_ticks: Option<u64>,
+    formed_star: Option<[f32; 2]>,
+    #[serde(default)]
+    alternate_swing: bool,
+    turret_stacks: Option<u8>,
     /// Mark the victim with Resonance before Sonic Zoom selects its targets.
     #[serde(default)]
     pulse_before_zoom: bool,
@@ -247,6 +254,7 @@ struct MicroPreState {
     target2_hero: Option<String>,
     #[serde(default)]
     target2_position: Option<[f32; 2]>,
+    target2_hp: Option<f32>,
     lane_pair: Option<[[f32; 2]; 2]>,
     /// The match's first hero kill, which pays extra, already happened.
     #[serde(default)]
@@ -280,6 +288,12 @@ enum MicroAction {
         delay_ticks: u64,
     },
     ReapUntilExpiry,
+    SprintQuickDraw {
+        delay_ticks: u64,
+    },
+    SprintThenScout {
+        delay_ticks: u64,
+    },
     DeployThenFlare {
         first: u32,
         second: u32,
@@ -510,6 +524,7 @@ enum MicroAction {
     StormguardHitBigBear,
     /// Land a First Blood hero kill after both allied heroes deal assist damage to the victim.
     KillHeroWithTwoAssists,
+    KillHeroWithOneAssist,
     /// Outer turret targeting an enemy lane minion switches aggro when an enemy hero damages an ally.
     TurretAggroSwitchToHero,
 }
@@ -1176,7 +1191,10 @@ impl Replay {
         }
         if state.first_blood_taken {
             self.spend_first_blood();
-            if matches!(fixture.action, MicroAction::KillHeroWithTwoAssists) {
+            if matches!(
+                fixture.action,
+                MicroAction::KillHeroWithTwoAssists | MicroAction::KillHeroWithOneAssist
+            ) {
                 // The first casualty is needed alive to earn assist credit.
                 for _ in 0..RESPAWN_LIMIT_TICKS {
                     let alive = self
@@ -1270,6 +1288,7 @@ impl Replay {
             }
             MicroAction::CastAmaelSuperPunchRelease { rank, .. }
             | MicroAction::CastYlvaTetherRelease { rank } => Some((0, rank)),
+            MicroAction::SprintQuickDraw { .. } => Some((0, 3)),
             MicroAction::CastCaineLockAndLoad { .. } => Some((2, 1)),
             _ => None,
         };
@@ -1385,6 +1404,9 @@ impl Replay {
                 && state.target_hero.is_some()
             {
                 entities.set_hp(target_seat, hp);
+            }
+            if let Some(hp) = state.target2_hp {
+                entities.set_hp(SECOND_TARGET_SEAT, hp);
             }
             for (seat, point) in [
                 (subject_seat, state.position),
@@ -1509,6 +1531,7 @@ impl Replay {
             fixture.action,
             MicroAction::CastCaineQuickDraw { .. }
                 | MicroAction::CastCaineLockAndLoad { .. }
+                | MicroAction::SprintQuickDraw { .. }
                 | MicroAction::CaineFireLastRound
         ) {
             self.command(Command::Learn(AbilitySlot::B));
@@ -1945,7 +1968,10 @@ impl Replay {
         ) {
             self.await_enemy_minion(fixture.mode);
         }
-        if matches!(fixture.action, MicroAction::KillHeroWithTwoAssists) {
+        if matches!(
+            fixture.action,
+            MicroAction::KillHeroWithTwoAssists | MicroAction::KillHeroWithOneAssist
+        ) {
             let target = self.target;
             let ally = self.ally;
             let ally2 = self.ally2;
@@ -1984,8 +2010,12 @@ impl Replay {
                 );
                 (ally_seat, ally2_seat, pos)
             };
-            // Let both allies damage the target so both earn assist credit.
+            // Only heroes who landed an attack should share the assist pool.
             for (attacker, seat) in [(ally, ally_seat), (ally2, ally2_seat)] {
+                if attacker == ally2 && matches!(fixture.action, MicroAction::KillHeroWithOneAssist)
+                {
+                    break;
+                }
                 let hp_before = self.target_hp();
                 self.client.step(&[(attacker, Command::Attack(target))]);
                 for _ in 0..ATTACK_LIMIT_TICKS {
@@ -2329,8 +2359,41 @@ impl Replay {
             }
             self.command(Command::MoveTo(self.subject_position()));
         }
+        if let Some([x, y]) = state.formed_star {
+            self.await_enemy_minion(fixture.mode);
+            // The previous Heliogenesis has formed and A is ready again.
+            self.request_point_cast(AbilitySlot::A, Position { x, y });
+            for _ in 0..4 * TICK_HZ {
+                self.client.step(&[]);
+            }
+        }
         if let Some(pair) = state.lane_pair {
             self.place_lane_pair(pair);
+            if matches!(fixture.action, MicroAction::CastTargetAbility { .. }) {
+                // Declare the wave in sight before resolving the client's target handle.
+                self.client.step(&[]);
+            }
+            if let Some(hp) = state.target_hp {
+                let target = self.target_index();
+                self.client
+                    .room
+                    .lock()
+                    .unwrap()
+                    .world
+                    .entities
+                    .set_hp(target, hp);
+            }
+        }
+        if state.alternate_swing {
+            self.client
+                .room
+                .lock()
+                .unwrap()
+                .attack_swing_parity
+                .insert(self.subject, true);
+        }
+        if let Some(stacks) = state.turret_stacks {
+            self.build_turret_ramp(stacks);
         }
         if state.walk_before_cast {
             self.walk_back();
@@ -2649,6 +2712,23 @@ impl Replay {
         let target = self.target_index();
         let mut room = self.client.room.lock().unwrap();
         room.world.entities.set_position(target, position);
+    }
+
+    /// The fall removes exactly the damage bonuses earned by the tower's prior hits.
+    fn build_turret_ramp(&mut self, stacks: u8) {
+        for _ in 0..ATTACK_LIMIT_TICKS {
+            {
+                let mut room = self.client.room.lock().unwrap();
+                if room.world.active_turret_effects().iter().any(|(id, effect)| {
+                    *id == self.target && matches!(effect, halcyon_sim::TurretEffect::Amplify { stacks: count, .. } if *count == stacks)
+                }) {
+                    return;
+                }
+                room.world.entities.set_hp(self.subject_seat, 10_000.);
+            }
+            self.client.step(&[]);
+        }
+        panic!("Vain turret never reached {stacks} stacks");
     }
 
     fn turret_attack(&mut self) {
@@ -3227,7 +3307,9 @@ impl Replay {
                 self.turret_attack();
             }
             MicroAction::TurretAggroSwitchToHero => self.turret_aggro_switch_to_hero(),
-            MicroAction::KillHeroWithTwoAssists => self.command(Command::Attack(self.target)),
+            MicroAction::KillHeroWithTwoAssists | MicroAction::KillHeroWithOneAssist => {
+                self.command(Command::Attack(self.target))
+            }
             MicroAction::CrossFog => self.cross_fog(false),
             MicroAction::ReenterSight => self.cross_fog(true),
             MicroAction::KillLaneMinion => self.kill_lane_minion(),
@@ -3331,6 +3413,24 @@ impl Replay {
             }
             MicroAction::CastLyraSigilOnAllies { x, z } => self.cast_lyra_sigil_on_allies(x, z),
             MicroAction::TonyJawbreakerPunch => self.tony_jawbreaker_punch(),
+            MicroAction::SprintThenScout { delay_ticks } => {
+                self.activate(SPRINT_BOOTS_ITEM_TEMPLATE);
+                for _ in 1..delay_ticks {
+                    self.client.step(&[]);
+                }
+                let mut aim = self.subject_position();
+                aim.x += 3.;
+                self.activate_point(STARTER_SCOUT_CAM_INSTANCE, aim);
+            }
+            MicroAction::SprintQuickDraw { delay_ticks } => {
+                self.activate(SPRINT_BOOTS_ITEM_TEMPLATE);
+                for _ in 1..delay_ticks {
+                    self.client.step(&[]);
+                }
+                let mut aim = self.subject_position();
+                aim.x += 8.;
+                self.request_point_cast_at(AbilitySlot::A, aim, 0.);
+            }
             MicroAction::CastCaineQuickDraw { x, z } => {
                 let origin = self.subject_position();
                 self.request_point_cast(
@@ -3463,7 +3563,11 @@ impl Replay {
     }
 
     fn activate_pair(&mut self, first: u32, second: u32, delay_ticks: u64) {
-        self.activate(first);
+        if first == STARTER_FLASK_INSTANCE {
+            self.command(Command::ActivateHealingFlask { instance: first });
+        } else {
+            self.activate(first);
+        }
         for _ in 1..delay_ticks {
             self.client.step(&[]);
         }
@@ -3754,7 +3858,9 @@ fn replay(fixture: &MicroTraceFixture) -> Vec<ActualPacket> {
     replay.prepare(fixture);
     let start = replay.act(fixture);
     for tick in 1..fixture.step_ticks {
-        if let Some(turn) = fixture
+        if fixture.pre_state.attack_after_ticks == Some(tick) {
+            replay.command(Command::Attack(replay.target));
+        } else if let Some(turn) = fixture
             .pre_state
             .walk_during_cast
             .iter()
@@ -7844,4 +7950,130 @@ async fn micro_trace_aral_ylva_tether_then_fang() {
         })
         .count();
     assert_eq!(mines, 2);
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_tony_jawbreaker_handoff() {
+    assert_micro_trace("rise_solo_tony_jawbreaker_handoff");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_alpha_overload_refresh() {
+    let packets = checked_replay("rise_solo_alpha_overload_refresh");
+    // Rise #10516: the reduced minion heal survives the normal self-heal threshold.
+    let heals: Vec<_> = packets
+        .iter()
+        .filter_map(|packet| match packet.detail {
+            PacketDetail::HealthImpact { amount, .. }
+                if packet.actor == ActorRoleOnWire::Subject && amount > 0. =>
+            {
+                Some(amount)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(heals, [1.75]);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_contested_sigil() {
+    assert_micro_trace("aral_lyra_contested_sigil");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_single_assist() {
+    assert_micro_trace("aral_skaarf_single_assist");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_single_mine() {
+    assert_micro_trace("aral_ylva_single_mine");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_double_fortification() {
+    assert_micro_trace("aral_rona_double_fortification");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_blood_for_blood() {
+    assert_micro_trace("aral_ardan_blood_for_blood");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_buckshot_wave() {
+    assert_micro_trace("aral_gwen_buckshot_wave");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_sprint_quick_draw() {
+    assert_micro_trace("aral_caine_sprint_quick_draw");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_vamp_speed() {
+    assert_micro_trace("aral_baptiste_vamp_speed");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_sorrowblade_bonesaw() {
+    assert_micro_trace("aral_ylva_sorrowblade_bonesaw");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_vain_guard() {
+    assert_micro_trace("aral_ylva_vain_guard");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_vox_expanding_pulse() {
+    assert_micro_trace("aral_vox_expanding_pulse");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_flask_then_sprint() {
+    let packets = checked_replay("aral_rona_flask_then_sprint");
+    // 8454884c #7237..7481. Sprint does not interrupt or scale the flask.
+    let heals: Vec<_> = packets
+        .iter()
+        .filter_map(|packet| match packet.detail {
+            PacketDetail::HealthImpact { amount, .. }
+                if packet.actor == ActorRoleOnWire::Subject && amount > 0. =>
+            {
+                Some(amount)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(heals, [16.5; 6]);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_achilles_followup() {
+    assert_micro_trace("aral_ringo_achilles_followup");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_star_wave() {
+    assert_micro_trace("aral_celeste_star_wave");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_gust_pierces_wave() {
+    assert_micro_trace("aral_karas_gust_pierces_wave");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_glaive_twisted_last_hit() {
+    assert_micro_trace("aral_glaive_twisted_last_hit");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_sprint_scout() {
+    assert_micro_trace("aral_caine_sprint_scout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_spear_through_wave() {
+    assert_micro_trace("aral_varya_spear_through_wave");
 }
