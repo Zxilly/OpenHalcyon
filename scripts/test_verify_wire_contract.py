@@ -2097,6 +2097,67 @@ class RangedBonusTests(unittest.TestCase):
         self.check_bonus(ranged_bonus_replay(), 1)
         self.check_bonus(ranged_bonus_replay(150, detonation_id=9999), 1)
 
+    def landing_replay(self, template, records):
+        return b"".join(
+            frame(t, op, body)
+            for t, op, body in [
+                (290.0, 0x03F3, hero(template, 1504, 1, 21)),
+                (290.0, 0x03F3, hero(259, 1503, 2, 20)),
+                *records,
+            ]
+        )
+
+    @staticmethod
+    def homing(pid, definition, target_slot=20):
+        return struct.pack(">I8xH3B5x", pid, definition, 21, 21, target_slot)
+
+    @staticmethod
+    def damage(amount, word, school):
+        return struct.pack(">IIfHB7x", 1503, 1504, amount, word, school)
+
+    def test_magnus_shard_lands_as_the_next_basic_launches(self):
+        # Bruisers Rise, 639.95 s: shard 0x2635 flew for 100 ms.
+        def replay(template=418, definition=139, slot=20, detonated=0x2635, end=639.95, fired=639.85):
+            return self.landing_replay(template, [
+                (fired, 0x040D, self.homing(0x2635, definition, slot)),
+                (639.95, 0x0415, struct.pack(">IIB", 1504, 1503, 10)),
+                (639.95, 0x040D, self.homing(0x2640, 135)),
+                (639.95, 0x041E, self.damage(-276.8, 10, 1)),
+                (end, 0x0410, struct.pack(">I3fB", detonated, 25.5, 0.5, 5.9, 1)),
+                (640.15, 0x041E, self.damage(-54.3, 5, 0)),
+            ])
+
+        self.check_bonus(replay(), 0)
+        for change in [
+            dict(template=255), dict(definition=135), dict(slot=19), dict(detonated=0x2636),
+            dict(end=640.0), dict(fired=639.95),
+        ]:
+            with self.subTest(change=change):
+                self.check_bonus(replay(**change), 1)
+
+    def test_samuel_perk_rides_the_previous_basic(self):
+        # Late releases Rise, 1342.25 s: 0x3657 lands as 0x365a launches.
+        def replay(template=276, prior=True, landed=True, basic_first=True, early=False, slot=20):
+            hits = [(1342.25, 0x041E, self.damage(-230.0, 10, 1))]
+            if landed:
+                hits.insert(0 if basic_first else 1, (1342.25, 0x041E, self.damage(-60.0, 5, 0)))
+            return self.landing_replay(template, [
+                *([(1341.85, 0x040D, self.homing(0x3657, 95, slot))] if prior else []),
+                *([(1342.05, 0x041E, self.damage(-60.0, 5, 0))] if early else []),
+                (1342.25, 0x0415, struct.pack(">IIB", 1504, 1503, 10)),
+                (1342.25, 0x040D, self.homing(0x365A, 95)),
+                *hits,
+                (1342.65, 0x041E, self.damage(-60.0, 5, 0)),
+            ])
+
+        self.check_bonus(replay(), 0)
+        for change in [
+            dict(template=255), dict(prior=False), dict(landed=False), dict(basic_first=False),
+            dict(early=True), dict(slot=19),
+        ]:
+            with self.subTest(change=change):
+                self.check_bonus(replay(**change), 1)
+
     def test_last_barrage_projectile_can_find_a_new_target_after_the_channel(self):
         # Solo Rise medium, tick 28660. The last shots have the same
         # origin. Retain the recorded launch ids and the contact bodies.

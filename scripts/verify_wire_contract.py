@@ -107,6 +107,7 @@ from rise_entities import (
     NEUTRAL_DRAGON_SPAWN_S,
     RISE_BASE_SHOPS, RISE_RIVER_OPEN_S, RISE_RIVER_SHOPS, RISE_STATIC_ACTORS, spawn_problem,
 )
+from wire_landings import LandingEvidence
 from wire_piercing import PiercingEvidence
 
 
@@ -2934,6 +2935,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
     det_prior_proj_ticks: set = set()
     barrage = BarrageEvidence()
     piercing = PiercingEvidence(hero_meta, simulation_tick, REPLAY_TICK_HZ)
+    landings = LandingEvidence(hero_meta, simulation_tick, REPLAY_TICK_HZ)
     warhawk = WarhawkEvidence()
     joule = JouleBeam()
     impact_000a_by_tick: Dict[Tuple[int, float, int, int], List[Tuple[float, int]]] = defaultdict(list)
@@ -3518,6 +3520,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     elif sel == SkyeVolleys.SELECTOR and a not in hero_dead_since and zero_padded(body, 17):
                         volleys.cast(a, t)
                 piercing.cast(a, t, sel)
+                landings.cast(a, t, sel)
                 ability_casts[a].append(t)
                 if sel <= 5:
                     hero_last_slot_cast_t[(a, sel)] = t
@@ -4128,6 +4131,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 hero_040d_by_shooter[shooter].append((t, opd))
                 if proj_target is not None:
                     hero_040d_fires.append((ci, t, shooter, proj_target, opd))
+                    landings.home(pid, shooter, proj_target, t, opd)
                     hero_040d_times[(shooter, proj_target)].append(t)
                 tm = hero_meta[shooter]["team"]
                 if opd == PLACEHOLDER_PROJ_OPD:
@@ -4175,6 +4179,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             opd = struct.unpack_from(">H", body, 40)[0]
             shooter = dyn_slot_to_actor.get(body[42])
             piercing.fire(shooter, t, body)
+            landings.sweep(shooter, t, body)
             if opd == FORWARD_BARRAGE_PROJECTILE:
                 barrage.fire(shooter, pid, t)
             mark_src_visual(shooter, t)
@@ -4194,6 +4199,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             pid = struct.unpack_from(">I", body, 0)[0]
             barrage.detonate(pid, t, body[4:17])
             piercing.detonate(pid, t, body)
+            landings.detonate(pid, t, body)
             warhawk.detonate(t, body)
             det_per_pid[pid] += 1
             ft = proj_fire_t.get(pid)
@@ -4217,6 +4223,10 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 if tgt == src and val < 10.0:
                     impact_self_small_heal += 1
             elif val < 0.0:
+                landings.hit(
+                    src, tgt, t, word, ty,
+                    walking_position(tgt, t) if word == CRYSTAL_IMPACT_WORD and src in hero_set else None,
+                )
                 if tgt in barrier_balance:
                     # 041E already consumes a barrier. Keep the balance for
                     # later deltas, without manufacturing a second loss record.
@@ -4867,7 +4877,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         has_intervening_fire = any(
             tp + 0.01 < t2 <= tf_first for t2 in hero_040d_times.get((sh, tg), ())
         )
-        if not has_intervening_fire and not piercing.confirms(sh, tg, tp, *bonuses[0]):
+        if (not has_intervening_fire and not piercing.confirms(sh, tg, tp, *bonuses[0])
+                and not landings.confirms(sh, tg, tp, cur_opd, bonuses[0][1])):
             seen_premature_keys.add(key)
             premature_0ms_ranged_bonus.append({
                 "t": round(tp, 3),
