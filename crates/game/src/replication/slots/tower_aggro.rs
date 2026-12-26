@@ -6,7 +6,7 @@ use halcyon_protocol::{Message, PlayTargetAbilityBody, TowerAggro};
 use halcyon_sim::{ActorView, Kind, World};
 
 use super::{actor_slots, point_move};
-use crate::modes::aral;
+use crate::modes::{aral, fold_blitz};
 use crate::replication::{Batch, messages, mirror::ClientActorMirror};
 use crate::{Pick, Room};
 
@@ -614,6 +614,11 @@ impl ObserverScene {
                 == Some(halcyon_protocol::ce::KnownQueue::BattleRoyaleBotsSolo)
             {
                 actor_slots::ActorSlots::from_aral_roster(&room.world.entities)
+            } else if fold_blitz::is_managed(room.known_queue) {
+                actor_slots::ActorSlots::from_mapped_roster(
+                    &room.world.entities,
+                    fold_blitz::hero_slot,
+                )
             } else {
                 actor_slots::ActorSlots::from_roster(&room.world.entities)
             };

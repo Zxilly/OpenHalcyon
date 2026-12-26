@@ -42,9 +42,17 @@ impl ActorSlots {
 
     /// Solo ARAL keeps the Solo dynamic pool but slots 14 and 15 belong to towers.
     pub(super) fn from_aral_roster(entities: &halcyon_sim::Actors<'_>) -> Self {
+        Self::from_mapped_roster(entities, super::point_move::aral_slot)
+    }
+
+    /// Fixed map slots belong to the roster. Dynamic slots belong to this observer.
+    pub(super) fn from_mapped_roster(
+        entities: &halcyon_sim::Actors<'_>,
+        hero_slot: impl Fn(&Entity) -> Option<u8>,
+    ) -> Self {
         let mut heroes = [None; 10];
         for actor in entities {
-            if let Some(slot) = super::point_move::aral_slot(actor) {
+            if let Some(slot) = hero_slot(actor) {
                 heroes[(actor.id - 1) as usize] = Some(slot);
             }
         }

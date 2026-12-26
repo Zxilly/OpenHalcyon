@@ -65,23 +65,13 @@ impl Duel {
     }
     async fn observer(&self) -> WireClientModel {
         // Freeze the room at the checkpoint while the TCP handshake runs.
-        // Fold and Blitz use the fixed-slot observer opening here. The
-        // native Solo scene assigns Rise slots 14/15 to both towers and heroes.
-        let (id, controlled) = {
+        let id = {
             let mut r = self.seat.room.lock().unwrap();
             r.tutorial_paused = true;
-            let controlled = r.seats[0].control_world;
-            if matches!(self.seat.queue, BlitzBotsSolo | SoloBotsFold) {
-                r.seats[0].control_world = false;
-            }
-            (r.id, controlled)
+            r.id
         };
         let (_socket, history) = self.seat.rooms.attach_test_spectator(id).await;
-        {
-            let mut r = self.seat.room.lock().unwrap();
-            r.seats[0].control_world = controlled;
-            r.tutorial_paused = false;
-        }
+        self.seat.room.lock().unwrap().tutorial_paused = false;
         let history = history.lock().unwrap();
         let opening = &history.frames[0];
         let mut observer = WireClientModel {
@@ -364,6 +354,31 @@ mode!(blitz, BlitzBotsSolo);
 mode!(fold, SoloBotsFold);
 mode!(rise, SoloBots);
 mode!(aral, CasualAral);
+
+#[tokio::test]
+async fn native_observer_uses_the_maps_hero_slots() {
+    for queue in [SoloBots, CasualAral, SoloBotsFold, BlitzBotsSolo] {
+        let d = Duel::new(queue, "Lance", 3.);
+        let observer = d.observer().await;
+        let expected = {
+            let r = d.seat.room.lock().unwrap();
+            assert!(r.legacy_aral() || r.seats[0].control_world);
+            heroes(&r)
+                .map(|i| {
+                    let hero = &r.world.entities[i];
+                    (r.hero_slot(hero).unwrap(), hero.id)
+                })
+                .collect::<Vec<_>>()
+        };
+        for (slot, id) in expected {
+            assert_eq!(
+                observer.slots.get(&slot).copied(),
+                Some(u32::from(wire_id(id))),
+                "{queue:?} hero {id} at slot {slot}"
+            );
+        }
+    }
+}
 
 fn publish(client: &mut Client, events: Vec<halcyon_sim::Event>) {
     let tick = {
