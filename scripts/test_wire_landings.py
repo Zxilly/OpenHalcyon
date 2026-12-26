@@ -9,6 +9,49 @@ if __package__:
 from wire_landings import BLADE_REACH, ISHTAR, LandingEvidence
 
 
+class GlimmershotTests(unittest.TestCase):
+    """ARAL 1103a103. The shot lands on Phinn as Kestrel starts a new basic."""
+
+    def confirms(self, template=279, selector=0, muzzle=0x3E3270A0, definition=52,
+                 direction=1., speed=0., source=19, hit=1, weapon=1502, school=0,
+                 basic=50, pid=3460, terminal=3459, flag=1, ends=1, shots=1,
+                 position=(2.375, 0.), center=(2.375, 0.), early=False, duplicate=False):
+        e = LandingEvidence({1503: {"template": 267}, 1502: {"template": template}},
+                            lambda t: t, 20)
+        e.cast(1503, 0, selector)
+        for _ in range(shots):
+            e.sweep(1503, 0, struct.pack(
+                ">II8fHBB", 3459, muzzle, 0., 0., 0., direction, 0., direction, 0.,
+                speed, definition, 19, source))
+        e.home(pid, 1503, 1502, hit, basic)
+        end = struct.pack(">I3fB", terminal, center[0], .5, center[1], flag)
+        if early:
+            e.detonate(terminal, hit, end)
+        e.hit(1503, weapon, hit, 5, school)
+        e.hit(1503, 1502, hit, 10, 1, position)
+        if duplicate:
+            e.hit(1503, 1502, hit, 10, 1, position)
+        for _ in range(ends - int(early)):
+            e.detonate(terminal, hit, end)
+        return e.confirms(1503, 1502, hit, basic, 1)
+
+    def test_first_sweep_needs_one_arrow_a_separate_basic_and_exact_victim(self):
+        # 1.5 units of flight reaches Phinn's 0.95 radius but not Ringo's 0.7.
+        self.assertTrue(self.confirms())
+        for change in [
+            dict(template=243), dict(selector=1), dict(muzzle=0), dict(definition=50),
+            dict(direction=-1.), dict(speed=30.), dict(source=18), dict(hit=0), dict(hit=2),
+            dict(weapon=1501), dict(school=1), dict(basic=52), dict(pid=3459),
+            dict(terminal=3460), dict(flag=0), dict(ends=0), dict(ends=2), dict(shots=2),
+            dict(position=None), dict(center=(2.3, 0.)),
+            dict(early=True), dict(duplicate=True),
+            dict(position=(2.5, 0.), center=(2.5, 0.)),
+            dict(position=(1.5, 1.), center=(1.5, 1.)),
+        ]:
+            with self.subTest(change=change):
+                self.assertFalse(self.confirms(**change))
+
+
 class GustTests(unittest.TestCase):
     def confirms(self, hero=926, selector=0, muzzle=0xB3858017, shot=226, basic=222,
                  speed=0., source=19, launch=6, hit=12, along=7.7, aside=.4,

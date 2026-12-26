@@ -12,10 +12,15 @@ exact shot and its landing. Everything else stays with the caller's check.
   recorded target position on the tick of the hit, before the sweep ends.
 * Karas: Gust has no detonation. Its first swept contact must carry the
   victim's slow and reciprocal spell reveals.
+* Kestrel: Glimmershot ends at the primary victim's centre. Match the
+  weapon/crystal pair to the first sweep through its collision disc.
 """
 
 from collections import defaultdict
+from functools import cache
+import json
 import math
+from pathlib import Path
 import struct
 from typing import NamedTuple
 
@@ -23,6 +28,12 @@ SAMUEL = 276
 MAGNUS = 418
 ISHTAR = 922
 KARAS = 926
+KESTREL = 267
+KESTREL_BASIC = 50
+GLIMMERSHOT = 52
+GLIMMER_MUZZLE = 0x3E3270A0
+GLIMMER_SELECTOR = 0
+GLIMMER_SPEED = 30.
 GUST = 226
 GUST_MUZZLE = 0xB3858017
 GUST_SELECTOR = 0
@@ -45,9 +56,20 @@ BLADE_SELECTOR = 0
 BLADE_REACH = 1.2 + 0.55
 BASIC_WORD = 0x0005
 CRYSTAL_WORD = 0x000A
+WEAPON = 0
 CRYSTAL = 1
 LAUNCH = struct.Struct(">II8fHBB")
 END = struct.Struct(">I3fB")
+
+
+@cache
+def hero_radii():
+    catalog = Path(__file__).resolve().parents[1] / "crates/data/assets/extra/units_full.json"
+    if not catalog.is_file():
+        return {}
+    return {unit["entity_type_id"]: unit["collision_radius"]
+            for unit in json.loads(catalog.read_text(encoding="utf-8"))
+            if unit["is_hero"] and unit.get("collision_radius")}
 
 
 class Shot(NamedTuple):
@@ -80,10 +102,14 @@ class LandingEvidence:
         self.blade_steps = {}
         self.binding_casts = {}
         self.binding_hits = {}
+        self.glimmer_pairs = {}
         self.previous = None
+        self.previous_school = None
 
     def cast(self, actor, time, selector):
-        if self.templates.get(actor) == ISHTAR and selector == BLADE_SELECTOR:
+        template = self.templates.get(actor)
+        if ((template == ISHTAR and selector == BLADE_SELECTOR)
+                or (template == KESTREL and selector == GLIMMER_SELECTOR)):
             self.casts.add((actor, self.tick(time)))
 
     def binding_cast(self, actor, time, selector, aim):
@@ -106,11 +132,18 @@ class LandingEvidence:
 
     def sweep(self, actor, time, body):
         template = self.templates.get(actor)
-        if template not in (ISHTAR, KARAS, MAGNUS) or len(body) < LAUNCH.size:
+        if template not in (ISHTAR, KARAS, MAGNUS, KESTREL) or len(body) < LAUNCH.size:
             return
         pid, muzzle, x, y, z, dx, dz, aim_x, aim_z, speed, definition, owner, source = (
             LAUNCH.unpack_from(body))
         tick = self.tick(time)
+        if template == KESTREL:
+            if (tick is not None and (actor, tick) in self.casts and pid and owner == source
+                    and definition == GLIMMERSHOT and muzzle == GLIMMER_MUZZLE and speed == 0.
+                    and (dx, dz) == (aim_x, aim_z) and math.isclose(math.hypot(dx, dz), 1., abs_tol=1e-5)
+                    and body[LAUNCH.size:] in (b"", b"\0\0")):
+                self.sweeps[actor].append(Sweep(pid, tick, (x, z), (dx, dz)))
+            return
         if template == MAGNUS:
             if (tick is None or not pid or owner != source or definition != BINDING
                     or muzzle != BINDING_MUZZLE or speed != BINDING_SPEED
@@ -159,12 +192,20 @@ class LandingEvidence:
         elif word == CRYSTAL_WORD and school == CRYSTAL:
             if self.previous == (*contact, BASIC_WORD):
                 self.riders.add(contact)
+            if self.templates.get(actor) == KESTREL:
+                pair = (self.previous == (*contact, BASIC_WORD) and self.previous_school == WEAPON
+                        and contact not in self.glimmer_pairs and tick is not None)
+                arrows = [s for s in self.sweeps[actor] if pair and s.tick + 1 == tick]
+                self.glimmer_pairs[contact] = (
+                    (arrows[0], position) if len(arrows) == 1 and arrows[0].pid not in self.ends
+                    else None)
             self.positions[target, tick] = position
             if self.templates.get(actor) == KARAS:
                 # A second impact cannot borrow the first impact's slow.
                 self.gust_contacts[contact] = (
                     (position, gust_slow) if contact not in self.gust_contacts else None)
         self.previous = (*contact, word)
+        self.previous_school = school
 
     def confirms(self, actor, target, time, definition, school):
         """Whether an earlier shot explains the hit. `definition` is the new basic."""
@@ -172,6 +213,8 @@ class LandingEvidence:
         if tick is None or school != CRYSTAL:
             return False
         template = self.templates.get(actor)
+        if template == KESTREL and definition == KESTREL_BASIC:
+            return self.glimmer(actor, target, tick)
         if template == MAGNUS:
             return self.shard(actor, target, tick) or (
                 definition == MAGNUS_BASIC and self.binding(actor, target, tick))
@@ -180,6 +223,28 @@ class LandingEvidence:
         if template == KARAS and definition in KARAS_BASICS:
             return self.gust(actor, target, tick)
         return template == ISHTAR and self.blade(actor, target, tick)
+
+    def glimmer(self, actor, target, tick):
+        # KestrelGlimmerArrow stops at the centre, not at the near edge.
+        # The primary weapon and crystal hits can each trigger lifesteal.
+        pair = self.glimmer_pairs.get((actor, target, tick))
+        radius = hero_radii().get(self.templates.get(target))
+        if not pair or not radius or self.basics[actor, target].count(tick) != 1:
+            return False
+        shot, position = pair
+        launches = [s for s in self.shots[actor, target]
+                    if s.tick == tick and s.definition == KESTREL_BASIC]
+        if len(launches) != 1 or not launches[0].pid:
+            return False
+        step = GLIMMER_SPEED / self.hz
+        if not position or shot.pid == launches[0].pid or self.ends.get(shot.pid) != [(tick, position, 1)]:
+            return False
+        x, z = (p - o for p, o in zip(position, shot.origin))
+        dx, dz = shot.direction
+        along = x * dx + z * dz
+        front = min(step, along)
+        return (along > 0 and math.hypot(x, z) > radius
+                and math.hypot(x - front * dx, z - front * dz) <= radius)
 
     def gust(self, actor, target, tick):
         contact = self.gust_contacts.get((actor, target, tick))
