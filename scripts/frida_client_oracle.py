@@ -363,6 +363,7 @@ class PersistentBuff(NamedTuple):
     instance: int
     definition: int
     source: int
+    extended: bool = False
 
 
 class TimedGrant(NamedTuple):
@@ -580,18 +581,6 @@ REAPPLY_REFRESH_DEFS = frozenset({
 })
 # River aura checker and river lockout, granted by the map.
 MAP_DEFS_KEPT_BY_DEATH = frozenset({186, 187})
-# Self-applied persistent combat stances cleared on death (f2c=0 in NATIVE_BUFF_FLAGS,
-# unlike passive/item/map controllers). Mirrors `DEATH_CLEAR_SELF_STANCE_DEFS` in oracle.rs.
-DEATH_CLEAR_SELF_STANCE_DEFS = frozenset({
-    1298,  # ViolaHarmonyNotes
-    1299,  # ViolaDiscordNotes
-    1308,  # ViolaGrantTempesta
-    1309,  # ViolaGrantBallata
-    1310,  # ViolaGrantDissonanza
-    1311,  # ViolaGrantLullaby
-    1365,  # AmaelACharged
-    1372,  # AmaelPowerReady
-})
 SKYE_TARGET_LOCK_DEF = 602
 SKYE_HARD_LOCK_DEF = 603
 
@@ -1036,14 +1025,18 @@ class WireHeroModel(Authority):
 
     @staticmethod
     def _survives_death(hero: ActorState, buff: PersistentBuff) -> bool:
-        if buff.definition in wire.DEATH_CLEAR_INVENTORY_DEFS or buff.definition in DEATH_CLEAR_SELF_STANCE_DEFS:
+        if buff.definition in wire.DEATH_CLEAR_INVENTORY_DEFS:
             return False
-        # A hero's own persistent buffs are passives, equipment and map tuning.
-        # The keyframes of retail capture c65272bb still list them on dead heroes.
-        return (
-            buff.source == hero.actor_id
-            or buff.definition in MAP_DEFS_KEPT_BY_DEATH
-            or buff_native_survives_death(buff.definition)
+        if buff_native_survives_death(buff.definition) or buff.definition in MAP_DEFS_KEPT_BY_DEATH:
+            return True
+        # Self-applied persistent buffs with native f2c=0:
+        # Extended hero passive declarations (0x043F) and permanent controllers with
+        # native f24=0 (passives, equipment, meters, forms) survive death in retail
+        # checkpoints (c65272bb / ARAL); compact self-applied combat stances with
+        # native f24=1 & f2c=0 clear on death directly from NATIVE_BUFF_FLAGS without
+        # a hardcoded stance whitelist.
+        return buff.source == hero.actor_id and (
+            buff.extended or not buff_client_expires_on_timeout(buff.definition)
         )
 
     @staticmethod
@@ -1187,7 +1180,7 @@ class WireHeroModel(Authority):
         if definition in REAPPLY_REPLACE_DEFS:
             held = tuple(buff for buff in held if buff not in own)
         self._commit(at, replace(
-            hero, persistent_buffs=held + (PersistentBuff(instance, definition, source),)
+            hero, persistent_buffs=held + (PersistentBuff(instance, definition, source, extended),)
         ))
 
     def _timed_grant(

@@ -193,6 +193,23 @@ const CONTROL_STATUS_OWNERS: [&str; 15] = [
     "items/actives.rs",
     "maps/sovereigns_5v5.rs",
 ];
+/// Non-event silent vitals/progression reason tokens that bypass runtime event emission.
+/// Every remaining legacy/mode-specific silent reason is locked to its audited owner file.
+const SPECIAL_SILENT_REASON_TOKENS: [&str; 6] = [
+    "SilentVitalsReason::ValidationLayoutFountain",
+    "SilentVitalsReason::NeutralTierUpgrade",
+    "SilentVitalsReason::BlitzTalentDelta",
+    "SilentProgressionReason::NeutralTierUpgrade",
+    "SilentProgressionReason::AralTurretSchedule",
+    "SilentProgressionReason::ObservedPurchaseMirror",
+];
+const SPECIAL_SILENT_REASON_OWNERS: [&str; 5] = [
+    "ai/hero_policy.rs",
+    "ecs/world.rs",
+    "maps/aral/turrets.rs",
+    "maps/blitz.rs",
+    "maps/fold_3v3.rs",
+];
 const TEST_ATTRIBUTES: [&str; 2] = ["#[cfg(test)]", "#[test]"];
 /// The only file allowed to touch the vitals component directly.
 const VITALS_OWNER: &str = "ecs/actors.rs";
@@ -955,6 +972,17 @@ fn production_control_status_writes_have_known_owners() {
     );
 }
 
+#[test]
+fn production_special_silent_reasons_have_known_owners() {
+    assert_known_owners(
+        &SPECIAL_SILENT_REASON_OWNERS,
+        true,
+        |source| call_violations(source, &SPECIAL_SILENT_REASON_TOKENS),
+        "non-event SilentVitalsReason / SilentProgressionReason used outside audited owners; \
+         prefer emitting an explicit simulation event instead of adding a new silent reason",
+    );
+}
+
 const SUBJECT: usize = 0;
 const ENEMY: usize = 1;
 const ALLY: usize = 2;
@@ -985,6 +1013,8 @@ enum ShieldGrant {
     AralBasicAttack,
     /// Wait for Solo Rise backdoor protection on an outer turret.
     SoloRiseBackdoor,
+    /// Wait for Solo Rise backdoor protection on a 5v5 Armory (VainNode).
+    SoloRiseArmoryBackdoor,
     /// Kill a 5v5 Healing Treant and wait for its barrier orb to land.
     HealingTreant,
 }
@@ -1042,7 +1072,9 @@ impl ShieldTrial {
                 }
                 w
             }
-            ShieldGrant::SoloRiseBackdoor | ShieldGrant::HealingTreant => {
+            ShieldGrant::SoloRiseBackdoor
+            | ShieldGrant::SoloRiseArmoryBackdoor
+            | ShieldGrant::HealingTreant => {
                 let mut w = World::from_data(51, 10, data).unwrap();
                 w.assign_teams(&[0, 0, 0, 0, 0, 1, 1, 1, 1, 1]).unwrap();
                 w.enable_builtin_hero_kits();
@@ -1102,7 +1134,9 @@ impl ShieldTrial {
                         .set_position(seat, Position { x, y: 0. });
                 }
             }
-            ShieldGrant::SoloRiseBackdoor | ShieldGrant::HealingTreant => {}
+            ShieldGrant::SoloRiseBackdoor
+            | ShieldGrant::SoloRiseArmoryBackdoor
+            | ShieldGrant::HealingTreant => {}
             _ => {
                 for seat in [SUBJECT, ENEMY, ALLY] {
                     let x = 24. + 2. * seat as f32;
@@ -1179,6 +1213,24 @@ impl ShieldTrial {
                     .position(|e| e.kind == Kind::Tower && e.team == 1)
                     .expect("enemy 5v5 tower");
                 self.holder_override = Some(tower);
+                return;
+            }
+            ShieldGrant::SoloRiseArmoryBackdoor => {
+                let armory = self
+                    .world
+                    .entities
+                    .iter()
+                    .position(|e| e.kind == Kind::Armory && e.team == 1)
+                    .expect("enemy 5v5 armory");
+                // Clear enemy towers so the Armory can also die cleanly during the lethal check.
+                for idx in 0..self.world.entities.len() {
+                    if self.world.entities[idx].kind == Kind::Tower
+                        && self.world.entities[idx].team == 1
+                    {
+                        self.world.entities.set_hp(idx, 0.);
+                    }
+                }
+                self.holder_override = Some(armory);
                 return;
             }
             ShieldGrant::HealingTreant => {
@@ -1278,6 +1330,7 @@ fn shield_states_stay_synced_from_grant_to_death() {
         ("Ringo", ShieldGrant::BlitzHealingFlask),
         ("Reim", ShieldGrant::AralBasicAttack),
         ("Ringo", ShieldGrant::SoloRiseBackdoor),
+        ("Ringo", ShieldGrant::SoloRiseArmoryBackdoor),
         ("Ringo", ShieldGrant::HealingTreant),
     ];
     let failed: Vec<String> = sources
@@ -1297,8 +1350,11 @@ fn live_and_die_shielded(hero: &str, grant: ShieldGrant) {
     let id = trial.world.entities[holder].id;
     trial.world.apply_true_damage(id, 1.);
     trial.check();
-    if matches!(grant, ShieldGrant::SoloRiseBackdoor) {
-        // Contest the enemy turret with an opposing lane minion so backdoor drops cleanly.
+    if matches!(
+        grant,
+        ShieldGrant::SoloRiseBackdoor | ShieldGrant::SoloRiseArmoryBackdoor
+    ) {
+        // Contest the enemy structure with an opposing lane minion so backdoor drops cleanly.
         let tower_pos = trial.world.entities.position(holder);
         let _ = trial.world.practice_spawn_wave();
         let minion_idx = trial

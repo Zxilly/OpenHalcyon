@@ -524,10 +524,18 @@ class ModelTests(unittest.TestCase):
         self.assertEqual([b.definition for b in dead.persistent_buffs], [1371])
 
     def test_viola_f2c0_note_stances_clear_on_death_while_passive_survives(self):
-        for defn in oracle.DEATH_CLEAR_SELF_STANCE_DEFS:
+        # Self-applied combat stances must be driven directly from NATIVE_BUFF_FLAGS
+        # (f2c=0 & f24=1 on compact grants) with no hardcoded stance whitelist.
+        self.assertFalse(hasattr(oracle, "DEATH_CLEAR_SELF_STANCE_DEFS"))
+        stance_defs = (1298, 1299, 1308, 1309, 1310, 1311, 1365, 1372, 1049, 742, 379, 579, 580)
+        for defn in stance_defs:
             self.assertFalse(
                 oracle.buff_native_survives_death(defn),
-                f"DEATH_CLEAR_SELF_STANCE_DEFS entry {defn} must have native f2c=0",
+                f"self stance {defn} must have native f2c=0",
+            )
+            self.assertTrue(
+                oracle.buff_client_expires_on_timeout(defn),
+                f"self stance {defn} must have native f24=1",
             )
         dead = self.after(
             (1.0, wire.OP_APPLY_BUFF_COMPACT, grant(1, 1298)),
@@ -537,9 +545,13 @@ class ModelTests(unittest.TestCase):
             (1.0, wire.OP_APPLY_BUFF_COMPACT, grant(5, 1310)),
             (1.0, wire.OP_APPLY_BUFF_COMPACT, grant(6, 1311)),
             (1.0, wire.OP_APPLY_BUFF_EXTENDED, grant(7, 1301)),
+            (1.0, wire.OP_APPLY_BUFF_COMPACT, grant(8, 1049)),  # YlvaACharged
+            (1.0, wire.OP_APPLY_BUFF_COMPACT, grant(9, 742)),   # LanceGuardOverdrive
+            (1.0, wire.OP_APPLY_BUFF_EXTENDED, grant(10, 1263)),  # IshtarOnDeath passive
+            (1.0, wire.OP_APPLY_BUFF_COMPACT, grant(11, 411)),  # Bloodsong (f24=0)
             (2.0, wire.OP_ACTOR_DEATH, struct.pack(">II", HERO, ENEMY)),
         )
-        self.assertEqual([b.definition for b in dead.persistent_buffs], [1301])
+        self.assertEqual([b.definition for b in dead.persistent_buffs], [1301, 1263, 411])
 
     def test_buff_timeout_vs_cancel_and_timed_death_survival_flags(self):
         # Withdraw (25) and f24=0 (174) survive TimeoutBuff (0x0446); Stunned (21, f24=1) expires.

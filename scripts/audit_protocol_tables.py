@@ -42,6 +42,8 @@ FLAG_COLUMNS = (
 )
 CORE_FLAG_COLUMNS = FLAG_COLUMNS[:3]
 GAME_SOURCE = Path("crates/game/src")
+ORACLE_RS = GAME_SOURCE / "transport/recording/offline_ai_replay/oracle.rs"
+FRIDA_ORACLE_PY = Path("scripts/frida_client_oracle.py")
 HERO_WIRE = GAME_SOURCE / "abilities/hero_wire"
 PACKETS = HERO_WIRE / "packets.rs"
 HERO_WIRE_MOD = HERO_WIRE / "mod.rs"
@@ -400,6 +402,40 @@ def audit_buff_flags(tree: Tree, table: dict[int, dict]) -> tuple[list[Finding],
         "native_buff_flags_total": len(expected),
         "native_buff_flags_mask": mask,
     }
+
+
+def audit_oracle_buff_rules(tree: Tree) -> list[Finding]:
+    """Ensure replay and client oracles query NATIVE_BUFF_FLAGS directly without stance whitelists."""
+    findings: list[Finding] = []
+    if (tree.root / ORACLE_RS).is_file():
+        source = tree.read(ORACLE_RS)
+        path = ORACLE_RS.as_posix()
+        if match := re.search(r"\bDEATH_CLEAR_SELF_STANCE_DEFS\b", source):
+            findings.append(Finding(
+                "oracle_hardcoded_buff_whitelist", "error", "DEATH_CLEAR_SELF_STANCE_DEFS",
+                path, line_at(source, match.start()),
+                "table-driven NativeBuffFlags f24/f2c lookup",
+                "hardcoded self-stance buff ID whitelist",
+            ))
+        for method in ("client_expires_on_timeout", "survives_death", "ends_on_zero_stacks"):
+            if f"NativeBuffFlags::{method}" not in source:
+                findings.append(Finding(
+                    "oracle_missing_native_flag_lookup", "error", f"NativeBuffFlags::{method}",
+                    path, 1,
+                    f"oracle.rs queries NativeBuffFlags::{method}",
+                    "predicate missing from oracle.rs",
+                ))
+    py_path = tree.root / FRIDA_ORACLE_PY
+    if py_path.is_file():
+        py_source = py_path.read_text(encoding="utf-8")
+        if match := re.search(r"^\s*DEATH_CLEAR_SELF_STANCE_DEFS\s*=", py_source, re.M):
+            findings.append(Finding(
+                "oracle_hardcoded_buff_whitelist", "error", "DEATH_CLEAR_SELF_STANCE_DEFS",
+                FRIDA_ORACLE_PY.as_posix(), line_at(py_source, match.start()),
+                "table-driven NATIVE_BUFF_FLAGS f24/f2c lookup",
+                "hardcoded self-stance buff ID whitelist",
+            ))
+    return findings
 
 
 def table_driven(tree: Tree, path: Path, function: str) -> bool:
@@ -1167,6 +1203,7 @@ def build_report(root: Path, buffs: Path, abilities: Path, units: Optional[Path]
         flag_findings, flag_stats = audit_buff_flags(tree, table)
         buff_findings += flag_findings
         buff_stats.update(flag_stats)
+        buff_findings += audit_oracle_buff_rules(tree)
     ability_findings, ability_stats = audit_abilities(tree, heroes)
     if (root / ABILITY_TABLE).is_file():
         findings, stats = audit_ability_table(tree, heroes)

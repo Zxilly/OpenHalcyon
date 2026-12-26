@@ -7,12 +7,24 @@
 //! exact way a delta-driven wire client does — with ZERO silent state resyncs.
 //! Any unaccounted mutation fails this test immediately.
 
+use std::collections::BTreeMap;
+
 use halcyon_data::{EntityTemplate, GameData, all_hero_ability_profiles};
 use halcyon_sim::{
     ARAL_PREP_TICKS, AbilitySlot, ActorShieldState, BLITZ_PREP_TICKS, BasicItem, CastTarget,
     CombatEvent, Command, Event, HeroAbilityEvent, ItemEvent, ItemTarget, Kind, LifecycleEvent,
-    NativeItemStat, Position, ProgressionEvent, PurchaseDelivery, RewardSource,
-    SOVEREIGNS_5V5_PREP_TICKS, TICK_HZ, World, map_5v5::CAMP_SPAWN_TICK,
+    NativeItemStat, ObjectiveEvent, Position, ProgressionEvent, PurchaseDelivery, RewardSource,
+    SOVEREIGNS_5V5_PREP_TICKS, TICK_HZ, World,
+    map_3v3::{
+        CAMP_FIRST_SPAWN_TICK as FOLD_CAMP_FIRST_SPAWN_TICK,
+        CAMP_RESPAWN_TICKS as FOLD_CAMP_RESPAWN_TICKS, KRAKEN_RESPAWN_TICKS, KRAKEN_SPAWN_TICK,
+        MINION_WAVE_START as FOLD_MINION_WAVE_START,
+    },
+    map_5v5::{
+        BLACKCLAW_DESCENT_TICKS, BLACKCLAW_SPAWN_TICK, BOSS_RESPAWN_TICKS, BUFF_CAMP_RESPAWN_TICKS,
+        CAMP_SPAWN_TICK, GHOSTWING_SPAWN_TICK, NORMAL_CAMP_RESPAWN_TICKS,
+    },
+    map_blitz::{BLITZ_CAMP_START, BLITZ_OBJECTIVE_RESPAWN_TICKS, BLITZ_WAVE_START},
 };
 
 const SUBJECT: usize = 0;
@@ -2826,6 +2838,1168 @@ fn secondary_resource_energy_items_and_aral_verse_stay_accounted() {
     assert!(
         mismatches.is_empty(),
         "secondary-resource energy item / ARAL Verse drift:\n{}",
+        mismatches.join("\n")
+    );
+}
+
+// ============================================================================
+// Non-hero zero-resync ledger (turrets, armories, crystals, minions, neutrals,
+// treants, Kraken, Ghostwing, Blackclaw) across all 4 arenas.
+// ============================================================================
+
+/// Armory out-of-combat full heal delay (`ecs/rules.rs::REGENERATE`).
+const ARMORY_REGENERATE_TICKS: u64 = 180 * TICK_HZ;
+/// Armory rebuild delay after destruction (`ecs/rules.rs::REBUILD`).
+const ARMORY_REBUILD_TICKS: u64 = 270 * TICK_HZ;
+/// Solo Rise backdoor barrier cadence (`maps/sovereigns_5v5/backdoor.rs`).
+const SOLO_BACKDOOR_PERIOD: u64 = TICK_HZ / 2;
+/// First ARAL turret level-up tick (`maps/aral/turrets.rs`: 240.1s).
+const ARAL_FIRST_TURRET_LEVEL_TICK: u64 = 240 * TICK_HZ + TICK_HZ / 10;
+
+#[derive(Clone, Copy, Debug)]
+struct ShadowNonHero {
+    kind: Kind,
+    type_id: u16,
+    hp: f32,
+    max_hp: f32,
+    alive: bool,
+    barrier: f32,
+    fortified_health: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct NonHeroCoverage {
+    minions_spawned: u32,
+    neutrals_spawned: u32,
+    armory_rebuilds: u32,
+    damage_events: u32,
+    heals: u32,
+    hp_healed: f32,
+    barrier_absorbed: f32,
+    backdoor_barrier_observed: bool,
+    minions_killed: u32,
+    neutrals_killed: u32,
+    towers_killed: u32,
+    armories_killed: u32,
+    crystals_killed: u32,
+}
+
+struct NonHeroLedger {
+    world: World,
+    label: String,
+    solo_rise_backdoor: bool,
+    actors: BTreeMap<u32, ShadowNonHero>,
+    coverage: NonHeroCoverage,
+    mismatches: Vec<String>,
+}
+
+impl NonHeroLedger {
+    fn observe(world: World, label: impl Into<String>, solo_rise_backdoor: bool) -> Self {
+        let mut actors = BTreeMap::new();
+        for (idx, entity) in world.entities.iter().enumerate() {
+            if entity.kind == Kind::Hero {
+                continue;
+            }
+            let vitals = world.entities.vitals(idx);
+            let shields = world.entities.shield_state(idx);
+            actors.insert(
+                entity.id,
+                ShadowNonHero {
+                    kind: entity.kind,
+                    type_id: entity.type_id,
+                    hp: vitals.hp,
+                    max_hp: vitals.max_hp,
+                    alive: vitals.hp > 0.0,
+                    barrier: shields.barrier,
+                    fortified_health: shields.fortified_health,
+                },
+            );
+        }
+        Self {
+            world,
+            label: label.into(),
+            solo_rise_backdoor,
+            actors,
+            coverage: NonHeroCoverage::default(),
+            mismatches: Vec::new(),
+        }
+    }
+
+    fn apply_events(&mut self, events: &[Event]) {
+        let tick = self.world.tick;
+        if let Err(err) = self.world.verify_shield_states_synced() {
+            self.mismatches
+                .push(format!("{} tick {tick}: {err}", self.label));
+        }
+        for event in events {
+            match *event {
+                Event::Lifecycle(LifecycleEvent::Spawn { id }) => {
+                    let Some(idx) = self.world.entities.gameplay_index(id) else {
+                        continue;
+                    };
+                    let entity = &self.world.entities[idx];
+                    if entity.kind == Kind::Hero {
+                        continue;
+                    }
+                    let vitals = self.world.entities.vitals(idx);
+                    let shields = self.world.entities.shield_state(idx);
+                    if let Some(existing) = self.actors.get_mut(&id) {
+                        if existing.kind == Kind::Armory && !existing.alive {
+                            existing.hp = existing.max_hp;
+                            existing.alive = true;
+                            existing.barrier = 0.0;
+                            existing.fortified_health = 0.0;
+                            self.coverage.armory_rebuilds += 1;
+                        } else {
+                            self.mismatches.push(format!(
+                                "{} tick {tick}: unexpected duplicate Spawn for {:?} actor {id}",
+                                self.label, existing.kind
+                            ));
+                        }
+                    } else {
+                        match entity.kind {
+                            Kind::Minion => self.coverage.minions_spawned += 1,
+                            Kind::Neutral => self.coverage.neutrals_spawned += 1,
+                            _ => {}
+                        }
+                        self.actors.insert(
+                            id,
+                            ShadowNonHero {
+                                kind: entity.kind,
+                                type_id: entity.type_id,
+                                hp: vitals.hp,
+                                max_hp: vitals.max_hp,
+                                alive: vitals.hp > 0.0,
+                                barrier: shields.barrier,
+                                fortified_health: shields.fortified_health,
+                            },
+                        );
+                    }
+                }
+                Event::Combat(CombatEvent::Damage {
+                    target,
+                    amount,
+                    hp,
+                    presentation,
+                    ..
+                }) => {
+                    let Some(shadow) = self.actors.get_mut(&target) else {
+                        continue;
+                    };
+                    self.coverage.damage_events += 1;
+                    if let Some(pres) = presentation {
+                        let barrier_spent =
+                            (pres.shield_before.barrier - pres.shield_after.barrier).max(0.0);
+                        let fort_spent = (pres.shield_before.fortified_health
+                            - pres.shield_after.fortified_health)
+                            .max(0.0);
+                        if (pres.absorbed - (barrier_spent + fort_spent)).abs() > SHIELD_TOLERANCE {
+                            self.mismatches.push(format!(
+                                "{} tick {tick}: {:?}({target}) Damage absorbed {} != barrier_spent({barrier_spent}) + fort_spent({fort_spent})",
+                                self.label, shadow.kind, pres.absorbed
+                            ));
+                        }
+                        if pres.shield_before.barrier > 0.0
+                            && (pres.unclamped_hp_damage > SHIELD_TOLERANCE
+                                || fort_spent > SHIELD_TOLERANCE)
+                            && pres.shield_after.barrier > SHIELD_TOLERANCE
+                        {
+                            self.mismatches.push(format!(
+                                "{} tick {tick}: {:?}({target}) Barrier left {} unspent while hp_dmg={} fort_spent={fort_spent}",
+                                self.label,
+                                shadow.kind,
+                                pres.shield_after.barrier,
+                                pres.unclamped_hp_damage
+                            ));
+                        }
+                        let post_barrier = pres.unclamped_hp_damage + fort_spent;
+                        if fort_spent > post_barrier * 0.5 + SHIELD_TOLERANCE {
+                            self.mismatches.push(format!(
+                                "{} tick {tick}: {:?}({target}) Fortified absorbed {fort_spent} > 50% of {post_barrier}",
+                                self.label, shadow.kind
+                            ));
+                        }
+                        let expected_hp = (shadow.hp - pres.unclamped_hp_damage).max(0.0);
+                        if (hp - expected_hp).abs() > BAR_TOLERANCE {
+                            self.mismatches.push(format!(
+                                "{} tick {tick}: {:?}({target}) Damage hp={hp} (amount={amount}) != expected {expected_hp} (shadow_hp={}, unclamped={})",
+                                self.label, shadow.kind, shadow.hp, pres.unclamped_hp_damage
+                            ));
+                        }
+                        shadow.hp = expected_hp;
+                        shadow.barrier = pres.shield_after.barrier;
+                        shadow.fortified_health = pres.shield_after.fortified_health;
+                        self.coverage.barrier_absorbed += barrier_spent;
+                    } else {
+                        let expected_hp = (shadow.hp - amount).max(0.0);
+                        if (hp - expected_hp).abs() > BAR_TOLERANCE {
+                            self.mismatches.push(format!(
+                                "{} tick {tick}: {:?}({target}) unpresented Damage hp={hp} != expected {expected_hp}",
+                                self.label, shadow.kind
+                            ));
+                        }
+                        shadow.hp = hp;
+                    }
+                }
+                Event::Combat(CombatEvent::Heal { target, amount, .. }) => {
+                    if let Some(shadow) = self.actors.get_mut(&target)
+                        && shadow.alive
+                    {
+                        shadow.hp = (shadow.hp + amount).clamp(0.0, shadow.max_hp);
+                        self.coverage.heals += 1;
+                        self.coverage.hp_healed += amount;
+                    }
+                }
+                Event::Progression(ProgressionEvent::HealthRegenerated { id, delta }) => {
+                    if let Some(shadow) = self.actors.get_mut(&id)
+                        && shadow.alive
+                    {
+                        shadow.hp = (shadow.hp + delta).clamp(0.0, shadow.max_hp);
+                        self.coverage.heals += 1;
+                        self.coverage.hp_healed += delta;
+                    }
+                }
+                Event::Lifecycle(LifecycleEvent::Death { id, .. }) => {
+                    if let Some(shadow) = self.actors.get_mut(&id) {
+                        shadow.hp = 0.0;
+                        shadow.alive = false;
+                        shadow.barrier = 0.0;
+                        shadow.fortified_health = 0.0;
+                        match shadow.kind {
+                            Kind::Minion => self.coverage.minions_killed += 1,
+                            Kind::Neutral => self.coverage.neutrals_killed += 1,
+                            Kind::Tower => self.coverage.towers_killed += 1,
+                            Kind::Armory => self.coverage.armories_killed += 1,
+                            Kind::Crystal => self.coverage.crystals_killed += 1,
+                            Kind::Hero => {}
+                        }
+                    }
+                }
+                Event::Lifecycle(LifecycleEvent::Respawn { id, .. }) => {
+                    if let Some(shadow) = self.actors.get_mut(&id) {
+                        shadow.hp = shadow.max_hp;
+                        shadow.alive = true;
+                        shadow.barrier = 0.0;
+                        shadow.fortified_health = 0.0;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn verify_all(&mut self) {
+        let tick = self.world.tick;
+        for idx in 0..self.world.entities.len() {
+            let entity = &self.world.entities[idx];
+            if entity.kind == Kind::Hero {
+                continue;
+            }
+            let id = entity.id;
+            let kind = entity.kind;
+            let vitals = self.world.entities.vitals(idx);
+            let shields = self.world.entities.shield_state(idx);
+            let Some(shadow) = self.actors.get_mut(&id) else {
+                self.mismatches.push(format!(
+                    "{} tick {tick}: unannounced non-hero spawn {kind:?}({id}, tid={})",
+                    self.label, entity.type_id
+                ));
+                continue;
+            };
+            if (vitals.hp - shadow.hp).abs() > BAR_TOLERANCE {
+                self.mismatches.push(format!(
+                    "{} tick {tick}: {kind:?}({id}, tid={}) hp {} != shadow {}",
+                    self.label, shadow.type_id, vitals.hp, shadow.hp
+                ));
+                shadow.hp = vitals.hp;
+            }
+            if (vitals.max_hp - shadow.max_hp).abs() > BAR_TOLERANCE {
+                self.mismatches.push(format!(
+                    "{} tick {tick}: {kind:?}({id}, tid={}) max_hp {} != shadow {}",
+                    self.label, shadow.type_id, vitals.max_hp, shadow.max_hp
+                ));
+                shadow.max_hp = vitals.max_hp;
+            }
+            let actual_alive = vitals.hp > 0.0;
+            if actual_alive != shadow.alive {
+                self.mismatches.push(format!(
+                    "{} tick {tick}: {kind:?}({id}) alive={actual_alive} != shadow {}",
+                    self.label, shadow.alive
+                ));
+                shadow.alive = actual_alive;
+            }
+            let is_backdoor_structure =
+                self.solo_rise_backdoor && matches!(kind, Kind::Tower | Kind::Armory);
+            if is_backdoor_structure && actual_alive {
+                if shields.barrier > 0.0 {
+                    self.coverage.backdoor_barrier_observed = true;
+                }
+                // Backdoor barrier pulses happen on SOLO_BACKDOOR_PERIOD (0.5s), or drops on
+                // fully-absorbed hits (Landed::Silent -> ActorShieldState diff). Verify no
+                // spurious barrier growth off the 0.5s cadence.
+                if shields.barrier > shadow.barrier + SHIELD_TOLERANCE
+                    && !tick.is_multiple_of(SOLO_BACKDOOR_PERIOD)
+                {
+                    self.mismatches.push(format!(
+                        "{} tick {tick}: {kind:?}({id}) barrier grew off-cadence {} -> {}",
+                        self.label, shadow.barrier, shields.barrier
+                    ));
+                }
+                shadow.barrier = shields.barrier;
+            } else if (shields.barrier - shadow.barrier).abs() > SHIELD_TOLERANCE {
+                self.mismatches.push(format!(
+                    "{} tick {tick}: {kind:?}({id}) barrier {} != shadow {}",
+                    self.label, shields.barrier, shadow.barrier
+                ));
+                shadow.barrier = shields.barrier;
+            }
+            if (shields.fortified_health - shadow.fortified_health).abs() > SHIELD_TOLERANCE {
+                self.mismatches.push(format!(
+                    "{} tick {tick}: {kind:?}({id}) fortified {} != shadow {}",
+                    self.label, shields.fortified_health, shadow.fortified_health
+                ));
+                shadow.fortified_health = shields.fortified_health;
+            }
+        }
+    }
+
+    fn step(&mut self) -> Vec<Event> {
+        let events = self.world.step();
+        self.apply_events(&events);
+        self.verify_all();
+        events
+    }
+
+    fn apply_direct_damage(&mut self, target_id: u32, damage: f32) -> Vec<Event> {
+        let events = self.world.apply_true_damage(target_id, damage);
+        self.apply_events(&events);
+        self.verify_all();
+        events
+    }
+}
+
+/// Destroy every living tower (and optionally armory) for `team` in front-to-back order
+/// through real damage events so downstream structures / the Vain Crystal lose protection.
+fn clear_team_structures(ledger: &mut NonHeroLedger, team: u8, include_armory: bool) {
+    for _ in 0..32 {
+        let targets: Vec<u32> = ledger
+            .world
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|&(idx, e)| {
+                e.team == team
+                    && (e.kind == Kind::Tower || (include_armory && e.kind == Kind::Armory))
+                    && ledger.world.entities.hp(idx) > 0.0
+            })
+            .map(|(_, e)| e.id)
+            .collect();
+        if targets.is_empty() {
+            break;
+        }
+        let mut progressed = false;
+        for id in targets {
+            let before = ledger
+                .world
+                .entities
+                .gameplay_index(id)
+                .map_or(0.0, |i| ledger.world.entities.hp(i));
+            if before <= 0.0 {
+                continue;
+            }
+            let _ = ledger.apply_direct_damage(id, 50_000.0);
+            let after = ledger
+                .world
+                .entities
+                .gameplay_index(id)
+                .map_or(0.0, |i| ledger.world.entities.hp(i));
+            if after < before {
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+}
+
+/// Zero-resync Pillar #4 guardrail for non-hero actors (turrets, armories,
+/// Vain Crystals, lane minions, jungle monsters/treants, Kraken, Ghostwing,
+/// and Blackclaw) across all 4 arenas: Halcyon Fold, ARAL, Blitz, and
+/// 5v5 Sovereign's Rise (including Solo Rise backdoor protection barriers).
+#[test]
+fn non_hero_actors_stay_accounted_across_all_four_arenas() {
+    let mut mismatches = Vec::new();
+
+    // -------------------------------------------------------------------------
+    // 1. 3v3 Halcyon Fold: lane minions, jungle treants/bears (damage, leash
+    //    regen, death, respawn), Jungle Kraken -> Captured Kraken -> respawn,
+    //    turrets, and Vain Crystal.
+    // -------------------------------------------------------------------------
+    {
+        let mut world = Arena::HalcyonFold.world();
+        let hero_id = world.entities[SUBJECT].id;
+        world.tick = FOLD_MINION_WAVE_START - 1;
+        let mut ledger = NonHeroLedger::observe(world, "NonHero::HalcyonFold", false);
+
+        // Spawn first lane wave and jungle camps via natural schedule.
+        while ledger.world.tick <= FOLD_CAMP_FIRST_SPAWN_TICK + 2 {
+            ledger.step();
+        }
+        assert!(
+            ledger.coverage.minions_spawned >= 2,
+            "Fold must spawn lane minions: {:?}",
+            ledger.coverage
+        );
+        assert!(
+            ledger.coverage.neutrals_spawned >= 2,
+            "Fold must spawn jungle camps: {:?}",
+            ledger.coverage
+        );
+
+        // Damage & kill an enemy lane minion.
+        let minion_id = ledger
+            .world
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Minion && e.team == 1)
+            .expect("Fold enemy lane minion")
+            .id;
+        ledger.apply_direct_damage(minion_id, 50.0);
+        ledger.apply_direct_damage(minion_id, 10_000.0);
+
+        // Partial-damage a Fold jungle treant, wait >= 3s out of combat for leash
+        // PassiveRegen heal, then kill it and jump to its camp respawn tick.
+        let treant_id = ledger
+            .world
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Neutral && e.type_id == EntityTemplate::HfTreant.as_raw())
+            .expect("Fold jungle treant")
+            .id;
+        let treant_idx = ledger.world.entities.gameplay_index(treant_id).unwrap();
+        let treant_max_hp = ledger.world.entities.max_hp(treant_idx);
+        ledger.apply_direct_damage(treant_id, treant_max_hp * 0.4);
+        let heals_before = ledger.coverage.heals;
+        for _ in 0..4 * TICK_HZ {
+            ledger.step();
+        }
+        assert!(
+            ledger.coverage.heals > heals_before,
+            "Fold jungle treant must publish Heal(PassiveRegen) out of combat"
+        );
+        // Clear all members of the treant's camp so the camp respawns on schedule.
+        let neutrals_before_respawn = ledger.coverage.neutrals_spawned;
+        let camp_neutrals: Vec<u32> = ledger
+            .world
+            .entities
+            .iter()
+            .filter(|e| e.kind == Kind::Neutral)
+            .map(|e| e.id)
+            .collect();
+        for nid in camp_neutrals {
+            ledger.apply_direct_damage(nid, 50_000.0);
+        }
+        ledger.world.tick += FOLD_CAMP_RESPAWN_TICKS;
+        ledger.step();
+        assert!(
+            ledger.coverage.neutrals_spawned > neutrals_before_respawn,
+            "Fold jungle camps must respawn with LifecycleEvent::Spawn"
+        );
+
+        // Kraken lifecycle: spawn Jungle Kraken at 15:00 -> partial damage + leash regen ->
+        // hero captures Kraken -> Captured Kraken spawns -> damage & kill Captured Kraken ->
+        // Jungle Kraken respawns after KRAKEN_RESPAWN_TICKS!
+        ledger.world.tick = KRAKEN_SPAWN_TICK - 1;
+        ledger.step();
+        let kraken_id = ledger
+            .world
+            .entities
+            .iter()
+            .find(|e| {
+                e.kind == Kind::Neutral && e.type_id == EntityTemplate::HfKrakenJungle.as_raw()
+            })
+            .expect("Fold Jungle Kraken spawned at 15:00")
+            .id;
+        ledger.apply_direct_damage(kraken_id, 1500.0);
+        let kraken_heals_before = ledger.coverage.heals;
+        for _ in 0..4 * TICK_HZ {
+            ledger.step();
+        }
+        assert!(
+            ledger.coverage.heals > kraken_heals_before,
+            "Fold Jungle Kraken must publish Heal(PassiveRegen) when unengaged"
+        );
+        // Hero last-hits Jungle Kraken to capture it (equip weapon power & Lv12 so the
+        // attack easily out-damages Kraken's OOC regen before Kraken aggros back).
+        ledger.world.entities.set_level(SUBJECT, 12);
+        ledger.world.entities.set_gold(SUBJECT, STARTING_GOLD);
+        let _ = ledger.world.purchase(hero_id, BasicItem::Sorrowblade);
+        let _ = ledger.world.purchase(hero_id, BasicItem::Sorrowblade);
+        let k_idx = ledger.world.entities.gameplay_index(kraken_id).unwrap();
+        let k_pos = ledger.world.entities.position(k_idx);
+        ledger.world.entities.set_position(
+            SUBJECT,
+            Position {
+                x: k_pos.x + 1.5,
+                y: k_pos.y,
+            },
+        );
+        let k_hp = ledger.world.entities.hp(k_idx);
+        ledger.apply_direct_damage(kraken_id, (k_hp - 1.0).max(0.0));
+        ledger
+            .world
+            .command(hero_id, Command::Attack(kraken_id))
+            .unwrap();
+        let mut captured_id = None;
+        for _ in 0..40 {
+            let events = ledger.step();
+            for ev in &events {
+                if let Event::Objective(ObjectiveEvent::ObjectiveCaptured { actor, .. }) = *ev {
+                    captured_id = Some(actor);
+                }
+            }
+            if captured_id.is_some() {
+                break;
+            }
+        }
+        let _ = ledger.world.command(hero_id, Command::Stop);
+        let cap_id = captured_id.expect("Fold Jungle Kraken must spawn Captured Kraken");
+        ledger.apply_direct_damage(cap_id, 500.0);
+        ledger.apply_direct_damage(cap_id, 100_000.0);
+        ledger.world.tick += KRAKEN_RESPAWN_TICKS;
+        ledger.step();
+        assert!(
+            ledger.world.entities.iter().any(|e| {
+                e.kind == Kind::Neutral
+                    && e.type_id == EntityTemplate::HfKrakenJungle.as_raw()
+                    && e.id != kraken_id
+            }),
+            "Fold Jungle Kraken must respawn after Captured Kraken dies"
+        );
+
+        // Turrets & Vain Crystal destruction.
+        clear_team_structures(&mut ledger, 1, false);
+        assert!(
+            ledger.coverage.towers_killed >= 5,
+            "Fold must destroy enemy lane & vain turrets: {:?}",
+            ledger.coverage
+        );
+        let crystal_id = ledger
+            .world
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Crystal && e.team == 1)
+            .expect("Fold enemy Vain Crystal")
+            .id;
+        ledger.apply_direct_damage(crystal_id, 500.0);
+        ledger.apply_direct_damage(crystal_id, 50_000.0);
+        assert_eq!(ledger.coverage.crystals_killed, 1);
+        mismatches.extend(ledger.mismatches);
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. 3v3 ARAL: lane minions, turrets (including 240.1s level-up schedule
+    //    and turret-fall explosion blast on nearby minions), and Vain Crystal.
+    // -------------------------------------------------------------------------
+    {
+        let mut world = Arena::Aral.world();
+        world.tick = ARAL_PREP_TICKS - 1;
+        let mut ledger = NonHeroLedger::observe(world, "NonHero::Aral", false);
+
+        // Spawn opening ARAL wave.
+        for _ in 0..5 {
+            ledger.step();
+        }
+        assert!(
+            ledger.coverage.minions_spawned >= 2,
+            "ARAL must spawn lane minions: {:?}",
+            ledger.coverage
+        );
+
+        // Step across the first ARAL turret level schedule (240.1s): turret HP/MaxHP
+        // must stay accounted with zero silent vitals drift.
+        ledger.world.tick = ARAL_FIRST_TURRET_LEVEL_TICK - 1;
+        ledger.step();
+        ledger.step();
+
+        // Destroy outer turret with a nearby opposing minion to also cover turret blast damage.
+        let outer_tower_id = ledger
+            .world
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|&(_, e)| e.kind == Kind::Tower && e.team == 1)
+            .min_by(|&(a, _), &(b, _)| {
+                ledger
+                    .world
+                    .entities
+                    .position(a)
+                    .x
+                    .abs()
+                    .total_cmp(&ledger.world.entities.position(b).x.abs())
+            })
+            .expect("ARAL outer enemy turret")
+            .1
+            .id;
+        let t_idx = ledger
+            .world
+            .entities
+            .gameplay_index(outer_tower_id)
+            .unwrap();
+        let t_pos = ledger.world.entities.position(t_idx);
+        if let Some(m_idx) = ledger
+            .world
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Minion && e.team == 0)
+        {
+            ledger.world.entities.set_position(m_idx, t_pos);
+        }
+        ledger.apply_direct_damage(outer_tower_id, 300.0);
+        ledger.apply_direct_damage(outer_tower_id, 50_000.0);
+        // Advance 2.5s so ARAL turret delayed explosion fires and hits nearby minions.
+        for _ in 0..(25 * TICK_HZ / 10) {
+            ledger.step();
+        }
+
+        // Destroy remaining enemy turrets and shatter the Vain Crystal.
+        clear_team_structures(&mut ledger, 1, false);
+        assert!(
+            ledger.coverage.towers_killed >= 5,
+            "ARAL must destroy all 5 enemy turrets: {:?}",
+            ledger.coverage
+        );
+        let crystal_id = ledger
+            .world
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Crystal && e.team == 1)
+            .expect("ARAL enemy Vain Crystal")
+            .id;
+        ledger.apply_direct_damage(crystal_id, 400.0);
+        ledger.apply_direct_damage(crystal_id, 50_000.0);
+        assert_eq!(ledger.coverage.crystals_killed, 1);
+        mismatches.extend(ledger.mismatches);
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. 3v3 Blitz: lane minions, jungle camps/sentries/gold miner (spawn,
+    //    damage, leash regen, death, respawn), turrets, and Vain Crystal.
+    // -------------------------------------------------------------------------
+    {
+        let mut world = Arena::Blitz.world();
+        world.tick = BLITZ_WAVE_START - 1;
+        let mut ledger = NonHeroLedger::observe(world, "NonHero::Blitz", false);
+
+        // Spawn Blitz wave, then jump to Blitz camp start (25s) so camps spawn cleanly.
+        for _ in 0..5 {
+            ledger.step();
+        }
+        ledger.world.tick = BLITZ_CAMP_START - 1;
+        ledger.step();
+        ledger.step();
+        assert!(
+            ledger.coverage.minions_spawned >= 2,
+            "Blitz must spawn lane minions: {:?}",
+            ledger.coverage
+        );
+        assert!(
+            ledger.coverage.neutrals_spawned >= 2,
+            "Blitz must spawn jungle camps/sentries: {:?}",
+            ledger.coverage
+        );
+
+        // Damage & kill an enemy lane minion.
+        let minion_id = ledger
+            .world
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Minion && e.team == 1)
+            .expect("Blitz enemy lane minion")
+            .id;
+        ledger.apply_direct_damage(minion_id, 50.0);
+        ledger.apply_direct_damage(minion_id, 10_000.0);
+
+        // Partial-damage a Blitz neutral camp, verify OOC leash regen, kill it, then respawn!
+        let neutral_id = ledger
+            .world
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Neutral)
+            .expect("Blitz neutral camp")
+            .id;
+        let n_idx = ledger.world.entities.gameplay_index(neutral_id).unwrap();
+        let n_max = ledger.world.entities.max_hp(n_idx);
+        ledger.apply_direct_damage(neutral_id, n_max * 0.4);
+        let heals_before = ledger.coverage.heals;
+        for _ in 0..4 * TICK_HZ {
+            ledger.step();
+        }
+        assert!(
+            ledger.coverage.heals > heals_before,
+            "Blitz neutral camp must publish Heal(PassiveRegen) out of combat"
+        );
+        let neutrals_before_respawn = ledger.coverage.neutrals_spawned;
+        let all_neutrals: Vec<u32> = ledger
+            .world
+            .entities
+            .iter()
+            .filter(|e| e.kind == Kind::Neutral)
+            .map(|e| e.id)
+            .collect();
+        for nid in all_neutrals {
+            ledger.apply_direct_damage(nid, 50_000.0);
+        }
+        ledger.world.tick += BLITZ_OBJECTIVE_RESPAWN_TICKS;
+        ledger.step();
+        assert!(
+            ledger.coverage.neutrals_spawned > neutrals_before_respawn,
+            "Blitz camps/sentries must respawn via LifecycleEvent::Spawn"
+        );
+
+        // Turrets & Vain Crystal.
+        clear_team_structures(&mut ledger, 1, false);
+        assert!(
+            ledger.coverage.towers_killed >= 2,
+            "Blitz must destroy enemy turrets: {:?}",
+            ledger.coverage
+        );
+        let crystal_id = ledger
+            .world
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Crystal && e.team == 1)
+            .expect("Blitz enemy Vain Crystal")
+            .id;
+        ledger.apply_direct_damage(crystal_id, 400.0);
+        ledger.apply_direct_damage(crystal_id, 50_000.0);
+        assert_eq!(ledger.coverage.crystals_killed, 1);
+        mismatches.extend(ledger.mismatches);
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. 5v5 Sovereign's Rise (Solo Rise with backdoor barriers):
+    //    - Lane minions (spawn, damage, death)
+    //    - Outer turret backdoor barrier buildup (0 -> 1500), full absorb,
+    //      barrier spill-through DamagePresentation, minion contest drop to 0,
+    //      3s post-contest return, and turret death clearing barrier to 0
+    //    - Jungle Treants / Camps (spawn, partial damage, leash reset full-heal,
+    //      death, respawn)
+    //    - Ghostwing (spawn at 9:00, damage + leash regen, death, respawn)
+    //    - Blackclaw (uncaptured spawn at 15:00 -> damage + capture -> 15s
+    //      descent -> Captured Blackclaw spawn & BlackclawUnleashed -> damage ->
+    //      death -> uncaptured Blackclaw respawn)
+    //    - Armory (VainNode): backdoor barrier, OOC PassiveRegen after
+    //      ARMORY_REGENERATE_TICKS, destruction, rebuild after ARMORY_REBUILD_TICKS
+    //    - Vain Crystal destruction
+    // -------------------------------------------------------------------------
+    {
+        let mut world = Arena::SovereignsRise.world();
+        world.configure_solo_rise_owner(SUBJECT);
+        let hero_id = world.entities[SUBJECT].id;
+        let mut ledger = NonHeroLedger::observe(world, "NonHero::SovereignsRise", true);
+
+        // Advance through opening 10s so Solo Rise backdoor barriers build on turrets & armories.
+        for _ in 0..10 * TICK_HZ {
+            ledger.step();
+        }
+        assert!(
+            ledger.coverage.backdoor_barrier_observed,
+            "Solo Rise towers/armories must build backdoor barriers"
+        );
+
+        // Exercise turret backdoor barrier: 100% absorbed hit, spill-through hit,
+        // minion contest clearing barrier to 0, and 3s post-contest return.
+        let outer_tower_id = ledger
+            .world
+            .entities
+            .iter()
+            .find(|e| {
+                e.kind == Kind::Tower
+                    && e.team == 1
+                    && e.type_id == EntityTemplate::OuterTurret5v5.as_raw()
+            })
+            .expect("5v5 enemy outer turret")
+            .id;
+        let ot_idx = ledger
+            .world
+            .entities
+            .gameplay_index(outer_tower_id)
+            .unwrap();
+        let bar0 = ledger.world.entities.shield_state(ot_idx).barrier;
+        assert!(
+            bar0 >= 900.0,
+            "expected outer turret backdoor barrier >= 900, got {bar0}"
+        );
+        // Fully absorbed hit (0 HP loss), then spill-through hit breaking barrier + 100 HP.
+        ledger.apply_direct_damage(outer_tower_id, 200.0);
+        let bar1 = ledger.world.entities.shield_state(ot_idx).barrier;
+        assert!((bar0 - bar1 - 200.0).abs() <= SHIELD_TOLERANCE);
+        ledger.apply_direct_damage(outer_tower_id, bar1 + 100.0);
+        assert!(
+            ledger.coverage.barrier_absorbed >= bar1 - SHIELD_TOLERANCE,
+            "5v5 turret barrier spill-through must report barrier_absorbed: {:?}",
+            ledger.coverage
+        );
+        // Let barrier pulse back once, then contest with a friendly lane minion so barrier drops to 0.
+        for _ in 0..SOLO_BACKDOOR_PERIOD {
+            ledger.step();
+        }
+        assert!(ledger.world.entities.shield_state(ot_idx).barrier > 0.0);
+        let _ = ledger.world.practice_spawn_wave();
+        // Enroll newly spawned practice wave minions before stepping.
+        for (idx, e) in ledger.world.entities.iter().enumerate() {
+            if e.kind == Kind::Minion && !ledger.actors.contains_key(&e.id) {
+                let v = ledger.world.entities.vitals(idx);
+                let s = ledger.world.entities.shield_state(idx);
+                ledger.actors.insert(
+                    e.id,
+                    ShadowNonHero {
+                        kind: e.kind,
+                        type_id: e.type_id,
+                        hp: v.hp,
+                        max_hp: v.max_hp,
+                        alive: v.hp > 0.0,
+                        barrier: s.barrier,
+                        fortified_health: s.fortified_health,
+                    },
+                );
+            }
+        }
+        let ot_pos = ledger.world.entities.position(ot_idx);
+        let friendly_minion_id = ledger
+            .world
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Minion && e.team == 0)
+            .expect("5v5 friendly lane minion")
+            .id;
+        let fm_idx = ledger
+            .world
+            .entities
+            .gameplay_index(friendly_minion_id)
+            .unwrap();
+        ledger.world.entities.set_position(fm_idx, ot_pos);
+        for _ in 0..SOLO_BACKDOOR_PERIOD {
+            ledger.step();
+        }
+        assert_eq!(
+            ledger.world.entities.shield_state(ot_idx).barrier,
+            0.0,
+            "5v5 lane minion in turret range must clear backdoor barrier"
+        );
+        // Kill the contesting minion, verify barrier returns after 3s (6 * PERIOD).
+        ledger.apply_direct_damage(friendly_minion_id, 10_000.0);
+        for _ in 0..4 * TICK_HZ {
+            ledger.step();
+        }
+        assert!(
+            ledger.world.entities.shield_state(ot_idx).barrier > 0.0,
+            "5v5 turret backdoor barrier must return after contesting minion dies"
+        );
+        // Kill the shielded turret and verify death clears its backdoor barrier to 0.
+        ledger.apply_direct_damage(outer_tower_id, 50_000.0);
+        assert_eq!(ledger.world.entities.shield_state(ot_idx).barrier, 0.0);
+
+        // Spawn 5v5 jungle camps / treants at CAMP_SPAWN_TICK.
+        ledger.world.tick = CAMP_SPAWN_TICK - 1;
+        ledger.step();
+        assert!(
+            ledger.coverage.neutrals_spawned >= 12,
+            "5v5 must spawn all jungle camps/treants: {:?}",
+            ledger.coverage
+        );
+        // Partial-damage a 5v5 Crystal Treant (single-unit buff camp), drag it past leash radius
+        // to trigger reset full-heal, then kill it and land on its exact respawn tick.
+        let treant_id = ledger
+            .world
+            .entities
+            .iter()
+            .find(|e| {
+                e.kind == Kind::Neutral && e.type_id == EntityTemplate::CrystalTreant.as_raw()
+            })
+            .expect("5v5 Crystal Treant")
+            .id;
+        let tr_idx = ledger.world.entities.gameplay_index(treant_id).unwrap();
+        let tr_home = ledger.world.entities.position(tr_idx);
+        let tr_max = ledger.world.entities.max_hp(tr_idx);
+        ledger.apply_direct_damage(treant_id, tr_max * 0.5);
+        ledger.world.entities.set_position(
+            tr_idx,
+            Position {
+                x: tr_home.x + 12.0,
+                y: tr_home.y,
+            },
+        );
+        let heals_before = ledger.coverage.heals;
+        for _ in 0..8 * TICK_HZ {
+            ledger.step();
+            let pos = ledger.world.entities.position(tr_idx);
+            if ledger.coverage.heals > heals_before
+                && (pos.x - tr_home.x).hypot(pos.y - tr_home.y) <= 0.4
+            {
+                break;
+            }
+        }
+        assert!(
+            ledger.coverage.heals > heals_before,
+            "5v5 leashed treant must publish Heal(PassiveRegen) during reset"
+        );
+        let neutrals_before_camp_respawn = ledger.coverage.neutrals_spawned;
+        ledger.apply_direct_damage(treant_id, 50_000.0);
+        assert_eq!(ledger.world.entities.hp(tr_idx), 0.0);
+        ledger.world.tick += BUFF_CAMP_RESPAWN_TICKS - 1;
+        ledger.step();
+        assert!(
+            ledger.coverage.neutrals_spawned > neutrals_before_camp_respawn,
+            "5v5 cleared treant camp must respawn via LifecycleEvent::Spawn"
+        );
+
+        // Also clear a normal HealingAndSmallBear camp (both units) and verify normal camp respawn.
+        let gold_treant_id = ledger
+            .world
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Neutral && e.type_id == EntityTemplate::GoldTreant.as_raw())
+            .expect("5v5 Gold Treant")
+            .id;
+        let neutrals_before_gold_respawn = ledger.coverage.neutrals_spawned;
+        ledger.apply_direct_damage(gold_treant_id, 50_000.0);
+        ledger.world.tick += NORMAL_CAMP_RESPAWN_TICKS - 1;
+        ledger.step();
+        assert!(
+            ledger.coverage.neutrals_spawned > neutrals_before_gold_respawn,
+            "5v5 cleared Gold Treant camp must respawn via LifecycleEvent::Spawn"
+        );
+
+        // Ghostwing lifecycle: spawn at 9:00 -> partial damage + leash reset heal -> kill -> respawn.
+        ledger.world.tick = GHOSTWING_SPAWN_TICK - 1;
+        ledger.step();
+        let gw_id = ledger
+            .world
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Neutral && e.type_id == EntityTemplate::Ghostwing.as_raw())
+            .expect("5v5 Ghostwing spawned at 9:00")
+            .id;
+        let gw_idx = ledger.world.entities.gameplay_index(gw_id).unwrap();
+        let gw_home = ledger.world.entities.position(gw_idx);
+        ledger.apply_direct_damage(gw_id, 1000.0);
+        ledger.world.entities.set_position(
+            gw_idx,
+            Position {
+                x: gw_home.x + 14.0,
+                y: gw_home.y,
+            },
+        );
+        let gw_heals_before = ledger.coverage.heals;
+        for _ in 0..8 * TICK_HZ {
+            ledger.step();
+            let pos = ledger.world.entities.position(gw_idx);
+            if ledger.coverage.heals > gw_heals_before
+                && (pos.x - gw_home.x).hypot(pos.y - gw_home.y) <= 0.4
+            {
+                break;
+            }
+        }
+        assert!(
+            ledger.coverage.heals > gw_heals_before,
+            "5v5 Ghostwing leash reset must publish Heal(PassiveRegen)"
+        );
+        ledger.apply_direct_damage(gw_id, 100_000.0);
+        assert_eq!(
+            ledger.world.entities.hp(gw_idx),
+            0.0,
+            "5v5 Ghostwing must die after finishing leash reset"
+        );
+        ledger.world.tick += BOSS_RESPAWN_TICKS - 1;
+        ledger.step();
+        assert!(
+            ledger.world.entities.iter().any(|e| {
+                e.kind == Kind::Neutral
+                    && e.type_id == EntityTemplate::Ghostwing.as_raw()
+                    && e.id != gw_id
+            }),
+            "5v5 Ghostwing must respawn via LifecycleEvent::Spawn"
+        );
+
+        // Blackclaw lifecycle: uncaptured spawns at 15:00 -> hero captures it ->
+        // 15s descent -> Captured Blackclaw spawns (BlackclawUnleashed) -> damage ->
+        // death -> uncaptured Blackclaw respawns!
+        ledger.world.tick = BLACKCLAW_SPAWN_TICK - 1;
+        ledger.step();
+        let bc_id = ledger
+            .world
+            .entities
+            .iter()
+            .find(|e| {
+                e.kind == Kind::Neutral && e.type_id == EntityTemplate::BlackclawUncaptured.as_raw()
+            })
+            .expect("5v5 uncaptured Blackclaw spawned at 15:00")
+            .id;
+        let bc_idx = ledger.world.entities.gameplay_index(bc_id).unwrap();
+        let bc_pos = ledger.world.entities.position(bc_idx);
+        ledger.world.entities.set_level(SUBJECT, 12);
+        ledger.world.entities.set_max_hp(SUBJECT, 5000.0);
+        ledger.world.entities.set_hp(SUBJECT, 5000.0);
+        ledger.world.entities.set_position(
+            SUBJECT,
+            Position {
+                x: bc_pos.x + 1.5,
+                y: bc_pos.y,
+            },
+        );
+        // Engage Blackclaw with hero first so Blackclaw aggros the hero (not src=0)
+        // and does not leash-reset when chipped down to last-hit range.
+        ledger
+            .world
+            .command(hero_id, Command::Attack(bc_id))
+            .unwrap();
+        for _ in 0..10 {
+            ledger.step();
+            if ledger.world.entities.order(bc_idx) == Command::Attack(hero_id) {
+                break;
+            }
+        }
+        let bc_hp = ledger.world.entities.hp(bc_idx);
+        ledger.apply_direct_damage(bc_id, (bc_hp - 1.0).max(0.0));
+        let mut bc_died = false;
+        for _ in 0..60 {
+            let events = ledger.step();
+            if events.iter().any(
+                |e| matches!(e, Event::Lifecycle(LifecycleEvent::Death { id, .. }) if *id == bc_id),
+            ) {
+                bc_died = true;
+                break;
+            }
+        }
+        let _ = ledger.world.command(hero_id, Command::Stop);
+        assert!(
+            bc_died,
+            "hero must capture uncaptured Blackclaw: bc_hp={} hero_hp={} hero_order={:?} hero_pos={:?} bc_pos={:?}",
+            ledger.world.entities.hp(bc_idx),
+            ledger.world.entities.hp(SUBJECT),
+            ledger.world.entities.order(SUBJECT),
+            ledger.world.entities.position(SUBJECT),
+            ledger.world.entities.position(bc_idx),
+        );
+        // Advance 15s descent so Captured Blackclaw spawns down mid lane.
+        ledger.world.tick += BLACKCLAW_DESCENT_TICKS - 1;
+        let descent_events = ledger.step();
+        let cap_bc_id = descent_events
+            .iter()
+            .find_map(|e| match *e {
+                Event::Objective(ObjectiveEvent::BlackclawUnleashed { id, .. }) => Some(id),
+                _ => None,
+            })
+            .expect("Captured Blackclaw must emit BlackclawUnleashed + LifecycleEvent::Spawn");
+        ledger.apply_direct_damage(cap_bc_id, 600.0);
+        ledger.apply_direct_damage(cap_bc_id, 100_000.0);
+        ledger.world.tick += BOSS_RESPAWN_TICKS - 1;
+        ledger.step();
+        assert!(
+            ledger.world.entities.iter().any(|e| {
+                e.kind == Kind::Neutral
+                    && e.type_id == EntityTemplate::BlackclawUncaptured.as_raw()
+                    && e.id != bc_id
+            }),
+            "5v5 uncaptured Blackclaw must respawn after Captured Blackclaw dies"
+        );
+
+        // Clear enemy towers so enemy Armories become targetable, then exercise:
+        // (1) Armory damage -> OOC PassiveRegen full heal after ARMORY_REGENERATE_TICKS
+        // (2) Armory destruction -> rebuild via LifecycleEvent::Spawn after ARMORY_REBUILD_TICKS
+        // (3) Vain Crystal destruction
+        clear_team_structures(&mut ledger, 1, false);
+        let armory_id = ledger
+            .world
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Armory && e.team == 1)
+            .expect("5v5 enemy Armory")
+            .id;
+        let arm_idx = ledger.world.entities.gameplay_index(armory_id).unwrap();
+        let arm_bar = ledger.world.entities.shield_state(arm_idx).barrier;
+        ledger.apply_direct_damage(armory_id, arm_bar + 400.0);
+        assert!(ledger.world.entities.hp(arm_idx) < ledger.world.entities.max_hp(arm_idx));
+        let arm_heals_before = ledger.coverage.heals;
+        ledger.world.tick += ARMORY_REGENERATE_TICKS;
+        ledger.step();
+        assert!(
+            ledger.coverage.heals > arm_heals_before,
+            "5v5 damaged Armory must publish Heal(PassiveRegen) after REGENERATE ticks"
+        );
+        assert!(
+            (ledger.world.entities.hp(arm_idx) - ledger.world.entities.max_hp(arm_idx)).abs()
+                < BAR_TOLERANCE
+        );
+        // Now destroy the Armory and verify rebuild via LifecycleEvent::Spawn!
+        ledger.apply_direct_damage(armory_id, 50_000.0);
+        assert_eq!(ledger.coverage.armories_killed, 1);
+        assert_eq!(ledger.world.entities.shield_state(arm_idx).barrier, 0.0);
+        ledger.world.tick += ARMORY_REBUILD_TICKS;
+        ledger.step();
+        assert_eq!(
+            ledger.coverage.armory_rebuilds, 1,
+            "5v5 destroyed Armory must rebuild via LifecycleEvent::Spawn"
+        );
+        assert!(
+            (ledger.world.entities.hp(arm_idx) - ledger.world.entities.max_hp(arm_idx)).abs()
+                < BAR_TOLERANCE
+        );
+
+        // Have team-0 hero last-hit the rebuilt Armory so `armories_destroyed` increments
+        // and removes structure protection from the enemy 5v5 Vain Crystal!
+        let arm_pos = ledger.world.entities.position(arm_idx);
+        let arm_bar2 = ledger.world.entities.shield_state(arm_idx).barrier;
+        let arm_hp2 = ledger.world.entities.hp(arm_idx);
+        ledger.apply_direct_damage(armory_id, arm_bar2 + (arm_hp2 - 1.0).max(0.0));
+        ledger.world.entities.set_position(
+            SUBJECT,
+            Position {
+                x: arm_pos.x + 1.5,
+                y: arm_pos.y,
+            },
+        );
+        ledger
+            .world
+            .command(hero_id, Command::Attack(armory_id))
+            .unwrap();
+        for _ in 0..30 {
+            ledger.step();
+            if ledger.world.entities.hp(arm_idx) <= 0.0 {
+                break;
+            }
+        }
+        let _ = ledger.world.command(hero_id, Command::Stop);
+        assert_eq!(ledger.world.entities.hp(arm_idx), 0.0);
+        let crystal_id = ledger
+            .world
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Crystal && e.team == 1)
+            .expect("5v5 enemy Vain Crystal")
+            .id;
+        ledger.apply_direct_damage(crystal_id, 500.0);
+        ledger.apply_direct_damage(crystal_id, 50_000.0);
+        assert_eq!(ledger.coverage.crystals_killed, 1);
+
+        assert!(
+            ledger.coverage.damage_events >= 15
+                && ledger.coverage.minions_killed >= 1
+                && ledger.coverage.neutrals_killed >= 3
+                && ledger.coverage.towers_killed >= 9,
+            "5v5 non-hero ledger must exercise all actor classes: {:?}",
+            ledger.coverage
+        );
+        mismatches.extend(ledger.mismatches);
+    }
+
+    assert!(
+        mismatches.is_empty(),
+        "non-hero zero-resync ledger drift ({} violations):\n{}",
+        mismatches.len(),
         mismatches.join("\n")
     );
 }

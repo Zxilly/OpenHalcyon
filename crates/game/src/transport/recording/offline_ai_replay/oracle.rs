@@ -55,26 +55,19 @@ const DEATH_CLEAR_INVENTORY_DEFS: [BuffDefinition; 3] = [
     BuffDefinition::ItemStormguardBanner,
     BuffDefinition::ItemStormcrown,
 ];
-// Self-applied persistent combat stances cleared on death (`f2c=0` in
-// `NATIVE_BUFF_FLAGS`, unlike hero passive/item/map controllers). Mirrors
-// `DEATH_CLEAR_SELF_STANCE_DEFS` in `scripts/frida_client_oracle.py`.
-const DEATH_CLEAR_SELF_STANCE_DEFS: [BuffDefinition; 8] = [
-    BuffDefinition::ViolaHarmonyNotes,
-    BuffDefinition::ViolaDiscordNotes,
-    BuffDefinition::ViolaGrantTempesta,
-    BuffDefinition::ViolaGrantBallata,
-    BuffDefinition::ViolaGrantDissonanza,
-    BuffDefinition::ViolaGrantLullaby,
-    BuffDefinition::AmaelACharged,
-    BuffDefinition::AmaelPowerReady,
-];
 
 #[derive(Clone, Copy)]
 struct TrackedWireBuff {
     prefix: BuffPrefix,
+    /// Whether this buff was declared via `0x043F ApplyBuffExtended`.
+    extended: bool,
     /// `None` means indefinite (persistent) until cancel or death.
     expires_at: Option<f64>,
     refreshed_at: Option<u64>,
+    /// Current tracked stack count (`None` if unknown).
+    stacks: Option<u32>,
+    /// Stack cap set by `0x0442 ModifyBuffMaxStacks`.
+    max_stacks: Option<u16>,
 }
 
 #[derive(Default)]
@@ -97,6 +90,10 @@ fn buff_client_expires_on_timeout(definition: u16) -> bool {
 
 fn buff_native_survives_death(definition: u16) -> bool {
     NativeBuffFlags::from_raw(definition).is_none_or(NativeBuffFlags::survives_death)
+}
+
+fn buff_ends_on_zero_stacks(definition: u16) -> bool {
+    NativeBuffFlags::from_raw(definition).is_some_and(NativeBuffFlags::ends_on_zero_stacks)
 }
 
 fn is_in_defs(definition: u16, defs: &[BuffDefinition]) -> bool {
@@ -221,14 +218,61 @@ impl WireBuffTracker {
                 }
                 Some(Opcode::ModifyBuffStack) => {
                     if let Some(stack) = message.buff_stack()
-                        && stack.count == 0
                         && let Some(entries) = self.buffs.get_mut(&stack.target)
+                        && let Some(idx) = entries
+                            .iter()
+                            .position(|b| b.prefix.instance == stack.instance)
                     {
-                        entries.retain(|b| {
-                            !(b.expires_at.is_none()
-                                && b.prefix.instance == stack.instance
-                                && is_caine_ammo_def(b.prefix.definition))
-                        });
+                        let clamped = entries[idx]
+                            .max_stacks
+                            .map_or(stack.count, |limit| stack.count.min(u32::from(limit)));
+                        entries[idx].stacks = Some(clamped);
+                        if clamped == 0 && buff_ends_on_zero_stacks(entries[idx].prefix.definition)
+                        {
+                            entries.remove(idx);
+                        }
+                    }
+                }
+                Some(Opcode::ModifyBuffMaxStacks) => {
+                    if let Ok(body) =
+                        halcyon_protocol::ModifyBuffMaxStacksBody::read_body(&message.body)
+                        && let Some(entries) = self.buffs.get_mut(&body.target)
+                        && let Some(idx) = entries
+                            .iter()
+                            .position(|b| b.prefix.instance == body.instance)
+                    {
+                        let limit = (body.max_stacks & 0xFFFF) as u16;
+                        let had_nonzero = entries[idx].stacks.is_some_and(|c| c > 0);
+                        entries[idx].max_stacks = Some(limit);
+                        if let Some(count) = entries[idx].stacks {
+                            entries[idx].stacks = Some(count.min(u32::from(limit)));
+                        }
+                        if limit == 0
+                            && had_nonzero
+                            && buff_ends_on_zero_stacks(entries[idx].prefix.definition)
+                        {
+                            entries.remove(idx);
+                        }
+                    }
+                }
+                Some(Opcode::DecrementBuffStack) => {
+                    if let Ok(body) =
+                        halcyon_protocol::DecrementBuffStackBody::read_body(&message.body)
+                        && let Some(entries) = self.buffs.get_mut(&body.target)
+                        && let Some(idx) = entries
+                            .iter()
+                            .position(|b| b.prefix.instance == body.instance)
+                        && let Some(before) = entries[idx].stacks
+                    {
+                        let next = before.saturating_sub(body.count);
+                        let clamped = entries[idx]
+                            .max_stacks
+                            .map_or(next, |limit| next.min(u32::from(limit)));
+                        entries[idx].stacks = Some(clamped);
+                        if clamped == 0 && buff_ends_on_zero_stacks(entries[idx].prefix.definition)
+                        {
+                            entries.remove(idx);
+                        }
                     }
                 }
                 _ => {}
@@ -238,6 +282,8 @@ impl WireBuffTracker {
 
     fn apply_buff(&mut self, now: f64, app: halcyon_protocol::BuffApplication<'_>) {
         let prefix = app.prefix;
+        let extended = app.extras.is_some();
+        let initial_stacks = Some(app.extras.map_or(1, |extras| u32::from(extras.stacks)));
         let duration = prefix.duration();
         let entries = self.buffs.entry(prefix.target).or_default();
         if duration.is_finite() && duration >= 0.0 {
@@ -249,8 +295,11 @@ impl WireBuffTracker {
             });
             entries.push(TrackedWireBuff {
                 prefix,
+                extended,
                 expires_at: Some(now + f64::from(duration)),
                 refreshed_at: None,
+                stacks: initial_stacks,
+                max_stacks: None,
             });
             return;
         }
@@ -290,8 +339,11 @@ impl WireBuffTracker {
         }
         entries.push(TrackedWireBuff {
             prefix,
+            extended,
             expires_at: None,
             refreshed_at: None,
+            stacks: initial_stacks,
+            max_stacks: None,
         });
     }
 
@@ -302,14 +354,19 @@ impl WireBuffTracker {
                 || is_in_defs(def, &MAP_DEFS_KEPT_BY_DEATH)
                 || (buff.prefix.source == actor && def == BuffDefinition::RebootCooldown.as_raw());
         }
-        if is_in_defs(def, &DEATH_CLEAR_INVENTORY_DEFS)
-            || is_in_defs(def, &DEATH_CLEAR_SELF_STANCE_DEFS)
-        {
+        if is_in_defs(def, &DEATH_CLEAR_INVENTORY_DEFS) {
             return false;
         }
-        buff.prefix.source == actor
-            || is_in_defs(def, &MAP_DEFS_KEPT_BY_DEATH)
-            || buff_native_survives_death(def)
+        if buff_native_survives_death(def) || is_in_defs(def, &MAP_DEFS_KEPT_BY_DEATH) {
+            return true;
+        }
+        // Self-applied persistent buffs with native f2c=0:
+        // Extended hero passive declarations (`0x043F`) and permanent controllers
+        // with native f24=0 (`!client_expires_on_timeout`, e.g. hero passives,
+        // equipment controllers, meters, forms) survive death in retail checkpoints;
+        // compact self-applied combat stances with f24=1 & f2c=0 clear on death
+        // directly from `NATIVE_BUFF_FLAGS` without a hardcoded stance whitelist.
+        buff.prefix.source == actor && (buff.extended || !buff_client_expires_on_timeout(def))
     }
 
     fn active_defs(&self, actor: u32, tick: u64) -> Vec<u16> {
@@ -663,11 +720,11 @@ fn wire_buff_tracker_matches_client_timeout_cancel_and_death_rules() {
 
 #[test]
 fn wire_buff_tracker_uses_native_flags_table_and_clears_self_stances_on_death() {
-    use halcyon_protocol::BuffApplication;
+    use halcyon_protocol::{BuffApplication, BuffExtras};
 
     const HERO: u32 = 1500;
     const ENEMY: u32 = 1501;
-    let grant = |instance, def: BuffDefinition, duration: f32| {
+    let grant = |instance, def: BuffDefinition, duration: f32, extras: Option<BuffExtras>| {
         let mut prefix = BuffPrefix {
             target: HERO,
             source: HERO,
@@ -678,55 +735,154 @@ fn wire_buff_tracker_uses_native_flags_table_and_clears_self_stances_on_death() 
         prefix.set_duration(duration);
         BuffApplication {
             prefix,
-            extras: None,
+            extras,
             suffix: &[],
         }
         .to_message()
         .unwrap()
+    };
+    let ext = Some(BuffExtras {
+        stacks: 1,
+        words: [0; 4],
+    });
+
+    let mut tracker = WireBuffTracker::default();
+    tracker.observe(
+        0,
+        &[
+            grant(1, BuffDefinition::BlitzRegeneration, -1.0, None),
+            grant(2, BuffDefinition::IdrisPostAbilityBonuses, 1.2, None),
+            grant(3, BuffDefinition::AmaelACharged, -1.0, None),
+            grant(4, BuffDefinition::AmaelPowerReady, -1.0, None),
+            grant(5, BuffDefinition::ViolaHarmonyNotes, -1.0, None),
+            grant(6, BuffDefinition::ViolaDiscordNotes, -1.0, None),
+            grant(7, BuffDefinition::ViolaGrantDissonanza, -1.0, None),
+            grant(8, BuffDefinition::ViolaMusicNotePlacement1, -1.0, ext),
+            grant(9, BuffDefinition::YlvaACharged, -1.0, None),
+            grant(10, BuffDefinition::LanceGuardOverdrive, -1.0, None),
+            grant(11, BuffDefinition::IshtarOnDeath, -1.0, ext),
+            grant(12, BuffDefinition::GlaiveAbilityPerkBloodsong, -1.0, None),
+        ],
+    );
+    for def in [
+        BuffDefinition::ViolaHarmonyNotes,
+        BuffDefinition::ViolaDiscordNotes,
+        BuffDefinition::ViolaGrantTempesta,
+        BuffDefinition::ViolaGrantBallata,
+        BuffDefinition::ViolaGrantDissonanza,
+        BuffDefinition::ViolaGrantLullaby,
+        BuffDefinition::AmaelACharged,
+        BuffDefinition::AmaelPowerReady,
+        BuffDefinition::YlvaACharged,
+        BuffDefinition::LanceGuardOverdrive,
+    ] {
+        assert!(
+            !buff_native_survives_death(def.as_raw())
+                && buff_client_expires_on_timeout(def.as_raw()),
+            "{def:?} must have native f2c=0 and f24=1"
+        );
+    }
+    // Native NATIVE_BUFF_FLAGS (f2c=0 & f24=1) clears compact self-applied combat stances
+    // (Amael, Viola, Ylva, Lance) and timed IdrisPostAbilityBonuses (825) on death without a
+    // hardcoded stance whitelist, while f24=0 controllers (BlitzRegeneration, Bloodsong) and
+    // extended hero passive declarations (ViolaMusicNotePlacement1, IshtarOnDeath) survive.
+    tracker.observe(10, &[Message::actor_death(HERO, ENEMY)]);
+    assert_eq!(
+        tracker.active_defs(HERO, 10),
+        vec![
+            BuffDefinition::BlitzRegeneration.as_raw(),
+            BuffDefinition::GlaiveAbilityPerkBloodsong.as_raw(),
+            BuffDefinition::IshtarOnDeath.as_raw(),
+            BuffDefinition::ViolaMusicNotePlacement1.as_raw(),
+        ]
+    );
+}
+
+#[test]
+fn wire_buff_tracker_zero_stack_termination_uses_native_f2e_flag() {
+    use halcyon_protocol::{
+        BuffApplication, BuffExtras, BuffStack, DecrementBuffStackBody, ModifyBuffMaxStacksBody,
+    };
+
+    const HERO: u32 = 1500;
+    let grant_ext = |instance, def: BuffDefinition, stacks: u16| {
+        let mut prefix = BuffPrefix {
+            target: HERO,
+            source: HERO,
+            duration_bits: 0,
+            instance,
+            definition: def.as_raw(),
+        };
+        prefix.set_duration(-1.0);
+        BuffApplication {
+            prefix,
+            extras: Some(BuffExtras {
+                stacks,
+                words: [0; 4],
+            }),
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap()
+    };
+    let set_stack = |instance, count| {
+        BuffStack {
+            target: HERO,
+            instance,
+            count,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap()
+    };
+    let set_max = |instance, max_stacks| {
+        ModifyBuffMaxStacksBody {
+            target: HERO,
+            instance,
+            max_stacks,
+        }
+        .encode()
+    };
+    let dec_stack = |instance, count| {
+        DecrementBuffStackBody {
+            target: HERO,
+            instance,
+            count,
+        }
+        .encode()
     };
 
     let mut tracker = WireBuffTracker::default();
     tracker.observe(
         0,
         &[
-            grant(1, BuffDefinition::BlitzRegeneration, -1.0),
-            grant(2, BuffDefinition::IdrisPostAbilityBonuses, 1.2),
-            grant(3, BuffDefinition::AmaelACharged, -1.0),
-            grant(4, BuffDefinition::AmaelPowerReady, -1.0),
-            grant(5, BuffDefinition::ViolaHarmonyNotes, -1.0),
-            grant(6, BuffDefinition::ViolaDiscordNotes, -1.0),
-            grant(7, BuffDefinition::ViolaGrantDissonanza, -1.0),
-            grant(8, BuffDefinition::ViolaMusicNotePlacement1, -1.0),
+            // f2e=1 definitions: end when stacks reach 0 via 0x0443, 0x0442, or 0x0447.
+            grant_ext(1, BuffDefinition::CaineAmmoPerk, 4),
+            grant_ext(2, BuffDefinition::SkyeLockedOnTarget, 2),
+            grant_ext(3, BuffDefinition::Stunned, 3),
+            // f2e=0 definitions: persist at 0 stacks.
+            grant_ext(4, BuffDefinition::AmaelEmpowerMeter, 4),
+            grant_ext(5, BuffDefinition::BaptistePerkSoulStacks, 4),
+            grant_ext(6, BuffDefinition::SawHeroicPerkSpinUp, 4),
+        ],
+    );
+    tracker.observe(
+        1,
+        &[
+            set_stack(1, 0),
+            set_max(2, 0),
+            dec_stack(3, 3),
+            set_stack(4, 0),
+            set_max(5, 0),
+            dec_stack(6, 4),
         ],
     );
     assert_eq!(
-        tracker.active_defs(HERO, 0),
+        tracker.active_defs(HERO, 1),
         vec![
-            BuffDefinition::BlitzRegeneration.as_raw(),
-            BuffDefinition::IdrisPostAbilityBonuses.as_raw(),
-            BuffDefinition::ViolaHarmonyNotes.as_raw(),
-            BuffDefinition::ViolaDiscordNotes.as_raw(),
-            BuffDefinition::ViolaMusicNotePlacement1.as_raw(),
-            BuffDefinition::ViolaGrantDissonanza.as_raw(),
-            BuffDefinition::AmaelACharged.as_raw(),
-            BuffDefinition::AmaelPowerReady.as_raw(),
-        ]
-    );
-    for def in DEATH_CLEAR_SELF_STANCE_DEFS {
-        assert!(
-            !buff_native_survives_death(def.as_raw()),
-            "{def:?} must have native f2c=0 (cleared on death)"
-        );
-    }
-    // IdrisPostAbilityBonuses (825, absent from BuffDefinition::from_raw) must
-    // still consult NATIVE_BUFF_FLAGS (f2c=0) and clear on death alongside Amael
-    // and Viola self-applied stances, while ViolaMusicNotePlacement1 (passive) survives.
-    tracker.observe(10, &[Message::actor_death(HERO, ENEMY)]);
-    assert_eq!(
-        tracker.active_defs(HERO, 10),
-        vec![
-            BuffDefinition::BlitzRegeneration.as_raw(),
-            BuffDefinition::ViolaMusicNotePlacement1.as_raw(),
+            BuffDefinition::SawHeroicPerkSpinUp.as_raw(),
+            BuffDefinition::BaptistePerkSoulStacks.as_raw(),
+            BuffDefinition::AmaelEmpowerMeter.as_raw(),
         ]
     );
 }
