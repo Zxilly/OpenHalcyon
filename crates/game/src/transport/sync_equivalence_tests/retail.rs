@@ -972,3 +972,6 @@ mod visibility_and_progress;
 
 #[path = "continuity_edges.rs"]
 mod continuity_edges;
+
+#[path = "native_continuity.rs"]
+mod native_continuity;

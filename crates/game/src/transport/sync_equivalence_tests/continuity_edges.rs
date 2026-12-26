@@ -4,13 +4,13 @@ use crate::replication::{SeatTickFrame, mirror::ClientActorMirror};
 use halcyon_protocol::{BuffMutation, ForcedMoveMode};
 use halcyon_sim::{ActiveSimBuff, BasicItem, ForcedMoveKind, ItemTarget, SimBuffKind};
 
-fn walk(d: &mut Duel, n: usize) {
+pub(super) fn walk(d: &mut Duel, n: usize) {
     for _ in 0..n {
         d.seat.step(&[]);
     }
 }
 
-async fn snapshots(d: &mut Duel) -> [WireClientModel; 4] {
+pub(super) async fn snapshots(d: &mut Duel) -> [WireClientModel; 4] {
     let (live, seek) = d.seat.keyframe_models();
     let observer = d.observer().await;
     d.seat.disconnect();
