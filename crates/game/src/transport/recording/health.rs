@@ -5,7 +5,7 @@ use halcyon_protocol::{
     ActorResource, ActorRespawnBody, AttributeChange, DeathBody, DestroyEntityBody, HeroSpawnBody,
     ImpactBody, Opcode, ResourceChange,
 };
-use halcyon_sim::{Kind, NativeItemStat};
+use halcyon_sim::{AlphaRebootTimer, Kind, NativeItemStat};
 use std::collections::{HashMap, HashSet};
 
 /// Last authoritative HP written to this recording's visible hero instances.
@@ -116,12 +116,19 @@ impl ReplayHealth {
                 || scene.knows(hero.id)
                 || (hero.id == viewer.id && room.hero_slot(&hero).is_some());
             if declared && (visible || witnessed_death) {
+                // ff8a37e1 #12080..12093: 042F + 683 switch damage to
+                // alternate HP. A positive primary 041D ends Reboot. Keep
+                // the cap refresh, but never publish that pool as primary.
+                let rebooting = matches!(
+                    room.world.alpha_reboot_timer(hero.id),
+                    Some(AlphaRebootTimer::Rebooting { .. })
+                );
                 let live_hp_sent = hp_resource_sent.contains(&actor)
                     && self.last.contains_key(&actor)
                     && !checkpoint;
                 self.update_with_live(
                     actor,
-                    hero.hp().max(0.0),
+                    (!rebooting).then(|| hero.hp().max(0.0)),
                     hero.max_hp(),
                     checkpoint,
                     live_hp_sent,
@@ -138,13 +145,13 @@ impl ReplayHealth {
 
     #[cfg(test)]
     fn update(&mut self, actor: u32, hp: f32, max_hp: f32, checkpoint: bool, out: &mut Batch) {
-        self.update_with_live(actor, hp, max_hp, checkpoint, false, out);
+        self.update_with_live(actor, Some(hp), max_hp, checkpoint, false, out);
     }
 
     fn update_with_live(
         &mut self,
         actor: u32,
-        hp: f32,
+        primary_hp: Option<f32>,
         max_hp: f32,
         checkpoint: bool,
         live_hp_sent: bool,
@@ -173,6 +180,10 @@ impl ReplayHealth {
                 );
             }
         }
+        let Some(hp) = primary_hp else {
+            self.last.remove(&actor);
+            return;
+        };
         let changed = self.last.insert(actor, hp) != Some(hp);
         if (!live_hp_sent && changed) || refresh_max {
             out.push(
@@ -192,6 +203,69 @@ impl ReplayHealth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn fold_reboot_preserves_alternate_damage_until_primary_health_returns() {
+        let (_rooms, _, shared, _rx, mut opening) =
+            crate::protocol_invariants_tests::confirm_solo_roster(
+                "standard_bots_solo",
+                Some(&["Alpha"]),
+                None,
+                None,
+            );
+        let mut room = shared.lock().unwrap();
+        let mut health = ReplayHealth::default();
+        let primary = |batch: &[halcyon_protocol::Message]| {
+            batch.iter().filter_map(ResourceChange::read).find(|row| {
+                row.actor == 1500 && row.resource() == ActorResource::Hp && row.set_mode == 1
+            })
+        };
+        health.append(&room, 0, &mut opening, true);
+        assert!(primary(&opening).is_some());
+        room.world.tick = 60 * halcyon_sim::TICK_HZ;
+        room.world.apply_true_damage(1, 50_000.);
+        let Some(AlphaRebootTimer::Rebooting {
+            instance,
+            remaining,
+        }) = room.world.alpha_reboot_timer(1)
+        else {
+            panic!("expected Reboot")
+        };
+        let mut start = crate::abilities::legacy::reboot::start_messages(1, instance).unwrap();
+        health.append(&room, 0, &mut start, false);
+        assert!(primary(&start).is_none());
+        let damage = ResourceChange {
+            actor: 1500,
+            value: -20.,
+            index: ActorResource::AlternateHp.raw(),
+            set_mode: 0,
+            flags: [1, 0],
+        }
+        .message();
+        let mut checkpoint = vec![damage.clone()];
+        health.append(&room, 0, &mut checkpoint, true);
+        assert_eq!(checkpoint[0], damage);
+        assert!(primary(&checkpoint).is_none());
+        assert!(
+            checkpoint
+                .iter()
+                .filter_map(AttributeChange::read)
+                .any(|row| row.actor == 1500 && row.index == u8::from(NativeItemStat::Health))
+        );
+        for _ in 0..=(remaining * halcyon_sim::TICK_HZ as f32) as u64 {
+            room.world.step();
+        }
+        assert!(matches!(
+            room.world.alpha_reboot_timer(1),
+            Some(AlphaRebootTimer::Recharging { .. })
+        ));
+        let mut recovered = Vec::new();
+        health.append(&room, 0, &mut recovered, false);
+        assert_eq!(
+            primary(&recovered).unwrap().value,
+            room.world.entities.hp(0)
+        );
+    }
 
     #[tokio::test]
     async fn a_zero_net_impact_refreshes_an_already_declared_ally_after_the_impact() {
