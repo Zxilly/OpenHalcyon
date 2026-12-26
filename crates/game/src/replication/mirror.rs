@@ -2412,7 +2412,7 @@ impl ClientActorMirror {
             && actor.is_hero
             && let Some(index) = world.entities.gameplay_index(id)
         {
-            let per_level = hero_hp_per_level(world.entities[index].type_id);
+            let (per_level, energy_gain) = hero_pool_growth(world.entities[index].type_id);
             // The world already holds the maximum after every level in the frame.
             let later_levels: f32 = rest
                 .iter()
@@ -2424,7 +2424,23 @@ impl ClientActorMirror {
             if let Some(hero) = &mut actor.hero {
                 hero.published_max_hp = maximum;
             }
-            if !actor.dead && world.entities.hp(index) > 0.0 {
+            // A hidden ARAL hero's next declaration resumes the energy
+            // balance known to this seat. LevelUp grows that balance even
+            // when there is no explicit resource delta.
+            if !actor.dead && actor.last_known_energy >= 0. && energy_gain > 0. {
+                let cap = later_levels.mul_add(-energy_gain, world.entities.max_energy(index));
+                actor.last_known_energy =
+                    resized_pool(actor.last_known_energy, levels * energy_gain, Some(cap));
+            }
+            // ActorUndead switches current HP to the reboot body. A level
+            // still grows both maxima, but neither gain heals that body.
+            if !actor.dead
+                && world.entities.hp(index) > 0.0
+                && !matches!(
+                    world.alpha_reboot_timer(id),
+                    Some(halcyon_sim::AlphaRebootTimer::Rebooting { .. })
+                )
+            {
                 actor.last_known_hp =
                     resized_pool(actor.last_known_hp, levels * per_level, Some(maximum))
                         .min(maximum);
@@ -3416,20 +3432,21 @@ fn resized_pool(current: f32, delta: f32, new_maximum: Option<f32>) -> f32 {
     }
 }
 
-fn hero_hp_per_level(template: u16) -> f32 {
+fn hero_pool_growth(template: u16) -> (f32, f32) {
     use std::sync::OnceLock;
-    static TABLE: OnceLock<std::collections::BTreeMap<u16, f32>> = OnceLock::new();
+    static TABLE: OnceLock<std::collections::BTreeMap<u16, (f32, f32)>> = OnceLock::new();
     let table = TABLE.get_or_init(|| {
         let data = halcyon_data::GameData::builtin();
         data.manifest
             .iter()
             .filter_map(|m| {
                 let name = m.name.trim_matches('*');
-                data.unit(name).map(|u| (m.entity_type_id, u.hp_per_level))
+                data.unit(name)
+                    .map(|u| (m.entity_type_id, (u.hp_per_level, u.energy_per_level)))
             })
             .collect()
     });
-    table.get(&template).copied().unwrap_or(0.0)
+    table.get(&template).copied().unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -5926,6 +5943,30 @@ mod tests {
     }
 
     #[test]
+    fn blitz_level_during_reboot_grows_only_the_published_maximum() {
+        let (mut world, mut mirror) = blitz_hero(100., 1000., 0.);
+        world.enable_builtin_hero_kits();
+        world.entities[0].type_id = halcyon_data::EntityTemplate::Alpha.as_raw();
+        world.tick = 60 * TICK_HZ;
+        world.apply_true_damage(1, 50000.);
+        let undead = halcyon_protocol::ActorUndeadBody { actor: 1500 }.encode();
+        mirror.observe_frame(&[impact(-50000.), undead], world.tick, 0, Some(&world));
+        let hp = world.entities.hp(0);
+        world.tick += 1;
+        world.entities.set_max_hp(0, 1150.);
+        let level = halcyon_protocol::LevelUpBody {
+            actor: 1500,
+            operand: 1,
+        }
+        .encode_padded();
+        mirror.observe_frame(&[level], world.tick, 0, Some(&world));
+        let actor = mirror.get(1).unwrap();
+        assert_eq!(actor.hero.as_ref().unwrap().published_max_hp, 1150.);
+        assert_eq!(actor.last_known_hp, hp);
+        assert_reconciled(&world, &mut mirror);
+    }
+
+    #[test]
     fn blitz_reboot_absorbs_later_hits_without_a_second_hp_delta() {
         let (mut world, mut mirror) = blitz_hero(100., 1000., 0.);
         world.enable_builtin_hero_kits();
@@ -5986,6 +6027,32 @@ mod tests {
     }
 
     #[test]
+    fn aral_hidden_level_grows_observed_energy_without_reading_the_private_balance() {
+        let mut world = World::new(3, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        let template = halcyon_data::EntityTemplate::Celeste.as_raw();
+        world.entities[0].type_id = template;
+        world.entities.set_max_energy(0, 986.);
+        world.entities.set_energy(0, 25.);
+        for (before, after) in [(954., 986.), (477., 493.), (0., 0.)] {
+            let mut spawn = HeroSpawnBody::new(u32::from(template), 0, 1500, 1, 17);
+            spawn.hp = 100.;
+            (spawn.energy, spawn.max_energy) = (before, 954.);
+            let mut mirror = ClientActorMirror::default();
+            mirror.observe_declaration(&spawn.encode(), 0, false);
+            let level = halcyon_protocol::LevelUpBody {
+                actor: 1500,
+                operand: 1,
+            };
+            mirror.observe_frame(&[level.encode_padded()], 1, 0, Some(&world));
+            let actor = mirror.get(1).unwrap();
+            assert!(!actor.visible);
+            assert_eq!(actor.last_known_energy, after);
+        }
+    }
+
+    #[test]
     fn aral_hidden_level_is_already_in_the_hp_balance_on_reveal() {
         let mut world = World::new(3, 6);
         world.use_six_human_roster().unwrap();
@@ -6013,7 +6080,7 @@ mod tests {
     #[test]
     fn blitz_level_while_dead_changes_capacity_without_healing() {
         let (mut world, mut mirror) = blitz_hero(0., 1000., 0.);
-        let maximum = 1000. + hero_hp_per_level(world.entities[0].type_id);
+        let maximum = 1000. + hero_pool_growth(world.entities[0].type_id).0;
         world.entities.set_max_hp(0, maximum);
         let level = halcyon_protocol::LevelUpBody {
             actor: 1500,
@@ -6028,7 +6095,7 @@ mod tests {
     #[test]
     fn blitz_upgrade_resizes_before_the_same_tick_level() {
         let (mut world, mut mirror) = blitz_hero(425., 1000., 0.);
-        let gain = hero_hp_per_level(world.entities[0].type_id);
+        let gain = hero_pool_growth(world.entities[0].type_id).0;
         let stat = halcyon_sim::NativeItemStat::Health;
         let upgrade = [-150., 450.].map(|value| {
             AttributeChange {
@@ -6056,7 +6123,7 @@ mod tests {
     #[test]
     fn blitz_level_includes_a_pulse_from_the_same_frame_once() {
         let (mut world, mut mirror) = blitz_hero(700.0, 1000.0, 0.0);
-        let gain = hero_hp_per_level(world.entities[0].type_id);
+        let gain = hero_pool_growth(world.entities[0].type_id).0;
         world.entities.set_max_hp(0, 1000.0 + gain);
         let expected = 700.0 + 700.0 * (gain / 1000.0) + 5.0;
         world.entities.set_hp(0, expected);

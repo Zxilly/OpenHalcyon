@@ -404,6 +404,7 @@ impl Room {
         stage_pre_cast_flask_energy(&events, &mut seat_frames);
         if self.world.is_5v5_enabled() {
             stage_pre_level_cast_energy(&events, &mut seat_frames);
+            stage_pre_level_damage(&events, &mut seat_frames);
         }
         defer_post_level_energy_sets(&self.world, &mut seat_frames);
         aral::retire_boomstick_timer(self, &mut seat_frames);
@@ -1576,6 +1577,59 @@ fn stop_merciless_pursuit_on_arrival(
                     world.entities.position(index),
                 ),
             );
+        }
+    }
+}
+
+/// Moving progress ahead of a cast also moves the client's proportional
+/// health growth. Keep damage already taken on the old maximum ahead of
+/// that growth. Match only impacts this seat actually received.
+fn stage_pre_level_damage(events: &[Event], frames: &mut [crate::replication::SeatTickFrame]) {
+    use crate::replication::messages::wire_id;
+    use halcyon_protocol::{ImpactBody, LevelUpBody, Opcode};
+    use halcyon_sim::ProgressionEvent;
+
+    for frame in frames {
+        let progress = &mut frame.phase2b_pre_cast_progress;
+        if progress.is_empty() {
+            continue;
+        }
+        for (index, event) in events.iter().enumerate() {
+            let Event::Combat(CombatEvent::Damage {
+                source,
+                target,
+                amount,
+                presentation,
+                ..
+            }) = *event
+            else {
+                continue;
+            };
+            let actor = u32::from(wire_id(target));
+            let Some(level) = progress.iter().position(|m| {
+                m.is(Opcode::LevelUp)
+                    && LevelUpBody::read_exact_or_padded(&m.body).is_ok_and(|b| b.actor == actor)
+            }) else {
+                continue;
+            };
+            if !events[index + 1..].iter().any(|e| {
+                matches!(e,
+                Event::Progression(ProgressionEvent::Level { id, .. }) if *id == target)
+            }) {
+                continue;
+            }
+            let damage = presentation.map_or(amount, |p| p.unclamped_hp_damage + p.absorbed);
+            let impacts = &mut frame.phase4_impacts_health;
+            if let Some(hit) = impacts.iter().position(|m| {
+                m.is(Opcode::HealthImpact)
+                    && ImpactBody::read_body(&m.body).is_ok_and(|b| {
+                        b.target == actor
+                            && b.source == u32::from(wire_id(source))
+                            && b.operand == -damage
+                    })
+            }) {
+                progress.insert(level, impacts.remove(hit));
+            }
         }
     }
 }
@@ -2908,6 +2962,37 @@ mod surrender_tail_tests {
         let actor = room.scene_views[0].mirror.get(enemy).unwrap();
         assert_eq!(actor.predicted_tick, tick + TICK_HZ);
         assert!((start.x - actor.predicted_pos.x - speed).abs() < 1e-4);
+    }
+
+    #[test]
+    fn rise_only_stages_received_damage_before_the_pre_cast_level() {
+        use halcyon_protocol::LevelUpBody;
+        use halcyon_sim::ProgressionEvent;
+        let damage = Event::Combat(CombatEvent::Damage {
+            source: 7,
+            target: 2,
+            amount: 91.63556,
+            hp: 630.,
+            presentation: None,
+            effect: Default::default(),
+            projectile: None,
+        });
+        let growth = Event::Progression(ProgressionEvent::Level { id: 2, level: 3 });
+        let hit = Message::health_impact(1501, 1506, -91.63556, 5, 1, 0);
+        let level = LevelUpBody {
+            actor: 1501,
+            operand: 1,
+        }
+        .encode_padded();
+        let other = Message::health_impact(1500, 1506, -91.63556, 5, 1, 0);
+        let mut frames = [crate::replication::SeatTickFrame {
+            phase2b_pre_cast_progress: vec![level.clone()],
+            phase4_impacts_health: vec![other.clone(), hit.clone(), hit.clone()],
+            ..Default::default()
+        }];
+        stage_pre_level_damage(&[damage.clone(), growth, damage], &mut frames);
+        assert_eq!(frames[0].phase2b_pre_cast_progress, [hit.clone(), level]);
+        assert_eq!(frames[0].phase4_impacts_health, [other, hit]);
     }
 
     #[test]
