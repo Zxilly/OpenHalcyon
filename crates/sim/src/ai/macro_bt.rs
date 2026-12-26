@@ -855,13 +855,18 @@ impl Room<'_> {
                 .map(|(id, pos)| (Some(id), pos))
         };
 
-        // A bot without smart recall still needs a way home when critically
-        // hurt. Require a quiet retreat, not just a momentary loss of sight.
+        // Losing sight of an attacker doesn't stop incoming projectiles or DoTs.
         // Rise c65272bb: last damage at 113.216, Withdraw at 116.734.
-        let emergency_recall = hp_ratio < profile.retreat_hp_threshold
-            && threat.total_threat == 0.
-            && self.hero_buffs_5v5(hero.id).is_some_and(|buffs| {
-                self.tick.saturating_sub(buffs.last_combat_tick) >= 3 * crate::TICK_HZ
+        // Zero is the initial combat clock, so a fresh smart bot can recall immediately.
+        let can_recall = self
+            .hero_buffs_5v5(hero.id)
+            .map_or(profile.smart_recall, |buffs| {
+                let quiet = self.tick.saturating_sub(buffs.last_combat_tick) >= 3 * TICK_HZ;
+                if profile.smart_recall {
+                    buffs.last_combat_tick == 0 || quiet
+                } else {
+                    quiet && hp_ratio < profile.retreat_hp_threshold && threat.total_threat == 0.
+                }
             });
 
         MacroContext {
@@ -872,7 +877,7 @@ impl Room<'_> {
             hp_ratio,
             at_fountain,
             supports_recall: !matches!(self.layout, Layout::Aral { .. } | Layout::Validation),
-            can_recall: profile.smart_recall || emergency_recall,
+            can_recall,
             retreat_hp_threshold: profile.retreat_hp_threshold,
             threatened_retreat_hp_threshold: profile.threatened_retreat_hp_threshold,
             teamfight_min_hp_ratio: profile.teamfight_min_hp_ratio,
@@ -957,6 +962,33 @@ mod tests {
     use super::*;
     use crate::World;
     use halcyon_data::BotDifficulty;
+
+    #[test]
+    fn smart_recall_waits_for_the_last_hit_after_an_interrupt() {
+        use crate::Command;
+
+        let mut w = World::new(44, 0);
+        w.use_sovereigns_rise_5v5(None).unwrap();
+        w.set_bot_difficulty(Some(BotDifficulty::VeryHard));
+        let hero = w.entities[0].id;
+        let attacker = w.entities[1].id;
+        w.entities.set_position(0, Position { x: -2.85, y: 29.77 });
+        w.entities.set_hp(0, w.entities.max_hp(0) * 0.28);
+        assert_eq!(w.decide(0), Command::Recall);
+
+        w.tick = 90 * TICK_HZ;
+        w.command(hero, Command::Recall).unwrap();
+        w.tick += 1;
+        w.on_5v5_damage(attacker, hero, &mut vec![]);
+        assert!(w.hero_5v5_status(hero).unwrap().recalling_until.is_none());
+        assert_ne!(w.decide(0), Command::Recall);
+        w.tick += TICK_HZ;
+        w.on_5v5_damage(attacker, hero, &mut vec![]);
+        w.tick += 3 * TICK_HZ - 1;
+        assert_ne!(w.decide(0), Command::Recall);
+        w.tick += 1;
+        assert_eq!(w.decide(0), Command::Recall);
+    }
 
     #[test]
     fn very_easy_only_recalls_after_a_safe_critical_retreat_on_rise() {
