@@ -1,6 +1,6 @@
 //! Casual ARAL uses the Fold store (452). The HUD icon outlives individual
 //! purchase grants. The separate respawn speed effect can end on contact.
-use crate::replication::{Batch, SeatTickFrame, messages::wire_id};
+use crate::replication::{Batch, SeatTickFrame, messages::wire_id, slots::tower_aggro::View};
 use crate::{Message, Opcode, Room};
 use halcyon_data::EntityTemplate;
 use halcyon_protocol::{
@@ -51,6 +51,13 @@ struct Keeper {
     position: Position,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VisitKind {
+    Ordinary,
+    Respawn,
+    DepartedRespawn,
+}
+
 #[derive(Clone, Copy)]
 struct Visit {
     icon: u32,
@@ -59,7 +66,20 @@ struct Visit {
     stage_due: u64,
     keeper_due: u64,
     opening_pad: Option<Position>,
-    public_respawn: bool,
+    kind: VisitKind,
+}
+
+impl Visit {
+    fn cancel(self, actor: u32) -> Message {
+        BuffMutation {
+            target: actor,
+            instance: self.icon,
+            change: BuffChange::Cancel,
+            padding: &[],
+        }
+        .to_message()
+        .expect("cancel the declared ARAL shop icon")
+    }
 }
 
 #[derive(Default)]
@@ -95,6 +115,22 @@ pub(crate) fn interruption(events: &[Event], index: usize) -> Option<u32> {
 }
 
 impl State {
+    fn witnessed(&self, index: usize, tick: u64) -> Option<Visit> {
+        self.visits[index].filter(|visit| tick < visit.expires)
+    }
+
+    fn witnessed_respawn(&self, index: usize, tick: u64) -> Option<Visit> {
+        self.witnessed(index, tick)
+            .filter(|visit| visit.kind != VisitKind::Ordinary)
+    }
+
+    /// Use the seat's last public grant, never the masked roster position.
+    /// The icon outlasts departure until the final permission lapses.
+    pub(crate) fn respawn_icon(&self, index: usize, tick: u64) -> Option<Message> {
+        let visit = self.witnessed_respawn(index, tick)?;
+        Some(shop_icon(visit.source, visit.source, visit.icon, false))
+    }
+
     /// All fifteen 0445s name the first observed 253, including two
     /// cancellations of the same instance in 07 #32201 and #32218.
     pub(crate) fn cancel_speed(&self, id: u32) -> Option<Message> {
@@ -221,7 +257,7 @@ fn begin(
         stage_due: tick + STAGE_INTERVAL - tick % STAGE_INTERVAL,
         keeper_due: tick + KEEPER_INTERVAL,
         opening_pad,
-        public_respawn: false,
+        kind: VisitKind::Ordinary,
     };
     (visit, [permission, notification])
 }
@@ -345,8 +381,9 @@ pub(crate) fn opening(room: &mut Room, seat: usize, initial: bool, out: &mut Bat
         // Only this seat's last witnessed pulse extends an off-pad icon.
         // Rejoining neither renews the permission nor restarts its timer.
         if !on_pad
-            && let Some(visit) = room.scene_views[seat].aral_shop.visits[index]
-            && room.world.tick < visit.expires
+            && let Some(visit) = room.scene_views[seat]
+                .aral_shop
+                .witnessed(index, room.world.tick)
         {
             effects.push(shop_icon(actor, visit.source, visit.icon, false));
             state.visits[index] = Some(visit);
@@ -547,7 +584,7 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
                 }
                 let first = recharge(room, actor, ARAL_RECHARGE_TICKS);
                 let (mut visit, [access, icon]) = begin(room, actor, actor, None);
-                visit.public_respawn = true;
+                visit.kind = VisitKind::Respawn;
                 // 8033dd36 #39767..69 resets the persistent Amael
                 // meter between the respawn and the recharge grant.
                 let after = i + 1;
@@ -593,7 +630,7 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
             // the respawn visit. Leaving ends this exception to fog, even
             // if the hero walks back before the last permission expires.
             let respawn_pad = active
-                .filter(|v| v.public_respawn && room.world.entities.hp(index) > 0.)
+                .filter(|v| v.kind == VisitKind::Respawn && room.world.entities.hp(index) > 0.)
                 .map(|_| room.world.entities.position(index))
                 .filter(|&p| room.world.in_spawn_stage(team, p));
             let at = pad.or(respawn_pad).or_else(|| {
@@ -653,19 +690,70 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
             } else if let Some(visit) = active
                 && tick >= visit.expires
             {
-                out.push(
-                    BuffMutation {
-                        target: actor,
-                        instance: visit.icon,
-                        change: BuffChange::Cancel,
-                        padding: &[],
-                    }
-                    .to_message()
-                    .expect("cancel the declared ARAL shop icon"),
-                );
+                out.push(visit.cancel(actor));
                 room.scene_views[seat].aral_shop.visits[index] = None;
-            } else if let Some(visit) = &mut room.scene_views[seat].aral_shop.visits[index] {
-                visit.public_respawn = false;
+            } else if let Some(visit) = &mut room.scene_views[seat].aral_shop.visits[index]
+                && visit.kind == VisitKind::Respawn
+            {
+                visit.kind = VisitKind::DepartedRespawn;
+            }
+        }
+    }
+    if !room.observers.is_empty() {
+        let icons = RespawnIcons::capture(room);
+        room.project_observer_scenes(|view| {
+            let mut batch = Batch::new();
+            icons.sync(view, &mut batch);
+            (!batch.is_empty()).then_some(batch)
+        });
+    }
+}
+
+/// A public respawn has one internal grant per receiving seat. Use one
+/// witnessed handle for spectators, both at attachment and on later ticks.
+pub(crate) struct RespawnIcons([Recipient; super::SEATS]);
+
+#[derive(Clone, Copy)]
+enum Recipient {
+    Dead,
+    Living(Option<Visit>),
+}
+
+impl RespawnIcons {
+    pub(crate) fn capture(room: &Room) -> Self {
+        Self(std::array::from_fn(|index| {
+            if room.world.entities.hp(index) <= 0. {
+                return Recipient::Dead;
+            }
+            let visit = room
+                .scene_views
+                .iter()
+                .find_map(|view| view.aral_shop.witnessed_respawn(index, room.world.tick));
+            Recipient::Living(visit)
+        }))
+    }
+
+    pub(crate) fn sync(&self, view: &mut View, out: &mut Batch) {
+        for (index, &recipient) in self.0.iter().enumerate() {
+            let id = index as u32 + 1;
+            let prior = view.aral_shop.visits[index].take();
+            // ActorDeath clears 173 on its own, as it does for the seat.
+            let Recipient::Living(next) = recipient else {
+                continue;
+            };
+            if !view.knows(id) {
+                continue;
+            }
+            view.aral_shop.visits[index] = next;
+            if prior.map(|v| v.icon) == next.map(|v| v.icon) {
+                continue;
+            }
+            let actor = u32::from(wire_id(id));
+            if let Some(visit) = prior {
+                out.push(visit.cancel(actor));
+            }
+            if let Some(visit) = next {
+                out.push(shop_icon(actor, visit.source, visit.icon, false));
             }
         }
     }

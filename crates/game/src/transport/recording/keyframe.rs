@@ -378,6 +378,16 @@ impl Snapshot {
                     };
                     messages::append_hero_snapshot_for(&mut actors, &room.world, actor, target);
                     fold_blitz::append_blitz_score_snapshot(&mut actors, actor);
+                    // Visible recipients get the recorded effect below. A public
+                    // ARAL respawn also grants 173 without granting sight. Freeze
+                    // the visit before the boundary tick can cancel its handle.
+                    if aral
+                        && !in_sight
+                        && actor.hp() > 0.
+                        && let Some(icon) = view.aral_shop.respawn_icon(index, room.world.tick)
+                    {
+                        actors.push(icon);
+                    }
                     if aral && in_sight {
                         // Only the local caster loses its own input history on
                         // seek. Other seats keep their observed effects only.

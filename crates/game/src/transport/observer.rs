@@ -503,6 +503,7 @@ async fn client(
         r.ability_wire.resume_sight(&r.world, &view, None, &mut b);
         if matches!(scene, Some(tower_aggro::ObserverScene::Aral(_))) {
             view.observer_guard_links(&r.world, &mut b);
+            aral::shop::RespawnIcons::capture(&r).sync(&mut view, &mut b);
         } else {
             r.solo_structure_snapshot.append(&mut b);
         }

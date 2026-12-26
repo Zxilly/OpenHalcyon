@@ -2,6 +2,7 @@
 use super::*;
 use crate::host::manager::Rooms;
 use crate::protocol_invariants_tests::confirm_seeded_solo_room;
+use crate::transport::observer::SpectatorHistory;
 use crate::transport::sync_equivalence_tests::{Client, aral_room_with_heroes};
 use halcyon_protocol::ModifyAbilityChargesBody;
 use halcyon_sim::{AbilitySlot, CastTarget, Command, Position};
@@ -54,6 +55,191 @@ async fn openings(rooms: &Rooms, client: &Client, queue: KnownQueue, tick: u64) 
     let observer = history.lock().unwrap().frames[0].batch.clone();
     let reconnect = Client::from_room(queue, rooms.clone(), client.room.clone());
     [seek, observer, reconnect.history[0].1.clone()]
+}
+
+fn kill_lance(client: &mut Client) {
+    let tick = {
+        let mut room = client.room.lock().unwrap();
+        let events = room.world.apply_true_damage(2, 100_000.);
+        assert_eq!(room.world.entities.hp(1), 0.);
+        room.tick_with_command_events(events);
+        room.world.tick
+    };
+    client.drain(tick);
+}
+
+fn fogged_respawn() -> (Rooms, Client) {
+    let (rooms, room) =
+        aral_room_with_heroes(SEED, ["Lance", "Lance", "Ardan", "Gwen", "Lyra", "Ringo"]);
+    {
+        let mut r = room.lock().unwrap();
+        r.world.tick = 35 * TICK_HZ;
+        for i in 0..aral::SEATS {
+            r.world.entities[i].bot = false;
+            r.world.entities.set_position(
+                i,
+                Position {
+                    x: if i % 2 == 0 { -20. } else { -18. },
+                    y: 0.,
+                },
+            );
+        }
+        r.world.entities.set_ability_ranks(1, [1, 1, 1]);
+    }
+    let mut client = Client::from_room(KnownQueue::CasualAral, rooms.clone(), room);
+    client.step(&[]);
+    kill_lance(&mut client);
+    leave_pad(&client);
+    while client.history.last().unwrap().0 < 990 {
+        client.step(&[]);
+    }
+    (rooms, client)
+}
+
+fn leave_pad(client: &Client) {
+    client
+        .room
+        .lock()
+        .unwrap()
+        .world
+        .entities
+        .set_position(1, Position { x: 40., y: 0. });
+}
+
+fn icons(batch: &[Message]) -> Vec<u32> {
+    batch
+        .iter()
+        .filter_map(|m| match m.fields() {
+            Ok(Fields::BuffApplication(g))
+                if g.prefix.target == 1501
+                    && g.prefix.definition == BuffDefinition::ShopCanShopIcon.as_raw() =>
+            {
+                assert!(m.is(Opcode::ApplyBuffCompact));
+                assert_eq!((g.prefix.source, g.prefix.duration_bits), (1501, 0xbc00));
+                Some(g.prefix.instance)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+async fn check_shop(rooms: &Rooms, client: &Client, tick: u64, present: bool) {
+    // ff8a37e1 #19063..19411 retains the compact 043E through pulse seven.
+    let mut live = Vec::new();
+    for (at, batch) in &client.history {
+        for icon in icons(batch) {
+            assert_eq!((*at, icon), (950, 100010));
+            live.push(icon);
+        }
+        for m in batch {
+            if matches!(m.fields(), Ok(Fields::ActorDeath { victim: 1501, .. })) {
+                live.clear();
+            } else if m.is(Opcode::CancelBuff)
+                && let Some(change) = m.buff_mutation()
+            {
+                live.retain(|&id| id != change.instance);
+            }
+        }
+    }
+    assert_eq!(live, if present { vec![100010] } else { vec![] });
+    let [seek, observer, reconnect] = openings(rooms, client, KnownQueue::CasualAral, tick).await;
+    assert_eq!(icons(&reconnect), live, "reconnect");
+    assert_eq!(icons(&seek), live, "seek");
+    assert_eq!(
+        icons(&observer),
+        if present { vec![7045] } else { vec![] },
+        "spectator wire handle"
+    );
+}
+
+#[tokio::test]
+async fn aral_fogged_respawn_icon_survives_pulse_seven_in_all_openings() {
+    let (rooms, client) = fogged_respawn();
+    check_shop(&rooms, &client, 990, true).await;
+}
+
+async fn watch_shop(
+    rooms: &Rooms,
+    client: &Client,
+) -> (tokio::net::TcpStream, Arc<Mutex<SpectatorHistory>>) {
+    let id = {
+        let mut room = client.room.lock().unwrap();
+        room.tutorial_paused = true;
+        room.id
+    };
+    let (socket, history) = rooms.attach_test_spectator(id).await;
+    client.room.lock().unwrap().tutorial_paused = false;
+    assert_eq!(icons(&history.lock().unwrap().frames[0].batch), [7045]);
+    (socket, history)
+}
+
+fn spectator_cancels(history: &Mutex<SpectatorHistory>) -> Vec<u64> {
+    history
+        .lock()
+        .unwrap()
+        .frames
+        .iter()
+        .flat_map(|frame| {
+            frame
+                .batch
+                .iter()
+                .filter(|m| m.is(Opcode::CancelBuff))
+                .filter_map(Message::buff_mutation)
+                .filter(|m| m.target == 1501 && m.instance == 7045)
+                .map(move |_| frame.tick)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn aral_fogged_respawn_icon_ends_at_last_permission_in_all_openings() {
+    let (rooms, mut client) = fogged_respawn();
+    let (_socket, history) = watch_shop(&rooms, &client).await;
+    leave_pad(&client);
+    for _ in 0..29 {
+        client.step(&[]);
+    }
+    assert_eq!(client.history.last().unwrap().0, 1019);
+    // The checkpoint precedes the delta stamped with the same tick.
+    let before =
+        Snapshot::capture(&client.room.lock().unwrap(), 0, 1020).render_timeline(&client.history);
+    assert_eq!(icons(&before), [100010]);
+    client.step(&[]);
+    assert_eq!(spectator_cancels(&history), [1020]);
+    check_shop(&rooms, &client, 1020, false).await;
+}
+
+#[tokio::test]
+async fn aral_fogged_respawn_icon_ends_on_death_in_all_openings() {
+    let (rooms, mut client) = fogged_respawn();
+    // During 253 the platform protection also follows the hero off-pad.
+    // Let it lapse while 174 still renews, then leave and take lethal damage.
+    for _ in 0..halcyon_sim::ARAL_RESPAWN_SPEED_TICKS {
+        client.step(&[]);
+    }
+    let (_socket, history) = watch_shop(&rooms, &client).await;
+    leave_pad(&client);
+    client.step(&[]);
+    kill_lance(&mut client);
+    assert!(
+        BuffDefinition::ShopCanShopIcon
+            .native_flags()
+            .cleared_by_death()
+    );
+    assert!(history.lock().unwrap().frames.iter().any(|frame| {
+        frame
+            .batch
+            .iter()
+            .any(|m| matches!(m.fields(), Ok(Fields::ActorDeath { victim: 1501, .. })))
+    }));
+    assert!(spectator_cancels(&history).is_empty());
+    check_shop(
+        &rooms,
+        &client,
+        992 + halcyon_sim::ARAL_RESPAWN_SPEED_TICKS,
+        false,
+    )
+    .await;
 }
 
 #[tokio::test]
