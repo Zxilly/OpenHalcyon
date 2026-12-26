@@ -2437,6 +2437,9 @@ SPELL_REVEAL = 62
 SPELL_REVEAL_DURATION = 0x3E00
 ARAL_RED_MIST, ARAL_RED_MIST_TAIL = 579, 580
 ARAL_RALLY_SPEED = 1164
+ARAL_PLATFORM_SECONDS = 20.
+ARAL_PLATFORM_SPEED = 4.
+ARAL_PLATFORM_CONTROLLER = struct.pack(">H16x", 1)
 ARAL_FLAT_SPEED_REWARD, ARAL_BARRIER_REWARD = 21, 347
 ARAL_ALPHA_REFRESH = 689
 ARAL_SIGIL, ARAL_MINE, ARAL_WAVE = 272, 438, 343
@@ -2515,6 +2518,10 @@ class AralEvidence:
         self.ion_hits = set()
         self.rallies = defaultdict(list)
         self.platform = defaultdict(list)
+        self.platform_controller = {}
+        self.platform_pulse = {}
+        self.pending_platform_seeks = {}
+        self.platform_seeks = {}
         self.anchors = {}
         self.paired_at = {}
         self.viewer_team = None
@@ -2542,7 +2549,10 @@ class AralEvidence:
         ci, t, op, b = records[i]
         if op == OP_SCENE_SETTINGS and ci and b[:64] == ARAL_MODE:
             self.checkpoint = ci, t
+            self.pending_platform_seeks.clear()
         elif op == OP_SCENE_LOADED_DISMISS:
+            if self.checkpoint == (ci, t):
+                self.platform_seeks.update(self.pending_platform_seeks)
             self.checkpoint = None
         if op == OP_MATCH_SETTINGS:
             self.viewer_team = None
@@ -2601,6 +2611,8 @@ class AralEvidence:
         elif op in (OP_ACTOR_DEAD, OP_ACTOR_DEATH, OP_ACTOR_RESPAWN):
             self.points.pop(aral_actor(b), None)
             self.weapon.pop(aral_actor(b), None)
+            self.platform_controller.pop(aral_actor(b), None)
+            self.platform_pulse.pop(aral_actor(b), None)
         elif op == OP_PLAY_PT_ABILITY and zero_padded(b, 17):
             self.points[aral_actor(b)] = (t, b[16])
             if self.templates.get(aral_actor(b)) == ARAL_MALENE:
@@ -2612,6 +2624,10 @@ class AralEvidence:
         elif op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF) and len(b) >= 8:
             key = struct.unpack_from(">II", b)
             previous = self.grants.pop(key, None)
+            if previous and previous[0] == ActionBoosts.MATCH_START:
+                self.platform_pulse.pop(key[0], None)
+                if self.platform_controller.get(key[0]) == key[1]:
+                    self.platform_controller.pop(key[0])
             if (op == OP_CANCEL_BUFF and previous and previous[:2] == (ARAL_RED_MIST, key[0])
                     and zero_padded(b, 8)):
                 self.channel_end = (ci, t, i, *key)
@@ -2654,8 +2670,24 @@ class AralEvidence:
             # 15s are already excluded by the spawn gate. The remaining
             # 5s still decay outside StatBlock[18] (maps/aral.rs).
             if (source == target and definition == ActionBoosts.MATCH_START
-                    and 0 < duration <= 20. and instance):
+                    and 0 < duration <= ARAL_PLATFORM_SECONDS and instance):
                 self.platform[target].append((t, duration))
+                # A seek retains the original controller handle but its
+                # deadline belongs to the latest full live platform pulse.
+                if (op == OP_APPLY_BUFF_EXTENDED and t == 0 and not ci
+                        and duration == ARAL_PLATFORM_SECONDS
+                        and b[ARAL_GRANT.size:] == ARAL_PLATFORM_CONTROLLER):
+                    self.platform_controller[target] = instance
+                elif op == OP_APPLY_BUFF_COMPACT and aral_grant(b):
+                    if self.checkpoint == (ci, t):
+                        pulse = self.platform_pulse.get(target)
+                        if (self.platform_controller.get(target) == instance
+                                and previous and previous[:2] == (definition, source)
+                                and pulse is not None and 0 < t - pulse < ARAL_PLATFORM_SECONDS
+                                and struct.pack(">e", ARAL_PLATFORM_SECONDS - (t - pulse)) == b[8:10]):
+                            self.pending_platform_seeks[target, tick_start(t)] = pulse
+                    elif duration == ARAL_PLATFORM_SECONDS and simulation_tick(t) is not None:
+                        self.platform_pulse[target] = t
             # b98d3255 #17472..18701. Each pulse refreshes a decaying
             # 2.5 u/s client-local boost, even after the dash is consumed.
             if (template == ARAL_INARA and definition == ARAL_RALLY_SPEED and duration in (7., 8., 9.)
@@ -2841,7 +2873,17 @@ class AralEvidence:
         # Both use the same local speed bucket. The larger integral
         # is a conservative lower bound when the curves cross.
         return max(self.pulse_distance(self.rallies.get(actor, ()), start, end, 2.5),
-                   self.pulse_distance(self.platform.get(actor, ()), start, end, 4., 20.))
+                   self.pulse_distance(self.platform.get(actor, ()), start, end,
+                                       ARAL_PLATFORM_SPEED, ARAL_PLATFORM_SECONDS))
+
+    def platform_distance_at_seek(self, actor, start, end):
+        # ARM64 0xc9ef0c..30 clamps stat 18 before adding action speed.
+        # ARAL b98d3255 #3050, #3453..3496 and #3669: the 254 pulse
+        # decays outside that stat. Packmates is already in the flat layer.
+        pulse = self.platform_seeks.get((actor, end))
+        if pulse is None or pulse > start:
+            return 0.
+        return self.pulse_distance([(pulse, ARAL_PLATFORM_SECONDS)], start, end, ARAL_PLATFORM_SPEED)
 
     @staticmethod
     def pulse_distance(pulses, start, end, speed, full_duration=None):
@@ -5416,6 +5458,15 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             walk_dt = t1 - walk_t0
             # Opening-period walk speed check (t0 < 35s, non-dash, non-sprint, dt <= 10.5s)
             if t0 < 35.0 and dt <= 10.5 and walk_dt >= 0.45:
+                local = 0.
+                if op1 == "03F3" and (a, t1) in checkpoint_samples:
+                    platform = aral.platform_distance_at_seek(a, walk_t0, t1)
+                    # Keep testing the entire segment. Only separate a
+                    # proven local contribution within the advertised walk
+                    # budget. Any unexplained excess faces the raw cap.
+                    if (platform and ms0 == ms1 and
+                            dist <= avg_decl_ms(a, walk_t0, t1, seg_ms) * walk_dt + platform):
+                        local = platform
                 opening_segments.append({
                     "actor": a,
                     "hero": hero_meta[a]["name"],
@@ -5424,6 +5475,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     "dt": round(walk_dt, 3),
                     "dist": round(dist, 2),
                     "obs_speed": round(dist / walk_dt, 3),
+                    "walk_speed": round(max(0., dist - local) / walk_dt, 3),
                     "decl_ms": round(seg_ms, 3),
                 })
             # Exclude opening match-start spawn-stage boost (<32s) and spawn-platform departures (|x|>52)
@@ -5474,7 +5526,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
     fast_segments_gt10.sort(key=lambda s: -s["excess_pct"])
     max_excess_pct = max((s["excess_pct"] for s in walk_segments), default=0.0)
     max_normal_obs_speed = max((s["obs_speed"] for s in walk_segments if not s["allied_sprint"]), default=0.0)
-    max_opening_obs_speed = max((s["obs_speed"] for s in opening_segments), default=0.0)
+    max_opening_obs_speed = max((s["walk_speed"] for s in opening_segments), default=0.0)
     median_ratio = (
         sorted(s["ratio"] for s in walk_segments)[len(walk_segments) // 2]
         if walk_segments else 0.0
@@ -6326,6 +6378,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 "walk_max_excess_pct": round(max_excess_pct, 1),
                 "walk_max_normal_obs_speed": round(max_normal_obs_speed, 3),
                 "walk_max_opening_obs_speed": round(max_opening_obs_speed, 3),
+                "opening_max_including_action_speed": max((s["obs_speed"] for s in opening_segments), default=0.),
                 "stat18_max_eff_speed": round(max_stat18_eff, 3),
                 "stat18_max_eff_actor": max_stat18_actor,
                 "hero_ms18_041c_total": hero_ms18_total,

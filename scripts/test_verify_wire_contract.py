@@ -257,6 +257,48 @@ class AralWireTests(unittest.TestCase):
             self.assertAlmostEqual(e.action_distance(1500, 16., 21.), distance)
             self.assertEqual(e.action_distance(1500, 21., 30.), 0.)
 
+    def test_opening_seek_needs_the_live_platform_pulse_and_remaining_timer(self):
+        # ARAL 1102a102, Fortress has 3.9 base + 0.5 travel + 1.7 Packmates.
+        # The pre-step sample at 19.95 is 2.5 seconds past the last stop.
+        def check(*, source=1500, timer=16., handle=42, distance=22.75,
+                  cancel=False, pulse=True, flat=2.2, mode=self.scene[3],
+                  controller=True, dismiss=True):
+            def spawn(x):
+                body = bytearray(hero(259, 1500, 1, 16))
+                struct.pack_into(">f", body, 18, x)
+                struct.pack_into(">3f", body, HERO_MOVE_SPEED_OFFSET, 3.9, flat, 0.)
+                return bytes(body)
+
+            rows = [frame(0., 0x046F, mode), frame(0., 0x03F3, spawn(63.))]
+            if controller:
+                rows.append(frame(0., 0x043F, self.grant(1500, 1500, 254, 20.) + struct.pack(">H16x", 1)))
+            if pulse:
+                rows.append(frame(16., 0x043E, self.grant(1500, source, 254, 20., 43)))
+            if cancel:
+                rows.append(frame(17., 0x0445, struct.pack(">II", 1500, 43)))
+            rows.extend([frame(17.45, 0x042E, struct.pack(">Iff", 1500, 63., 0.)),
+                         frame(17.5, 0x03F8, struct.pack(">Bff", 16, 30., 0.))])
+            seek = [frame(20., 0x046F, mode), frame(20., 0x03F3, spawn(63. - distance)),
+                    frame(20., 0x043E, self.grant(1500, source, 254, timer, handle))]
+            if dismiss:
+                seek.append(frame(20., 0x0470, b"\0"))
+            with TemporaryDirectory() as tmp:
+                files = [Path(tmp) / name for name in ("0.vgr", "1.vgr")]
+                for path, chunk in zip(files, (rows, seek)):
+                    path.write_bytes(b"".join(chunk))
+                with patch("verify_wire_contract.resolve_vgr_files", return_value=("manifest:casual_aral", files)):
+                    result = verify_replay(Path(tmp))
+            return result["checks"]["abs_walk_speed_within_cap"]["pass"]
+
+        self.assertTrue(check())
+        for changes in [dict(source=1501), dict(timer=20.), dict(timer=15.95),
+                        dict(handle=43), dict(handle=44), dict(cancel=True), dict(pulse=False),
+                        dict(controller=False), dict(dismiss=False),
+                        dict(mode=bytes(69)), dict(flat=.5), dict(flat=3.7),
+                        dict(distance=24.)]:
+            with self.subTest(**changes):
+                self.assertFalse(check(**changes))
+
     def test_attack_anchor_requires_both_self_reveals(self):
         for actor, selector, df, allowed in [(1500, 10, 66, True), (1501, 10, 66, False),
                                               (1500, 5, 66, False), (1500, 10, 61, False)]:
