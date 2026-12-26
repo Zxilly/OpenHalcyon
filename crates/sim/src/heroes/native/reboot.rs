@@ -224,13 +224,11 @@ impl crate::Room<'_> {
     }
 }
 
-// Alpha's native perk parameters are separate from her A/B/C ability tables.
+// The perk recharges on C's native curve even before the first point in C.
 fn cooldown(actors: &Actors<'_>, index: usize) -> f32 {
-    let base = match actors.ability_ranks(index)[AbilitySlot::C.idx()] {
-        0 | 1 => 85.,
-        2 => 75.,
-        _ => 65.,
-    };
+    const RECHARGE: [f32; 5] = crate::heroes::kits::native_cd("Ability__Alpha__C").ranks;
+    let rank = actors.ability_ranks(index)[AbilitySlot::C.idx()];
+    let base = RECHARGE[usize::from(rank.clamp(1, 3) - 1)];
     crate::combat::apply_linear_cdr(base, actors[index].item_stats.cooldown)
 }
 
@@ -460,6 +458,15 @@ mod tests {
 
     use crate::World;
     use crate::ecs::score::DamageSchool;
+    #[test]
+    fn recharge_uses_the_last_learned_c_rank_or_rank_one() {
+        let mut world = World::new(11, 6);
+        for (rank, seconds) in [(0, 85.), (1, 85.), (2, 75.), (3, 65.)] {
+            world.entities.set_ability_ranks(0, [1, 1, rank]);
+            assert_eq!(cooldown(&world.entities, 0), seconds);
+        }
+    }
+
     #[test]
     fn aral_reboot_drains_and_recharges_against_a_frozen_deadline() {
         let mut world = World::new(11, 6);

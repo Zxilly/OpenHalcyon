@@ -1113,7 +1113,10 @@ pub(super) static GRACE: HeroKitSpec = HeroKitSpec::new(
     slot(T::Grace, S::A, CastTargeting::TargetEnemy)
         .with_passive(
             BuffStatKind::DamageReduction,
-            ValueSpec::var("PASSIVE_DR", [0.08; 5]),
+            ValueSpec {
+                clamp_max: 0.2,
+                ..ValueSpec::var_cp("PASSIVE_DR", [0.08; 5], 0.0005)
+            },
         )
         .with_charges(ValueSpec::constant(1.0), ValueSpec::zero())
         .with_exec(grace_a_cast),
@@ -2060,12 +2063,13 @@ pub(crate) fn viola_harmony(room: &crate::Room<'_>, caster: usize, rank: u8) -> 
     let book = room.abilities.hero_kits.as_ref();
     let actor = &room.entities[caster];
     let var = |name, ranks| {
-        let value = ValueSpec::var(name, ranks);
-        let inputs = EvalInputs::default();
-        match book {
-            Some(book) => book.eval_value(actor.type_id, "Ability__Viola__A", rank, value, inputs),
-            None => value.eval_fallback(rank, inputs),
-        }
+        ValueSpec::var(name, ranks).resolve(
+            book,
+            actor.type_id,
+            "Ability__Viola__A",
+            rank,
+            EvalInputs::default(),
+        )
     };
     let base = var("BARRIER_AMOUNT", [50., 85., 120., 155., 225.]);
     let ratio = var("BARRIER_HEALTH_RATIO", [0.07; 5]);

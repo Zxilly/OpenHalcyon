@@ -1478,11 +1478,9 @@ fn krul_c_cast(
             .round()
             .clamp(1.0, 12.0) as u8
     } else {
-        match rank {
-            1 => 2,
-            2 => 3,
-            _ => 4,
-        }
+        ctx.vars("Ability__Krul__C", rank)
+            .var3("Stacks Applied", [2., 3., 4.])
+            .round() as u8
     };
     let d_mult = ctx.talent_dmg_mult(slot);
     let (dmg, stun, slow_dur) = {

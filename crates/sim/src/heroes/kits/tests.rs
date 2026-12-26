@@ -15,6 +15,153 @@ use crate::heroes::talents::{
 };
 use crate::{Command, Event, Kind, Position, World};
 
+#[test]
+fn native_phase_delays_stay_separate_from_button_windups() {
+    for (ab, phase, windup) in [
+        (&super::ALPHA.a, 0.1, 0.4),
+        (&super::ALPHA.c, 0.5, 0.),
+        (&super::BAPTISTE.c, 0.7, 0.),
+        (&super::IDRIS.c, 0.2, 0.),
+        (&super::LANCE.c, 0.3, 0.),
+        (&super::MAGNUS.c, 1., 0.),
+    ] {
+        let meta = halcyon_data::ability_table::native_ability(ab.ability_id).unwrap();
+        assert_eq!(meta.startup.unwrap(), [phase; 5], "{}", ab.ability_id);
+        assert_eq!(ab.startup.ranks, [windup; 5], "{}", ab.ability_id);
+    }
+}
+
+#[test]
+fn native_passives_and_ammo_resolve_every_bound_rank_before_fallback() {
+    use crate::heroes::engine::EvalInputs;
+    let book = HeroKitBook::load(GameData::builtin()).unwrap().unwrap();
+    let mut checked = [0; 3];
+    for hero in all_specs() {
+        for ab in [&hero.a, &hero.b, &hero.c] {
+            for (idx, value) in [
+                ab.passive_bonus.map(|(_, v)| v),
+                Some(ab.charges),
+                Some(ab.between_charges_cd),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let Some(value) = value else { continue };
+                let Some(name) = value.var_name else { continue };
+                let Some(row) = book
+                    .hero_by_type(hero.type_id)
+                    .and_then(|h| h.abilities.get(ab.ability_id))
+                    .and_then(|a| a.vars.get(name))
+                else {
+                    // Skye C has no CHARGES row in the shipped table.
+                    assert_eq!((ab.ability_id, name), ("Ability__Skye__C", "CHARGES"));
+                    continue;
+                };
+                assert!(!row.ranks.is_empty());
+                for (i, base) in row.ranks.iter().enumerate() {
+                    let rank = i as u8 + 1;
+                    assert_eq!(*base, value.ranks[i], "{}", ab.ability_id);
+                    for cp in [0., 100., 500.] {
+                        let inputs = EvalInputs {
+                            cp,
+                            ..Default::default()
+                        };
+                        assert_eq!(
+                            value.resolve(Some(&book), hero.type_id, ab.ability_id, rank, inputs),
+                            value.resolve(None, hero.type_id, ab.ability_id, rank, inputs),
+                            "{} {name}",
+                            ab.ability_id
+                        );
+                    }
+                }
+                checked[idx] += 1;
+            }
+        }
+    }
+    assert_eq!(checked, [6, 3, 3]);
+}
+
+#[test]
+fn loaded_ammo_passive_and_recast_interval_reach_the_live_kit() {
+    let mut book = HeroKitBook::load(GameData::builtin()).unwrap().unwrap();
+    for (hero, slot, name, value) in [
+        (&super::BARON, &super::BARON.a, "Charges", 3.),
+        (
+            &super::BARON,
+            &super::BARON.c,
+            "Passive Attack Range Bonus",
+            0.75,
+        ),
+        (&super::REZA, &super::REZA.b, "COOLDOWN2", 0.75),
+    ] {
+        let ability = book
+            .heroes
+            .get_mut(hero.hero_id)
+            .unwrap()
+            .abilities
+            .get_mut(slot.ability_id)
+            .unwrap();
+        ability.vars.get_mut(name).unwrap().ranks[0] = value;
+    }
+    let (mut world, actor, ..) = prepare_hero_matchup(&super::BARON, 81);
+    std::sync::Arc::make_mut(&mut world.abilities).hero_kits = Some(book);
+    world.entities.set_ability_ranks(0, [1, 1, 1]);
+    assert_eq!(
+        world.ability_charge_capacity(actor, AbilitySlot::A),
+        Some(3)
+    );
+    assert_eq!(world.kit_bonus_stats(0).attack_range, 0.75);
+    world.entities[0].type_id = super::REZA.type_id;
+    world
+        .command(
+            actor,
+            Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::Point(Position { x: 27., y: 0. }),
+            },
+        )
+        .unwrap();
+    for _ in 0..crate::TICK_HZ {
+        if world.step().iter().any(|e| matches!(e, Event::Combat(CombatEvent::Cast { source, slot: AbilitySlot::B, .. }) if *source == actor)) {
+            assert_eq!(world.entities.cooldown(0)[1], world.tick + 15);
+            return;
+        }
+    }
+    panic!("Reza did not release B");
+}
+
+#[test]
+fn krul_projectile_snapshots_the_loaded_stack_count_at_each_rank() {
+    use crate::heroes::engine::{KitEffect, KitEffectKind, ProjectileImpact};
+    for (rank, expected) in [(1, 2), (2, 3), (3, 4), (3, 6)] {
+        let (mut world, ..) = prepare_hero_matchup(&super::KRUL, 8);
+        let mut book = HeroKitBook::load(GameData::builtin()).unwrap().unwrap();
+        if expected == 6 {
+            let hero = book.heroes.get_mut(super::KRUL.hero_id).unwrap();
+            let ability = hero.abilities.get_mut(super::KRUL.c.ability_id).unwrap();
+            ability.vars.get_mut("Stacks Applied").unwrap().ranks[2] = 6.;
+        }
+        std::sync::Arc::make_mut(&mut world.abilities).hero_kits = Some(book);
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(&mut world, &mut events, 0);
+        super::KRUL.c.custom_exec.unwrap()(
+            &mut ctx,
+            AbilitySlot::C,
+            rank,
+            CastTarget::Point(Position { x: 30., y: 0. }),
+        )
+        .unwrap();
+        assert!(
+            world
+                .entities
+                .spells::<KitEffect>()
+                .any(|effect| matches!(effect.kind,
+            KitEffectKind::Projectile {impact: ProjectileImpact::KrulHellrazor {apply_stacks,..},..}
+                if apply_stacks==expected))
+        );
+    }
+}
+
 pub(super) fn prepare_hero_matchup(spec: &HeroKitSpec, seed: u64) -> (World, u32, u32, u32) {
     let mut w = World::new(seed, 10);
     w.enable_builtin_hero_kits();

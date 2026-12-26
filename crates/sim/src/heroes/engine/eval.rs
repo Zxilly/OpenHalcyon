@@ -161,6 +161,22 @@ impl ValueSpec {
         self
     }
 
+    pub(crate) fn resolve(
+        self,
+        book: Option<&HeroKitBook>,
+        type_id: u16,
+        ability_id: &str,
+        rank: u8,
+        inputs: EvalInputs,
+    ) -> f32 {
+        if let Some(book) = book
+            && (self.var_name.is_some() || self.dmg_index.is_some())
+        {
+            return book.eval_value(type_id, ability_id, rank, self, inputs);
+        }
+        self.eval_fallback(rank, inputs)
+    }
+
     pub(crate) fn eval_fallback(self, rank: u8, inputs: EvalInputs) -> f32 {
         let idx = usize::from(rank.saturating_sub(1)).min(4);
         let raw = self.ranks[idx]

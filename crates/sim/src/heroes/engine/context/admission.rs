@@ -22,16 +22,13 @@ struct CastValues<'a> {
 
 impl CastValues<'_> {
     fn eval(&self, value: ValueSpec) -> f32 {
-        match self.book {
-            Some(book) => book.eval_value(
-                self.hero,
-                self.ability.ability_id,
-                self.rank,
-                value,
-                self.inputs,
-            ),
-            None => value.eval_fallback(self.rank, self.inputs),
-        }
+        value.resolve(
+            self.book,
+            self.hero,
+            self.ability.ability_id,
+            self.rank,
+            self.inputs,
+        )
     }
 }
 
@@ -91,7 +88,13 @@ impl Room<'_> {
         let e = &self.entities[i];
         let mut base = ab
             .charges
-            .eval_fallback(rank, EvalInputs::default())
+            .resolve(
+                self.abilities.hero_kits.as_ref(),
+                e.type_id,
+                ab.ability_id,
+                rank,
+                EvalInputs::default(),
+            )
             .round() as u8;
         if let Some(t) = self.entities.hero_kit(i).and_then(|k| k.talent.as_ref()) {
             let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
@@ -498,10 +501,7 @@ impl Room<'_> {
                         loaded,
                     )
                 })
-                .unwrap_or_else(|| {
-                    ab.between_charges_cd
-                        .eval_fallback(eval_rank, EvalInputs::default())
-                });
+                .unwrap_or_else(|| values.eval(ab.between_charges_cd));
             ChargeUse {
                 remaining,
                 interval: check.clock().ticks(between_sec),

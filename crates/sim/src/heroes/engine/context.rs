@@ -181,11 +181,13 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         fallback: ValueSpec,
         inputs: EvalInputs,
     ) -> f32 {
-        if let Some(book) = &self.room.abilities.hero_kits {
-            book.eval_value(self.caster_type(), ability_id, rank, fallback, inputs)
-        } else {
-            fallback.eval_fallback(rank, inputs)
-        }
+        fallback.resolve(
+            self.room.abilities.hero_kits.as_ref(),
+            self.caster_type(),
+            ability_id,
+            rank,
+            inputs,
+        )
     }
 
     /// Returns a lightweight evaluator bound to `(ability_id, rank)` for concise formula lookups.
@@ -3244,7 +3246,18 @@ impl Room<'_> {
                 if r > 0
                     && let Some((stat, vs)) = ab.passive_bonus
                 {
-                    let val = vs.eval_fallback(r, EvalInputs::default());
+                    // This is the bonus pass itself. Read item CP directly so
+                    // Grace's passive can scale without re-entering kit_bonus_stats.
+                    let val = vs.resolve(
+                        self.abilities.hero_kits.as_ref(),
+                        e.type_id,
+                        ab.ability_id,
+                        r,
+                        EvalInputs {
+                            cp: e.item_stats.crystal,
+                            ..EvalInputs::default()
+                        },
+                    );
                     apply_stat_to_bonus(&mut b, stat, val);
                 }
             }
