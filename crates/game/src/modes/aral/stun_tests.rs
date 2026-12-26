@@ -104,6 +104,234 @@ fn application(m: &Message) -> halcyon_protocol::BuffPrefix {
 }
 
 #[tokio::test]
+async fn carried_step_precedes_the_overlapping_stun_marker() {
+    use halcyon_sim::{AbilitySlot, CastTarget, Command, LifecycleEvent};
+    crate::abilities::aral_input_tests::aral(EntityTemplate::Grumpjaw, |room, _| {
+        room.world.entities.set_ability_ranks(0, [2, 2, 1]);
+        room.world
+            .command(
+                1,
+                Command::Cast {
+                    slot: AbilitySlot::C,
+                    target: CastTarget::Entity(2),
+                },
+            )
+            .unwrap();
+        assert!((0..40).any(|_| {
+            room.world.step();
+            room.world
+                .active_actor_buffs(2)
+                .iter()
+                .any(|b| b.kind == SimBuffKind::GrumpjawEaten)
+        }));
+        let pos = Position { x: 2., y: 4. };
+        let lock = marker(ActiveSimBuff {
+            source: 1,
+            target: 2,
+            ..stun()
+        });
+        for visible in [false, true] {
+            let actor = room.scene_views[0].mirror.get_mut(2).unwrap();
+            actor.visible = visible;
+            actor.last_known_pos = Position { x: 0., y: 4. };
+            let mut frames = [SeatTickFrame::default()];
+            frames[0].phase4_impacts_health.push(lock.clone());
+            projection::finish(
+                room,
+                &[Event::Lifecycle(LifecycleEvent::Move {
+                    id: 2,
+                    position: pos,
+                })],
+                &mut frames,
+            );
+            let [frame] = frames;
+            let mut expected = Vec::new();
+            if visible {
+                expected.push(Message::position(1501, pos.x, pos.y));
+            }
+            expected.push(lock.clone());
+            assert_eq!(frame.into_combined(), expected);
+        }
+    });
+}
+
+#[tokio::test]
+async fn reappearing_attacker_reopens_only_an_expired_seat_lock() {
+    room_test(|room| {
+        let first = stun();
+        let second = ActiveSimBuff {
+            instance: first.instance + 1,
+            ..first
+        };
+        for elapsed in [9, 10] {
+            let tick = room.world.tick;
+            let view = &mut room.scene_views[0];
+            view.declarations(&[
+                HeroSpawnBody::new(273, 0, 1500, 1, 14).encode(),
+                HeroSpawnBody::new(413, 0, 1504, 2, 18).encode(),
+            ]);
+            view.aral_stuns.forget(first.target);
+            view.aral_stuns.remember(first.target, first.instance);
+            view.aral_stuns
+                .deadline(first.target, first.instance, tick, first.remaining_seconds);
+            room.world.tick += elapsed;
+            let mut frames = [SeatTickFrame::default()];
+            collect(
+                room,
+                &[
+                    CombatEvent::StunMarker { buff: second }.into(),
+                    CombatEvent::BuffRemoved {
+                        target: first.target,
+                        instance: first.instance,
+                        timed_out: false,
+                    }
+                    .into(),
+                ],
+                &mut frames,
+            );
+            let batch = &frames[0].phase4_impacts_health;
+            assert_eq!(batch[0], marker(second));
+            if elapsed == 10 {
+                assert!(batch.starts_with(&opening(&room.world, second).unwrap()));
+            } else {
+                assert!(batch[1].is(Opcode::CancelBuff));
+            }
+        }
+    });
+}
+
+#[tokio::test]
+async fn reveal_and_reapplication_share_only_the_same_live_handle() {
+    room_test(|room| {
+        let compact = |instance, seconds| {
+            let mut prefix = application(&marker(stun()));
+            prefix.definition = BuffDefinition::Silence.as_raw();
+            prefix.instance = instance;
+            prefix.set_duration(seconds);
+            BuffApplication {
+                prefix,
+                extras: None,
+                suffix: &[],
+            }
+            .to_message()
+            .unwrap()
+        };
+        let mut frames = [SeatTickFrame::default()];
+        let old = compact(42, 0.05);
+        let other = compact(43, 0.05);
+        let renewed = compact(42, 0.1);
+        frames[0].phase1_declare_aoi.extend([old, other.clone()]);
+        frames[0].phase5_cleanup_clock.push(renewed.clone());
+        collect(room, &[], &mut frames);
+        assert_eq!(frames[0].phase1_declare_aoi, [other]);
+        assert_eq!(frames[0].phase5_cleanup_clock, [renewed]);
+    });
+}
+
+#[tokio::test]
+async fn reveal_restores_hp_only_after_public_sight_returns() {
+    use halcyon_protocol::{ActorResource, ResourceChange, VisibilityBody};
+    room_test(|room| {
+        let team = room.world.entities[0].team;
+        room.world.entities[4].team = 1 - team;
+        let pos = room.world.entities.position(0);
+        room.world.entities.set_position(4, pos);
+        room.world.entities.set_hp(4, 450.);
+        room.scene_views[0].declarations(&[HeroSpawnBody::new(413, 0, 1504, 2, 18).encode()]);
+        for mask in [VisibilityBody::MASK_HIDDEN, VisibilityBody::MASK_FULL] {
+            let mut frames = [SeatTickFrame::default()];
+            frames[0].phase1_declare_aoi.extend([
+                Message::position(1504, pos.x, pos.y),
+                Message::actor_visibility(
+                    1504,
+                    team + 1,
+                    VisibilityBody::VISIBILITY_BIT_NORMAL,
+                    [mask, 0],
+                ),
+            ]);
+            collect(room, &[], &mut frames);
+            let restores = &frames[0].phase5_cleanup_clock;
+            if mask == VisibilityBody::MASK_HIDDEN {
+                assert!(restores.is_empty());
+            } else {
+                assert_eq!(restores.len(), 1);
+                let hp = ResourceChange::read(&restores[0]).unwrap();
+                assert_eq!(
+                    (hp.actor, hp.resource(), hp.set_mode, hp.value),
+                    (1504, ActorResource::Hp, 1, 450.)
+                );
+            }
+        }
+    });
+}
+
+#[tokio::test]
+async fn interrupted_minion_swing_keeps_the_stun_position_once() {
+    use halcyon_protocol::{EntitySpawnBody, PlayTargetAbilityBody};
+    room_test(|room| {
+        let victim = &mut room.world.entities[6];
+        victim.kind = Kind::Minion;
+        victim.type_id = EntityTemplate::RangedMinion.as_raw();
+        let target = victim.id;
+        let actor = wire_id(target).into();
+        let buff = ActiveSimBuff { target, ..stun() };
+        let group = opening(&room.world, buff).unwrap();
+        let play = PlayTargetAbilityBody {
+            actor,
+            target: 1500,
+            selector: 0,
+        }
+        .encode();
+        let view = &mut room.scene_views[0];
+        view.declarations(&[EntitySpawnBody::new(287, 0, actor, 80, 1).encode()]);
+        let mut frame = SeatTickFrame::default();
+        frame
+            .phase3_cast_launch
+            .extend([play.clone(), group[1].clone()]);
+        frame.phase4_impacts_health.push(marker(buff));
+        interrupt(
+            &mut frame,
+            group.clone(),
+            None,
+            target,
+            view,
+            room.world.tick,
+            0,
+        );
+        assert_eq!(frame.phase3_cast_launch, [play]);
+        assert_eq!(frame.phase4_impacts_health, group);
+    });
+}
+
+#[tokio::test]
+async fn clipped_knockback_uses_lane_elevation_without_overwriting_known_height() {
+    use halcyon_protocol::ForcedMove;
+    room_test(|room| {
+        room.world
+            .install_map_data(halcyon_data::GameData::builtin())
+            .unwrap();
+        let goal = Position { x: -86.13, y: 5.49 };
+        let height = room.world.dash_height(goal).unwrap();
+        assert_ne!(height, 0.);
+        let movement = |y| {
+            ForcedMove {
+                actor: 1500,
+                speed: 24.,
+                mode: ForcedMoveMode::Knockback,
+                destination: [goal.x, y, goal.y],
+            }
+            .encode_padded()
+        };
+        let mut frames = [SeatTickFrame::default()];
+        frames[0]
+            .phase2_movement
+            .extend([movement(0.), movement(1.)]);
+        collect(room, &[], &mut frames);
+        assert_eq!(frames[0].phase2_movement, [movement(height), movement(1.)]);
+    });
+}
+
+#[tokio::test]
 async fn arcane_fire_tracks_rank_across_seats_without_retiming_another_grant() {
     room_test(|room| {
         room.world.entities[0].type_id = EntityTemplate::Adagio.as_raw();

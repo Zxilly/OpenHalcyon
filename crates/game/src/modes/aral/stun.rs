@@ -12,6 +12,8 @@ use halcyon_sim::{
     ActiveSimBuff, AralItem, CombatEvent, Event, ForcedMoveKind, Kind, Position, SimBuffKind, World,
 };
 
+mod projection;
+
 // The shared cast projection supplies the legacy three-second visual. Casual
 // ARAL runs the ranked Gift of Fire pulse, including after its caster dies.
 // Finalize the grants already selected for each witness, preserving their
@@ -73,26 +75,33 @@ fn marker(buff: ActiveSimBuff) -> Message {
 }
 
 #[derive(Default)]
-pub(crate) struct Witnesses(std::collections::BTreeSet<(u32, u32)>);
+pub(crate) struct Witnesses(std::collections::BTreeMap<(u32, u32), Option<u64>>);
 
 impl Witnesses {
     fn remember(&mut self, target: u32, instance: u32) {
-        self.0.insert((target, instance));
+        self.0.insert((target, instance), None);
     }
 
     pub(crate) fn contains(&self, target: u32, instance: u32) -> bool {
-        self.0.contains(&(target, instance))
+        self.0.contains_key(&(target, instance))
     }
 
     pub(crate) fn forget(&mut self, target: u32) {
-        self.0.retain(|&(actor, _)| actor != target);
+        self.0.retain(|&(actor, _), _| actor != target);
+    }
+
+    fn deadline(&mut self, target: u32, instance: u32, tick: u64, seconds: f32) {
+        if let Some(end) = self.0.get_mut(&(target, instance)) {
+            let ticks = (seconds * halcyon_sim::TICK_HZ as f32).round() as u64;
+            *end = Some(tick + ticks.max(1));
+        }
     }
 
     fn witnessed(&mut self, target: u32, instance: u32, change: BuffChange) -> bool {
         if matches!(change, BuffChange::Duration(_)) {
             self.contains(target, instance)
         } else {
-            self.0.remove(&(target, instance))
+            self.0.remove(&(target, instance)).is_some()
         }
     }
 }
@@ -124,6 +133,12 @@ pub(crate) fn restore(world: &World, view: &mut View, batch: &[Message]) {
         {
             view.aral_stuns
                 .remember(target, application.prefix.instance);
+            view.aral_stuns.deadline(
+                target,
+                application.prefix.instance,
+                world.tick,
+                application.prefix.duration(),
+            );
         }
     }
 }
@@ -446,6 +461,18 @@ fn interrupt(
     } else {
         anchor_slide(view, tick, target, &mut messages);
     }
+    // A minion can begin a swing in the same step that interrupts it.
+    // Keep its play and the full stun opening, sharing the latter's fix.
+    if view.mirror.get(target).is_some_and(|actor| !actor.is_hero)
+        && let Some(i) = frame.phase3_cast_launch.windows(2).position(|pair| {
+            pair[0].is(crate::Opcode::PlayTargetAbility)
+                && halcyon_protocol::PlayTargetAbilityBody::read_exact_or_padded(&pair[0].body)
+                    .is_ok_and(|play| play.actor == u32::from(wire_id(target)))
+                && messages.iter().find(|m| correction(m)) == Some(&pair[1])
+        })
+    {
+        frame.phase3_cast_launch.remove(i + 1);
+    }
     // The plan reserved this exact instance in event order. The other
     // contacts, including those with the same source, stay in place.
     frame
@@ -526,6 +553,7 @@ fn collect_change(
             && room.world.entities.lifecycle(i).alive
             && room.world.entities.hp(i) > 0.
     });
+    let tick = room.world.tick;
     let update = |view: &mut View| {
         if !view.aral_stuns.witnessed(target, instance, change)
             || matches!(change, BuffChange::Timeout)
@@ -533,6 +561,9 @@ fn collect_change(
             || !view.knows(target)
         {
             return None;
+        }
+        if let BuffChange::Duration(seconds) = change {
+            view.aral_stuns.deadline(target, instance, tick, seconds);
         }
         BuffMutation {
             target: wire_id(target).into(),
@@ -634,6 +665,27 @@ pub(crate) fn collect_plan(
                         interruptions.for_contact(contact),
                     );
                 }
+                for view in &mut room.scene_views {
+                    view.aral_stuns.deadline(
+                        buff.target,
+                        buff.instance,
+                        room.world.tick,
+                        buff.remaining_seconds,
+                    );
+                }
+            }
+            Event::Combat(CombatEvent::StunMarker { buff }) => {
+                // Consult the preceding grants before processing later cancellations
+                // on the same tick (including Alpha entering reboot).
+                for (frame, view) in frames.iter_mut().zip(&mut room.scene_views) {
+                    projection::resume_lock(&room.world, view, frame, buff);
+                    view.aral_stuns.deadline(
+                        buff.target,
+                        buff.instance,
+                        room.world.tick,
+                        buff.remaining_seconds,
+                    );
+                }
             }
             Event::Combat(CombatEvent::BuffUpdated {
                 target,
@@ -659,6 +711,7 @@ pub(crate) fn collect_plan(
             _ => {}
         }
     }
+    projection::finish(room, plan.events(), frames);
 }
 
 #[cfg(test)]
