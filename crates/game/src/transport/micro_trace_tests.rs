@@ -223,6 +223,8 @@ struct MicroPreState {
     attack_lead_ticks: Option<u64>,
     /// Follow a cast with an explicit basic attack on the same target.
     attack_after_ticks: Option<u64>,
+    #[serde(default)]
+    flask_during_cast: bool,
     formed_star: Option<[f32; 2]>,
     #[serde(default)]
     alternate_swing: bool,
@@ -295,6 +297,10 @@ enum MicroAction {
     },
     SprintThenScout {
         delay_ticks: u64,
+    },
+    EarlyArcRecursion {
+        delay_ticks: u64,
+        y_bits: u32,
     },
     DeployThenFlare {
         first: u32,
@@ -1317,6 +1323,12 @@ impl Replay {
             }
             MicroAction::CastAmaelSuperPunchRelease { rank, .. }
             | MicroAction::CastYlvaTetherRelease { rank } => Some((0, rank)),
+            MicroAction::EarlyArcRecursion { .. } => {
+                for _ in 0..3 {
+                    self.command(Command::Learn(AbilitySlot::A));
+                }
+                Some((1, 2))
+            }
             MicroAction::SprintQuickDraw { .. } => Some((0, 3)),
             MicroAction::CastCaineLockAndLoad { .. } => Some((2, 1)),
             _ => None,
@@ -2487,9 +2499,14 @@ impl Replay {
     }
 
     fn request_point_cast_at(&mut self, slot: AbilitySlot, point: Position, elevation: f32) {
+        self.queue_point_cast(self.primary_selector(slot), point, elevation);
+        self.client.step(&[]);
+    }
+
+    fn queue_point_cast(&mut self, selector: u8, point: Position, elevation: f32) {
         let request = RequestPointAbilityBody {
             coordinates: [point.x, elevation, point.y],
-            selector: self.primary_selector(slot),
+            selector,
         }
         .encode_padded();
         let reply = {
@@ -2497,7 +2514,6 @@ impl Replay {
             room.receive(SUBJECT_SEAT, 0, request).unwrap()
         };
         assert!(!reply.is_empty(), "the room refused the cast request");
-        self.client.step(&[]);
     }
 
     fn request_target_cast(&mut self, slot: AbilitySlot, target: u32) {
@@ -3243,6 +3259,17 @@ impl Replay {
                 };
                 let slot = ability_slot(slot);
                 match mode {
+                    MicroMode::Aral if fixture.pre_state.flask_during_cast => {
+                        self.queue_point_cast(
+                            self.primary_selector(slot),
+                            point,
+                            y_bits.map_or(-0., f32::from_bits),
+                        );
+                        self.client.step(&[]);
+                        self.command(Command::ActivateHealingFlask {
+                            instance: STARTER_FLASK_INSTANCE,
+                        });
+                    }
                     MicroMode::Aral if automated => {
                         self.client.room.lock().unwrap().world.entities[SUBJECT_SEAT].bot = true;
                         self.command(Command::Cast {
@@ -3481,6 +3508,23 @@ impl Replay {
                 let mut aim = self.subject_position();
                 aim.x += 3.;
                 self.activate_point(STARTER_SCOUT_CAM_INSTANCE, aim);
+            }
+            MicroAction::EarlyArcRecursion {
+                delay_ticks,
+                y_bits,
+            } => {
+                self.request_target_cast(AbilitySlot::B, u32::MAX);
+                for _ in 1..delay_ticks {
+                    self.client.step(&[]);
+                }
+                let mut aim = self.subject_position();
+                aim.x += 3.;
+                let selector = halcyon_data::lookup_hero_ability_slots(EntityTemplate::Varya)
+                    .unwrap()
+                    .index_of("Ability__Varya__B_Move")
+                    .unwrap();
+                self.queue_point_cast(selector, aim, f32::from_bits(y_bits));
+                self.client.step(&[]);
             }
             MicroAction::SprintQuickDraw { delay_ticks } => {
                 self.activate(SPRINT_BOOTS_ITEM_TEMPLATE);
@@ -8285,4 +8329,14 @@ async fn micro_trace_aral_skaarf_pierce_burn() {
 #[tokio::test]
 async fn micro_trace_aral_baptiste_twin_unlock() {
     assert_micro_trace("aral_baptiste_twin_unlock");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_mojo_flask() {
+    assert_micro_trace("aral_baptiste_mojo_flask");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_early_arc_wave() {
+    assert_micro_trace("aral_varya_early_arc_wave");
 }

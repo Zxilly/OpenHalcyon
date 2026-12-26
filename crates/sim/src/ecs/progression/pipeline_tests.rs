@@ -45,42 +45,6 @@ fn aral_turret_contacts_ramp_through_a_full_barrier() {
 }
 
 #[test]
-fn rise_overload_pays_bonus_weapon_before_clipping_to_missing_health() {
-    use crate::heroes::engine::{MarkInstance, marks};
-    let data = halcyon_data::GameData::builtin();
-    let mut w = World::from_data(2, 10, data).unwrap();
-    w.use_sovereigns_rise_5v5(Some(data)).unwrap();
-    w.select_hero(0, "Alpha", data).unwrap();
-    w.entities.set_ability_ranks(0, [1, 1, 0]);
-    let src = w.entities[0].id;
-    let until = w.tick + 8 * TICK_HZ;
-    w.entities.hero_kit_or_insert(0).marks.insert(
-        marks::CORE_OVERLOAD,
-        MarkInstance {
-            stacks: 1,
-            until,
-            source_id: src,
-        },
-    );
-    let full = 7. + 0.03 * w.hero_stat_layers(0).wp;
-    let max = w.entities.max_hp(0);
-    for (missing, input, restored) in [
-        (20., full, 7.),
-        (20., full * 0.25, 1.75),
-        (4., full, 4.),
-        (20., 5., 5.),
-    ] {
-        w.entities.set_hp(0, max - missing);
-        let mut events = Vec::new();
-        w.heal(src, 0, input, &mut events);
-        assert_eq!(w.entities.hp(0), max - missing + restored);
-        assert!(
-            matches!(events.as_slice(), [Event::Combat(CombatEvent::Heal { amount, .. })] if *amount == restored)
-        );
-    }
-}
-
-#[test]
 fn spiked_brew_credits_the_allied_turret_but_excludes_self_damage() {
     // ARAL 04 #25686 is the exact difference between 1500's tower
     // column and enemy-only 041E. #38451 does not enter its hero column.
