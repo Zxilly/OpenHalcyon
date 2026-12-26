@@ -480,6 +480,19 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
                 && matches!(m.fields(), Ok(Fields::Respawn { actor: a, position: [x, _, y], .. })
                     if a == actor && room.world.in_spawn_stage(team, Position { x, y })))
             {
+                // A public pad respawn does not grant sight of the walk out
+                // of fog. Clear any sight left over from the death first.
+                if team != side && !room.world.visible_index(side, index)
+                    && room.scene_views[seat].mirror.has_hero_sight(id, side)
+                {
+                    let (row, _) = crate::replication::actor_visibility_rows(
+                        &room.world, index, room.world.entities.view(index), side, false,
+                    );
+                    let hide = row.message(id, side);
+                    if !frame.phase1_declare_aoi.contains(&hide) {
+                        frame.phase1_declare_aoi.push(hide);
+                    }
+                }
                 let first = recharge(room, actor, ARAL_RECHARGE_TICKS);
                 let (visit, [access, icon]) = begin(room, actor, actor, None);
                 // 8033dd36 #39767..69 resets the persistent Amael
@@ -811,6 +824,26 @@ mod tests {
             assert_eq!(gone[0].buff_mutation().unwrap().instance, icon);
             assert!(is_recordable_message(gone[0].clone()));
             assert!(tick(room, end + GRANT_TICKS + 1, actor, None).is_empty());
+        });
+    }
+
+    #[tokio::test]
+    async fn hidden_pad_respawn_retires_corpse_sight_once_before_the_public_respawn() {
+        fixture(|room, _| {
+            let index = 2;
+            let id = room.world.entities[index].id;
+            let actor = u32::from(wire_id(id));
+            let pad = room.world.entities.position(index);
+            let now = halcyon_sim::ARAL_PREP_TICKS + TICK_HZ;
+            assert!(!room.world.visible_index(0, index));
+            let seen = Message::actor_visibility(actor, 1, 1, [1, 0]);
+            let hidden = Message::actor_visibility(actor, 1, 1, [0, 0]);
+            room.scene_views[0].mirror.observe_sent(&seen, now - 1);
+            let batch = tick(room, now, actor, Some(pad));
+            assert_eq!(batch[0], hidden);
+            assert!(batch[1].is(Opcode::ActorRespawn));
+            room.scene_views[0].mirror.observe_sent(&hidden, now);
+            assert!(!tick(room, now + 1, actor, Some(pad)).contains(&hidden));
         });
     }
 

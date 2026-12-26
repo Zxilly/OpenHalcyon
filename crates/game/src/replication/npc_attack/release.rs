@@ -192,7 +192,7 @@ impl Release {
         // after a walk correction for all 4,193 ARAL lane attacks.
         if view.mirror.recent_hero_corr(self.source, tick)
             || defer_release_position(view, self.source, position, tick)
-            || (world.halcyon_fold_state().is_some()
+            || ((world.halcyon_fold_state().is_some() || world.is_aral_lane())
                 && view
                     .mirror
                     .get_mut(self.source)
@@ -294,5 +294,57 @@ impl Release {
         if reveal && view.knows(self.source) {
             self.grants.append(witnessed, out);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use halcyon_protocol::{ForcedMove, ForcedMoveMode, HeroSpawnBody};
+    use halcyon_sim::ForcedMoveKind;
+
+    #[test]
+    fn aral_attack_during_jump_jets_leaves_the_delivered_leap_intact() {
+        let mut world = World::new(3, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        let mut view = View::default();
+        let template = u32::from(halcyon_data::EntityTemplate::Baron.as_raw());
+        let mut spawn = HeroSpawnBody::new(template, 0, 1500, 1, 17);
+        spawn.hp = 1000.;
+        spawn.max_hp = 1000.;
+        view.declarations_at(&[spawn.encode()], 0);
+        let end = Position { x: 6.5, y: 0. };
+        view.mirror.mark_forced_move(
+            1,
+            ForcedMoveKind::Bounce,
+            Position { x: 0., y: 0. },
+            end,
+            13.,
+            0.5,
+            100,
+        );
+        view.mirror.observe_sent(
+            &ForcedMove {
+                actor: 1500,
+                speed: 13.,
+                destination: [end.x, 0., end.y],
+                mode: ForcedMoveMode::Knockback,
+            }
+            .encode_padded(),
+            100,
+        );
+        world.tick = 102;
+        let point = Position { x: 1.3, y: 0. };
+        let mut attack =
+            Release::test_play(1, 2, Message::ability_target_used(1500, 1501, 0), point);
+        assert!(attack.position(&world, &mut view).is_none());
+        assert!(view.mirror.get(1).unwrap().pending_release_position);
+        world.tick = 110;
+        attack.anchor = Some(end);
+        assert_eq!(
+            attack.position(&world, &mut view),
+            Some(Message::position(1500, end.x, end.y))
+        );
     }
 }

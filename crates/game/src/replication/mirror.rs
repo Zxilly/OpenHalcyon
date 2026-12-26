@@ -1030,6 +1030,24 @@ impl MirroredActor {
         (self.move_speed_base + self.move_speed_flat) * (1.0 + self.move_speed_pct)
     }
 
+    // A short closing order after a long leg can finish before the next
+    // correction. Give it a current origin. Longer legs must keep the
+    // client's walk, including any distance covered by a local sprint.
+    fn needs_turn_anchor(&self, position: Position, tick: u64) -> bool {
+        const LONG_LEG_TICKS: u64 = 3 * TICK_HZ;
+        self.active_move.is_some_and(|path| {
+            path.tick == tick
+                && path.target.is_none()
+                && (path.destination.x - position.x).hypot(path.destination.y - position.y)
+                    <= path.speed * ClientActorMirror::HERO_CORRECTION_MIN_TICKS as f32
+                        / TICK_HZ as f32
+        }) && self
+            .last_corr_tick
+            .is_some_and(|last| tick >= last + LONG_LEG_TICKS)
+            && (position.x - self.last_known_pos.x).hypot(position.y - self.last_known_pos.y)
+                > PROTECTIVE_CORRECTION_MAX_DIST
+    }
+
     fn needs_pursuit_anchor(&self, position: Position, tick: u64) -> bool {
         let Some(last) = self.last_corr_tick else {
             return false;
@@ -1726,6 +1744,12 @@ impl ClientActorMirror {
                     actor.forced_move_until_tick = Some(until);
                     actor.forced_move_dest = Some(pos);
                     actor.stopped_sent = false;
+                    // A delivered slide supersedes the preceding walk stop.
+                    // Replaying that stop on a deferred cast would interrupt
+                    // the slide at its endpoint before the cast's anchor.
+                    if actor.last_stop_tick.is_some_and(|stop| stop < tick) {
+                        actor.last_stop_tick = None;
+                    }
                 }
             }
             Some(Opcode::MoveTo) => {
@@ -2178,10 +2202,8 @@ impl ClientActorMirror {
             match message.known_opcode() {
                 Some(Opcode::LevelUp) => {
                     self.observe_with_limits(message, tick, hp_cap_world);
-                    if let Some(world) = hp_cap_world
-                        && !world.is_aral_lane()
-                    {
-                        self.observe_blitz_level(world, message, &batch[position + 1..]);
+                    if let Some(world) = hp_cap_world {
+                        self.observe_level_growth(world, message, &batch[position + 1..]);
                     }
                 }
                 Some(Opcode::ItemGrant | Opcode::ConsumeItem | Opcode::ItemActivated)
@@ -2240,13 +2262,15 @@ impl ClientActorMirror {
     /// A level raises current HP without a health record. The client scales the
     /// gain by the filled share, so this must run in wire order: a pulse later
     /// in the frame is added to the result and is not scaled.
-    fn observe_blitz_level(&mut self, world: &World, message: &Message, rest: &[Message]) {
+    /// ARAL also needs this while hidden. Otherwise the next reveal mistakes
+    /// the implicit gain for healing that was never sent.
+    fn observe_level_growth(&mut self, world: &World, message: &Message, rest: &[Message]) {
         if let Some((id, levels)) = level_gain(message)
             && let Some(actor) = self.actors.get_mut(&id)
             && actor.is_hero
             && let Some(index) = world.entities.gameplay_index(id)
         {
-            let per_level = blitz_hp_per_level(world.entities[index].type_id);
+            let per_level = hero_hp_per_level(world.entities[index].type_id);
             // The world already holds the maximum after every level in the frame.
             let later_levels: f32 = rest
                 .iter()
@@ -2398,6 +2422,18 @@ impl ClientActorMirror {
                 actor.last_visible_tick = None;
             }
         }
+    }
+
+    /// Death retires the visibility cache but can leave normal sight on the
+    /// corpse. Consult the actual delivered row before reusing the hero slot.
+    pub(crate) fn has_hero_sight(&self, id: u32, viewer: u8) -> bool {
+        let index = usize::from(viewer) + 1;
+        self.get(id)
+            .and_then(|actor| actor.hero.as_ref())
+            .is_some_and(|hero| {
+                let required = hero.required[index];
+                required != 0 && (hero.mask[index] | hero.aux[index]) & required == required
+            })
     }
 
     /// Records the viewer-side visibility flag without disrupting continuous full-map movement.
@@ -2623,8 +2659,7 @@ impl ClientActorMirror {
         {
             // Platform haste already has a client-side controller. Anchoring
             // its long departure would pull the same walk forward repeatedly.
-            if hero.type_id != halcyon_data::EntityTemplate::Catherine.as_raw()
-                || world.aral_spawn_speed_remaining_ticks(hero.id) != 0
+            if world.aral_spawn_speed_remaining_ticks(hero.id) != 0
                 || world.aral_respawn_speed_remaining_ticks(hero.id) != 0
             {
                 continue;
@@ -2638,7 +2673,9 @@ impl ClientActorMirror {
             if actor.visible
                 && !actor.dead
                 && !self.in_forced_move(hero.id, world.tick)
-                && actor.needs_pursuit_anchor(position, world.tick)
+                && ((hero.type_id == halcyon_data::EntityTemplate::Catherine.as_raw()
+                    && actor.needs_pursuit_anchor(position, world.tick))
+                    || (hero.bot && actor.needs_turn_anchor(position, world.tick)))
             {
                 let anchor = Message::position(wire_id(hero.id), position.x, position.y);
                 self.observe_sent(&anchor, world.tick);
@@ -3127,7 +3164,7 @@ fn resized_pool(current: f32, delta: f32, new_maximum: Option<f32>) -> f32 {
     }
 }
 
-fn blitz_hp_per_level(template: u16) -> f32 {
+fn hero_hp_per_level(template: u16) -> f32 {
     use std::sync::OnceLock;
     static TABLE: OnceLock<std::collections::BTreeMap<u16, f32>> = OnceLock::new();
     let table = TABLE.get_or_init(|| {
@@ -3445,6 +3482,29 @@ mod tests {
             }
             assert_eq!(out.len(), usize::from(!explicit_speed));
         }
+    }
+
+    #[test]
+    fn aral_long_walk_refreshes_its_origin_only_on_a_new_point_order() {
+        let (_, mut mirror) = blitz_hero(700., 1000., 0.);
+        mirror.observe_sent(&Message::position(1500, -16., 0.), 10);
+        let corner = Position { x: -35., y: -1. };
+        let here = Position { x: -34., y: -1. };
+        mirror.record_move_issued(1, corner, None, 4.9, 40);
+        assert!(
+            !mirror
+                .get(1)
+                .unwrap()
+                .needs_turn_anchor(Position { x: -23., y: 0. }, 40)
+        );
+        mirror.record_move_issued(1, corner, None, 4.9, 90);
+        let actor = mirror.get(1).unwrap();
+        assert!(actor.needs_turn_anchor(here, 90));
+        assert!(!actor.needs_turn_anchor(here, 91));
+        assert!(!actor.needs_turn_anchor(Position { x: -26., y: -1. }, 90));
+        assert!(!actor.needs_turn_anchor(Position { x: -18., y: 0. }, 90));
+        mirror.record_move_issued(1, corner, Some(2), 4.9, 92);
+        assert!(!mirror.get(1).unwrap().needs_turn_anchor(here, 92));
     }
 
     #[test]
@@ -5027,6 +5087,32 @@ mod tests {
     }
 
     #[test]
+    fn delivered_knockback_supersedes_the_walk_stop_before_a_deferred_cast() {
+        let (_, mut mirror) = blitz_hero(700., 1000., 0.);
+        let origin = Position { x: 0., y: 0. };
+        let end = Position { x: 3., y: 0. };
+        assert!(mirror.try_emit_tracked_stop(1, origin, 10));
+        mirror.mark_forced_move(1, ForcedMoveKind::Knockback, origin, end, 12., 0.25, 11);
+        assert_eq!(mirror.get(1).unwrap().last_stop_tick, Some(10));
+        mirror.observe_sent(
+            &ForcedMove {
+                actor: 1500,
+                speed: 12.,
+                destination: [end.x, 0., end.y],
+                mode: ForcedMoveMode::Knockback,
+            }
+            .encode_padded(),
+            11,
+        );
+        let actor = mirror.get(1).unwrap();
+        assert_eq!(actor.last_stop_tick, None);
+        assert_eq!(
+            actor.knockback_position(12, end),
+            Some(Position { x: 0.6, y: 0. })
+        );
+    }
+
+    #[test]
     fn a_cast_inside_a_delivered_leap_needs_no_position_anchor() {
         let data = halcyon_data::GameData::builtin();
         let mut world = World::from_data(3, 2, data).unwrap();
@@ -5360,9 +5446,34 @@ mod tests {
     }
 
     #[test]
+    fn aral_hidden_level_is_already_in_the_hp_balance_on_reveal() {
+        let mut world = World::new(3, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        let template = halcyon_data::EntityTemplate::Caine.as_raw();
+        world.entities[0].type_id = template;
+        world.entities.set_max_hp(0, 2198.);
+        world.entities.set_hp(0, 1099.);
+        let mut spawn = HeroSpawnBody::new(u32::from(template), 0, 1500, 1, 17);
+        (spawn.hp, spawn.max_hp) = (1040., 2080.);
+        let mut mirror = ClientActorMirror::default();
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        mirror.get_mut(1).unwrap().visible = false;
+        let level = halcyon_protocol::LevelUpBody {
+            actor: 1500,
+            operand: 1,
+        };
+        mirror.observe_frame(&[level.encode_padded()], 1, 0, Some(&world));
+        let actor = mirror.get(1).unwrap();
+        assert!(!actor.visible);
+        assert_eq!(actor.last_known_hp, 1099.);
+        assert_eq!(actor.hero.as_ref().unwrap().published_max_hp, 2198.);
+    }
+
+    #[test]
     fn blitz_level_while_dead_changes_capacity_without_healing() {
         let (mut world, mut mirror) = blitz_hero(0., 1000., 0.);
-        let maximum = 1000. + blitz_hp_per_level(world.entities[0].type_id);
+        let maximum = 1000. + hero_hp_per_level(world.entities[0].type_id);
         world.entities.set_max_hp(0, maximum);
         let level = halcyon_protocol::LevelUpBody {
             actor: 1500,
@@ -5377,7 +5488,7 @@ mod tests {
     #[test]
     fn blitz_upgrade_resizes_before_the_same_tick_level() {
         let (mut world, mut mirror) = blitz_hero(425., 1000., 0.);
-        let gain = blitz_hp_per_level(world.entities[0].type_id);
+        let gain = hero_hp_per_level(world.entities[0].type_id);
         let stat = halcyon_sim::NativeItemStat::Health;
         let upgrade = [-150., 450.].map(|value| {
             AttributeChange {
@@ -5405,7 +5516,7 @@ mod tests {
     #[test]
     fn blitz_level_includes_a_pulse_from_the_same_frame_once() {
         let (mut world, mut mirror) = blitz_hero(700.0, 1000.0, 0.0);
-        let gain = blitz_hp_per_level(world.entities[0].type_id);
+        let gain = hero_hp_per_level(world.entities[0].type_id);
         world.entities.set_max_hp(0, 1000.0 + gain);
         let expected = 700.0 + 700.0 * (gain / 1000.0) + 5.0;
         world.entities.set_hp(0, expected);

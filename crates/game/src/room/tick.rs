@@ -370,6 +370,9 @@ impl Room {
         if legacy {
             aral::retire_boomstick_timer(self, &mut seat_frames);
             anchor_suri_strike(&events, &mut seat_frames);
+            for (view, frame) in self.scene_views.iter().zip(&mut seat_frames) {
+                face_lane_attack_on_arrival(&self.world, &view.mirror, frame);
+            }
         }
         if legacy || self.world.is_5v5_enabled() {
             use halcyon_protocol::BuffDefinition::{
@@ -1233,6 +1236,44 @@ fn anchor_suri_strike(events: &[Event], frames: &mut [crate::replication::SeatTi
     }
 }
 
+/// A bot only a step away from its lane target can finish a pursuit
+/// with MoveAndFace. Once the origin has been delivered, a second stop
+/// at the same coordinates resets the animation just before the swing.
+fn face_lane_attack_on_arrival(
+    world: &halcyon_sim::World,
+    mirror: &crate::replication::mirror::ClientActorMirror,
+    frame: &mut crate::replication::SeatTickFrame,
+) {
+    use halcyon_protocol::{MoveAndFaceBody, Opcode, PlayTargetAbilityBody, StopActorBody};
+
+    let movement = &mut frame.phase2_movement;
+    for i in (1..movement.len()).rev() {
+        if movement[i - 1].is(Opcode::StopActor)
+            && movement[i].is(Opcode::MoveAndFace)
+            && let Ok(stop) = StopActorBody::read_exact_or_padded(&movement[i - 1].body)
+            && let Ok(face) = MoveAndFaceBody::read_exact_or_padded(&movement[i].body)
+            && stop.flag == 0
+            && stop.actor == face.actor
+            && stop.values == face.values
+            && let Some(id) = wire_to_sim_id(face.actor)
+            && let Some(index) = world.entities.gameplay_index(id)
+            && world.entities[index].bot
+            && mirror.recent_hero_corr(id, world.tick)
+            && !mirror.in_forced_move(id, world.tick)
+            && let Some(target) = wire_to_sim_id(face.reference)
+            && let Some(victim) = world.entities.gameplay_index(target)
+            && world.entities[victim].kind == halcyon_sim::Kind::Minion
+            && frame.phase3_cast_launch.iter().any(|msg| {
+                msg.is(Opcode::PlayTargetAbility)
+                    && PlayTargetAbilityBody::read_exact_or_padded(&msg.body)
+                        .is_ok_and(|play| play.actor == face.actor && play.target == face.reference)
+            })
+        {
+            movement.remove(i - 1);
+        }
+    }
+}
+
 /// Blitz ends Catherine's chase with Stop, Face, then the attack. The basic
 /// release path handles her ordinary swings. Merciless Pursuit replaces the
 /// selector and can leave just Face and a large correction after the sprint.
@@ -2033,6 +2074,41 @@ mod surrender_tail_tests {
             "virtual bot must move via unified Room pipeline"
         );
         assert!(diagnostics.heroes()[&bot_id].decisions > 0);
+    }
+
+    #[test]
+    fn aral_lane_arrival_keeps_the_face_and_only_folds_a_redundant_stop() {
+        use halcyon_protocol::{HeroSpawnBody, MoveAndFaceBody};
+        let mut world = halcyon_sim::World::new(3, 6);
+        world.entities[0].bot = true;
+        world.entities[1].kind = halcyon_sim::Kind::Minion;
+        world.tick = 11;
+        let mut mirror = crate::replication::mirror::ClientActorMirror::default();
+        let mut spawn = HeroSpawnBody::new(243, 0, 1500, 1, 16);
+        spawn.hp = 500.;
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        let pos = Position { x: 1., y: 4. };
+        let face = MoveAndFaceBody {
+            actor: 1500,
+            reference: 1501,
+            values: crate::replication::messages::movement_point(&world, pos),
+        }
+        .encode_padded();
+        let stop = crate::replication::slots::point_move::stop(&world, 1, pos);
+        let mut frame = crate::replication::SeatTickFrame {
+            phase2_movement: vec![stop.clone(), face.clone()],
+            phase3_cast_launch: vec![Message::ability_target_used(1500, 1501, 0)],
+            ..Default::default()
+        };
+        face_lane_attack_on_arrival(&world, &mirror, &mut frame);
+        assert_eq!(frame.phase2_movement, [stop.clone(), face.clone()]);
+        mirror.observe_sent(&Message::position(1500, pos.x, pos.y), 10);
+        frame.phase3_cast_launch = vec![Message::ability_target_used(1500, 1502, 0)];
+        face_lane_attack_on_arrival(&world, &mirror, &mut frame);
+        assert_eq!(frame.phase2_movement, [stop, face.clone()]);
+        frame.phase3_cast_launch = vec![Message::ability_target_used(1500, 1501, 0)];
+        face_lane_attack_on_arrival(&world, &mirror, &mut frame);
+        assert_eq!(frame.phase2_movement, [face]);
     }
 
     #[test]
