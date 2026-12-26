@@ -1414,9 +1414,12 @@ impl WireClientModel {
                 && !actor.rebooting
                 && actor.max_alt_hp > 0.
             {
-                // A restored spawn already carries the damaged reboot body in HP.
-                // Resource 1 may still be empty until the first level-up.
-                if actor.declared_at != tick || actor.hp <= 0. {
+                // A declaration can carry a damaged reboot body even when the
+                // undead transition arrives in a later delivery. Legacy ARAL
+                // declarations instead put that body in HP and leave slot 1 empty.
+                if actor.alt_hp > 0. {
+                    actor.hp = actor.alt_hp;
+                } else if actor.declared_at != tick || actor.hp <= 0. {
                     actor.hp = actor.max_alt_hp;
                 }
                 actor.rebooting = true;
@@ -1427,6 +1430,7 @@ impl WireClientModel {
                 && actor.life.is_alive()
             {
                 actor.life = ClientLifeState::Dying;
+                actor.alt_hp = actor.max_alt_hp;
                 actor.rebooting = false;
                 actor.active_cast = None;
                 actor.orbit = None;
@@ -1532,6 +1536,9 @@ impl WireClientModel {
             {
                 if change.index == crate::replication::hero_progress::ATTRIBUTE_MAX_ALT_HP {
                     actor.max_alt_hp += change.value;
+                    if !actor.rebooting {
+                        actor.alt_hp = actor.max_alt_hp;
+                    }
                 } else if change.index == ATTRIBUTE_SKILL_POINTS {
                     actor.skill_points = if change.set_mode != 0 {
                         change.value.max(0.)
@@ -1759,6 +1766,7 @@ impl WireClientModel {
                         return;
                     }
                     if change.value > 0. {
+                        actor.alt_hp = actor.max_alt_hp;
                         actor.rebooting = false;
                     }
                     actor.hp = change.value.max(0.);

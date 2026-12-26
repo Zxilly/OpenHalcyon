@@ -1060,3 +1060,56 @@ async fn reim_root_on_a_swinging_lane_minion_pins_only_after_the_grant() {
         (1., 0., d.tick())
     );
 }
+
+fn assert_treads_paths(models: [WireClientModel; 4], durations: [u16; 4]) {
+    for ((m, bits), wire) in models
+        .iter()
+        .zip(durations)
+        .zip([7028, 4194921, 7028, 7028])
+    {
+        let g = active(m, ENEMY, Def::ItemWarTreadsSpeed).unwrap();
+        assert_eq!(
+            (
+                g.prefix.source,
+                g.prefix.target,
+                g.prefix.duration_bits,
+                g.wire_instance,
+                g.stacks,
+                g.expires
+            ),
+            (ENEMY, ENEMY, bits, wire, 1, Some(763))
+        );
+    }
+}
+
+#[tokio::test]
+async fn war_treads_revealed_after_one_second_has_one_seat_handle() {
+    let mut d = sprint();
+    continuity_edges::walk(&mut d, 19);
+    reveal(&mut d);
+    let grants = sprint_grants(&d, 0);
+    assert_eq!(grants.len(), 1);
+    assert_eq!(
+        assert_grant(grants[0], Def::ItemWarTreadsSpeed, ENEMY, ENEMY, 2.),
+        4194921
+    );
+    assert_treads_paths(continuity_edges::snapshots(&mut d).await, [0x4000; 4]);
+}
+
+#[tokio::test]
+async fn second_reveal_keeps_the_first_sprint_and_restores_only_its_final_second() {
+    let mut d = sprint();
+    continuity_edges::walk(&mut d, 19);
+    reveal(&mut d);
+    d.seat.disconnect();
+    d.seat.connect();
+    let start = d.seat.history.len();
+    hide(&mut d);
+    continuity_edges::walk(&mut d, 18);
+    reveal(&mut d);
+    assert!(sprint_grants(&d, start).is_empty());
+    assert_treads_paths(
+        continuity_edges::snapshots(&mut d).await,
+        [0x4000, 0x3c00, 0x3c00, 0x3c00],
+    );
+}

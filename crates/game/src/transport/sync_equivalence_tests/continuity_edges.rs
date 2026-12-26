@@ -840,3 +840,39 @@ async fn rise_actor_six_keeps_both_hits_across_all_views() {
 async fn aral_mixed_team_hits_survive_late_observer_and_reconnect() {
     simultaneous_damage(CasualAral).await;
 }
+
+#[tokio::test]
+async fn grace_allied_guard_expires_before_the_third_tower_hit() {
+    let mut d = guard();
+    {
+        let mut r = d.seat.room.lock().unwrap();
+        r.world.entities.set_max_hp(2, 4000.);
+        r.world.entities.set_hp(2, 4000.);
+    }
+    let guard = active(&d.seat.model, 1502, Def::GraceAGuardOmni).unwrap();
+    assert_eq!(
+        (guard.prefix.instance, guard.prefix.source, guard.expires),
+        (4195157, OWNER, Some(742))
+    );
+    walk(&mut d, 56);
+    let hits: Vec<_> = d
+        .seat
+        .history
+        .iter()
+        .flat_map(|(t, b)| {
+            b.iter()
+                .filter_map(hit)
+                .filter(|h| h.source == 2011)
+                .map(move |h| (*t, h.target, h.operand, h.word, h.byte, h.flag))
+        })
+        .collect();
+    assert_eq!(
+        hits,
+        [
+            (718, 1502, -164.44446, 5, 3, 0),
+            (738, 1502, -267.22223, 5, 3, 0),
+            (758, 1502, -500., 5, 3, 0)
+        ]
+    );
+    assert!(active(&d.seat.model, 1502, Def::GraceAGuardOmni).is_none());
+}

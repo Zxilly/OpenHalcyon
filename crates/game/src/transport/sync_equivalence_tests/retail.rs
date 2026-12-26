@@ -975,3 +975,6 @@ mod continuity_edges;
 
 #[path = "native_continuity.rs"]
 mod native_continuity;
+
+#[path = "restoration.rs"]
+mod restoration;
