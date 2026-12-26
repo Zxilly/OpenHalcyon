@@ -558,46 +558,73 @@ fn bf_a_cast(
 ) -> Result<bool, &'static str> {
     if let Some(j) = ctx.resolve_target_idx(target) {
         let origin = ctx.caster_pos();
-        let dest = ctx.room.entities.position(j);
-        let vars = ctx.vars("Ability__Blackfeather__A", rank);
-        let speed = vars.var("MoveSpeed", [2.2; 5]);
-        let duration = vars.var("SpeedDuration", [3.0; 5]);
-        let lunge_speed = vars.var("LungeSpeed", [30.0; 5]);
-        ctx.move_self_forced(dest, crate::ForcedMoveKind::Dash, lunge_speed, 0.0);
-        let apply = rank.clamp(1, 5);
-        let dur = 4.0 + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.0);
-        let stacks = ctx.add_mark(j, marks::HEARTTHROB, apply, 5, dur);
-        let d_mult = ctx.talent_dmg_mult(AbilitySlot::A);
-        let dmg = ctx.dmg(
-            "Ability__Blackfeather__A",
-            rank,
-            0,
-            [60.0, 105.0, 150.0, 195.0, 240.0],
-            (0.5, 1.0, 0.0),
-        ) * d_mult;
-        ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, true);
-        if stacks >= 5 {
-            let pct = if rank >= 5 { 0.25 } else { 0.15 };
-            let tv = ctx.room.entities.vitals(j);
-            let exec = (tv.max_hp - tv.hp).max(0.0) * pct * d_mult;
-            ctx.deal_damage(j, exec, DamageSchool::Weapon, 0.0, false);
-        }
-        ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, speed, duration);
-        if stacks >= 5 {
-            ctx.spawn_effect(
-                KitEffectKind::RoseTrail {
-                    end_tick: ctx.tick + seconds_to_ticks(duration),
-                    speed,
-                },
+        let lunge_speed = ctx
+            .vars("Ability__Blackfeather__A", rank)
+            .var("LungeSpeed", [30.; 5]);
+        if ctx.room.is_aral_lane() {
+            super::TargetedStrike::FeintOfHeart {
+                rank,
+                target: ctx.room.entities[j].id,
                 origin,
-                ctx.caster_pos(),
-            );
-        }
-        if rank >= 5 && ctx.room.entities.hp(j) <= 0.0 {
-            ctx.reset_slot_cd(AbilitySlot::A);
+            }
+            .lunge(ctx, lunge_speed);
+        } else {
+            let dest = ctx.room.entities.position(j);
+            ctx.move_self_forced(dest, crate::ForcedMoveKind::Dash, lunge_speed, 0.0);
+            land_feint(ctx, rank, j, origin);
         }
     }
     Ok(true)
+}
+
+pub(super) fn land_feint(ctx: &mut HeroKitContext<'_, '_>, rank: u8, j: usize, origin: Position) {
+    let vars = ctx.vars("Ability__Blackfeather__A", rank);
+    let speed = vars.var("MoveSpeed", [2.2; 5]);
+    let duration = vars.var("SpeedDuration", [3.0; 5]);
+    let aral = ctx.room.is_aral_lane();
+    let apply = rank.clamp(1, 5);
+    let dur = 4.0 + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.0);
+    let stacks = if aral {
+        ctx.mark_stacks(j, marks::HEARTTHROB)
+    } else {
+        ctx.add_mark(j, marks::HEARTTHROB, apply, 5, dur)
+    };
+    let d_mult = ctx.talent_dmg_mult(AbilitySlot::A);
+    let dmg = ctx.dmg(
+        "Ability__Blackfeather__A",
+        rank,
+        0,
+        [60.0, 105.0, 150.0, 195.0, 240.0],
+        (0.5, 1.0, 0.0),
+    ) * d_mult;
+    ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, true);
+    if stacks >= 5 {
+        let pct = if rank >= 5 { 0.25 } else { 0.15 };
+        let tv = ctx.room.entities.vitals(j);
+        let exec = (tv.max_hp - tv.hp).max(0.0) * pct * d_mult;
+        ctx.deal_damage(j, exec, DamageSchool::Weapon, 0.0, false);
+    }
+    if aral {
+        // #7168..75: this strike runs attack items but not the ordinary
+        // perk callback. Return Focus once, then present the two marks.
+        ctx.add_resource(10.);
+        ctx.add_mark(j, marks::HEARTTHROB, apply, 5, dur);
+        ctx.strike_recovery_on_grant(0.7, crate::SimBuffKind::MoveSpeedBoost);
+    }
+    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, speed, duration);
+    if stacks >= 5 {
+        ctx.spawn_effect(
+            KitEffectKind::RoseTrail {
+                end_tick: ctx.tick + seconds_to_ticks(duration),
+                speed,
+            },
+            origin,
+            ctx.caster_pos(),
+        );
+    }
+    if rank >= 5 && ctx.room.entities.hp(j) <= 0.0 {
+        ctx.reset_slot_cd(AbilitySlot::A);
+    }
 }
 
 fn bf_b_cast(

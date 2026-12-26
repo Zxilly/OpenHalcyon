@@ -295,6 +295,26 @@ fn raw_prefix(
     }
 }
 
+/// 8454884c #7173: duration 0.1, same stack count as Heartthrob.
+pub(super) fn feint_impact(target: u32, source: u32, instance: u32, stacks: u32) -> Message {
+    BuffApplication {
+        prefix: buff_prefix(
+            target,
+            source,
+            instance,
+            BuffDefinition::BlackfeatherAImpactEffect,
+            0.1,
+        ),
+        extras: Some(BuffExtras {
+            stacks: u16::try_from(stacks).expect("Heartthrob stack count"),
+            words: [0; 4],
+        }),
+        suffix: &[],
+    }
+    .to_message()
+    .expect("Feint of Heart impact")
+}
+
 pub(super) fn compact_grant(prefix: BuffPrefix) -> Option<Message> {
     BuffApplication {
         prefix,

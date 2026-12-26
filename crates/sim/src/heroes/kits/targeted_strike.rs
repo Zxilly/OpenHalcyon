@@ -1,4 +1,4 @@
-//! Fixed-time strikes approach a ground point locked at release. The
+//! Targeted strikes approach a ground point locked at release. The
 //! victim is still an actor and must remain a valid enemy at impact.
 use super::{FixedDashKind, HeroKitContext, launch_fixed_dash, lerp_pos, seconds_to_ticks};
 use crate::{CastTarget, Kind};
@@ -32,14 +32,27 @@ impl HeroKitContext<'_, '_> {
 
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub(crate) enum TargetedStrike {
-    CrimsonFang { rank: u8, target: u32 },
-    Foesplitter { rank: u8, target: u32 },
+    FeintOfHeart {
+        rank: u8,
+        target: u32,
+        origin: crate::Position,
+    },
+    CrimsonFang {
+        rank: u8,
+        target: u32,
+    },
+    Foesplitter {
+        rank: u8,
+        target: u32,
+    },
 }
 
 impl TargetedStrike {
     fn target(self) -> u32 {
         match self {
-            Self::CrimsonFang { target, .. } | Self::Foesplitter { target, .. } => target,
+            Self::FeintOfHeart { target, .. }
+            | Self::CrimsonFang { target, .. }
+            | Self::Foesplitter { target, .. } => target,
         }
     }
 
@@ -48,6 +61,7 @@ impl TargetedStrike {
         // Crimson Fang: ARAL 01 #4235, 07 #3272 and #23583.
         // Foesplitter: ARAL 04 #9257, #53284, #30494 and #83424.
         match self {
+            Self::FeintOfHeart { .. } => 1.8,
             Self::CrimsonFang { .. } if structure => 2.8,
             Self::CrimsonFang { .. } if kind == Kind::Minion => 2.3,
             Self::CrimsonFang { .. } => 1.7,
@@ -57,10 +71,8 @@ impl TargetedStrike {
         }
     }
 
-    pub(super) fn launch(self, ctx: &mut HeroKitContext<'_, '_>, duration: f32) {
-        let Some(victim) = ctx.resolve_target_idx(CastTarget::Entity(self.target())) else {
-            return;
-        };
+    fn approach(self, ctx: &HeroKitContext<'_, '_>) -> Option<crate::Position> {
+        let victim = ctx.resolve_target_idx(CastTarget::Entity(self.target()))?;
         let start = ctx.caster_pos();
         let aim = ctx.room.entities.position(victim);
         let distance = start.dist(aim);
@@ -73,13 +85,30 @@ impl TargetedStrike {
         } else {
             start
         };
-        if ctx.room.bulwark_blocks_leap(ctx.caster, goal) {
-            return;
+        (!ctx.room.bulwark_blocks_leap(ctx.caster, goal)).then_some(goal)
+    }
+
+    pub(super) fn lunge(self, ctx: &mut HeroKitContext<'_, '_>, speed: f32) {
+        // 8454884c #7107 and #9077 both move at 30 units/s. A target
+        // already in reach (#16154..58) takes the hit without a dash.
+        if let Some(goal) = self.approach(ctx) {
+            crate::heroes::engine::flight::Travel::dash(ctx.caster_pos(), goal, speed, 0)
+                .launch(ctx, FixedDashKind::Strike(self));
         }
+    }
+
+    pub(super) fn launch(self, ctx: &mut HeroKitContext<'_, '_>, duration: f32) {
+        let Some(goal) = self.approach(ctx) else {
+            return;
+        };
         // ARAL 04 #4995, 07 #35147 and 08 #25126 are already in
         // range. They have a distinct impact frame but no 0403.
         const MELEE_DELAY: f32 = 0.1;
-        let travel = if goal == start { MELEE_DELAY } else { duration };
+        let travel = if goal == ctx.caster_pos() {
+            MELEE_DELAY
+        } else {
+            duration
+        };
         launch_fixed_dash(ctx, goal, travel, FixedDashKind::Strike(self), None);
     }
 
@@ -94,6 +123,9 @@ impl TargetedStrike {
             return;
         }
         match self {
+            Self::FeintOfHeart { rank, origin, .. } => {
+                super::warriors_brawlers::land_feint(ctx, rank, victim, origin)
+            }
             Self::CrimsonFang { rank, .. } => super::ylva::land(ctx, rank, victim),
             Self::Foesplitter { rank, .. } => {
                 super::warriors_brawlers::land_foesplitter(ctx, rank, victim)

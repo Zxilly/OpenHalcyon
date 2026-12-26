@@ -1,4 +1,4 @@
-//! Casual ARAL point plays paid with resource 3 (stamina or Focus).
+//! Casual ARAL plays paid with resource 3 (stamina or Focus).
 //! Shimmer Strike and its leap are free.
 use super::super::{catalog, hero_wire};
 use crate::Message;
@@ -10,10 +10,7 @@ pub(in crate::abilities) fn plays_after_debit(hero: u16, slot: AbilitySlot) -> b
         (EntityTemplate::from_raw(hero), slot),
         (Some(EntityTemplate::Lance), _)
             | (Some(EntityTemplate::Idris), AbilitySlot::A)
-            | (
-                Some(EntityTemplate::Blackfeather),
-                AbilitySlot::B | AbilitySlot::C
-            )
+            | (Some(EntityTemplate::Blackfeather), _)
     )
 }
 
@@ -24,7 +21,10 @@ fn stops_walk(hero: EntityTemplate, slot: AbilitySlot) -> bool {
     matches!(
         (hero, slot),
         (EntityTemplate::Lance, AbilitySlot::A | AbilitySlot::B)
-            | (EntityTemplate::Idris, AbilitySlot::A)
+            | (
+                EntityTemplate::Idris | EntityTemplate::Blackfeather,
+                AbilitySlot::A
+            )
     )
 }
 
@@ -92,13 +92,19 @@ pub(in crate::abilities) fn after_debit(
         ] if (source, slot, target) == (caster, ability, aim) => (source, slot, target),
         _ => return None,
     };
-    if source != id || !delta.is_finite() || *delta >= 0. || !matches!(target, CastTarget::Point(_))
-    {
+    if source != id || !delta.is_finite() || *delta >= 0. {
         return None;
     }
     let index = world.entities.gameplay_index(*id)?;
     let hero = world.entities[index].type_id;
     if !plays_after_debit(hero, *slot) {
+        return None;
+    }
+    let feint = hero == EntityTemplate::Blackfeather.as_raw() && *slot == AbilitySlot::A;
+    if !matches!(
+        (feint, target),
+        (true, CastTarget::Entity(_)) | (false, CastTarget::Point(_))
+    ) {
         return None;
     }
     let pending = seats
@@ -108,7 +114,7 @@ pub(in crate::abilities) fn after_debit(
         .map(|p| p.reply.clone());
     // Native On Point and Rose Offensive retain the accepted aim, including
     // its height. Automated Focus plays are projected by aral_contacts.
-    let play = if hero == EntityTemplate::Blackfeather.as_raw() {
+    let play = if hero == EntityTemplate::Blackfeather.as_raw() && !feint {
         pending?
     } else {
         pending.or_else(|| catalog::default_cast_message(world, *id, hero, *slot, *target))?
@@ -125,6 +131,30 @@ pub(in crate::abilities) fn after_debit(
             *id,
             world.entities.position(index),
         ));
+    }
+    if let (true, CastTarget::Entity(victim)) = (feint, *target) {
+        // 8454884c #7094..99 vs #9072..75. Only the hero adds global sight.
+        let origin = world.entities.position(index);
+        batch.push(play);
+        batch.push(Message::position(
+            super::super::wire_id(*id),
+            origin.x,
+            origin.y,
+        ));
+        if world.entities.gameplay_index(victim).is_some_and(|i| {
+            matches!(
+                world.entities[i].kind,
+                halcyon_sim::Kind::Hero | halcyon_sim::Kind::Tower | halcyon_sim::Kind::Crystal
+            )
+        }) {
+            hero_wire::field::global_sight(*id, state, &mut batch);
+        } else {
+            hero_wire::field::reveal(*id, state, &mut batch);
+        }
+        return Some(Play {
+            stops_walk,
+            messages: batch,
+        });
     }
     for message in std::iter::once(play).chain(dash) {
         let reveal = hero_wire::cast_start_reveals(template, &message);
@@ -232,6 +262,81 @@ mod tests {
         ResourceChange::read(message).is_some_and(|r| {
             r.actor == 1500 && r.resource() == ActorResource::SecondaryResource && r.value < 0.
         })
+    }
+
+    #[tokio::test]
+    async fn aral_blackfeather_feint_pays_once_and_refunds_only_on_landing() {
+        use halcyon_protocol::{BuffDefinition as Def, Fields, RequestTargetAbilityBody};
+        abilities::aral_input_tests::aral(EntityTemplate::Blackfeather, |room, rx| {
+            room.world.entities.set_ability_ranks(0, [3, 1, 0]);
+            room.world
+                .entities
+                .set_position(1, Position { x: 5., y: 4. });
+            room.receive(
+                0,
+                0,
+                RequestTargetAbilityBody {
+                    target: 1501,
+                    selector: 0,
+                }
+                .encode_padded(),
+            )
+            .unwrap();
+            let mut frames = Vec::new();
+            for _ in 0..TICK_HZ {
+                room.tick();
+                frames.extend(drain(rx));
+            }
+            let focus: Vec<_> = frames
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| {
+                    let c = ResourceChange::read(m)?;
+                    (c.actor == 1500
+                        && c.resource() == ActorResource::SecondaryResource
+                        && c.value != 1.)
+                        .then_some((i, c.value))
+                })
+                .collect();
+            let plays: Vec<_> = frames
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| m.is(Opcode::PlayTargetAbility).then_some(i))
+                .collect();
+            let grants: Vec<_> = frames
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| match m.fields() {
+                    Ok(Fields::BuffApplication(b)) if b.prefix.source == 1500 => {
+                        Some((i, b.prefix.target, b.prefix.definition))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                focus.iter().map(|(_, v)| *v).collect::<Vec<_>>(),
+                [-50., 10.],
+                "{plays:?} {grants:?}"
+            );
+            assert_eq!(plays, [focus[0].0 + 1]);
+            assert!(frames[plays[0] + 1].is(Opcode::MoveToCorrection));
+            let [mark, impact, speed] = [
+                Def::BlackfeatherHeartThrob,
+                Def::BlackfeatherAImpactEffect,
+                Def::BlackfeatherSpeedBoost,
+            ]
+            .map(|def| {
+                let matches: Vec<_> = grants.iter().filter(|g| g.2 == def.as_raw()).collect();
+                assert_eq!(matches.len(), 1, "{def:?} {grants:?}");
+                matches[0].0
+            });
+            assert!(
+                plays[0] < focus[1].0 && focus[1].0 < mark && mark < impact && impact < speed,
+                "{focus:?} {grants:?}"
+            );
+            assert!(frames[speed + 1].is(Opcode::ModifyCooldown));
+            assert!(room.seats[0].native_abilities.catalog_cast.is_none());
+        });
     }
 
     #[tokio::test]

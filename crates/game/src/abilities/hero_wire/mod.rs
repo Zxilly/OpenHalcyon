@@ -5748,6 +5748,7 @@ fn collect_event_frames(
     state.karas.retain(world);
     let mut vox_volleys = BTreeSet::new();
     let mut fang_recoveries = BTreeMap::new();
+    let mut feint_recoveries = BTreeMap::new();
     let mut combat_roll_resets = Vec::new();
     let mut cast_projectiles = BTreeMap::new();
     let mut shroudstep_cooldowns = BTreeMap::new();
@@ -6902,6 +6903,49 @@ fn collect_event_frames(
                 let attribute = buff_stats::Attribute::attack_speed(attack_speed);
                 fang_recoveries.insert(source, (attribute, seconds));
             }
+            // 8454884c #7172..75. The impact flash belongs to the victim
+            // just marked, the speed and shared attack timer to the caster.
+            Event::HeroAbility(HeroAbilityEvent::AttackRecoveryOnGrant {
+                source,
+                grant: SimBuffKind::MoveSpeedBoost,
+                seconds,
+            }) if scope == ProjectileScope::Aral => {
+                feint_recoveries.insert(source, seconds);
+                let contact = match events[..ev_idx].last() {
+                    Some(Event::Combat(CombatEvent::BuffApplied { buff, .. }))
+                        if buff.kind == SimBuffKind::BlackfeatherHeartthrob
+                            && buff.source == source =>
+                    {
+                        Some((buff.target, buff.stacks))
+                    }
+                    Some(Event::Combat(CombatEvent::BuffUpdated {
+                        target, instance, ..
+                    })) => state
+                        .sim_buffs
+                        .get(&(*target, *instance))
+                        .filter(|b| {
+                            b.definition == BuffDefinition::BlackfeatherHeartThrob
+                                && b.source_wire == u32::from(wire_id(source))
+                        })
+                        .map(|b| (*target, b.last_sent_stacks)),
+                    _ => None,
+                };
+                if let Some((target, stacks)) = contact {
+                    let flash = packets::feint_impact(
+                        wire_id(target).into(),
+                        wire_id(source).into(),
+                        state.alloc_buff(),
+                        stacks,
+                    );
+                    frames.impact_and_cleanup.push((
+                        TargetedDelivery::VisibleTo {
+                            source,
+                            target: Some(target),
+                        },
+                        vec![flash],
+                    ));
+                }
+            }
             Event::Combat(CombatEvent::BuffApplied { buff, .. }) => {
                 if buff.kind == SimBuffKind::ArdanVanguardSlow
                     && world.entities.gameplay_index(buff.target).is_none()
@@ -7068,6 +7112,11 @@ fn collect_event_frames(
                         batch.push(stack_msg);
                     }
                     state.grant_attack_override(buff.target, wire_instance, def, &mut batch);
+                    if def == BuffDefinition::BlackfeatherSpeedBoost
+                        && let Some(seconds) = feint_recoveries.remove(&buff.target)
+                    {
+                        batch.push(buff_stats::recovery(target_wire, seconds));
+                    }
                     if buff.kind == SimBuffKind::YlvaAdrenaline
                         && let Some((change, seconds)) = fang_recoveries.remove(&buff.target)
                     {
@@ -7156,6 +7205,7 @@ fn collect_event_frames(
                     let delivery = if timing == buff_clock::GrantAt::Pulse
                         || retired_after_impact.contains(&(buff.target, buff.instance))
                         || follow_up
+                        || def == BuffDefinition::BlackfeatherSpeedBoost
                         || def == BuffDefinition::LanceImmobilize
                         || buff.kind == SimBuffKind::RingoAchillesSlow
                         // #5017..22: 578 follows the attack reward, but

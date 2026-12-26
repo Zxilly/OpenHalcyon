@@ -418,6 +418,13 @@ impl Room<'_> {
 
         let mut cost = if is_recast || check.prepaid() {
             0.0
+        } else if self.is_aral_lane()
+            && e.type_id == halcyon_data::EntityTemplate::Blackfeather.as_raw()
+            && slot == AbilitySlot::A
+        {
+            // Feint of Heart: 8454884c #7094, #9072, #16153 and all nine
+            // casts in 2f7085e8 debit 50 despite the catalog's 60.
+            50.
         } else {
             values.eval(ab.cost)
         };
