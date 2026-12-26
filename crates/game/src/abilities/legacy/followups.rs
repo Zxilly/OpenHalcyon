@@ -137,6 +137,13 @@ pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
             let Some(index) = hero(room, source, EntityTemplate::Varya) else {
                 return;
             };
+            if let Some(event) = room
+                .scene_views
+                .get_mut(index)
+                .and_then(|view| view.mirror.dash_after_portal.take())
+            {
+                room.ability_wire.defer_legacy_event = Some(event);
+            }
             let pending = room.seats.get_mut(index).and_then(|seat| {
                 seat.native_abilities
                     .catalog_cast

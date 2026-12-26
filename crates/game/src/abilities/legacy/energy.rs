@@ -57,6 +57,70 @@ pub(in crate::abilities) fn before_play(
     })
 }
 
+/// ARAL announces the full nominal regen even when it would overfill the
+/// pool. In that case paying first gives the client extra energy. Keep the
+/// original operand and route the payment and play at their simulation index.
+pub(super) fn plan_cast_order(room: &mut Room, events: &[Event]) {
+    use halcyon_sim::{ForcedMoveKind, HeroAbilityEvent, ProgressionEvent};
+    for view in &mut room.scene_views {
+        view.mirror.after_energy_cap = None;
+        view.mirror.dash_after_portal = None;
+    }
+    for (index, event) in events.iter().enumerate() {
+        let tail = &events[index + 1..];
+        match *event {
+            Event::Progression(ProgressionEvent::EnergyRestored { id, energy, .. }) => {
+                let Some(seat) = room.world.entities.gameplay_index(id) else {
+                    continue;
+                };
+                if energy >= room.world.entities.max_energy(seat)
+                    && let Some(view) = room.scene_views.get_mut(seat)
+                {
+                    view.mirror.after_energy_cap = tail
+                        .iter()
+                        .position(|e| match e {
+                            Event::Combat(
+                                CombatEvent::CastStarted {
+                                    source,
+                                    energy_spent: Some(_),
+                                    ..
+                                }
+                                | CombatEvent::CastReleased {
+                                    source,
+                                    energy_spent: Some(_),
+                                    ..
+                                },
+                            ) => *source == id,
+                            _ => false,
+                        })
+                        .map(|offset| index + 1 + offset);
+                }
+            }
+            // A dash started on the far side of Lyra's portal carries the exit
+            // as its origin. Publish that anchor only after the relocation.
+            Event::Combat(CombatEvent::ForcedMove {
+                actor,
+                kind: ForcedMoveKind::Portal,
+                destination,
+                ..
+            }) => {
+                if let Some(view) = room
+                    .world
+                    .entities
+                    .gameplay_index(actor)
+                    .and_then(|seat| room.scene_views.get_mut(seat))
+                {
+                    view.mirror.dash_after_portal = tail.iter().position(|e| matches!(e,
+                        Event::HeroAbility(HeroAbilityEvent::VaryaDash { source, origin, .. })
+                        if *source == actor && *origin == destination
+                    )).map(|offset| index + 1 + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
     let (source, slot, target, energy_spent) = match *event {
         Event::Combat(
@@ -90,6 +154,14 @@ pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
         return;
     };
     let hero = room.world.entities[i].type_id;
+    if energy_spent.is_some()
+        && let Some(index) = room
+            .scene_views
+            .get_mut(i)
+            .and_then(|v| v.mirror.after_energy_cap.take())
+    {
+        room.ability_wire.defer_legacy_event = Some(index);
+    }
     let cast = Cast {
         index: i,
         slot,
@@ -389,6 +461,74 @@ mod tests {
             debit_idx < play_idx,
             "0x041D debit ({debit_idx}) must precede 0x0415 play ({play_idx})"
         );
+    }
+
+    #[tokio::test]
+    async fn aral_capped_energy_pulse_precedes_paid_cast() {
+        let rooms = Rooms::new(
+            "127.0.0.1".parse().unwrap(),
+            "127.0.0.1".into(),
+            1,
+            Some(Arc::clone(GameData::builtin())),
+        );
+        let id = Uuid::new_v4();
+        rooms
+            .reserve(Reservation {
+                match_id: id,
+                players: (0..6).map(|_| Uuid::new_v4()).collect(),
+                mode: KnownQueue::CasualAral.as_str().into(),
+                teams: vec![0, 1, 0, 1, 0, 1],
+                difficulty: None,
+                talent_levels: vec![],
+            })
+            .unwrap();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        let cap = room.world.entities.max_energy(0);
+        let pulse = |energy| {
+            Event::Progression(halcyon_sim::ProgressionEvent::EnergyRestored {
+                id: 1,
+                amount: 3.7935,
+                energy,
+            })
+        };
+        let cast = Event::Combat(CombatEvent::CastReleased {
+            source: 1,
+            slot: AbilitySlot::B,
+            target: CastTarget::SelfCast,
+            energy_spent: Some(50.),
+        });
+        plan_cast_order(&mut room, &[pulse(cap), cast.clone()]);
+        assert_eq!(room.scene_views[0].mirror.after_energy_cap, Some(1));
+        plan_cast_order(&mut room, &[pulse(cap - 1.), cast.clone()]);
+        assert_eq!(room.scene_views[0].mirror.after_energy_cap, None);
+        plan_cast_order(&mut room, &[cast, pulse(cap)]);
+        assert_eq!(room.scene_views[0].mirror.after_energy_cap, None);
+
+        let exit = Position { x: 6., y: 4. };
+        let portal = Event::Combat(CombatEvent::ForcedMove {
+            actor: 1,
+            source: 3,
+            kind: halcyon_sim::ForcedMoveKind::Portal,
+            origin: Position::default(),
+            destination: exit,
+            speed: 0.,
+            height: 0.,
+            duration_seconds: 0.,
+            lock: None,
+        });
+        let dash = |origin| {
+            Event::HeroAbility(halcyon_sim::HeroAbilityEvent::VaryaDash {
+                source: 1,
+                point: Position::default(),
+                origin,
+                phase: halcyon_sim::ArcRecursionPhase::Charged,
+            })
+        };
+        plan_cast_order(&mut room, &[portal.clone(), dash(exit)]);
+        assert_eq!(room.scene_views[0].mirror.dash_after_portal, Some(1));
+        plan_cast_order(&mut room, &[portal, dash(Position::default())]);
+        assert_eq!(room.scene_views[0].mirror.dash_after_portal, None);
     }
 
     #[tokio::test]

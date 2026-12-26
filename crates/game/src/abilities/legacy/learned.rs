@@ -172,6 +172,7 @@ fn sync_reboot_recharge(owner: u32, instance: u32, remaining: f32, grant: &mut V
 /// Virtual players learn before their actions are submitted for this tick.
 /// Human requests reply separately and do not generate Learned events.
 pub(in crate::abilities) fn publish(room: &mut Room, events: &[Event]) {
+    super::energy::plan_cast_order(room, events);
     for event in events {
         let Event::Progression(ProgressionEvent::Learned { source, slot }) = *event else {
             continue;

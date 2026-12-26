@@ -66,6 +66,9 @@ pub(crate) struct State {
     keepers: [Option<Keeper>; 2],
     visits: [Option<Visit>; super::SEATS],
     first_speed: [Option<u32>; super::SEATS],
+    // Do not expose pad visits through fog. Restore only the remaining
+    // local boost when this seat next sees the hero away from the pad.
+    hidden_stage: [bool; super::SEATS],
     loading_tick: u64,
 }
 
@@ -437,6 +440,9 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
         if super::super::scene::shop_peer_channel(&room.seats[seat]).is_none() {
             continue;
         }
+        room.scene_views[seat]
+            .mirror
+            .anchor_aral_pursuits(&room.world, &mut frame.phase2_movement);
         let side = room.world.entities[seat].team;
         for index in 0..super::SEATS {
             let hero = &room.world.entities[index];
@@ -451,6 +457,9 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
                 continue;
             }
             let actor = u32::from(wire_id(id));
+            room.scene_views[seat]
+                .mirror
+                .order_aral_travel(id, tick, frame);
             if tick == halcyon_sim::ARAL_PREP_TICKS {
                 frame.phase1_declare_aoi.push(
                     BuffMutation {
@@ -519,6 +528,24 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
                     && room.world.entities.hp(index) > 0.)
                     .then(|| room.world.entities.position(index))
             });
+            let boost = room.world.aral_spawn_speed_remaining_ticks(id);
+            let hidden = &mut room.scene_views[seat].aral_shop.hidden_stage[index];
+            if boost == 0 {
+                *hidden = false;
+            } else if let Some(position) = at {
+                if std::mem::take(hidden) && !room.world.in_spawn_stage(team, position) {
+                    let instance = room.allocate_combat_buff_instance();
+                    frame.phase1_declare_aoi.push(extended(
+                        actor,
+                        instance,
+                        Buff::SpawnStageMatchStartSpeedBoost,
+                        boost,
+                    ));
+                }
+            } else if !countdown && boost == halcyon_sim::ARAL_STAGE_SPEED_TICKS {
+                *hidden = true;
+            }
+            let state = &room.scene_views[seat].aral_shop;
             let out = &mut frame.phase5_cleanup_clock;
             if let Some(at) = at.filter(|&p| room.world.in_spawn_stage(team, p)) {
                 let keeper = state.keeper(team, at);
@@ -784,6 +811,38 @@ mod tests {
             assert_eq!(gone[0].buff_mutation().unwrap().instance, icon);
             assert!(is_recordable_message(gone[0].clone()));
             assert!(tick(room, end + GRANT_TICKS + 1, actor, None).is_empty());
+        });
+    }
+
+    #[tokio::test]
+    async fn aral_hidden_departure_restores_only_the_remaining_speed_once() {
+        fixture(|room, _| {
+            room.phase = crate::RoomPhase::Running;
+            let actor = u32::from(wire_id(1));
+            let end = halcyon_sim::ARAL_PREP_TICKS;
+            room.world.tick = end + STAGE_INTERVAL - end % STAGE_INTERVAL - 1;
+            room.world.step();
+            room.visible[0].remove(&1);
+            let now = room.world.tick;
+            tick(room, now, actor, None);
+            assert!(room.scene_views[0].aral_shop.hidden_stage[0]);
+            room.world.entities.set_position(0, Position::default());
+            room.visible[0].insert(1);
+            let grants = tick(room, now + TICK_HZ, actor, None);
+            let restored: Vec<_> = grants
+                .iter()
+                .filter_map(|m| match m.fields() {
+                    Ok(Fields::BuffApplication(app)) => Some(app.prefix),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(restored.len(), 1);
+            assert_eq!(
+                restored[0].definition,
+                Buff::SpawnStageMatchStartSpeedBoost.as_raw()
+            );
+            assert_eq!(restored[0].duration(), 19.);
+            assert!(tick(room, now + TICK_HZ + 1, actor, None).is_empty());
         });
     }
 

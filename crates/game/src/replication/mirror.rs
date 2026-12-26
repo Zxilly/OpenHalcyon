@@ -861,6 +861,7 @@ pub(crate) struct MirroredActor {
     pending_slides: Vec<ForcedSlide>,
     pub(crate) pending_release_position: bool,
     pub(crate) last_stop_tick: Option<u64>,
+    pursuit_restart: Option<u64>,
     pub(crate) last_corr_tick: Option<u64>,
 }
 
@@ -1064,6 +1065,10 @@ fn advance_towards(origin: Position, destination: Position, step: f32) -> Positi
 /// Per-seat mirror of every actor currently declared on that connection.
 #[derive(Default)]
 pub(crate) struct ClientActorMirror {
+    /// Owner's paid cast that must wait for a capped ARAL energy pulse
+    /// in the current event plan, even if the owner is disconnected.
+    pub(crate) after_energy_cap: Option<usize>,
+    pub(crate) dash_after_portal: Option<usize>,
     actors: HashMap<u32, MirroredActor>,
     slots: HashMap<u8, u32>,
     // Presentation children use their own slot range and never enter actor reconciliation.
@@ -1310,6 +1315,7 @@ impl ClientActorMirror {
                 pending_slides: Vec::new(),
                 pending_release_position: false,
                 last_stop_tick: None,
+                pursuit_restart: None,
                 last_corr_tick: None,
             },
         ) && old.slot != slot
@@ -2471,6 +2477,97 @@ impl ClientActorMirror {
         }
     }
 
+    /// Most retail ARAL pursuits carry the post-step origin (637/689 in
+    /// ff8a37e1, 201/201 in b98d3255). Restore the origin on resuming
+    /// pursuit after a stop. A waypoint update on a moving path keeps its
+    /// previous origin and must not repeatedly pull the client forward.
+    pub(crate) fn anchor_aral_pursuits(&mut self, world: &World, movement: &mut Batch) {
+        for index in (0..movement.len()).rev() {
+            let order = &movement[index];
+            if !order.is(Opcode::MoveToServerAuthoritative) {
+                continue;
+            }
+            let Ok((command, _)) = ServerMoveBody::read_with_padding(&order.body) else {
+                continue;
+            };
+            let Some(&id) = self.slots.get(&command.selector) else {
+                continue;
+            };
+            let Some(actor) = self.get(id) else { continue };
+            if !actor.is_hero
+                || actor.dead
+                || !actor.visible
+                || actor.pursuit_restart != Some(world.tick)
+                || actor
+                    .last_corr_tick
+                    .is_some_and(|last| world.tick <= last + 1)
+                || self.in_forced_move(id, world.tick)
+            {
+                continue;
+            }
+            let Some(seat) = world.entities.gameplay_index(id) else {
+                continue;
+            };
+            let Some(position) = world.entities.walked_position(seat, world.tick) else {
+                continue;
+            };
+            if actor.active_move.is_none() || actor.predicted_pos == position {
+                continue;
+            }
+            let anchor = Message::position(wire_id(id), position.x, position.y);
+            self.observe_sent(&anchor, world.tick);
+            movement.insert(index + 1, anchor);
+        }
+    }
+
+    /// ARAL reserves Travel deltas in the mirror before the speed diff,
+    /// but delivers them later at the hit. Never place a compensating
+    /// increase before the debit that makes room for it.
+    pub(crate) fn order_aral_travel(
+        &mut self,
+        id: u32,
+        tick: u64,
+        frame: &mut super::SeatTickFrame,
+    ) {
+        let Some(actor) = self.get(id) else { return };
+        let cap = MoveSpeedSnapshot::MAX_HERO_SPEED.max(actor.move_speed_base);
+        let wire = u32::from(wire_id(id));
+        let flat = |m: &Message| {
+            AttributeChange::read(m)
+                .filter(|v| {
+                    v.actor == wire
+                        && v.index == MOVE_SPEED_ATTRIBUTE_INDEX
+                        && v.layer == MOVE_SPEED_FLAT_LAYER
+                        && v.set_mode == 0
+                        && v.source == u32::MAX
+                })
+                .map(|v| v.value)
+        };
+        let impacts = &mut frame.phase4_impacts_health;
+        let scale = 1. + actor.move_speed_pct;
+        let speed = actor.effective_speed();
+        if speed > cap && scale > 0. {
+            // Travel can recover under frozen haste on a dead hero or take a
+            // living hero over the cap by less than LIVE_SPEED_FLAT_EPSILON.
+            let correction =
+                AttributeChange::flat_move_speed(wire, (cap - speed) / scale).message();
+            self.observe_sent(&correction, tick);
+            frame.phase1_declare_aoi.push(correction);
+        } else if let Some(i) = frame
+            .phase1_declare_aoi
+            .iter()
+            .position(|m| flat(m).is_some_and(|delta| delta > 0.))
+            && let Some((j, debit)) = impacts
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(j, m)| flat(m).filter(|v| *v < 0.).map(|v| (j, v)))
+            && speed - debit * scale > cap
+        {
+            impacts.insert(j + 1, frame.phase1_declare_aoi.remove(i));
+        }
+    }
+
     /// Run after observing the final applications and cancellations, including
     /// native replacements. Never put a hidden caster ID on the fallback.
     pub(crate) fn reconcile_pace(&mut self, world: &World, out: &mut Batch) {
@@ -2738,6 +2835,10 @@ impl ClientActorMirror {
                 mirrored.move_speed_base = speed;
             }
             mirrored.advance_prediction(tick);
+            mirrored.pursuit_restart = (target.is_some()
+                && mirrored.active_move.is_none()
+                && mirrored.last_stop_tick.is_some_and(|stop| tick > stop + 1))
+            .then_some(tick);
             mirrored.active_move = Some(MirroredMove {
                 destination,
                 target,
@@ -2908,6 +3009,51 @@ mod tests {
         }
         assert!(out.is_empty());
         assert!((mirror.get(1).unwrap().predicted_pos.x - pos.x).abs() < 1e-4);
+    }
+
+    #[test]
+    fn aral_pursuit_restores_an_origin_only_after_a_stop() {
+        let mut mirror = ClientActorMirror::default();
+        let spawn = HeroSpawnBody::new(242, 0, 1500, 4, 16);
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        let pos = Position::default();
+        let goal = Position { x: 5., y: 1. };
+        mirror.try_emit_tracked_stop(1, pos, 5);
+        mirror.record_move_issued(1, goal, Some(2), 4., 8);
+        assert_eq!(mirror.get(1).unwrap().pursuit_restart, Some(8));
+        mirror.record_move_issued(1, goal, Some(3), 4., 12);
+        assert_eq!(mirror.get(1).unwrap().pursuit_restart, None);
+        mirror.try_emit_tracked_stop(1, pos, 15);
+        mirror.record_move_issued(1, goal, None, 4., 20);
+        assert_eq!(mirror.get(1).unwrap().pursuit_restart, None);
+    }
+
+    #[test]
+    fn aral_travel_debits_before_kit_haste_and_limits_dead_recovery() {
+        let mut mirror = ClientActorMirror::default();
+        let spawn = HeroSpawnBody::new(242, 0, 1500, 4, 16);
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        let actor = mirror.get_mut(1).unwrap();
+        actor.move_speed_base = 3.9;
+        actor.move_speed_flat = 3.5;
+        let flat = |v| AttributeChange::flat_move_speed(1500, v).message();
+        let mut frame = super::super::SeatTickFrame::default();
+        frame.phase1_declare_aoi.push(flat(0.4));
+        frame.phase4_impacts_health.push(flat(-0.5));
+        mirror.order_aral_travel(1, 1, &mut frame);
+        assert_eq!(frame.into_combined(), [flat(-0.5), flat(0.4)]);
+
+        let mut living = super::super::SeatTickFrame::default();
+        mirror.observe_sent(&flat(1. / 6.), 2);
+        mirror.order_aral_travel(1, 2, &mut living);
+        assert_eq!(living.phase1_declare_aoi.len(), 1);
+        assert!(mirror.get(1).unwrap().effective_speed() <= 7.5);
+        mirror.get_mut(1).unwrap().dead = true;
+        let mut frame = super::super::SeatTickFrame::default();
+        mirror.observe_sent(&flat(0.5), 2);
+        mirror.order_aral_travel(1, 2, &mut frame);
+        assert_eq!(frame.phase1_declare_aoi.len(), 1);
+        assert!(mirror.get(1).unwrap().effective_speed() <= 7.5);
     }
 
     #[test]

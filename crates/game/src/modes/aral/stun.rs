@@ -12,6 +12,49 @@ use halcyon_sim::{
     ActiveSimBuff, AralItem, CombatEvent, Event, ForcedMoveKind, Kind, Position, SimBuffKind, World,
 };
 
+// The shared cast projection supplies the legacy three-second visual. Casual
+// ARAL runs the ranked Gift of Fire pulse, including after its caster dies.
+// Finalize the grants already selected for each witness, preserving their
+// instances and visibility. Do not infer new targets from the end-of-tick map.
+fn arcane_fire(world: &World, event: &Event) -> Option<(u32, f32)> {
+    use halcyon_data::{AbilityParameter, AbilitySlot, GameData};
+    let Event::Combat(CombatEvent::Cast {
+        source,
+        slot: halcyon_sim::AbilitySlot::A,
+        ..
+    }) = *event
+    else {
+        return None;
+    };
+    let index = world.entities.gameplay_index(source)?;
+    if world.entities[index].type_id != EntityTemplate::Adagio.as_raw() {
+        return None;
+    }
+    let rank = world.entities.ability_ranks(index)[AbilitySlot::A.ordinal()];
+    let durations = GameData::builtin().ability_ranks_for_slot(
+        EntityTemplate::Adagio,
+        AbilitySlot::A,
+        AbilityParameter::ArcaneFireDuration.as_str(),
+    )?;
+    Some((
+        u32::from(wire_id(source)),
+        *durations.get(usize::from(rank.checked_sub(1)?))?,
+    ))
+}
+
+fn time_fire(batch: &mut [Message], (source, seconds): (u32, f32)) {
+    for message in batch {
+        if message.is(crate::Opcode::ApplyBuffCompact)
+            && let Ok(halcyon_protocol::Fields::BuffApplication(mut grant)) = message.fields()
+            && grant.prefix.source == source
+            && grant.prefix.definition == BuffDefinition::AdagioArcaneFire.as_raw()
+        {
+            grant.prefix.set_duration(seconds);
+            *message = grant.to_message().expect("ranked Arcane Fire");
+        }
+    }
+}
+
 fn marker(buff: ActiveSimBuff) -> Message {
     BuffApplication {
         prefix: BuffPrefix {
@@ -438,6 +481,13 @@ pub(crate) fn finish_observer(
     out: &mut Batch,
 ) {
     retain_cancellations(plan, view, out);
+    for fire in plan
+        .events()
+        .iter()
+        .filter_map(|event| arcane_fire(world, event))
+    {
+        time_fire(out, fire);
+    }
     for (index, contact) in plan.interruptions() {
         let Some(marker) = out.iter().position(|m| m == &contact.packets[0]) else {
             continue;
@@ -564,6 +614,12 @@ pub(crate) fn collect_plan(
         return;
     }
     for (index, event) in plan.events().iter().enumerate() {
+        if let Some(fire) = arcane_fire(&room.world, event) {
+            for frame in frames.iter_mut() {
+                time_fire(&mut frame.phase3_cast_launch, fire);
+                time_fire(&mut frame.phase4_impacts_health, fire);
+            }
+        }
         match *event {
             Event::Combat(CombatEvent::BuffApplied { buff, .. })
                 if buff.kind == SimBuffKind::Stun =>

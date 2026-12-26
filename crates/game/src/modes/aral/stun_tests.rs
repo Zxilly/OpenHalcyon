@@ -103,6 +103,40 @@ fn application(m: &Message) -> halcyon_protocol::BuffPrefix {
     b.prefix
 }
 
+#[tokio::test]
+async fn arcane_fire_tracks_rank_across_seats_without_retiming_another_grant() {
+    room_test(|room| {
+        room.world.entities[0].type_id = EntityTemplate::Adagio.as_raw();
+        let cast = Event::Combat(CombatEvent::Cast {
+            source: 1,
+            slot: halcyon_sim::AbilitySlot::A,
+            target: halcyon_sim::CastTarget::SelfCast,
+            projectiles: Vec::new(),
+        });
+        // 1101a101, 559.1s. Two rank-five burns still tick at 566.1s.
+        let original = Message::known(
+            Opcode::ApplyBuffCompact,
+            [
+                0, 0, 5, 223, 0, 0, 5, 220, 0x42, 0, 0, 0, 0x63, 0xfa, 1, 0x83,
+            ],
+        );
+        for (rank, expected) in [(1, 5.), (4, 6.5), (5, 7.)] {
+            room.world.entities.set_ability_ranks(0, [rank, 0, 0]);
+            let mut frames = [SeatTickFrame::default(), SeatTickFrame::default()];
+            frames[0]
+                .phase3_cast_launch
+                .extend([original.clone(), marker(stun())]);
+            frames[1].phase4_impacts_health.push(original.clone());
+            collect(room, std::slice::from_ref(&cast), &mut frames);
+            let mut prefix = application(&original);
+            prefix.set_duration(expected);
+            assert_eq!(application(&frames[0].phase3_cast_launch[0]), prefix);
+            assert_eq!(application(&frames[1].phase4_impacts_health[0]), prefix);
+            assert_eq!(frames[0].phase3_cast_launch[1], marker(stun()));
+        }
+    });
+}
+
 fn observed_stun(prefix: BuffPrefix) -> ActiveSimBuff {
     let offset = u32::from(wire_id(0));
     ActiveSimBuff {
