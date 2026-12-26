@@ -345,8 +345,8 @@ impl Room<'_> {
             // Never linger inside an undefended enemy turret or walk into one to basic-attack.
             let chase_into_undefended_turret = t.kind == Kind::Hero
                 && !immediate_safe_execute
-                && self.point_inside_undefended_enemy_turret(e.team, t_pos)
-                && self.attack_requires_chase(i, ti);
+                && self.attack_requires_chase(i, ti)
+                && self.turret_without_cover(e.team, t_pos, e.stats.range < 4.);
             if ((threat.in_enemy_turret_range && !threat.allied_minion_tanking_turret)
                 || chase_into_undefended_turret)
                 && !immediate_safe_execute

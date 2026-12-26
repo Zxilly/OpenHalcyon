@@ -316,6 +316,18 @@ impl Room<'_> {
                 add_hazard(pos, radius, 0.35);
             }
         }
+        // Burning Goop keeps dealing damage and refreshing Fan the Flames
+        // even after Skaarf dies. Judge the pool, not its owner's visibility.
+        for effect in self.entities.spells::<crate::heroes::engine::KitEffect>() {
+            if effect.team != hero.team
+                && let crate::heroes::engine::KitEffectKind::SkaarfGoop(pool) = &effect.kind
+                && pool.burning
+                && (pool.arrives..pool.end_tick).contains(&self.tick)
+                && self.sees_position(hero.team, effect.position)
+            {
+                add_hazard(effect.position, crate::heroes::kits::skaarf::RADIUS, 0.70);
+            }
+        }
         for device in self.vision_devices() {
             if device.team != hero.team && device.kind == VisionDeviceKind::ScoutTrap {
                 // Only react to traps that are visibly exposed or triggered/detonating.
@@ -474,6 +486,17 @@ impl Room<'_> {
 
     /// Returns `true` if `point` lies inside an enemy turret's range with no allied minion cover.
     pub(crate) fn point_inside_undefended_enemy_turret(&self, team: u8, point: Position) -> bool {
+        self.turret_without_cover(team, point, false)
+    }
+
+    /// A melee chase needs time to get in and back out. A lone minion
+    /// already under fire must cover the current shot and the next one.
+    pub(super) fn turret_without_cover(
+        &self,
+        team: u8,
+        point: Position,
+        melee_chase: bool,
+    ) -> bool {
         self.entities.iter().enumerate().any(|(ti, t)| {
             let t_pos = self.entities.position(ti);
             t.team != team
@@ -483,8 +506,11 @@ impl Room<'_> {
                 && !self.entities.iter().enumerate().any(|(ai, ally)| {
                     ally.team == team
                         && ally.kind == Kind::Minion
-                        && self.entities.hp(ai) > 0.0
+                        && self.entities.hp(ai) > 0.
                         && self.entities.position(ai).dist(t_pos) <= t.stats.range
+                        && (!melee_chase
+                            || self.entities.order(ti) != crate::Command::Attack(ally.id)
+                            || self.entities.hp(ai) > 2. * t.stats.weapon)
                 })
         })
     }
@@ -497,6 +523,31 @@ mod tests {
     use crate::Command;
     use crate::World;
     use halcyon_data::GameData;
+
+    #[test]
+    fn melee_chase_needs_cover_after_the_next_turret_shot() {
+        let mut w = World::new(3, 0);
+        let point = Position { x: 45., y: 0. };
+        let minion = w.entities.len();
+        w.spawn(0, Kind::Minion, 4, point, false);
+        let tower = w
+            .entities
+            .iter()
+            .position(|t| t.kind == Kind::Tower && t.team != 0)
+            .unwrap();
+        w.entities
+            .set_order(tower, Command::Attack(w.entities[minion].id));
+        w.entities
+            .set_hp(minion, w.entities[tower].stats.weapon + 1.);
+        assert!(!w.point_inside_undefended_enemy_turret(0, point));
+        assert!(w.turret_without_cover(0, point, true));
+        w.entities.set_hp(minion, 1000.);
+        assert!(!w.turret_without_cover(0, point, true));
+        w.entities.set_hp(minion, 1.);
+        w.spawn(0, Kind::Minion, 4, point, false);
+        assert!(!w.turret_without_cover(0, point, true));
+    }
+
     #[test]
     fn threat_map_kites_undefended_turret_and_engages_when_minions_tank() {
         let mut w = World::new(3, 0);

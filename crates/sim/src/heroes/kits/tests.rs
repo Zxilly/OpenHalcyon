@@ -7114,6 +7114,27 @@ mod mage_mechanics {
     }
 
     #[test]
+    fn burning_goop_remains_a_hazard_after_skaarf_dies() {
+        let (mut world, caster, enemy) = matchup("Hero010");
+        let caster = world.index(caster).unwrap();
+        let mut center = world.entities.position(enemy);
+        center.x += 0.5;
+        let point = CastTarget::Point(center);
+        release(&mut world, AbilitySlot::B, point);
+        step_ticks(&mut world, (TICK_HZ / 4) as usize);
+        assert_eq!(world.evaluate_threat(enemy).hazard_threat, 0.);
+        release(&mut world, AbilitySlot::A, point);
+        step_ticks(&mut world, 15);
+        world.entities.set_hp(caster, 0.);
+        let danger = world.evaluate_threat(enemy);
+        assert!(danger.hazard_repulsion.x < 0.);
+        assert!(danger.hazard_threat > 0.);
+        assert_eq!(world.evaluate_threat(caster).hazard_threat, 0.);
+        step_ticks(&mut world, 200);
+        assert_eq!(world.evaluate_threat(enemy).hazard_threat, 0.);
+    }
+
+    #[test]
     fn skaarf_spitfire_ignites_goop_on_flight_and_burn_cancels() {
         let (mut world, _, enemy) = matchup("Hero010");
         let point = CastTarget::Point(world.entities.position(enemy));

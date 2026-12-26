@@ -9,7 +9,7 @@ use crate::heroes::engine::{
 use crate::{AbilitySlot, HeroAbilityEvent, Kind, Position, SimBuffKind, TICK_HZ};
 use halcyon_data::CombatChildTemplate;
 
-const RADIUS: f32 = 3.2;
+pub(crate) const RADIUS: f32 = 3.2;
 const CONTACT_DELAY: u64 = TICK_HZ / 10;
 const PULSE: u64 = TICK_HZ / 5;
 const CONTACT_SECONDS: f32 = 0.4;
