@@ -2699,6 +2699,7 @@ BLOODSONG_RATE, BLOODSONG_LIMIT = 0.012, 20
 WEAPON_VAMP, CRYSTAL_VAMP = 23, 24
 BOOK_OF_EULOGIES, BARBED_NEEDLE, SERPENT_MASK, POISONED_SHIV = 499, 500, 479, 520
 WAR_TREADS, WAR_TREADS_SPEED = 497, 282
+JOURNEY_BOOTS, JOURNEY_SPEED = 489, 280
 WAR_TREADS_SECONDS = 3.
 VAMP_RATES = {BOOK_OF_EULOGIES: .05, BARBED_NEEDLE: .10, SERPENT_MASK: .15, POISONED_SHIV: .10}
 ARAL_KESTREL, ARAL_INARA = 267, 440
@@ -3214,6 +3215,9 @@ class AralEvidence:
         self.bloodsong = defaultdict(list)
         self.bloodsong_controller = {}
         self.hidden_sprints = defaultdict(list)
+        self.owner_sprints = {}
+        self.sprint_intervals = defaultdict(set)
+        self.lost_sight = {}
 
     def masked_spawn(self, body):
         # An enemy outside the recording seat's sight carries the last
@@ -3230,7 +3234,7 @@ class AralEvidence:
         ci, t, op, b = records[i]
         if op == OP_ITEM_GRANT and zero_padded(b, 12):
             actor, template, instance = struct.unpack_from(">III", b)
-            if instance and template in (*VAMP_RATES, WAR_TREADS):
+            if instance and template in (*VAMP_RATES, WAR_TREADS, JOURNEY_BOOTS):
                 self.equipment[actor][instance] = template
         elif op == OP_CONSUME_ITEM and len(b) >= 8:
             actor, instance = struct.unpack_from(">II", b)
@@ -3250,6 +3254,7 @@ class AralEvidence:
             self.viewer_team = None
             self.viewer = None
             self.hidden.clear()
+            self.lost_sight.clear()
             if len(b) >= MATCH_VIEWER.size and b[MATCH_VIEWER.size:] in (b"", b"\0"):
                 viewer, mode, team = MATCH_VIEWER.unpack_from(b)
                 if viewer and mode == ARAL_MODE and team in ARAL_PADS:
@@ -3262,13 +3267,16 @@ class AralEvidence:
                 self.hidden.add(actor)
             else:
                 self.hidden.discard(actor)
+                self.lost_sight.pop(actor, None)
         elif op == OP_MOD_VIS and zero_padded(b, 8):
             actor, team, state, mask, aux = struct.unpack_from(">I4B", b)
             if team == self.viewer_team and self.sides.get(actor) == 3 - team:
                 if state and (mask | aux) & state == state:
                     self.hidden.discard(actor)
+                    self.lost_sight.pop(actor, None)
                 else:
                     self.hidden.add(actor)
+                    self.lost_sight.setdefault(actor, t)
         elif op == OP_FIRE_PT_PROJ and zero_padded(b, 28) and i + 1 < len(records):
             self.shockwave_launch(records, i)
         elif op == OP_MOD_ATTR and zero_padded(b, 16) and b[12:16] == bytes((MOVEMENT_ATTRIBUTE, 1, 0, 0)):
@@ -3680,28 +3688,49 @@ class AralEvidence:
                    self.pulse_distance(self.platform.get(actor, ()), start, end,
                                        ARAL_PLATFORM_SPEED, ARAL_PLATFORM_SECONDS))
 
-    def seat_sprint(self, path, actor, start, end):
-        """Both recipients can be in fog. Require the original owner's
-        activation and both speed grants in the same recording bundle."""
+    def rally_pursuit(self, actor, moves, at, pursuit):
+        # b98d3255 #17472..18701. The ongoing Spirit Walk path crosses
+        # the correction. The pursuit records its first step after moving.
+        if not self.enabled or tick_start(pursuit) != at:
+            return False
+        previous = next((row for row in reversed(moves) if row[0] < at), None)
+        if not previous or previous[1] != OP_MOVE_TO or at - previous[0] > .25:
+            return False
+        pulses = self.rallies.get(actor, ())
+        tick = simulation_tick(at)
+        return tick is not None and any(
+            simulation_tick(a) == tick-2 and simulation_tick(b) == tick+2 and first == second
+            for (a, first), (b, second) in zip(pulses, pulses[1:]))
+
+    def owner_stream(self, path, actor):
         if (actor not in range(1500, 1506) or self.viewer not in range(1500, 1506)
-                or self.sides.get(actor) not in ARAL_PADS or actor == self.viewer
-                or WAR_TREADS not in self.equipment[actor].values()):
-            return 0.
+                or self.sides.get(actor) not in ARAL_PADS or actor == self.viewer):
+            return None
         root = path if path.is_dir() else path.parent
         live = root / "live.vgr"
         seats = root / "outcome-seats"
         if path not in (root, live) or not (seats / "index.json").is_file():
-            return 0.
+            return None
         try:
             index = json.loads((seats / "index.json").read_text(encoding="utf-8"))
             hashes = index["seat_sha256"]
             if (index["viewer"] != self.viewer or not isinstance(hashes, list) or len(hashes) != 6
                     or hashlib.sha256(live.read_bytes()).hexdigest() != hashes[self.viewer-1500]):
-                return 0.
+                return None
             data = (seats / f"{actor}.vgr").read_bytes()
             if hashlib.sha256(data).hexdigest() != hashes[actor-1500]:
-                return 0.
+                return None
         except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return data
+
+    def seat_sprint(self, path, actor, start, end):
+        """Both recipients can be in fog. Require the original owner's
+        activation and both speed grants in the same recording bundle."""
+        if WAR_TREADS not in self.equipment[actor].values():
+            return 0.
+        data = self.owner_stream(path, actor)
+        if not data:
             return 0.
         owner = False
         recent = []
@@ -3733,6 +3762,113 @@ class AralEvidence:
                     and len({reveal[3], ally[3], caster[3]} - {0}) == 3):
                 return ActionBoosts.SPRINT[WAR_TREADS_SPEED] * WAR_TREADS_SECONDS
         return 0.
+
+    def sprint_history(self, path, actor):
+        """Match self activations to their actual grants, including team casts.
+
+        ff8a37e1 #17048..49 and #49398..99 show the self sprint pair.
+        8454884c #94356..64 includes allied units before the caster.
+        """
+        if actor in self.owner_sprints:
+            return self.owner_sprints[actor]
+        history = []
+        self.owner_sprints[actor] = history
+        data = self.owner_stream(path, actor)
+        if not data:
+            return history
+        owner = False
+        action = None
+        grants = {}
+        slot = None
+        ended = defaultdict(list)
+        for t, op, b in vgr_records(data):
+            if op == OP_MATCH_SETTINGS and len(b) >= MATCH_VIEWER.size:
+                owner = MATCH_VIEWER.unpack_from(b) == (actor, ARAL_MODE, self.sides[actor])
+            if not owner:
+                continue
+            if op == OP_HERO_SPAWN and len(b) > HERO_SLOT_OFFSET and aral_actor(b[8:]) == actor:
+                slot = b[HERO_SLOT_OFFSET]
+            if op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF, OP_MOD_BUFF_DURATION) and len(b) >= 8:
+                ended[struct.unpack_from(">II", b)].append(t)
+            if (op == OP_ITEM_ACTIVATED and aral_actor(b) == actor
+                    and b[8:] == struct.pack(">I8xH", 0xffffffff, 0x0200)
+                    and simulation_tick(t) is not None):
+                action = t, aral_actor(b[4:])
+                grants = {}
+            elif action and action[0] == t and op == OP_APPLY_BUFF_COMPACT:
+                g = aral_grant(b)
+                if not g or g[1] != actor or not g[3] or g[3] in grants:
+                    action = None
+                    continue
+                grants[g[3]] = g
+                if g[0] == actor and g[4] in (WAR_TREADS_SPEED, JOURNEY_SPEED):
+                    history.append((*action, list(grants.values())))
+                    action = None
+            elif not (action and action[0] == t and op == OP_MOVE_TO
+                      and zero_padded(b, 9) and b[0] == slot and not grants):
+                action = None
+        history[:] = [
+            (t, handle, group) for t, handle, group in history
+            if not any(t <= when < t + struct.unpack(">e", struct.pack(">H", bits))[0]
+                       for target, _, bits, instance, definition in group
+                       if definition in (WAR_TREADS_SPEED, JOURNEY_SPEED)
+                       for when in ended[target, instance])
+        ]
+        return history
+
+    def recover_sprint(self, path, rows, i):
+        ci, at, code, b = rows[i]
+        actor = aral_actor(b)
+        if (code != OP_MOVE_CORR or simulation_tick(at) is None
+                or actor not in self.hidden or actor not in self.lost_sight or self.checkpoint
+                or not zero_padded(b, 12) or self.sides.get(actor) == self.viewer_team
+                or not {WAR_TREADS, JOURNEY_BOOTS}.intersection(self.equipment[actor].values())):
+            return
+        for start, handle, group in self.sprint_history(path, actor):
+            if not self.lost_sight[actor] <= start < at:
+                continue
+            item = self.equipment[actor].get(handle)
+            if (item == JOURNEY_BOOTS and len(group) == 1 and group[0][2] == 0x4000
+                    and group[0][4] == JOURNEY_SPEED and start + 2 <= at
+                    and self.sight_anchor(rows, i)):
+                self.sprint_intervals[actor].add((start, start + 2., JOURNEY_SPEED))
+            if (item != WAR_TREADS or len(group) < 3 or start + WAR_TREADS_SECONDS <= at
+                    or group[0][:3] != (actor, actor, 0x4066) or group[0][4] != 61
+                    or len({g[0] for g in group[1:]}) != len(group)-1
+                    or not any(self.sides.get(g[0]) == self.sides[actor] for g in group[1:-1])
+                    or any(g[2] != 0x4200 or g[4] != WAR_TREADS_SPEED for g in group[1:])):
+                continue
+            # A partial sprint must reappear with the original handles and
+            # the exact remaining duration before the visibility change.
+            restored = {}
+            visible = False
+            for chunk, t, op, row in rows[i+1:i+len(group)+1]:
+                if (chunk, t) != (ci, at):
+                    break
+                if op == OP_MOD_VIS and zero_padded(row, 8) and aral_actor(row) == actor:
+                    team, state, mask, aux = row[4:8]
+                    if team == self.viewer_team and state and (mask | aux) & state == state:
+                        visible = True
+                        break
+                g = aral_grant(row) if op == OP_APPLY_BUFF_COMPACT else None
+                if not g or g[3] in restored:
+                    restored.clear()
+                    break
+                restored[g[3]] = g
+            else:
+                continue
+            remaining = struct.pack(">e", start + WAR_TREADS_SECONDS - at)
+            if not visible or len(restored) != len(group)-1 or any(
+                    restored.get(g[3]) != (*g[:2], int.from_bytes(remaining, "big"), *g[3:])
+                    for g in group[1:]):
+                continue
+            for recipient, *_ in group[1:]:
+                if self.sides.get(recipient) == self.sides[actor]:
+                    self.sprint_intervals[recipient].add((start, at, WAR_TREADS_SPEED))
+
+    def sprint_distance(self, actor, start, end):
+        return max((max(0., min(end, b) - max(start, a)) * ActionBoosts.SPRINT[df]
+                    for a, b, df in self.sprint_intervals.get(actor, ())), default=0.)
 
     def hidden_distance(self, rows, i, start):
         # Team sprint is an action speed. A hidden caster's own 282 and
@@ -5082,6 +5218,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             fields.observe(records, record_index)
         if aral.enabled:
             aral.observe(records, record_index)
+            if op == OP_MOVE_CORR:
+                aral.recover_sprint(target, records, record_index)
         if op in (OP_ACTOR_DEATH, OP_ACTOR_DEAD, OP_ACTOR_RESPAWN) and len(body) >= 4:
             barrier_balance.pop(struct.unpack_from(">I", body)[0], None)
             joule.cancel(struct.unpack_from(">I", body)[0])
@@ -6030,6 +6168,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     walk_budget += boot_passive_distance(a, walk_start, t)
                     if not boost_extra:
                         extra = max(action_speed_distance(a, walk_start, t),
+                                    aral.sprint_distance(a, walk_start, t),
                                     aral.hidden_distance(records, record_index, walk_start))
                         # Never stack inferred homeguard with a visible 253,
                         # boots, another action speed buff or Vanguard. Only
@@ -6405,6 +6544,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     if (op1 == "03F3" and (a, t1) in checkpoint_samples
                             or aral.enabled and op1 == "042E" and command == OP_MOVE_TO):
                         first_move = tick_start(first_move)
+                    elif (op0 == op1 == "042E" and command == OP_SRV_MOVE
+                          and aral.rally_pursuit(a, mv_list, t0, first_move)):
+                        first_move = t0
                     walk_t0 = max(t0, first_move)
             walk_dt = t1 - walk_t0
             # Opening-period walk speed check (t0 < 35s, non-dash, non-sprint, dt <= 10.5s)
@@ -6446,7 +6588,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 continue
             seg_ms_eff = avg_decl_ms(a, walk_t0, t1, seg_ms)
             seg_ms_eff += boot_passive_distance(a, walk_t0, t1) / walk_dt
-            seg_ms_eff += aral.action_distance(a, walk_t0, t1) / walk_dt
+            sprint = aral.sprint_distance(a, walk_t0, t1)
+            seg_ms_eff += max(sprint, aral.action_distance(a, walk_t0, t1)) / walk_dt
             seg_ms_eff += action_speed_distance(a, walk_t0, t1) / walk_dt
             seg_ms_eff += river.distance(a, walk_t0, t1, z0, z1) / walk_dt
             if op0 == "03F3" and op1 == "03FB":
@@ -6466,8 +6609,10 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 "to": [round(x1, 2), round(z1, 2)],
                 "dist": round(dist, 2),
                 "obs_speed": round(obs_spd, 3),
-                "allied_sprint": obs_spd <= seg_ms_eff and any(
-                    left <= walk_t0 and t1 <= right for left, right in aral.sprints.get(a, ())),
+                "allied_sprint": obs_spd <= seg_ms_eff and (any(
+                    left <= walk_t0 and t1 <= right for left, right in aral.sprints.get(a, ()))
+                    or any(df == WAR_TREADS_SPEED and left <= walk_t0 and t1 <= right
+                           for left, right, df in aral.sprint_intervals.get(a, ()))),
                 "decl_ms": round(seg_ms_eff, 3),
                 "ratio": round(ratio, 3),
                 "excess_pct": round(excess_pct, 1),

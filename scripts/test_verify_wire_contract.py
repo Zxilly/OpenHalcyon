@@ -435,6 +435,83 @@ class AralWireTests(unittest.TestCase):
                 owner.write_bytes(b"".join(rows) + rows[0])
                 self.assertEqual(ev.seat_sprint(root, 1501, 1., 6.), 0.)
 
+    def test_rally_pursuit_requires_a_continuing_path_between_equal_pulses(self):
+        from verify_wire_contract import AralEvidence
+        # Inara, b98d3255 #17472..18701. The replay advances at 20 Hz.
+        def label(tick):
+            return struct.unpack(">f", struct.pack(">f", tick / 20))[0]
+        for change in ("", "caster", "grant", "duration", "late", "move", "order", "pursuit"):
+            ev = AralEvidence([self.scene], {1503: 245 if change == "caster" else 440})
+            pulses = [(0, label(18), 0x43e, self.grant(1503, 1503, 1164, 8.)),
+                      (0, label(23 if change == "late" else 22), 0x43e,
+                       self.grant(1503, 1503, 1164, 7. if change == "duration" else 8., 43))]
+            ev.observe(pulses, 0)
+            if change != "grant":
+                ev.observe(pulses, 1)
+            moves = [(label(13 if change == "move" else 16), 0x3f8, 10., 11.)]
+            if change == "order":
+                moves.append((label(19), 0x3f9, 10., 11.))
+            start = label(22 if change == "pursuit" else 21)
+            self.assertEqual(ev.rally_pursuit(1503, moves, 1., start), not change, change)
+
+    def test_hidden_sprints_require_matching_activations_durations_and_reveals(self):
+        from verify_wire_contract import AralEvidence, MATCH_VIEWER, ARAL_MODE, OP_MATCH_SETTINGS
+        # Self activation in ff8a37e1 #17048..49, team grant order in
+        # 8454884c #94356..64. Replay both views with their original handles.
+        for team in (False, True):
+            mutations = ["", "owner", "hash", "viewer", "item", "handle", "action",
+                         "duration", "source", "visibility", "fog", "cancel"]
+            mutations += ["restore", "remaining", "ally", "missing"] if team else ["slot", "early"]
+            for change in mutations:
+                with self.subTest(team=team, change=change), TemporaryDirectory() as tmp:
+                    ev = AralEvidence([self.scene], {})
+                    ev.viewer, ev.viewer_team = 1502, 1
+                    ev.sides.update({1501: 2, 1503: 1 if change == "ally" else 2, 1502: 1})
+                    ev.hidden.add(1501)
+                    ev.lost_sight[1501] = 2.5 if change == "fog" else 1.
+                    ev.equipment[1501][2005] = 499 if change == "item" else (497 if team else 489)
+                    owner = frame(0., OP_MATCH_SETTINGS,
+                                  MATCH_VIEWER.pack(1501, ARAL_MODE, 1 if change == "owner" else 2))
+                    owner += frame(0., 0x3f3, hero(440, 1501, 2, 17))
+                    if change != "action":
+                        owner += frame(2., 0x44c, struct.pack(">III8xH", 1501,
+                                       2006 if change == "handle" else 2005, 0xffffffff, 0x200))
+                    if team:
+                        owner += frame(2., 0x43e, self.grant(1501, 1501, 61, 2.2))
+                        owner += frame(2., 0x43e, self.grant(3300, 1501, 282, 3., 43))
+                        owner += frame(2., 0x43e, self.grant(1503, 1501, 282, 3., 44))
+                    else:
+                        owner += frame(2., 0x3f8, struct.pack(">Bff", 16 if change == "slot" else 17, 5., 2.))
+                    duration = 1. if change == "duration" else (3. if team else 2.)
+                    owner += frame(2., 0x43e, self.grant(1501, 1502 if change == "source" else 1501,
+                                                        282 if team else 280, duration, 45))
+                    if change == "cancel":
+                        owner += frame(3., 0x445, struct.pack(">II", 1501, 45))
+                    at = 3.5 if change == "early" else 4.
+                    rows = [(0, at, 0x42e, struct.pack(">Iff", 1501, 10., 2.))]
+                    if team:
+                        for recipient, handle in [(1501, 45), (1503, 44), (3300, 43)]:
+                            if change == "missing" and recipient == 1503:
+                                continue
+                            grant = self.grant(recipient, 1501, 282, 1.05 if change == "remaining" else 1.,
+                                               handle + (change == "restore"))
+                            rows.append((0, at, 0x43e, grant))
+                    rows.append((0, at, 0x42b, struct.pack(">I4B", 1501, 1, 1, change != "visibility", 0)))
+                    root = Path(tmp)
+                    seats = root / "outcome-seats"
+                    seats.mkdir()
+                    viewer = root / "live.vgr"
+                    viewer.write_bytes(b"".join(frame(*r[1:]) for r in rows))
+                    (seats / "1501.vgr").write_bytes(owner)
+                    hashes = [""] * 6
+                    hashes[1] = "" if change == "hash" else hashlib.sha256(owner).hexdigest()
+                    hashes[2] = "" if change == "viewer" else hashlib.sha256(viewer.read_bytes()).hexdigest()
+                    (seats / "index.json").write_text(json.dumps(dict(viewer=1502, seat_sha256=hashes)))
+                    ev.recover_sprint(viewer, rows, 0)
+                    self.assertEqual(ev.sprint_distance(1501, 1., 6.), 0. if change else (6. if team else 4.))
+                    self.assertEqual(ev.sprint_distance(1503, 2.5, 3.), 1.5 if team and not change else 0.)
+                    self.assertEqual(ev.sprint_distance(1501, 4., 6.), 0.)
+
     def test_orphan_breakdown_retains_duplicate_and_unseen_advisories(self):
         from verify_wire_contract import buff_lifecycle_check
         end = struct.pack(">II", 1500, 42)
