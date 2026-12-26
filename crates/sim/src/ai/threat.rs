@@ -7,6 +7,20 @@ use crate::TICK_HZ;
 use crate::VisionDeviceKind;
 use crate::ecs::rules::Layout;
 
+fn nearest_on_field(probe: Position, start: Position, end: Position) -> Position {
+    let dx = end.x - start.x;
+    let dy = end.y - start.y;
+    let len_sq = dx * dx + dy * dy;
+    if len_sq <= 1e-6 {
+        return start;
+    }
+    let along = (((probe.x - start.x) * dx + (probe.y - start.y) * dy) / len_sq).clamp(0., 1.);
+    Position {
+        x: start.x + dx * along,
+        y: start.y + dy * along,
+    }
+}
+
 /// Normalized influence and danger assessment around an actor or probe point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThreatAssessment {
@@ -316,16 +330,56 @@ impl Room<'_> {
                 add_hazard(pos, radius, 0.35);
             }
         }
-        // Burning Goop keeps dealing damage and refreshing Fan the Flames
-        // even after Skaarf dies. Judge the pool, not its owner's visibility.
-        for effect in self.entities.spells::<crate::heroes::engine::KitEffect>() {
-            if effect.team != hero.team
-                && let crate::heroes::engine::KitEffectKind::SkaarfGoop(pool) = &effect.kind
-                && pool.burning
-                && (pool.arrives..pool.end_tick).contains(&self.tick)
-                && self.sees_position(hero.team, effect.position)
-            {
-                add_hazard(effect.position, crate::heroes::kits::skaarf::RADIUS, 0.70);
+        // These fields keep dealing damage after their caster dies. Judge
+        // the visible footprint, including the ends of a line volley.
+        use crate::heroes::engine::{KitEffect, KitEffectKind, effects::TRIPWIRE_HIT_RADIUS};
+        for effect in self.entities.spells::<KitEffect>() {
+            if effect.team == hero.team {
+                continue;
+            }
+            let center = effect.position;
+            let (nearest, radius) = match &effect.kind {
+                KitEffectKind::SkaarfGoop(pool)
+                    if pool.burning && (pool.arrives..pool.end_tick).contains(&self.tick) =>
+                {
+                    (center, crate::heroes::kits::skaarf::RADIUS)
+                }
+                // Silvernail can silence a hero again every second.
+                KitEffectKind::SegmentBarrier {
+                    is_ring_arena: false,
+                    armed_at,
+                    end_tick,
+                    end_pos,
+                    ..
+                } if (*armed_at..*end_tick).contains(&self.tick) => (
+                    nearest_on_field(probe, center, *end_pos),
+                    TRIPWIRE_HIT_RADIUS,
+                ),
+                // The missile pattern is visible at cast. Waiting for the
+                // first stun before dodging leaves no time to escape.
+                KitEffectKind::SkyeVolley {
+                    shape, end_tick, ..
+                } if self.tick <= *end_tick => {
+                    let reach = crate::ecs::world::basic_attack_collision_radius(hero);
+                    match *shape {
+                        crate::SkyeVolleyShape::Cluster => (center, 2. + reach),
+                        crate::SkyeVolleyShape::Line { forward: [x, z] } => {
+                            let a = Position {
+                                x: center.x - 4. * z,
+                                y: center.y + 4. * x,
+                            };
+                            let b = Position {
+                                x: center.x + 4. * z,
+                                y: center.y - 4. * x,
+                            };
+                            (nearest_on_field(probe, a, b), 1. + reach)
+                        }
+                    }
+                }
+                _ => continue,
+            };
+            if self.sees_position(hero.team, nearest) {
+                add_hazard(nearest, radius, 0.70);
             }
         }
         for device in self.vision_devices() {
@@ -609,6 +663,76 @@ mod tests {
         assert!(tanked_threat.allied_minion_tanking_turret);
         assert_eq!(tanked_threat.undefended_turret_threat, 0.0);
         assert!(matches!(w.decide(0), Command::Attack(_)));
+    }
+
+    #[test]
+    fn skye_line_remains_dangerous_at_the_outer_missile_after_owner_death() {
+        use crate::heroes::engine::{KitEffect, KitEffectKind};
+        let mut w = World::new(5, 0);
+        w.set_modern_ai(true);
+        w.entities[0].team = 0;
+        w.entities.set_hp(1, 0.);
+        w.entities.set_position(0, Position { x: 20., y: 0.4 });
+        let center = Position { x: 16., y: 0. };
+        w.entities.spawn_spell(KitEffect {
+            child: None,
+            projectile: None,
+            owner_id: 2,
+            team: 1,
+            position: center,
+            goal: center,
+            kind: KitEffectKind::SkyeVolley {
+                shape: crate::SkyeVolleyShape::Line { forward: [0., 1.] },
+                active_tick: 10,
+                end_tick: 50,
+                interval: 2,
+                damage: 50.,
+                slow: 0.3,
+                stun_ticks: 10,
+            },
+        });
+        assert!(w.evaluate_threat(0).hazard_repulsion.y > 0.);
+        w.tick = 50;
+        assert!(w.evaluate_threat(0).hazard_repulsion.y > 0.);
+        w.tick += 1;
+        assert_eq!(w.evaluate_threat(0).hazard_threat, 0.);
+    }
+
+    #[test]
+    fn hostile_tripwire_repels_from_the_segment_only_while_armed() {
+        use crate::heroes::engine::{KitEffect, KitEffectKind};
+        let mut w = World::new(5, 0);
+        w.set_modern_ai(true);
+        w.entities[0].team = 0;
+        w.entities.set_position(0, Position { x: 20., y: 0.4 });
+        let goal = Position { x: 24., y: 0. };
+        w.entities.spawn_spell(KitEffect {
+            child: None,
+            projectile: None,
+            owner_id: 2,
+            team: 1,
+            position: Position { x: 16., y: 0. },
+            goal,
+            kind: KitEffectKind::segment_barrier(
+                0,
+                goal,
+                4.,
+                80.,
+                crate::ecs::score::DamageSchool::Crystal,
+                (10, 10, 40),
+            ),
+        });
+        assert_eq!(w.evaluate_threat(0).hazard_threat, 0.);
+        w.tick = 10;
+        let danger = w.evaluate_threat(0);
+        assert!(danger.hazard_threat > 0.);
+        assert!(danger.hazard_repulsion.y > 0.);
+        assert_eq!(danger.hazard_repulsion.x, 0.);
+        w.entities[0].team = 1;
+        assert_eq!(w.evaluate_threat(0).hazard_threat, 0.);
+        w.entities[0].team = 0;
+        w.tick = 40;
+        assert_eq!(w.evaluate_threat(0).hazard_threat, 0.);
     }
 
     #[test]
