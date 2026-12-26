@@ -695,6 +695,26 @@ pub(crate) fn idris_unlocked_paths_for_room(
     room: &crate::ecs::world::Room<'_>,
     index: usize,
 ) -> (bool, bool) {
+    idris_paths_at_delta(room, index, 0.)
+}
+
+impl crate::ecs::world::Room<'_> {
+    /// Project an intermediate equipment step while retaining the active
+    /// infusion and the Path of the Seeker talent from the settled hero.
+    pub fn idris_paths_with_crystal_delta(&self, actor: u32, delta: f32) -> (bool, bool) {
+        self.entities
+            .gameplay_index(actor)
+            .map_or((false, false), |index| {
+                idris_paths_at_delta(self, index, delta)
+            })
+    }
+}
+
+fn idris_paths_at_delta(
+    room: &crate::ecs::world::Room<'_>,
+    index: usize,
+    crystal_delta: f32,
+) -> (bool, bool) {
     let Some(e) = room.entities.get(index) else {
         return (false, false);
     };
@@ -709,7 +729,7 @@ pub(crate) fn idris_unlocked_paths_for_room(
         .and_then(|t| crate::heroes::talents::find_talent(&t.id))
         .is_some_and(|spec| matches!(spec.special, TalentSpecial::IdrisBothPaths));
     let bonus_wp = e.item_stats.bonus_weapon;
-    let cp = e.item_stats.crystal;
+    let cp = e.item_stats.crystal + crystal_delta;
     (both || bonus_wp >= 100.0, both || cp >= 100.0)
 }
 

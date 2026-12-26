@@ -3,13 +3,16 @@
 //! one 826. Checkpoints retain the first instance until the window lapses.
 
 use super::{
-    AbilityWireState, BuffDefinition, CombatEvent, EntityTemplate, Event, Kind, Message, TICK_HZ,
-    World, wire_id,
+    AbilityWireState, BuffDefinition, CombatEvent, EntityTemplate, Event, IdrisPathWireState, Kind,
+    Message, TICK_HZ, World, packets, wire_id,
 };
+use crate::modes::scene::spawn_stage::periodic_instance;
 use halcyon_data::IdrisBasicAttack;
 use halcyon_protocol::{
-    BuffApplication, BuffExtras, BuffPrefix, Fields, ImpactBody, Opcode, PlayPointAbilityBody,
+    AttributeChange, BuffApplication, BuffExtras, BuffPrefix, Fields, ImpactBody, Opcode,
+    PlayPointAbilityBody,
 };
+use halcyon_sim::NativeItemStat;
 
 // ARAL 01 (ff8a37e1). All nine Shroudstep dashes carry these two
 // independent timers. The observed 0.6 s field is 0x38cc.
@@ -46,7 +49,118 @@ pub(crate) fn restore_path(batch: &mut Vec<Message>, actor: u32, weapon: bool, c
     }
 }
 
+impl IdrisPathWireState {
+    pub(super) fn new(
+        (wp_unlocked, cp_unlocked): (bool, bool),
+        allocate: impl FnOnce(BuffDefinition) -> u32,
+    ) -> Self {
+        let definition = match (wp_unlocked, cp_unlocked) {
+            (true, true) => Some(BuffDefinition::IdrisPerkHybridPath),
+            (true, false) => Some(BuffDefinition::IdrisPerkWeaponPath),
+            (false, true) => Some(BuffDefinition::IdrisPerkCrystalPath),
+            (false, false) => None,
+        };
+        Self {
+            wp_unlocked,
+            cp_unlocked,
+            path_buff: definition.map(|def| (def, allocate(def))),
+        }
+    }
+
+    pub(super) fn transition(self, next: Self, actor: u32, out: &mut Vec<Message>) {
+        if let Some((_, instance)) = self.path_buff {
+            out.extend(packets::end_buff(actor, instance, false));
+        }
+        if self.cp_unlocked && !next.cp_unlocked {
+            out.push(super::attack_range_change(
+                actor,
+                -halcyon_data::ability_profiles::IDRIS_CRYSTAL_RANGE_BONUS,
+            ));
+        }
+        if let Some((def, instance)) = next.path_buff {
+            out.extend(packets::apply_buff(actor, actor, instance, def, -1.));
+        }
+        restore_path(
+            out,
+            actor,
+            next.wp_unlocked && !self.wp_unlocked,
+            next.cp_unlocked && !self.cp_unlocked,
+        );
+        if self.wp_unlocked && !next.wp_unlocked {
+            out.push(packets::clear_override(actor, 0));
+        }
+    }
+}
+
+/// ff8a37e1 #29589..29601. The tick sees the same path before and after
+/// the purchase. Undo the just-emitted grant, then walk component debits
+/// backwards to locate the exact debit that took Idris below threshold.
+pub(crate) fn crystal_upgrade(out: &mut Vec<Message>, world: &World, id: u32, granted: f32) {
+    let settled = world.idris_unlocked_paths(id);
+    if !settled.1 {
+        return;
+    }
+    let mut delta = -granted;
+    let between = world.idris_paths_with_crystal_delta(id, delta);
+    if between.1 {
+        return;
+    }
+    let actor = u32::from(wire_id(id));
+    let mut consumed = false;
+    for (i, row) in out.iter().enumerate().rev().skip(1) {
+        if row.is(Opcode::ModifyActorResource) {
+            break;
+        }
+        consumed |= row.is(Opcode::ConsumeItem);
+        if consumed
+            && let Some(change) = AttributeChange::read(row)
+            && change.actor == actor
+            && change.index == NativeItemStat::CrystalPower.wire_index()
+            && change.value < 0.
+        {
+            delta -= change.value;
+            if world.idris_paths_with_crystal_delta(id, delta) == settled {
+                // Use the same internal keys as the persistent path. The
+                // wire allocator retires the old grant and assigns a new
+                // handle to the reapplication for every receiving seat.
+                let path = |flags| IdrisPathWireState::new(flags, |def| periodic_instance(def, id));
+                let mut removal = Vec::new();
+                path(settled).transition(path(between), actor, &mut removal);
+                out.splice(i + 1..i + 1, removal);
+                path(between).transition(path(settled), actor, out);
+                return;
+            }
+        }
+    }
+}
+
 impl AbilityWireState {
+    pub(super) fn sync_idris_paths(
+        &mut self,
+        out: &mut Vec<Message>,
+        id: u32,
+        paths: (bool, bool),
+        aral: bool,
+    ) {
+        let prev = self.idris_paths.get(&id).copied().unwrap_or_default();
+        if (prev.wp_unlocked, prev.cp_unlocked) == paths {
+            return;
+        }
+        let next = IdrisPathWireState::new(paths, |def| {
+            if aral {
+                periodic_instance(def, id)
+            } else {
+                self.alloc_buff()
+            }
+        });
+        prev.transition(next, u32::from(wire_id(id)), out);
+        if next.path_buff.is_some() {
+            self.idris_paths.insert(id, next);
+        } else {
+            self.idris_paths.remove(&id);
+        }
+    }
+
     /// Select once before projecting the attack to observers and either team.
     /// ARAL 01 has 54 same-hand and 46 opposite-hand consecutive ranged
     /// pairs. Neither a strict toggle nor restarting after a cancel fits.

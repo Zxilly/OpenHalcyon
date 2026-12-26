@@ -316,6 +316,12 @@ pub(crate) fn append(
         for (stat, value) in world.item_modifiers(item) {
             if !(controlled(stat) || skip_boot_speed && stat == NativeItemStat::MoveSpeedFlat) {
                 messages::append_item_modifier(out, world, id, stat, sign * value);
+                if aral
+                    && matches!(change, Change::Equip { .. })
+                    && stat == NativeItemStat::CrystalPower
+                {
+                    crate::abilities::hero_wire::idris::crystal_upgrade(out, world, id, value);
+                }
             }
         }
     }

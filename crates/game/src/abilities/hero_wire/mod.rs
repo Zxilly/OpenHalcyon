@@ -3940,83 +3940,6 @@ fn sync_dual_form_override(
     true
 }
 
-/// Synchronizes Idris Divergent Paths (`Talent_Idris_PathOfTheSeeker` `def=839` or `>= 100` WP/CP)
-/// onto the wire:
-/// - Path buff: `822` (`WeaponPath`), `823` (`CrystalPath`), or `824` (`HybridPath`) with `-1.0`
-/// - WP Blink unlock: `0x041A(idris, 0 -> 2)` (`Ability__Idris__A` -> `Ability__Idris__A_Blink`)
-/// - ARAL 01: Crystal Path uses direct basic attack plays without AA overrides.
-fn sync_idris_divergent_paths(
-    batch: &mut Vec<Message>,
-    state: &mut AbilityWireState,
-    actor_id: u32,
-    actor_wire: u32,
-    wp_unlocked: bool,
-    cp_unlocked: bool,
-) {
-    let prev = state
-        .idris_paths
-        .get(&actor_id)
-        .copied()
-        .unwrap_or_default();
-    if prev.wp_unlocked == wp_unlocked && prev.cp_unlocked == cp_unlocked {
-        return;
-    }
-    let desired_buff = match (wp_unlocked, cp_unlocked) {
-        (true, true) => Some(BuffDefinition::IdrisPerkHybridPath),
-        (true, false) => Some(BuffDefinition::IdrisPerkWeaponPath),
-        (false, true) => Some(BuffDefinition::IdrisPerkCrystalPath),
-        (false, false) => None,
-    };
-    let next_path_buff = match (prev.path_buff, desired_buff) {
-        (Some((old_def, old_inst)), Some(new_def)) if old_def == new_def => {
-            Some((old_def, old_inst))
-        }
-        (old, new) => {
-            if let Some((_, old_inst)) = old
-                && let Some(m) = packets::end_buff(actor_wire, old_inst, false)
-            {
-                batch.push(m);
-            }
-            if prev.cp_unlocked && !cp_unlocked {
-                batch.push(attack_range_change(
-                    actor_wire,
-                    -halcyon_data::ability_profiles::IDRIS_CRYSTAL_RANGE_BONUS,
-                ));
-            }
-            if let Some(new_def) = new {
-                let inst = state.alloc_buff();
-                packets::apply_buff(actor_wire, actor_wire, inst, new_def, -1.0).map(|m| {
-                    batch.push(m);
-                    (new_def, inst)
-                })
-            } else {
-                None
-            }
-        }
-    };
-    idris::restore_path(
-        batch,
-        actor_wire,
-        wp_unlocked && !prev.wp_unlocked,
-        cp_unlocked && !prev.cp_unlocked,
-    );
-    if !wp_unlocked && prev.wp_unlocked {
-        batch.push(packets::clear_override(actor_wire, 0));
-    }
-    if wp_unlocked || cp_unlocked || next_path_buff.is_some() {
-        state.idris_paths.insert(
-            actor_id,
-            IdrisPathWireState {
-                wp_unlocked,
-                cp_unlocked,
-                path_buff: next_path_buff,
-            },
-        );
-    } else {
-        state.idris_paths.remove(&actor_id);
-    }
-}
-
 fn sync_rona_whirlwind(
     state: &mut AbilityWireState,
     batch: &mut Vec<Message>,
@@ -5319,7 +5242,12 @@ fn collect_housekeeping(
         if e.type_id == EntityTemplate::Idris.as_raw() {
             let (wp_unlocked, cp_unlocked) = world.idris_unlocked_paths(e.id);
             let batch = per_source_cleanup.entry(e.id).or_default();
-            sync_idris_divergent_paths(batch, state, e.id, actor_wire, wp_unlocked, cp_unlocked);
+            state.sync_idris_paths(
+                batch,
+                e.id,
+                (wp_unlocked, cp_unlocked),
+                world.is_aral_lane(),
+            );
         }
         if e.type_id == EntityTemplate::Gwen.as_raw() {
             let ready = world.gwen_boomstick_ready(e.id) && e.hp() > 0.0;

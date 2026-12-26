@@ -136,6 +136,156 @@ async fn idris_crystal_range_tracks_inventory_even_while_dead_without_stacking()
     assert!(ranges(&snapshot(&room, &state)).is_empty());
 }
 
+#[test]
+fn aral_idris_crystal_upgrade_retires_the_infusion_path_before_consumption() {
+    use crate::replication::wire_buffs::{SharedWireBuffInstances, Viewer};
+    use halcyon_protocol::{ConsumeItemBody, ItemGrantBody, ResourceChange};
+    use halcyon_sim::{BasicItem, Command};
+
+    let data = halcyon_data::GameData::builtin();
+    let mut world = World::from_data(19, 6, data).unwrap();
+    world.use_six_human_roster().unwrap();
+    world.use_aral_lane().unwrap();
+    world.select_hero(0, "Idris", data).unwrap();
+    world.enable_builtin_hero_kits();
+    world.entities.set_gold(0, 50_000);
+    for template in [477, 459, 459, 459, 459, 494, 512] {
+        world
+            .purchase(1, BasicItem::from_template(template).unwrap())
+            .unwrap();
+    }
+    assert_eq!(world.idris_unlocked_paths(1), (false, false));
+    world.entities.set_level(0, 5);
+    world
+        .command(1, Command::ConsumeInfusion { instance: 2007 })
+        .unwrap();
+    world.step();
+    assert_eq!(world.idris_unlocked_paths(1), (false, true));
+    let mut state = AbilityWireState::for_queue(Some(KnownQueue::CasualAral));
+    let mut infusion = Vec::new();
+    state.sync_idris_paths(&mut infusion, 1, world.idris_unlocked_paths(1), true);
+    let wire = SharedWireBuffInstances::default();
+    let reserve = |viewer, batch: &[Message]| {
+        wire.reserve_for(Viewer::Peer(viewer), batch)
+            .rewritten(batch)
+            .unwrap()
+            .into_owned()
+    };
+    let initial = reserve(1, &infusion);
+    assert_eq!(reserve(2, &infusion), initial);
+    let path = |row: &Message| {
+        let Ok(Fields::BuffApplication(app)) = row.fields() else {
+            panic!("missing path")
+        };
+        let p = app.prefix;
+        assert!(row.is(Opcode::ApplyBuffCompact));
+        assert_eq!(
+            (p.target, p.source, p.definition, p.duration_bits),
+            (1500, 1500, 823, 0xbc00)
+        );
+        p.instance
+    };
+    let original = path(&initial[0]);
+    assert_eq!(ranges(&initial), [0x4073_3333]);
+
+    world.entities.set_level(0, 7);
+    world.entities.set_hp(0, 0.);
+    let receipt = world.purchase(1, BasicItem::AlternatingCurrent).unwrap();
+    let mut batch = Vec::new();
+    messages::append_purchase(&mut batch, &world, &receipt, true);
+    wire.set_tick(2);
+    let rows = reserve(1, &batch);
+    assert_eq!(reserve(2, &batch), rows);
+    // ff8a37e1 #29591..29601. The buy request and the intervening
+    // position correction for actor 1505 are outside the receipt.
+    let [
+        gold,
+        debit,
+        cancel,
+        shrink,
+        consume,
+        grant,
+        credit,
+        apply,
+        extend,
+        speed,
+        controller,
+    ] = rows.as_slice()
+    else {
+        panic!("{rows:?}")
+    };
+    assert_eq!(
+        ResourceChange::read(gold).unwrap().value.to_bits(),
+        0xc4da_c000
+    );
+    let attribute = |row: &Message, index, bits| {
+        let a = AttributeChange::read(row).unwrap();
+        assert_eq!(
+            (
+                a.actor,
+                a.source,
+                a.index,
+                a.layer,
+                a.set_mode,
+                a.value.to_bits()
+            ),
+            (1500, u32::MAX, index, 1, 0, bits)
+        );
+    };
+    attribute(debit, 5, 0xc234_0000);
+    assert!(cancel.is(Opcode::CancelBuff));
+    let end = cancel.buff_mutation().unwrap();
+    assert_eq!((end.target, end.instance), (1500, original));
+    attribute(shrink, 16, 0xc073_3333);
+    assert_eq!(
+        *consume,
+        ConsumeItemBody {
+            actor: 1500,
+            instance: 2008,
+            flags: 1
+        }
+        .encode()
+    );
+    assert_eq!(
+        *grant,
+        ItemGrantBody {
+            actor: 1500,
+            item: 509,
+            instance: 2009
+        }
+        .encode()
+    );
+    attribute(credit, 5, 0x4234_0000);
+    let renewed = path(apply);
+    assert_ne!(renewed, original);
+    attribute(extend, 16, 0x4073_3333);
+    attribute(speed, 15, 0x3ecc_cccd);
+    assert!(
+        matches!(controller.fields(), Ok(Fields::BuffApplication(app)) if app.prefix.definition == 296)
+    );
+    let mut next_tick = Vec::new();
+    state.sync_idris_paths(&mut next_tick, 1, world.idris_unlocked_paths(1), true);
+    assert!(next_tick.is_empty());
+    assert_eq!(path(&wire.rewritten(&infusion).unwrap()[0]), renewed);
+}
+
+#[test]
+fn aral_idris_uses_the_captured_path_handles_and_range_bits() {
+    // Match-global counters differ in an isolated room. Exercise the
+    // transition encoder separately with the actual #13815 and #29598 IDs.
+    let old = IdrisPathWireState::new((false, true), |_| 5647);
+    let new = IdrisPathWireState::new((false, true), |_| 7607);
+    let off = IdrisPathWireState::default();
+    let mut rows = Vec::new();
+    old.transition(off, 1500, &mut rows);
+    off.transition(new, 1500, &mut rows);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].buff_mutation().unwrap().instance, 5647);
+    assert_eq!(ranges(&rows), [0xc073_3333, 0x4073_3333]);
+    assert!(matches!(rows[2].fields(), Ok(Fields::BuffApplication(app))
+        if app.prefix.definition == 823 && app.prefix.instance == 7607));
+}
+
 fn attacks(messages: &[Message]) -> Vec<(u8, Option<u16>)> {
     let mut attacks = Vec::new();
     for m in messages {
