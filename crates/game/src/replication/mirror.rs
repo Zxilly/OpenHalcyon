@@ -783,7 +783,7 @@ pub(crate) struct HeroPresentation {
     pub(crate) team: u32,
     pub(crate) secondary: f32,
     max_secondary: f32,
-    /// A Blitz purchase is sent before the level earned during that tick.
+    /// Fold and Blitz publish purchases before a level earned on the same tick.
     published_max_hp: f32,
     pub(crate) position: [f32; 3],
     /// Only 03F8 and 03F9 actually delivered to this seat establish a route.
@@ -1620,8 +1620,9 @@ impl ClientActorMirror {
                     && attr.set_mode == 0
                     && actor.is_hero
                 {
-                    let maximum = if hp_cap_world.is_some_and(|w| w.blitz_state().is_some())
-                        && let Some(hero) = &mut actor.hero
+                    let maximum = if hp_cap_world.is_some_and(|w| {
+                        w.blitz_state().is_some() || w.halcyon_fold_state().is_some()
+                    }) && let Some(hero) = &mut actor.hero
                         && hero.published_max_hp > 0.
                     {
                         hero.published_max_hp += attr.value;
@@ -6167,7 +6168,24 @@ mod tests {
 
     #[test]
     fn blitz_upgrade_resizes_before_the_same_tick_level() {
-        let (mut world, mut mirror) = blitz_hero(425., 1000., 0.);
+        let (world, mirror) = blitz_hero(425., 1000., 0.);
+        check_upgrade_then_level(world, mirror);
+    }
+
+    #[test]
+    fn fold_upgrade_resizes_before_the_same_tick_level() {
+        let mut world = World::new(3, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_halcyon_fold().unwrap();
+        world.tick = 1;
+        let mut spawn = HeroSpawnBody::new(243, 0, 1500, 1, 17);
+        (spawn.hp, spawn.max_hp) = (425., 1000.);
+        let mut mirror = ClientActorMirror::default();
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        check_upgrade_then_level(world, mirror);
+    }
+
+    fn check_upgrade_then_level(mut world: World, mut mirror: ClientActorMirror) {
         let gain = hero_pool_growth(world.entities[0].type_id).0;
         let stat = halcyon_sim::NativeItemStat::Health;
         let upgrade = [-150., 450.].map(|value| {

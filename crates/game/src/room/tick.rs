@@ -344,8 +344,34 @@ impl Room {
         // fog will miss the scheduled flush, so settle its known timers
         // before the visibility change.
         let closing_timers = legacy.then(|| self.aral_departing_timers());
+        // Projection observes reveal grants immediately. Save the deadlines
+        // first, while they still describe what each receiver saw in fog.
+        let mut expiring = Vec::new();
+        if legacy
+            && self
+                .world
+                .entities
+                .iter()
+                .take(aral::SEATS)
+                .any(|hero| hero.type_id == halcyon_data::EntityTemplate::Fortress.as_raw())
+        {
+            for (seat, view) in self.scene_views.iter().enumerate() {
+                for hero in self.world.entities.iter().take(aral::SEATS) {
+                    if let Some(sent) = view.mirror.get(hero.id) {
+                        for (&instance, &end) in &sent.active_buffs {
+                            if end == self.world.tick {
+                                expiring.push((seat, hero.id, instance));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let mut seat_frames =
             self.project_replication_frames(&contacts, &actor_deltas, &team_camps, &releases);
+        for (seat, id, instance) in expiring {
+            close_revealed_bleed(&mut seat_frames[seat].phase1_declare_aoi, id, instance);
+        }
         if let Some(timers) = closing_timers {
             for (seat, update) in timers {
                 seat_frames[seat].phase1_declare_aoi.insert(0, update);
@@ -354,6 +380,10 @@ impl Room {
         if self.is_standard_blitz() {
             for frame in &mut seat_frames {
                 stop_merciless_pursuit_on_arrival(&self.world, frame);
+            }
+        } else if self.world.is_5v5_enabled() {
+            for frame in &mut seat_frames {
+                face_idle_bot_on_arrival(&self.world, frame);
             }
         } else if self.world.halcyon_fold_state().is_some() {
             for (view, frame) in self.scene_views.iter().zip(&mut seat_frames) {
@@ -1488,6 +1518,78 @@ fn share_root_anchor(world: &halcyon_sim::World, frame: &mut crate::replication:
     }
 }
 
+/// A refresh in fog can leave a short tail when the original five
+/// seconds expire. End the old bleed before restoring its stack count.
+fn close_revealed_bleed(batch: &mut Vec<crate::Message>, id: u32, instance: u32) {
+    use halcyon_protocol::{BuffChange, BuffDefinition, BuffMutation, Fields, Opcode};
+    for (i, message) in batch.iter().enumerate() {
+        if message
+            .buff_mutation()
+            .is_some_and(|m| m.instance == instance && wire_to_sim_id(m.target) == Some(id))
+        {
+            return;
+        }
+        if message.is(Opcode::ApplyBuffCompact)
+            && let Ok(Fields::BuffApplication(app)) = message.fields()
+            && app.prefix.definition == BuffDefinition::FortressBleeding.as_raw()
+            && app.prefix.instance == instance
+            && wire_to_sim_id(app.prefix.target) == Some(id)
+        {
+            let cancel = BuffMutation {
+                target: app.prefix.target,
+                instance,
+                change: BuffChange::Cancel,
+                padding: &[0; 6],
+            }
+            .to_message()
+            .expect("fixed bleed cancellation");
+            batch.insert(i, cancel);
+            return;
+        }
+    }
+}
+
+fn arrival_face(
+    stop: &crate::Message,
+    face: &crate::Message,
+) -> Option<halcyon_protocol::MoveAndFaceBody> {
+    use halcyon_protocol::{MoveAndFaceBody, Opcode, StopActorBody};
+    if !stop.is(Opcode::StopActor) || !face.is(Opcode::MoveAndFace) {
+        return None;
+    }
+    let stop = StopActorBody::read_exact_or_padded(&stop.body).ok()?;
+    let face = MoveAndFaceBody::read_exact_or_padded(&face.body).ok()?;
+    (stop.flag == 0 && stop.actor == face.actor && stop.values == face.values).then_some(face)
+}
+
+/// A Rise bot can brake and face its opponent while waiting for a
+/// cooldown. MoveAndFace already supplies the exact end of that walk.
+fn face_idle_bot_on_arrival(
+    world: &halcyon_sim::World,
+    frame: &mut crate::replication::SeatTickFrame,
+) {
+    use halcyon_protocol::{Opcode, PlayTargetAbilityBody};
+    let movement = &mut frame.phase2_movement;
+    for i in (1..movement.len()).rev() {
+        if let Some(face) = arrival_face(&movement[i - 1], &movement[i])
+            && let Some(id) = wire_to_sim_id(face.actor)
+            && let Some(index) = world.entities.gameplay_index(id)
+            && world.entities[index].kind == halcyon_sim::Kind::Hero
+            && world.entities[index].bot
+            && let Some(target) = wire_to_sim_id(face.reference)
+            && let Some(victim) = world.entities.gameplay_index(target)
+            && world.entities[victim].kind == halcyon_sim::Kind::Hero
+            && !frame.phase3_cast_launch.iter().any(|msg| {
+                msg.is(Opcode::PlayTargetAbility)
+                    && PlayTargetAbilityBody::read_exact_or_padded(&msg.body)
+                        .is_ok_and(|play| play.actor == face.actor)
+            })
+        {
+            movement.remove(i - 1);
+        }
+    }
+}
+
 /// A bot only a step away from its target can finish a pursuit
 /// with MoveAndFace. Once the origin has been delivered, a second stop
 /// at the same coordinates resets the animation just before the swing.
@@ -1496,17 +1598,11 @@ fn face_attack_on_arrival(
     mirror: &crate::replication::mirror::ClientActorMirror,
     frame: &mut crate::replication::SeatTickFrame,
 ) {
-    use halcyon_protocol::{MoveAndFaceBody, Opcode, PlayTargetAbilityBody, StopActorBody};
+    use halcyon_protocol::{Opcode, PlayTargetAbilityBody};
 
     let movement = &mut frame.phase2_movement;
     for i in (1..movement.len()).rev() {
-        if movement[i - 1].is(Opcode::StopActor)
-            && movement[i].is(Opcode::MoveAndFace)
-            && let Ok(stop) = StopActorBody::read_exact_or_padded(&movement[i - 1].body)
-            && let Ok(face) = MoveAndFaceBody::read_exact_or_padded(&movement[i].body)
-            && stop.flag == 0
-            && stop.actor == face.actor
-            && stop.values == face.values
+        if let Some(face) = arrival_face(&movement[i - 1], &movement[i])
             && let Some(id) = wire_to_sim_id(face.actor)
             && let Some(index) = world.entities.gameplay_index(id)
             && world.entities[index].bot
@@ -2728,6 +2824,24 @@ mod surrender_tail_tests {
     }
 
     #[test]
+    fn aral_reveal_closes_only_the_expiring_bleed_once() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use halcyon_protocol::BuffDefinition;
+        let grant = apply_buff(1504, 1505, 18971, BuffDefinition::FortressBleeding, 0.5).unwrap();
+        let mut batch = vec![grant.clone()];
+        close_revealed_bleed(&mut batch, 5, 18972);
+        close_revealed_bleed(&mut batch, 4, 18971);
+        assert_eq!(batch, std::slice::from_ref(&grant));
+        for _ in 0..2 {
+            close_revealed_bleed(&mut batch, 5, 18971);
+        }
+        assert_eq!(batch.len(), 2);
+        assert!(batch[0].is(crate::Opcode::CancelBuff));
+        assert_eq!(batch[0].buff_mutation().unwrap().instance, 18971);
+        assert_eq!(batch[1], grant);
+    }
+
+    #[test]
     fn aral_lane_arrival_keeps_the_face_and_only_folds_a_redundant_stop() {
         use halcyon_protocol::{HeroSpawnBody, MoveAndFaceBody};
         let mut world = halcyon_sim::World::new(3, 6);
@@ -2767,6 +2881,13 @@ mod surrender_tail_tests {
         world.tick = 0;
         world.select_hero(0, "Catherine", data).unwrap();
         world.tick = 11;
+        face_idle_bot_on_arrival(&world, &mut frame);
+        assert_eq!(frame.phase2_movement, [stop.clone(), face.clone()]);
+        let attacks = std::mem::take(&mut frame.phase3_cast_launch);
+        face_idle_bot_on_arrival(&world, &mut frame);
+        assert_eq!(frame.phase2_movement, std::slice::from_ref(&face));
+        frame.phase2_movement = vec![stop.clone(), face.clone()];
+        frame.phase3_cast_launch = attacks;
         face_attack_on_arrival(&world, &mirror, &mut frame);
         assert_eq!(frame.phase2_movement, [stop, face.clone()]);
         world.tick = 0;
