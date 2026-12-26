@@ -1254,14 +1254,8 @@ impl KitEffect {
                     world.destroy_projectiles_on_segment(self.team, prev, next, *radius, events);
                 }
                 let owner_tid = world.entities[owner_idx].type_id;
-                let owner_kestrel_pierce_turrets = owner_tid == 267
-                    && *ability_slot == 2
-                    && world
-                        .entities
-                        .hero_kit(owner_idx)
-                        .and_then(|k| k.talent.as_ref())
-                        .and_then(|t| crate::heroes::talents::find_talent(&t.id))
-                        .is_some_and(|s| s.special == TalentSpecial::KestrelUltPierces);
+                let kestrel_ult = owner_tid == EntityTemplate::Kestrel.as_raw()
+                    && *ability_slot == AbilitySlot::C.idx() as u8;
                 let heroes_only_shot = matches!(
                     impact,
                     ProjectileImpact::KrulHellrazor { .. }
@@ -1281,7 +1275,14 @@ impl KitEffect {
                 // 8033dd36: all 35 Triple Tap contacts with turret 2015 deal
                 // 162.5 weapon damage before armor (#11185: 162.5 / 1.32).
                 let triple_tap = matches!(impact, ProjectileImpact::CaineTripleTap { .. });
-                let swept = mojo || spitfire || solar || arcane || wind || card || triple_tap;
+                let swept = mojo
+                    || spitfire
+                    || solar
+                    || arcane
+                    || wind
+                    || card
+                    || triple_tap
+                    || kestrel_ult;
                 let wait_for_it = world.is_aral_lane()
                     && owner_tid == EntityTemplate::Vox.as_raw()
                     && *ability_slot == AbilitySlot::C.idx() as u8;
@@ -1326,10 +1327,10 @@ impl KitEffect {
                         || world.is_untargetable(j)
                         || (heroes_only_shot && e.kind != Kind::Hero)
                         || (spear && e.kind == Kind::Minion && e.owner.is_none())
-                        || ((card || triple_tap) && world.structure_protected(e))
+                        || ((card || triple_tap || kestrel_ult) && world.structure_protected(e))
                         || !(matches!(e.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
-                            || (owner_kestrel_pierce_turrets && e.kind == Kind::Tower)
                             || ((spear
+                                || kestrel_ult
                                 || card
                                 || triple_tap
                                 || mojo
@@ -1530,6 +1531,24 @@ impl KitEffect {
                             if matches!(kind, Kind::Minion | Kind::Neutral) {
                                 raw *= *minion_mult;
                             }
+                        } else if kestrel_ult
+                            && matches!(kind, Kind::Tower | Kind::Crystal | Kind::Armory)
+                        {
+                            // One Shot One Kill lists a reduction. Piercing Shot
+                            // supplies a separate direct multiplier for turrets.
+                            let reduction = ctx.var(
+                                "Ability__Kestrel__C",
+                                *rank,
+                                "STRUCTURE_DAMAGE_REDUCTION",
+                                [0.5; 5],
+                            );
+                            raw *= if kind == Kind::Tower
+                                && ctx.talent_special() == TalentSpecial::KestrelUltPierces
+                            {
+                                ctx.talent_mod("TURRET_DAMAGE").unwrap_or(1. - reduction)
+                            } else {
+                                1. - reduction
+                            };
                         } else if kind == Kind::Tower {
                             raw *= ctx.talent_mod("TURRET_DAMAGE").unwrap_or(0.2);
                         } else if !is_hero {
@@ -1895,7 +1914,7 @@ impl KitEffect {
                         }
                         if regular_barrage
                             || stops_at_first
-                            || (spitfire
+                            || ((spitfire || (kestrel_ult && !*piercing))
                                 && matches!(
                                     kind,
                                     Kind::Hero | Kind::Tower | Kind::Armory | Kind::Crystal

@@ -6303,6 +6303,88 @@ fn anka_dagger_only_opens_blink_after_impact_and_consumes_the_target_mark() {
 }
 
 #[test]
+fn kestrel_one_shot_stops_at_exposed_structures_and_halves_damage() {
+    use crate::heroes::engine::KitEffect;
+    use crate::{ARAL_FIRST_STATIC_ACTOR, ARAL_SIDE_SLOTS};
+
+    const ENEMY_BASE: u32 = ARAL_FIRST_STATIC_ACTOR + ARAL_SIDE_SLOTS as u32;
+    const OUTER: u32 = ENEMY_BASE + 7;
+    const GUARDED: u32 = ENEMY_BASE + 6;
+    const CRYSTAL: u32 = ENEMY_BASE + 1;
+    let shoot = |structure, piercing| {
+        let data = GameData::builtin();
+        let mut world = World::from_data(915, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        world.select_hero(0, "Kestrel", data).unwrap();
+        world.enable_builtin_hero_kits();
+        let caster = world.entities[0].id;
+        if piercing {
+            world
+                .set_named_talent(
+                    caster,
+                    Some(("Talent_Kestrel_PiercingShot", NonZeroU8::MIN)),
+                    data,
+                )
+                .unwrap();
+        }
+        if structure == CRYSTAL {
+            for i in 0..world.entities.len() {
+                if world.entities[i].team == 1 && world.entities[i].kind == Kind::Tower {
+                    world.entities.set_hp(i, 0.);
+                }
+            }
+        }
+        let target = world.index(structure).unwrap();
+        let behind = world
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Hero && e.team == 1)
+            .unwrap();
+        for (i, x) in [(0, 0.), (target, 4.), (behind, 8.)] {
+            world.entities.set_position(i, Position { x, y: 30. });
+            world.entities[i].stats.armor = 0.;
+        }
+        let mut events = Vec::new();
+        world
+            .kit_execute_release(
+                0,
+                AbilitySlot::C,
+                1,
+                CastTarget::Point(Position { x: 12., y: 30. }),
+                &mut events,
+            )
+            .unwrap();
+        for _ in 0..10 {
+            world.tick += 1;
+            world.advance_spell_family::<KitEffect>(&mut events);
+        }
+        events
+            .iter()
+            .filter_map(|event| match *event {
+                Event::Combat(CombatEvent::Damage {
+                    source,
+                    target,
+                    amount,
+                    ..
+                }) if source == caster => {
+                    Some((world.entities[world.index(target).unwrap()].kind, amount))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // Rank one has 600 base weapon damage. A protected turret cannot block it.
+    assert_eq!(shoot(GUARDED, false), [(Kind::Hero, 600.)]);
+    assert_eq!(shoot(OUTER, false), [(Kind::Tower, 300.)]);
+    assert_eq!(shoot(CRYSTAL, false), [(Kind::Crystal, 300.)]);
+    assert_eq!(
+        shoot(OUTER, true),
+        [(Kind::Tower, 144.), (Kind::Hero, 720.)]
+    );
+}
+
+#[test]
 fn kestrel_mist_trap_requires_kestrel_damage_after_arming() {
     let (mut world, kestrel, victim) = quiet_marksman_match("Kestrel");
     let target = world.entities[victim].id;
