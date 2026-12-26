@@ -295,16 +295,9 @@ fn raw_prefix(
     }
 }
 
-/// 8454884c #7173: duration 0.1, same stack count as Heartthrob.
-pub(super) fn feint_impact(target: u32, source: u32, instance: u32, stacks: u32) -> Message {
+fn heartthrob_grant(prefix: BuffPrefix, stacks: u32) -> Message {
     BuffApplication {
-        prefix: buff_prefix(
-            target,
-            source,
-            instance,
-            BuffDefinition::BlackfeatherAImpactEffect,
-            0.1,
-        ),
+        prefix,
         extras: Some(BuffExtras {
             stacks: u16::try_from(stacks).expect("Heartthrob stack count"),
             words: [0; 4],
@@ -312,7 +305,35 @@ pub(super) fn feint_impact(target: u32, source: u32, instance: u32, stacks: u32)
         suffix: &[],
     }
     .to_message()
-    .expect("Feint of Heart impact")
+    .expect("Heartthrob grant")
+}
+
+/// 8454884c #7172..73 and #7309. A fresh multi-stack mark carries
+/// its count in the grant. A single stack uses the compact spelling.
+/// Return the count still needing a separate modification, if any.
+pub(super) fn initial_grant(
+    prefix: BuffPrefix,
+    stacks: u32,
+    aral: bool,
+) -> Option<(Message, Option<u32>)> {
+    if aral && prefix.definition == BuffDefinition::BlackfeatherHeartThrob.as_raw() && stacks > 1 {
+        Some((heartthrob_grant(prefix, stacks), None))
+    } else {
+        Some((compact_grant(prefix)?, (stacks != 1).then_some(stacks)))
+    }
+}
+
+pub(super) fn feint_impact(target: u32, source: u32, instance: u32, stacks: u32) -> Message {
+    heartthrob_grant(
+        buff_prefix(
+            target,
+            source,
+            instance,
+            BuffDefinition::BlackfeatherAImpactEffect,
+            0.1,
+        ),
+        stacks,
+    )
 }
 
 pub(super) fn compact_grant(prefix: BuffPrefix) -> Option<Message> {

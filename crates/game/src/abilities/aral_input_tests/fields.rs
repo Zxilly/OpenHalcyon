@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 mod alpha;
 mod ardan_strike;
 mod ardan_vanguard;
+mod blackfeather;
 mod bulwark;
 mod caine;
 mod cast_points;

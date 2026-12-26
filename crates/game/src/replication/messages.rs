@@ -1018,12 +1018,25 @@ fn combat_event_with_source(
     let target = u32::from(wire_id(target));
     Some(match *event {
         Event::Combat(CombatEvent::Damage {
+            target: target_id,
             amount,
             effect,
             presentation,
             ..
         }) => {
-            let style = ImpactStyle::resolve(world.into(), effect, presentation);
+            let mut style = ImpactStyle::resolve(world.into(), effect, presentation);
+            // 8454884c #7168, #9149, #16158. Only the weapon contact
+            // carries the empowered word. Execute and item procs are separate.
+            const FEINT_PRESENTATION: u16 = 15;
+            if effect == halcyon_sim::ImpactEffect::Standard
+                && presentation.is_some_and(|d| {
+                    d.origin == halcyon_sim::DamageOrigin::BasicAttack
+                        && d.school == halcyon_sim::DamageSchool::Weapon
+                })
+                && world.feint_contact_this_tick(source, target_id)
+            {
+                style.word = FEINT_PRESENTATION;
+            }
             Message::health_impact(
                 target,
                 source_wire,

@@ -2189,6 +2189,9 @@ pub(crate) struct JuliasGiftSample {
 /// Sparse boxed state on `Entity::hero_kit` (`Option<Box<HeroKitState>>`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub(crate) struct HeroKitState {
+    /// Presentation only. Feint runs basic-attack items like Rose Offensive.
+    #[serde(skip)]
+    pub feint_contact: Option<(u64, u32)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overclock: Option<crate::heroes::kits::alpha::Overclock>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -690,7 +690,13 @@ impl ActiveSimBuffWire {
     }
 
     /// Special grants carry their own stack state and have no attack overlay.
-    fn snapshot(&self, rem: f32, overlay: Option<&EmpoweredAaOverride>, out: &mut Vec<Message>) {
+    fn snapshot(
+        &self,
+        rem: f32,
+        overlay: Option<&EmpoweredAaOverride>,
+        aral: bool,
+        out: &mut Vec<Message>,
+    ) {
         if self.definition == BuffDefinition::SkaarfBurn && self.last_sent_stacks == 0 {
             out.push(skaarf::burn_snapshot(self, rem));
             return;
@@ -705,20 +711,19 @@ impl ActiveSimBuffWire {
             ));
             return;
         }
-        if let Some(m) = packets::apply_buff(
+        let prefix = packets::buff_prefix(
             self.target_wire,
             self.source_wire,
             self.wire_instance,
             self.definition,
             rem,
-        ) {
+        );
+        if let Some((m, count)) = packets::initial_grant(prefix, self.last_sent_stacks.max(1), aral)
+        {
             out.push(m);
-            if self.last_sent_stacks > 1
-                && let Some(stack_msg) = packets::update_buff_stack(
-                    self.target_wire,
-                    self.wire_instance,
-                    self.last_sent_stacks,
-                )
+            if let Some(stacks) = count
+                && let Some(stack_msg) =
+                    packets::update_buff_stack(self.target_wire, self.wire_instance, stacks)
             {
                 out.push(stack_msg);
             }
@@ -1707,7 +1712,7 @@ impl AbilityWireState {
                 .aa_overrides
                 .get(&(target, instance))
                 .filter(|_| target_view.attack_override != Some((instance, active.definition)));
-            active.snapshot(rem, overlay, out);
+            active.snapshot(rem, overlay, world.is_aral_lane(), out);
             // Unlike reconnect there is no HeroSpawn carrying this bonus.
             out.extend(
                 active
@@ -2132,7 +2137,7 @@ impl AbilityWireState {
                 continue;
             }
             // Reconnect emits all attack overlays together after the grants.
-            active.snapshot(rem, None, out);
+            active.snapshot(rem, None, world.is_aral_lane(), out);
         }
         // Active Churnwalker chain tethers (`775`) require a living Churnwalker owner in view
         // to satisfy the `libGameKindred.so` `0xc9eb64` owner-actor crash invariant.
@@ -7091,7 +7096,11 @@ fn collect_event_frames(
                     def,
                     initial_seconds,
                 );
-                if let Some(m) = packets::compact_grant(grant) {
+                if let Some((m, count)) = packets::initial_grant(
+                    grant,
+                    buff.stacks.max(1),
+                    scope == ProjectileScope::Aral,
+                ) {
                     let mut attribute = None;
                     if matches!(
                         def,
@@ -7114,9 +7123,9 @@ fn collect_event_frames(
                             batch.push(amael::power_delta(target_wire, true));
                         }
                     }
-                    if buff.stacks > 1
+                    if let Some(stacks) = count
                         && let Some(stack_msg) =
-                            packets::update_buff_stack(target_wire, wire_instance, buff.stacks)
+                            packets::update_buff_stack(target_wire, wire_instance, stacks)
                     {
                         batch.push(stack_msg);
                     }
@@ -7282,8 +7291,13 @@ fn collect_event_frames(
                     continue;
                 }
                 if let Some(active) = state.sim_buffs.get_mut(&(target, instance))
-                    && let Some(update) =
-                        active.update(target, world.tick, remaining_seconds, stacks)
+                    && let Some(update) = active.update(
+                        target,
+                        world.tick,
+                        remaining_seconds,
+                        stacks,
+                        scope == ProjectileScope::Aral,
+                    )
                 {
                     frames.impact_and_cleanup.push(update);
                 }

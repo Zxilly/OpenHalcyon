@@ -546,6 +546,15 @@ impl Room<'_> {
         mut values: CastValues<'_>,
     ) -> f32 {
         let ab = values.ability;
+        // 8454884c #7094..7107 and #9072..77 launch in the play frame.
+        // The targeted lunge owns travel. A separate preparation here
+        // stops the walk several ticks before the release pays Focus.
+        if self.is_aral_lane()
+            && self.entities[i].type_id == halcyon_data::EntityTemplate::Blackfeather.as_raw()
+            && slot == AbilitySlot::A
+        {
+            return 0.;
+        }
         let mut sec = if slot == AbilitySlot::A && self.varya_quick_spear_at(i) {
             values.eval(ValueSpec::var("FAST_STARTUP", [0.5; 5]))
         } else if let Some(delay) = ab.distance_delay {

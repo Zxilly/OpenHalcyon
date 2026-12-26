@@ -307,6 +307,7 @@ impl ActiveSimBuffWire {
         tick: u64,
         duration: Option<f32>,
         stacks: Option<u32>,
+        aral: bool,
     ) -> Option<(TargetedDelivery, Vec<Message>)> {
         let changed = stacks.filter(|n| *n != self.last_sent_stacks);
         let change = self.timer.change(tick, duration, changed.is_some());
@@ -333,14 +334,14 @@ impl ActiveSimBuffWire {
                     self.definition,
                     seconds,
                 );
-                batch.push(packets::compact_grant(grant)?);
+                let (message, restore) =
+                    packets::initial_grant(grant, changed.unwrap_or(self.last_sent_stacks), aral)?;
+                batch.push(message);
                 self.timer = Timer::new(tick, seconds, grant.duration());
                 if self.source_wire != self.target_wire {
                     source = Some(self.source_wire.checked_sub(u32::from(wire_id(0)))?);
                 }
-                // An application starts at one stack. Restore the full
-                // count even when this event changed only the duration.
-                count = Some(changed.unwrap_or(self.last_sent_stacks)).filter(|n| *n != 1);
+                count = restore;
             }
         }
         if let Some(count) = count {

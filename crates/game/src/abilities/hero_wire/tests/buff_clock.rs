@@ -363,13 +363,25 @@ async fn flush_respects_the_minimum_gap_and_dedicated_timer_paths() {
     let due = start + 35;
     assert!(
         active
-            .update(buff.target, start + 4, Some(2.), None)
+            .update(
+                buff.target,
+                start + 4,
+                Some(2.),
+                None,
+                room.world.is_aral_lane()
+            )
             .is_none()
     );
     assert!(active.flush_due(buff.target, due).is_none());
     assert!(
         active
-            .update(buff.target, start + 5, Some(2.), None)
+            .update(
+                buff.target,
+                start + 5,
+                Some(2.),
+                None,
+                room.world.is_aral_lane()
+            )
             .is_none()
     );
     for definition in [

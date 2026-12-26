@@ -11,6 +11,7 @@ enum HitRoute {
     Ability,
     OnContact(crate::ecs::progression::OnContact),
     TriggerBasic,
+    Feint,
     /// A weapon replacement also runs the hero's basic attack hook.
     BasicAttack,
     Bonus(crate::combat::shot::Weapon),
@@ -440,6 +441,17 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         );
     }
 
+    pub(crate) fn feint_strike(&mut self, victim: usize, raw: f32) {
+        self.resolve_damage(
+            victim,
+            (raw, 1.),
+            DamageSchool::Weapon,
+            0.,
+            HitRoute::Feint,
+            crate::ImpactEffect::Standard,
+        );
+    }
+
     /// Process the defender's guard first, then the impact control, then
     /// any admitted HP loss. This does not require an emitted damage event.
     pub(crate) fn deal_controlled_damage(
@@ -684,8 +696,14 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 let pierce =
                     (caster.item_stats.armor_pierce + caster_bonus.armor_pierce + extra_pierce)
                         .clamp(0.0, 1.0);
-                self.room
-                    .weapon_after_armor(caster, effective_raw, defense, pierce)
+                if matches!(route, HitRoute::Feint) && pierce == 0. {
+                    // 8454884c #7168: rounding 307.6 * 100 before dividing
+                    // by 145 loses one binary32 step on both hit and vamp.
+                    (f64::from(effective_raw) * 100. / (100. + f64::from(defense))) as f32
+                } else {
+                    self.room
+                        .weapon_after_armor(caster, effective_raw, defense, pierce)
+                }
             }
             DamageSchool::Crystal => {
                 let defense = (target.stats.shield + target_bonus.shield_flat)
@@ -737,7 +755,10 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             lethal.finish_component(self.room, attack, mitigated, self.events);
             return true;
         }
-        let mut impact = if matches!(route, HitRoute::TriggerBasic | HitRoute::BasicAttack) {
+        let mut impact = if matches!(
+            route,
+            HitRoute::TriggerBasic | HitRoute::BasicAttack | HitRoute::Feint
+        ) {
             self.room.trigger_ability_basic_hit(
                 self.caster,
                 target_idx,
@@ -758,6 +779,28 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         let admitted = impact.as_ref().is_some_and(ImpactSpan::admitted);
         if let (Some(strike), Some(hit)) = (&mut self.strike, &mut impact) {
             strike.capture(hit);
+        }
+        if matches!(route, HitRoute::Feint)
+            && let Some(hit) = impact.take()
+        {
+            // #7168..71 and #9149..51. Award Focus at the weapon
+            // callback, before vamp, without running the basic perk.
+            let (events, mut reward) = hit.into_callback();
+            let target = self.room.entities[target_idx].id;
+            self.room
+                .entities
+                .hero_kit_or_insert(self.caster)
+                .feint_contact = Some((self.tick, target));
+            let next = (self.room.kit_resource_value(self.caster) + 10.)
+                .min(self.room.kit_resource_max(self.caster));
+            if let Some(change) = self.room.update_kit_resource(
+                self.caster,
+                next,
+                10.,
+                crate::SecondaryOrigin::Effect,
+            ) {
+                reward.emit(events, change);
+            }
         }
         if matches!(route, HitRoute::BasicAttack)
             && let Some(impact) = impact.filter(ImpactSpan::has_impact)
@@ -4285,6 +4328,13 @@ impl Room<'_> {
             }
             self.kit_ammo_charges(i, slot)
         })
+    }
+
+    /// Identify the landing separately from ordinary weapon hits and Rose Offensive.
+    pub fn feint_contact_this_tick(&self, source: u32, target: u32) -> bool {
+        self.index(source)
+            .and_then(|i| self.entities.hero_kit(i))
+            .is_some_and(|kit| kit.feint_contact == Some((self.tick, target)))
     }
 
     /// Telemetry helper: query current non-energy resource (`Focus`, `Stamina`, `Vengeance`, `Bloodrage`).

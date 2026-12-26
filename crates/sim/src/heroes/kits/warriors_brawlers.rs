@@ -530,13 +530,19 @@ pub(super) static BAPTISTE: HeroKitSpec = HeroKitSpec::new(
 // 7. Blackfeather (tid=280)
 // ============================================================================
 
+fn heartthrob_seconds(ctx: &HeroKitContext<'_, '_>) -> f32 {
+    // ARAL 04 #7172 (Feint), #7309 (single stack), 08 #12458.
+    let base = if ctx.room.is_aral_lane() { 7. } else { 4. };
+    base + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.)
+}
+
 fn bf_on_basic_attack(
     ctx: &mut HeroKitContext<'_, '_>,
     target_idx: usize,
     _base: f32,
     _crit: bool,
 ) -> (f32, DamageSchool) {
-    let dur = 4.0 + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.0);
+    let dur = heartthrob_seconds(ctx);
     let cap = if matches!(
         ctx.room.entities[target_idx].kind,
         Kind::Minion | Kind::Neutral
@@ -585,7 +591,7 @@ pub(super) fn land_feint(ctx: &mut HeroKitContext<'_, '_>, rank: u8, j: usize, o
     let duration = vars.var("SpeedDuration", [3.0; 5]);
     let aral = ctx.room.is_aral_lane();
     let apply = rank.clamp(1, 5);
-    let dur = 4.0 + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.0);
+    let dur = heartthrob_seconds(ctx);
     let stacks = if aral {
         ctx.mark_stacks(j, marks::HEARTTHROB)
     } else {
@@ -599,7 +605,11 @@ pub(super) fn land_feint(ctx: &mut HeroKitContext<'_, '_>, rank: u8, j: usize, o
         [60.0, 105.0, 150.0, 195.0, 240.0],
         (0.5, 1.0, 0.0),
     ) * d_mult;
-    ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, true);
+    if aral {
+        ctx.feint_strike(j, dmg);
+    } else {
+        ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, true);
+    }
     if stacks >= 5 {
         let pct = if rank >= 5 { 0.25 } else { 0.15 };
         let tv = ctx.room.entities.vitals(j);
@@ -607,9 +617,6 @@ pub(super) fn land_feint(ctx: &mut HeroKitContext<'_, '_>, rank: u8, j: usize, o
         ctx.deal_damage(j, exec, DamageSchool::Weapon, 0.0, false);
     }
     if aral {
-        // #7168..75: this strike runs attack items but not the ordinary
-        // perk callback. Return Focus once, then present the two marks.
-        ctx.add_resource(10.);
         ctx.add_mark(j, marks::HEARTTHROB, apply, 5, dur);
         ctx.strike_recovery_on_grant(0.7, crate::SimBuffKind::MoveSpeedBoost);
     }
@@ -648,7 +655,7 @@ fn bf_b_cast(
         )
     };
     let (origin, _, end) = ctx.aim_ray(target, range);
-    let dur = 4.0 + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.0);
+    let dur = heartthrob_seconds(ctx);
     let mut hit_hero = false;
     for j in ctx.enemies_in_radius(origin, range + 1.0, false) {
         if crate::heroes::engine::point_to_segment_dist(ctx.room.entities.position(j), origin, end)
