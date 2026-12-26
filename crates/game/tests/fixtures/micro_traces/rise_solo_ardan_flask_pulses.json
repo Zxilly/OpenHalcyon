@@ -1,0 +1,81 @@
+{
+  "id": "rise_solo_ardan_flask_pulses",
+  "source_capture": "vgr_decoded.jsonl",
+  "source_lines": [
+    6011,
+    6199
+  ],
+  "mode": "rise5v5_solo",
+  "subject_hero": "Ardan",
+  "viewer": "subject",
+  "level": 1,
+  "pre_state": {
+    "hp": 300.0,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "subject_seat": 2
+  },
+  "action": {
+    "kind": "activate_item",
+    "item_id": 2000
+  },
+  "step_ticks": 24,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 259
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 4,
+        "sign": 1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

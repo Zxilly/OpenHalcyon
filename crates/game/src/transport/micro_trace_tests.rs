@@ -240,6 +240,19 @@ enum MicroAction {
     BuyItem {
         item_id: u32,
     },
+    BuyPair {
+        first: u32,
+        second: u32,
+    },
+    SellThenBuy {
+        sold: u32,
+        bought: u32,
+    },
+    ActivateThenCast {
+        item_id: u32,
+        slot: u8,
+        delay_ticks: u64,
+    },
     SellItem {
         item_id: u32,
     },
@@ -251,6 +264,10 @@ enum MicroAction {
     /// Activate a point-targeted item (e.g. Flare) at an offset from the subject.
     ActivatePointItem {
         item_id: u32,
+        x: f32,
+        z: f32,
+    },
+    AmaelReturnAfterPunch {
         x: f32,
         z: f32,
     },
@@ -286,6 +303,7 @@ enum MicroAction {
     TurretAttack,
     /// The target walks into the subject's sight and back out of it.
     CrossFog,
+    ReenterSight,
     /// The subject lands the last hit on a minion of the first enemy wave.
     KillLaneMinion,
     /// The subject learns or upgrades an ability slot (`0x043A`).
@@ -1002,7 +1020,8 @@ impl Replay {
             });
         }
         let learned = match fixture.action {
-            MicroAction::CastPointAbility { slot, .. }
+            MicroAction::ActivateThenCast { slot, .. }
+            | MicroAction::CastPointAbility { slot, .. }
             | MicroAction::CastTargetAbility { slot }
             | MicroAction::CastAllyAbility { slot }
             | MicroAction::CastStunOnAttackingTarget { slot, .. } => Some((slot, 1)),
@@ -1013,7 +1032,8 @@ impl Replay {
             | MicroAction::GlaiveBloodsongAttack
             | MicroAction::LanceCombatRollStrike
             | MicroAction::CastReimValkyrieDetonate { .. } => Some((2, 1)),
-            MicroAction::ReimFortifyAndTakeHit { .. }
+            MicroAction::AmaelReturnAfterPunch { .. }
+            | MicroAction::ReimFortifyAndTakeHit { .. }
             | MicroAction::CastReimChillWindsRoot
             | MicroAction::CastLanceGythianWallStun { .. }
             | MicroAction::CastVaryaArcDash { .. }
@@ -1036,6 +1056,42 @@ impl Replay {
             for _ in 0..ranks {
                 self.command(Command::Learn(ability_slot(slot)));
             }
+        }
+        if matches!(fixture.action, MicroAction::AmaelReturnAfterPunch { .. }) {
+            // 8033dd36 #4004..4259: Super Punch earns the first meter
+            // credit. Lawn Mower then fills it on the forward dash.
+            self.command(Command::Learn(AbilitySlot::A));
+            self.client
+                .room
+                .lock()
+                .unwrap()
+                .world
+                .entities
+                .set_position(self.subject_seat, Position { x: 0., y: 4. });
+            self.place_target(Position { x: 4.97, y: 4. });
+            self.command(Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::SelfCast,
+            });
+            for _ in 0..35 {
+                self.client.step(&[]);
+            }
+            self.command(Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(Position { x: 5., y: 4. }),
+            });
+            for _ in 0..25 {
+                self.client.step(&[]);
+            }
+            assert_eq!(
+                self.client
+                    .room
+                    .lock()
+                    .unwrap()
+                    .world
+                    .amael_empower_meter(self.subject),
+                1
+            );
         }
         if let Some(gold) = state.gold {
             self.grant_gold(gold.trunc() as u32);
@@ -1923,6 +1979,14 @@ impl Replay {
         ));
     }
 
+    fn buy_after_one_second(&mut self, item: u32) {
+        // The first shop request has already stepped the room once.
+        for _ in 1..TICK_HZ {
+            self.client.step(&[]);
+        }
+        self.buy(item);
+    }
+
     fn sell(&mut self, item: u32) {
         let request = ItemAction::Sell {
             actor: wire_id(self.subject).into(),
@@ -2171,14 +2235,17 @@ impl Replay {
         panic!("the target was never hit");
     }
 
-    fn cross_fog(&mut self) {
+    fn cross_fog(&mut self, reenter: bool) {
         let (team, hidden) = {
             let room = self.client.room.lock().unwrap();
             let entities = &room.world.entities;
             (entities[SUBJECT_SEAT].team, entities.position(TARGET_SEAT))
         };
         let seen = self.subject_position();
-        for (position, visible) in [(seen, true), (hidden, false)] {
+        for (position, visible) in [(seen, true), (hidden, false)]
+            .into_iter()
+            .chain(reenter.then_some((seen, true)))
+        {
             self.place_target(position);
             for _ in 0..FOG_CROSSING_TICKS {
                 self.client.step(&[]);
@@ -2292,7 +2359,7 @@ impl Replay {
         let (outer, inner, outer_pos) = {
             let room = self.client.room.lock().unwrap();
             let entities = &room.world.entities;
-            let team = entities[SUBJECT_SEAT].team;
+            let team = entities[self.subject_seat].team;
             let mut towers: Vec<usize> = (0..entities.len())
                 .filter(|&index| {
                     entities[index].kind == Kind::Tower
@@ -2322,7 +2389,7 @@ impl Replay {
             let entities = &mut room.world.entities;
             entities.set_hp(target, 1.);
             entities.set_position(
-                SUBJECT_SEAT,
+                self.subject_seat,
                 Position {
                     x: outer_pos.x - CLOSE_RANGE * outer_pos.x.signum(),
                     y: outer_pos.y,
@@ -2391,6 +2458,28 @@ impl Replay {
             MicroAction::BuyItem { item_id } => {
                 self.buy(item_id);
             }
+            MicroAction::BuyPair { first, second } => {
+                self.buy(first);
+                self.buy_after_one_second(second);
+            }
+            MicroAction::SellThenBuy { sold, bought } => {
+                self.sell(sold);
+                self.buy_after_one_second(bought);
+            }
+            MicroAction::ActivateThenCast {
+                item_id,
+                slot,
+                delay_ticks,
+            } => {
+                self.activate(item_id);
+                for _ in 1..delay_ticks {
+                    self.client.step(&[]);
+                }
+                self.command(Command::Cast {
+                    slot: ability_slot(slot),
+                    target: CastTarget::SelfCast,
+                });
+            }
             MicroAction::SellItem { item_id } => self.sell(item_id),
             MicroAction::ActivateItem {
                 item_id: STARTER_FLASK_INSTANCE,
@@ -2402,6 +2491,16 @@ impl Replay {
                 let origin = self.subject_position();
                 self.activate_point(
                     item_id,
+                    Position {
+                        x: origin.x + x,
+                        y: origin.y + z,
+                    },
+                );
+            }
+            MicroAction::AmaelReturnAfterPunch { x, z } => {
+                let origin = self.subject_position();
+                self.request_point_cast(
+                    AbilitySlot::B,
                     Position {
                         x: origin.x + x,
                         y: origin.y + z,
@@ -2462,7 +2561,8 @@ impl Replay {
             MicroAction::TurretAttack => self.turret_attack(),
             MicroAction::TurretAggroSwitchToHero => self.turret_aggro_switch_to_hero(),
             MicroAction::KillHeroWithTwoAssists => self.command(Command::Attack(self.target)),
-            MicroAction::CrossFog => self.cross_fog(),
+            MicroAction::CrossFog => self.cross_fog(false),
+            MicroAction::ReenterSight => self.cross_fog(true),
             MicroAction::KillLaneMinion => self.kill_lane_minion(),
             MicroAction::LearnAbility { slot } => self.command(Command::Learn(ability_slot(slot))),
             MicroAction::FlaskAbsorbHits { hits } => self.flask_absorb_hits(hits),
@@ -6390,6 +6490,76 @@ async fn micro_trace_aral_item_spellfire_mortal_wounds() {
         burn_idx < wounds_idx,
         "SpellfireBurn (324) must precede MortalWounds (29) (burn={burn_idx}, wounds={wounds_idx})"
     );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_fountain_ally_pulses() {
+    assert_micro_trace("aral_item_fountain_ally_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_atlas_out_of_range() {
+    assert_micro_trace("aral_item_atlas_out_of_range");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_chargers_then_chill_winds() {
+    assert_micro_trace("aral_item_chargers_then_chill_winds");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_reflex_then_chill_winds() {
+    assert_micro_trace("aral_item_reflex_then_chill_winds");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_sell_then_piercing_shard() {
+    assert_micro_trace("aral_item_sell_then_piercing_shard");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_frostburn_then_clockwork() {
+    assert_micro_trace("aral_item_frostburn_then_clockwork");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_buy_reflex_block() {
+    assert_micro_trace("aral_item_buy_reflex_block");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_ardan_flask_pulses() {
+    assert_micro_trace("rise_solo_ardan_flask_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_recall_shop_recharge() {
+    assert_micro_trace("rise_solo_recall_shop_recharge");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_fog_second_reveal() {
+    assert_micro_trace("aral_fog_second_reveal");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_inara_dance_slow() {
+    assert_micro_trace("aral_inara_dance_slow");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_lawn_mower_return() {
+    assert_micro_trace("aral_amael_lawn_mower_return");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_minion_double_down() {
+    assert_micro_trace("aral_ringo_minion_double_down");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_turret_double_down() {
+    assert_micro_trace("aral_ringo_turret_double_down");
 }
 
 #[tokio::test]

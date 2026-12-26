@@ -1,0 +1,59 @@
+{
+  "id": "aral_item_atlas_out_of_range",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    99396,
+    99739
+  ],
+  "mode": "aral",
+  "subject_hero": "Lance",
+  "viewer": "teammate",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      498
+    ],
+    "active_buffs": [],
+    "target_hero": "Idris",
+    "target_position": [
+      8.0,
+      0.0
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "activate_item",
+    "item_id": 498
+  },
+  "step_ticks": 22,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "definition": 295
+    }
+  ]
+}

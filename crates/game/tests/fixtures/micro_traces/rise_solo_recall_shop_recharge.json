@@ -1,0 +1,101 @@
+{
+  "id": "rise_solo_recall_shop_recharge",
+  "source_capture": "vgr_decoded.jsonl",
+  "source_lines": [
+    37919,
+    38208
+  ],
+  "mode": "rise5v5_solo",
+  "subject_hero": "Varya",
+  "viewer": "subject",
+  "level": 1,
+  "pre_state": {
+    "hp": 200.0,
+    "energy": 50.0,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "complete_recall"
+  },
+  "step_ticks": 26,
+  "expected_sequence": [
+    {
+      "opcode": "ActionTimeoutBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 25
+      }
+    },
+    {
+      "opcode": "ActionTeleportTo",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 25
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 173
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 253
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 253
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

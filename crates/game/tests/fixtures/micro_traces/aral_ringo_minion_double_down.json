@@ -1,0 +1,102 @@
+{
+  "id": "aral_ringo_minion_double_down",
+  "source_capture": "20260403_213752_b98d3255.jsonl",
+  "source_lines": [
+    11892,
+    12000
+  ],
+  "mode": "aral",
+  "subject_hero": "Ringo",
+  "viewer": "enemy",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "kill_lane_minion"
+  },
+  "step_ticks": 21,
+  "expected_sequence": [
+    {
+      "opcode": "ActionActorDie",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 70.0
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 14,
+        "sign": 1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 15,
+        "sign": 1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 379
+      }
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 8,
+        "ability": 3
+      }
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 9,
+        "ability": 3
+      }
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 10,
+        "ability": 3
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

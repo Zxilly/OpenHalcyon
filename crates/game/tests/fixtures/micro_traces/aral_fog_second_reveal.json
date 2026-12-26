@@ -1,0 +1,54 @@
+{
+  "id": "aral_fog_second_reveal",
+  "source_capture": "20260403_213752_b98d3255.jsonl",
+  "source_lines": [
+    6833,
+    7018
+  ],
+  "mode": "aral",
+  "subject_hero": "Ringo",
+  "viewer": "subject",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Glaive",
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "reenter_sight"
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyVisibility",
+      "actor": "target",
+      "matcher": {
+        "kind": "visibility",
+        "state": 1
+      }
+    },
+    {
+      "opcode": "ActionModifyVisibility",
+      "actor": "target",
+      "matcher": {
+        "kind": "visibility",
+        "state": 0
+      }
+    },
+    {
+      "opcode": "ActionModifyVisibility",
+      "actor": "target",
+      "matcher": {
+        "kind": "visibility",
+        "state": 1
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

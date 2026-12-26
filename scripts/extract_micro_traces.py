@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 import re
 import struct
+import subprocess
 import sys
 from typing import Iterator, NamedTuple, Optional
 
@@ -144,6 +145,8 @@ class Slice(NamedTuple):
     self_impact_sources: Optional[frozenset[int]] = None
     # Projectile operands kept for 0x040D FireProjectile when unrelated shots occur.
     projectile_operands: Optional[frozenset[int]] = None
+    # Separate shop transactions and bounties from periodic income of the same sign.
+    gold_values: Optional[frozenset[float]] = None
 
 
 def state(**changes) -> dict:
@@ -1108,6 +1111,83 @@ SLICES = (
           buffs=frozenset({29, 324}), viewer="teammate",
           target=0x05DC, target_opcodes=(APPLY_BUFF_COMPACT, MODIFY_ATTRIBUTE),
           attributes=frozenset({33, 35})),
+    # These windows span 1-3 seconds on the capture clocks (ARAL receive
+    # timestamps, Rise VGR times). Retain the consequences after the opener.
+    Slice("aral_item_fountain_ally_pulses", ARAL, (99951, 100419), 0x05DE,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, FIRE_PROJECTILE, HEALTH_IMPACT),
+          "aral", "Lyra", 1, state(hp=400.0, position=[0.0, 0.0], items=[487]),
+          {"kind": "activate_item", "item_id": 487}, 23, buffs=frozenset({270}), viewer="enemy",
+          ally=0x05E0, second_ally=0x05E1, ally_opcodes=(APPLY_BUFF_COMPACT, HEALTH_IMPACT),
+          self_impact_sources=frozenset({0x05DE}), projectile_operands=frozenset({36})),
+    # The third Atlas cast reveals Lance but no enemy is in the detonation radius.
+    Slice("aral_item_atlas_out_of_range", ARAL, (99396, 99739), 0x05E1,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT), "aral", "Lance", 1,
+          state(position=[0.0, 0.0], items=[498], target_hero="Idris", target_position=[8.0, 0.0]),
+          {"kind": "activate_item", "item_id": 498}, 22, buffs=frozenset({61}),
+          forbidden=((APPLY_BUFF_COMPACT, 295),), viewer="teammate"),
+    Slice("aral_item_chargers_then_chill_winds", ARAL_8033, (27306, 27449), 0x05E1,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, PLAY_TARGET_ABILITY),
+          "aral", "Reim", 1, state(items=[490]),
+          {"kind": "activate_then_cast", "item_id": 490, "slot": 1, "delay_ticks": 16}, 6,
+          buffs=frozenset({281, 61}), viewer="teammate", resources=frozenset({(ENERGY, -1)})),
+    Slice("aral_item_reflex_then_chill_winds", ARAL_8033, (45364, 45486), 0x05E1,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, PLAY_TARGET_ABILITY),
+          "aral", "Reim", 1, state(items=[485]),
+          {"kind": "activate_then_cast", "item_id": 485, "slot": 1, "delay_ticks": 8}, 14,
+          buffs=frozenset({61, 268, 18}), viewer="teammate", resources=frozenset({(BARRIER, 1), (ENERGY, -1)})),
+    Slice("aral_item_sell_then_piercing_shard", ARAL, (83264, 83423), 0x05DE,
+          (SELL_ITEM, MODIFY_ATTRIBUTE, CONSUME_ITEM, MODIFY_RESOURCE, BUY_ITEM, ITEM_GRANT, APPLY_BUFF_COMPACT),
+          "aral", "Lyra", 1, state(items=[473], gold=1661.25),
+          {"kind": "sell_then_buy", "sold": 473, "bought": 510}, 2, viewer="teammate",
+          resources=frozenset({(GOLD, 1), (GOLD, -1)}), gold_values=frozenset({1786.25, -900})),
+    Slice("aral_item_frostburn_then_clockwork", ARAL_8033, (43999, 44145), 0x05DE,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, ITEM_GRANT, APPLY_BUFF_COMPACT),
+          "aral", "Celeste", 1, state(gold=4000, items=[512, 459, 472]),
+          {"kind": "buy_pair", "first": 486, "second": 476}, 3, viewer="enemy",
+          buffs=frozenset({321, 338}), resources=frozenset({(GOLD, -1)})),
+    Slice("aral_item_buy_reflex_block", ARAL_8033, (40876, 41009), 0x05E1,
+          (BUY_ITEM, MODIFY_RESOURCE, ITEM_GRANT, MODIFY_ATTRIBUTE), "aral", "Reim", 1,
+          state(gold=1000), {"kind": "buy_item", "item_id": 485}, 22,
+          viewer="teammate", resources=frozenset({(GOLD, -1)})),
+    Slice("rise_solo_ardan_flask_pulses", RISE, (6011, 6199), 0x05EC,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, HEALTH_IMPACT),
+          "rise5v5_solo", "Ardan", 1, state(hp=300.0, position=[0.0, 0.0], subject_seat=2),
+          {"kind": "activate_item", "item_id": 2000}, 24, buffs=frozenset({259}),
+          resources=frozenset({(BARRIER, 1)}), self_impact_sources=frozenset({0x05EC})),
+    Slice("rise_solo_recall_shop_recharge", RISE, (37919, 38208), 0x05EE,
+          (TIMEOUT_BUFF, TELEPORT_TO, HEALTH_IMPACT, CANCEL_BUFF, APPLY_BUFF_COMPACT),
+          "rise5v5_solo", "Varya", 1, state(hp=200.0, energy=50.0, position=[0.0, 0.0]),
+          {"kind": "complete_recall"}, 26, buffs=frozenset({173, 253, 25}),
+          self_impact_sources=frozenset({0x05EE})),
+    Slice("aral_fog_second_reveal", ARAL_B98D, (6833, 7018), 0x05E1,
+          (MODIFY_VISIBILITY,), "aral", "Ringo", 1, state(target_hero="Glaive"),
+          {"kind": "reenter_sight"}, 1, target=0x05E0, target_opcodes=(MODIFY_VISIBILITY,)),
+    Slice("aral_inara_dance_slow", ARAL_B98D, (9489, 9706), 0x05DF,
+          (MODIFY_RESOURCE, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, HEALTH_IMPACT),
+          "aral", "Inara", 1, state(position=[0.0, 0.0], target_hero="Amael", target_position=[1.5, 0.0]),
+          {"kind": "cast_self_ability", "slot": 0}, 22, buffs=frozenset({61, 1161}),
+          target=0x05DC, target_opcodes=(APPLY_BUFF_COMPACT,), viewer="enemy",
+          resources=frozenset({(ENERGY, -1)})),
+    # The second meter credit arms Power Pose before the dash hits both heroes.
+    Slice("aral_amael_lawn_mower_return", ARAL_8033, (4421, 4618), 0x05E0,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, AUTO_MOVE_TO,
+           FIRE_PROJECTILE, MODIFY_ATTRIBUTE, HEALTH_IMPACT),
+          "aral", "Amael", 5, state(position=[0.0, 4.0], target_hero="Ylva", target_position=[1.0, 4.0],
+                                    target2_hero="Reim", target2_position=[3.0, 4.0]),
+          {"kind": "amael_return_after_punch", "x": 4.0, "z": 0.0}, 24,
+          buffs=frozenset({61, 1371, 1366, 1372}), viewer="enemy", resources=frozenset({(ENERGY, -1)}),
+          attributes=frozenset({4}), projectile_operands=frozenset({213}), target=0x05DF, second_target=0x05E1),
+    Slice("aral_ringo_minion_double_down", ARAL_B98D, (11892, 12000), 0x05E1,
+          (ACTOR_DEATH, MODIFY_RESOURCE, APPLY_BUFF_COMPACT, OVERRIDE_ABILITY),
+          "aral", "Ringo", 1, state(), {"kind": "kill_lane_minion"}, 21, viewer="enemy",
+          target=5023, target_opcodes=(ACTOR_DEATH,), buffs=frozenset({379}),
+          resources=frozenset({(GOLD, 1), (JUNGLE_CS, 1), (TOTAL_CS, 1)}), gold_values=frozenset({70})),
+    Slice("aral_ringo_turret_double_down", ARAL_B98D, (14986, 15106), 0x05E1,
+          (ACTOR_DEATH, MODIFY_RESOURCE, APPLY_BUFF_COMPACT, OVERRIDE_ABILITY, DECREMENT_BUFF_STACK),
+          "aral", "Ringo", 1, state(subject_seat=4), {"kind": "destroy_outer_turret"}, 21,
+          viewer="teammate", target=2006, target_opcodes=(ACTOR_DEATH,), next_target=2005,
+          next_target_opcodes=(DECREMENT_BUFF_STACK,), ally=0x05DF, second_ally=0x05DD,
+          ally_opcodes=(MODIFY_RESOURCE,), buffs=frozenset({379}), resources=frozenset({(GOLD, 1)})),
 )
 
 
@@ -1313,6 +1393,9 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
         if (matcher["kind"] == "resource" and spec.resources is not None
                 and (matcher["resource"], matcher["sign"]) not in spec.resources):
             continue
+        if (matcher["kind"] == "resource" and matcher["resource"] == GOLD
+                and spec.gold_values is not None and matcher["exact_delta"] not in spec.gold_values):
+            continue
         if matcher["kind"] == "attribute" and spec.attributes is not None and matcher["attr"] not in spec.attributes:
             continue
         found.add(opcode)
@@ -1344,13 +1427,32 @@ def render(fixture: dict) -> str:
     return json.dumps(fixture, indent=2) + "\n"
 
 
+def default_analysis_dir(root: Path) -> Path:
+    """Find the sibling vg checkout even when running in a linked worktree."""
+    try:
+        common = subprocess.check_output(
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=root, text=True, stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    else:
+        root = Path(common.strip()).parent
+    return root.parent / "vg" / "_ana"
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("captures", type=Path, nargs="+", help="capture files; matched to slices by file name")
+    parser.add_argument("captures", type=Path, nargs="*", help="capture files; defaults to all four under --analysis-dir")
+    parser.add_argument("--analysis-dir", type=Path, help="capture root (default: ../vg/_ana beside the main checkout)")
     parser.add_argument("--repo-root", type=Path, default=ROOT)
     parser.add_argument("--slice", action="append", dest="slices", help="limit to these slice IDs")
     parser.add_argument("--write", action="store_true", help="write the fixtures instead of verifying them")
     args = parser.parse_args(argv)
+    if not args.captures:
+        analysis = args.analysis_dir or default_analysis_dir(args.repo_root)
+        aral = analysis / "HackedGlory" / "reports" / "decoded_matches"
+        args.captures = [analysis / RISE, aral / ARAL, aral / ARAL_8033, aral / ARAL_B98D]
     captures = {path.name: path for path in args.captures}
     selected = [spec for spec in SLICES if spec.capture in captures and spec.id in (args.slices or [spec.id])]
     if not selected:

@@ -39,6 +39,41 @@ use std::collections::{BTreeSet, HashSet};
 
 pub(crate) type Batch = Vec<Message>;
 
+/// In ff8a37e1 (#74466..69, #100091..94) the two Fountain orbs grant
+/// 270 in ascending seat order, then heal in descending order. The simulation
+/// visits both allies in ascending order for each pulse. Only swap adjacent
+/// ally heals from this item, after filtering for the recipient's visibility.
+fn order_fountain_pulses(events: &[Event], batch: &mut [Message]) {
+    let pulses = events.iter().filter_map(|event| match *event {
+        Event::Combat(CombatEvent::Heal {
+            source,
+            target,
+            kind: halcyon_sim::HealKind::Item,
+            ..
+        }) if source != target => Some((u32::from(wire_id(source)), u32::from(wire_id(target)))),
+        _ => None,
+    });
+    if pulses.clone().take(2).count() < 2 {
+        return;
+    }
+    let pulse = |msg: &Message| {
+        if !msg.is(halcyon_protocol::Opcode::HealthImpact) {
+            return None;
+        }
+        let hit = halcyon_protocol::ImpactBody::read_body(&msg.body).ok()?;
+        (hit.operand > 0. && pulses.clone().any(|pair| pair == (hit.source, hit.target)))
+            .then_some(hit)
+    };
+    for i in 1..batch.len() {
+        if let (Some(a), Some(b)) = (pulse(&batch[i - 1]), pulse(&batch[i]))
+            && a.source == b.source
+            && a.target < b.target
+        {
+            batch.swap(i - 1, i);
+        }
+    }
+}
+
 /// Single-tick causally ordered outbound frame buffer for one human seat.
 ///
 /// Declare actors before referencing them. Ordinary launches precede impacts.
@@ -4376,6 +4411,7 @@ impl Room {
             ReplicationMode::AralLegacy | ReplicationMode::AralSolo
         ) {
             for &seat in &team_seats {
+                order_fountain_pulses(frame.events, &mut seat_frames[seat].phase4_impacts_health);
                 aral::item_debuffs::sync(
                     &self.world,
                     &mut self.scene_views[seat],
