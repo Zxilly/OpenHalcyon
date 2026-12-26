@@ -513,6 +513,15 @@ impl Room<'_> {
         kind: crate::HealKind,
         events: &mut Vec<Event>,
     ) {
+        let n = if kind == crate::HealKind::Ability
+            && self.is_5v5_enabled()
+            && self.entities[i].id == src
+            && self.entities[i].type_id == halcyon_data::EntityTemplate::Alpha.as_raw()
+        {
+            self.rise_overload_recovery(i, n).unwrap_or(n)
+        } else {
+            n
+        };
         self.apply_heal(
             src,
             i,
@@ -520,6 +529,47 @@ impl Room<'_> {
             kind,
             events,
         );
+    }
+
+    // Rise #10516, #11334 and #13249 pay only bonus weapon power. Resolve
+    // the kit's full-weapon input before recovery modifiers, the HP cap,
+    // and on-heal effects. A charge pays the stacks held before its hit.
+    fn rise_overload_recovery(&self, i: usize, amount: f32) -> Option<f32> {
+        let hero = &self.entities[i];
+        let stacks = self.active_mark_stacks(
+            i,
+            crate::heroes::engine::marks::CORE_OVERLOAD,
+            Some(hero.id),
+        );
+        if stacks == 0 {
+            return None;
+        }
+        let rank = self.entities.ability_ranks(i)[crate::AbilitySlot::B as usize];
+        let charge = halcyon_data::GameData::builtin().ability("Alpha", "Ability__Alpha__B")?;
+        let heal = charge.variable("Heal Bonus per stack")?;
+        let base = *heal
+            .ranks
+            .as_ref()?
+            .get(usize::from(rank.checked_sub(1)?))?;
+        let stats = self.hero_stat_layers(i);
+        let full = base + heal.wp_ratio * (stats.wp + stats.wp_bonus);
+        let bonus = base + heal.wp_ratio * stats.wp_bonus;
+        let penalty = if self
+            .entities
+            .hero_kit(i)
+            .is_some_and(|kit| self.tick < kit.mortal_wound_until)
+        {
+            0.67
+        } else {
+            1.
+        };
+        for scale in [1., charge.variable("Minion Heal Reduction")?.base] {
+            let factor = f32::from(stacks) * scale * penalty;
+            if (amount - full * factor).abs() <= amount * f32::EPSILON * 2. {
+                return Some(bonus * factor);
+            }
+        }
+        None
     }
 
     pub(crate) fn heal_regeneration(&mut self, i: usize, n: f32, events: &mut Vec<Event>) {
