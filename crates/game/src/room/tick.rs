@@ -816,7 +816,32 @@ impl Room {
                 _ => {}
             }
         }
+        // Rise projects signed shield changes before attaching Arc Recursion
+        // rewards to their beams. When another shield expires on this step
+        // the net debit already includes the new shares. There is no positive
+        // balance for the contact projector to split in that case.
+        let mut net_debits = Vec::new();
+        if self.world.is_5v5_enabled() {
+            for event in events {
+                if let Event::HeroAbility(halcyon_sim::HeroAbilityEvent::VaryaArcHit {
+                    source,
+                    ..
+                }) = *event
+                {
+                    let actor = u32::from(wire_id(source));
+                    for (seat, frame) in seat_frames.iter().enumerate() {
+                        if arc_net_debit(&frame.phase4_impacts_health, actor) {
+                            net_debits.push((seat, actor));
+                        }
+                    }
+                }
+            }
+        }
         self.route_ability_projections(ability_frames, &learned_grants, None, seat_frames);
+        for (seat, actor) in net_debits {
+            keep_net_arc_debit(&mut seat_frames[seat].phase4_impacts_health, actor);
+        }
+        aral::stun::time_fire_grants(&self.world, events, seat_frames);
     }
 
     /// Routes [`abilities::AbilityTickFrames`] into causal phases (`phase3_cast_launch`,
@@ -1538,6 +1563,42 @@ fn wire_to_sim_id(wire: u32) -> Option<u32> {
         .then(|| wire - 1499)
 }
 
+fn arc_net_debit(batch: &[crate::Message], actor: u32) -> bool {
+    use halcyon_protocol::{ActorResource, ResourceChange};
+    let mut debit = false;
+    for change in batch.iter().filter_map(ResourceChange::read) {
+        if change.actor == actor && change.resource() == ActorResource::Barrier {
+            if change.set_mode != 0 || change.value > 0. {
+                return false;
+            }
+            debit |= change.value < 0.;
+        }
+    }
+    debit
+}
+
+fn keep_net_arc_debit(batch: &mut Vec<crate::Message>, actor: u32) {
+    use halcyon_protocol::{ActorResource, BuffDefinition, Fields, ResourceChange};
+    let mut reward = false;
+    batch.retain(|m| {
+        if reward
+            && ResourceChange::read(m).is_some_and(|change| {
+                change.actor == actor
+                    && change.resource() == ActorResource::Barrier
+                    && change.set_mode == 0
+                    && change.value > 0.
+            })
+        {
+            return false;
+        }
+        reward = m.is(crate::Opcode::ApplyBuffCompact)
+            && matches!(m.fields(), Ok(Fields::BuffApplication(grant))
+                if grant.prefix.target == actor && grant.prefix.source == actor
+                    && grant.prefix.definition == BuffDefinition::VaryaBBarrier.as_raw());
+        true
+    });
+}
+
 /// Whether `actor` had yet to pay for this tick's cast when the flask pulse at
 /// `pulse` landed. A tick whose cast events all follow an earlier payment (start
 /// debits, or a release settling a cost held since its windup) reports `false`.
@@ -1559,6 +1620,13 @@ fn flask_pulse_precedes_payment(events: &[Event], pulse: usize, actor: u32) -> b
                     ..
                 },
             ) => (source, energy_spent.is_some_and(|spent| spent > 0.0)),
+            // Principle Arcanum pays at heavy missile launch. A later flask
+            // pulse can refill that space even if the previous pool was full.
+            Event::Combat(CombatEvent::LyraProjectile {
+                source,
+                heavy: Some(release),
+                ..
+            }) => (source, release.energy_spent > 0.),
             Event::HeroAbility(
                 HeroAbilityEvent::HellfireStarted { source, .. }
                 | HeroAbilityEvent::VaryaSpearStarted { source, .. }
@@ -2783,6 +2851,92 @@ mod surrender_tail_tests {
         );
     }
 
+    #[tokio::test]
+    async fn rise_gift_of_fire_keeps_the_ranked_burn_after_projection() {
+        use halcyon_protocol::{BuffDefinition, Fields};
+        let (_rooms, _id, shared, _rx, _opening) =
+            crate::protocol_invariants_tests::confirm_solo_roster(
+                "5v5_bots_solo",
+                None,
+                None,
+                None,
+            );
+        let mut room = shared.lock().unwrap();
+        room.world.entities[0].type_id = halcyon_data::EntityTemplate::Adagio.as_raw();
+        room.world.entities.set_ability_ranks(0, [5, 0, 0]);
+        let cast = Event::Combat(CombatEvent::Cast {
+            source: 1,
+            slot: halcyon_sim::AbilitySlot::A,
+            target: halcyon_sim::CastTarget::SelfCast,
+            projectiles: Vec::new(),
+        });
+        let mut frames = [crate::replication::SeatTickFrame::default()];
+        frames[0].phase4_impacts_health.push(
+            crate::abilities::hero_wire::packets::apply_buff(
+                1505,
+                1500,
+                31,
+                BuffDefinition::AdagioArcaneFire,
+                3.,
+            )
+            .unwrap(),
+        );
+        room.collect_modern_abilities_into_frames(&[cast], &mut frames);
+        let grant = frames[0]
+            .phase4_impacts_health
+            .iter()
+            .find_map(|m| match m.fields() {
+                Ok(Fields::BuffApplication(g)) if g.prefix.instance == 31 => Some(g.prefix),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            (grant.target, grant.source, grant.duration()),
+            (1505, 1500, 7.)
+        );
+    }
+
+    #[test]
+    fn rise_arc_reward_keeps_the_net_expiry_and_both_grant_handles() {
+        use halcyon_protocol::{ActorResource, BuffDefinition, ResourceChange};
+        let actor = 1508;
+        let grant = |id| {
+            crate::abilities::hero_wire::packets::apply_buff(
+                actor,
+                actor,
+                id,
+                BuffDefinition::VaryaBBarrier,
+                2.,
+            )
+            .unwrap()
+        };
+        let delta = |actor, value| {
+            ResourceChange {
+                actor,
+                value,
+                index: ActorResource::Barrier.raw(),
+                set_mode: 0,
+                flags: [1, 0],
+            }
+            .message()
+        };
+        let expiry = delta(actor, -205.28247);
+        let share = delta(actor, 68.31);
+        let ally = delta(1507, 90.);
+        assert!(arc_net_debit(&[expiry.clone(), ally.clone()], actor));
+        assert!(!arc_net_debit(&[expiry.clone(), share.clone()], actor));
+        let mut rows = vec![
+            grant(1),
+            share.clone(),
+            grant(2),
+            share,
+            ally.clone(),
+            expiry.clone(),
+        ];
+        keep_net_arc_debit(&mut rows, actor);
+        assert_eq!(rows, [grant(1), grant(2), ally, expiry]);
+    }
+
     #[test]
     fn flask_energy_stays_after_a_cast_paid_before_the_pulse() {
         use halcyon_protocol::{ActorResource, ResourceChange};
@@ -2838,6 +2992,18 @@ mod surrender_tail_tests {
             !frames[0].phase2b_pre_cast_progress.is_empty()
         };
 
+        let heavy = Event::Combat(CombatEvent::LyraProjectile {
+            source: 1,
+            target: 2,
+            projectile: halcyon_sim::ProjectileId::Hero(10),
+            heavy: Some(halcyon_sim::LyraHeavyRelease {
+                energy_before: 608.,
+                energy_spent: 17.7,
+                cooldown_seconds: 1.,
+            }),
+        });
+        assert!(!staged(&[heavy.clone(), pulse.clone()]));
+        assert!(staged(&[pulse.clone(), heavy]));
         // Paid between steps, then the pulse, then the free release.
         assert!(!staged(&[
             started(Some(125.0)),

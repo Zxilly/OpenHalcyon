@@ -14,8 +14,8 @@ use halcyon_sim::{
 
 mod projection;
 
-// The shared cast projection supplies the legacy three-second visual. Casual
-// ARAL runs the ranked Gift of Fire pulse, including after its caster dies.
+// The shared cast projection supplies the legacy three-second visual.
+// Gift of Fire uses a ranked duration, including after its caster dies.
 // Finalize the grants already selected for each witness, preserving their
 // instances and visibility. Do not infer new targets from the end-of-tick map.
 fn arcane_fire(world: &World, event: &Event) -> Option<(u32, f32)> {
@@ -53,6 +53,15 @@ fn time_fire(batch: &mut [Message], (source, seconds): (u32, f32)) {
         {
             grant.prefix.set_duration(seconds);
             *message = grant.to_message().expect("ranked Arcane Fire");
+        }
+    }
+}
+
+pub(crate) fn time_fire_grants(world: &World, events: &[Event], frames: &mut [SeatTickFrame]) {
+    for fire in events.iter().filter_map(|event| arcane_fire(world, event)) {
+        for frame in &mut *frames {
+            time_fire(&mut frame.phase3_cast_launch, fire);
+            time_fire(&mut frame.phase4_impacts_health, fire);
         }
     }
 }
@@ -715,13 +724,8 @@ pub(crate) fn collect_plan(
         view.aral_stuns
             .retire_windups(room.world.tick, &mut frame.phase5_cleanup_clock);
     }
+    time_fire_grants(&room.world, plan.events(), frames);
     for (index, event) in plan.events().iter().enumerate() {
-        if let Some(fire) = arcane_fire(&room.world, event) {
-            for frame in frames.iter_mut() {
-                time_fire(&mut frame.phase3_cast_launch, fire);
-                time_fire(&mut frame.phase4_impacts_health, fire);
-            }
-        }
         match *event {
             Event::Combat(CombatEvent::BuffApplied { buff, .. })
                 if buff.kind == SimBuffKind::Stun =>
