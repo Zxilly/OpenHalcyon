@@ -7205,7 +7205,8 @@ fn collect_event_frames(
                     let delivery = if timing == buff_clock::GrantAt::Pulse
                         || retired_after_impact.contains(&(buff.target, buff.instance))
                         || follow_up
-                        || def == BuffDefinition::BlackfeatherSpeedBoost
+                        || (scope == ProjectileScope::Aral
+                            && def == BuffDefinition::BlackfeatherSpeedBoost)
                         || def == BuffDefinition::LanceImmobilize
                         || buff.kind == SimBuffKind::RingoAchillesSlow
                         // #5017..22: 578 follows the attack reward, but
