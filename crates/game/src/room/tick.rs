@@ -382,7 +382,8 @@ impl Room {
                 stop_merciless_pursuit_on_arrival(&self.world, frame);
             }
         } else if self.world.is_5v5_enabled() {
-            for frame in &mut seat_frames {
+            for (view, frame) in self.scene_views.iter().zip(&mut seat_frames) {
+                publish_lingering_heals(&self.world, &events, |id| view.knows(id), frame);
                 face_idle_bot_on_arrival(&self.world, frame);
             }
         } else if self.world.halcyon_fold_state().is_some() {
@@ -1469,7 +1470,35 @@ fn anchor_suri_strike(events: &[Event], frames: &mut [crate::replication::SeatTi
     }
 }
 
-/// A blink through fog can cause its own reveal. Deliver the relocation
+/// Rise broadcasts living actors and actors killed this tick. A field such
+/// as Imperial Sigil can still heal after its caster leaves both sets.
+fn publish_lingering_heals(
+    world: &halcyon_sim::World,
+    events: &[Event],
+    known: impl Fn(u32) -> bool,
+    frame: &mut crate::replication::SeatTickFrame,
+) {
+    use crate::replication::messages::{MIN_HEAL_IMPACT_AMOUNT, append_combat};
+    for event in events {
+        if let Event::Combat(CombatEvent::Heal {
+            source, target, amount, kind: halcyon_sim::HealKind::Ability, ..
+        }) = *event
+            // Smaller pulses already travel as recipient-only HP deltas.
+            && amount >= MIN_HEAL_IMPACT_AMOUNT
+            && source != target
+            && let Some(i) = world.entities.gameplay_index(source)
+            && world.entities[i].kind == halcyon_sim::Kind::Hero
+            && world.entities.hp(i) <= 0.
+            && world.entities.gameplay_index(target).is_some_and(|j| world.entities.hp(j) > 0.)
+            && !events.iter().any(|e| matches!(e,
+                Event::Lifecycle(LifecycleEvent::Death { id, .. }) if *id == source))
+        {
+            append_combat(&mut frame.phase4_impacts_health, world, event, &known);
+        }
+    }
+}
+
+/// A blink or forced landing through fog can cause its own reveal. Deliver the relocation
 /// before the sight fix so the client never slides to the exit first.
 fn order_reveal_teleports(frame: &mut crate::replication::SeatTickFrame) {
     use halcyon_protocol::{Opcode, PositionBody, TeleportToBody};
@@ -1478,7 +1507,7 @@ fn order_reveal_teleports(frame: &mut crate::replication::SeatTickFrame) {
     for i in (0..movement.len()).rev() {
         if movement[i].is(Opcode::TeleportTo)
             && let Ok((tp, _)) = TeleportToBody::read_with_padding(&movement[i].body)
-            && tp.flag == 0
+            && matches!(tp.flag, 0 | 1)
             && let Some(at) = opening.iter().position(|m| {
                 m.is(Opcode::MoveToCorrection)
                     && PositionBody::read_body(&m.body).is_ok_and(|p| {
@@ -2898,6 +2927,36 @@ mod surrender_tail_tests {
     }
 
     #[test]
+    fn rise_publishes_only_heals_missing_after_the_caster_death_tick() {
+        let mut world = halcyon_sim::World::new(3, 6);
+        let pulse = |amount| {
+            Event::Combat(CombatEvent::Heal {
+                source: 1,
+                target: 2,
+                amount,
+                hp: 200.,
+                kind: halcyon_sim::HealKind::Ability,
+            })
+        };
+        let death = Event::Lifecycle(LifecycleEvent::Death { id: 1, killer: 3 });
+        let mut frame = crate::replication::SeatTickFrame::default();
+        publish_lingering_heals(&world, &[pulse(39.)], |_| true, &mut frame);
+        world.entities.set_hp(0, 0.);
+        publish_lingering_heals(&world, &[death, pulse(39.)], |_| true, &mut frame);
+        publish_lingering_heals(&world, &[pulse(39.)], |id| id == 2, &mut frame);
+        publish_lingering_heals(&world, &[pulse(0.5)], |_| true, &mut frame);
+        assert!(frame.phase4_impacts_health.is_empty());
+        publish_lingering_heals(&world, &[pulse(39.), pulse(11.)], |_| true, &mut frame);
+        assert_eq!(frame.phase4_impacts_health.len(), 2);
+        assert!(
+            frame
+                .phase4_impacts_health
+                .iter()
+                .all(|m| m.is(Opcode::HealthImpact))
+        );
+    }
+
+    #[test]
     fn aral_only_moves_the_matching_blink_ahead_of_the_reveal() {
         let blink = |actor| {
             halcyon_protocol::TeleportToBody {
@@ -2916,6 +2975,27 @@ mod surrender_tail_tests {
         order_reveal_teleports(&mut frame);
         assert_eq!(frame.phase1_declare_aoi[1..], [blink(1501), fix]);
         assert_eq!(frame.phase2_movement, [blink(1500), blink(1502)]);
+        let landing = halcyon_protocol::TeleportToBody {
+            actor: 1501,
+            position: [1., 0., 2.],
+            flag: 1,
+        }
+        .encode_padded();
+        frame.phase1_declare_aoi = vec![
+            Message::position(1501, 1., 3.),
+            Message::position(1501, 1., 2.),
+        ];
+        frame.phase2_movement = vec![landing.clone()];
+        order_reveal_teleports(&mut frame);
+        assert_eq!(
+            frame.phase1_declare_aoi,
+            [
+                Message::position(1501, 1., 3.),
+                landing,
+                Message::position(1501, 1., 2.)
+            ]
+        );
+        assert!(frame.phase2_movement.is_empty());
     }
 
     #[test]
