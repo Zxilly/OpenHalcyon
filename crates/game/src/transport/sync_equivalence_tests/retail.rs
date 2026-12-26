@@ -578,12 +578,20 @@ async fn reim_frostguard_keeps_the_fortified_pool_on_the_permanent_controller() 
 }
 
 fn opponents(enemy: &str) -> Duel {
+    opponents_with_setup(enemy, |_| {}).0
+}
+
+fn opponents_with_setup<T>(
+    enemy: &str,
+    setup: impl FnOnce(&mut halcyon_sim::World) -> T,
+) -> (Duel, T) {
     let (rooms, room) = aral_room_with_heroes(
         FIRST_SEED,
         ["Lance", enemy, "Ardan", "Gwen", "Lyra", "Ringo"],
     );
-    {
+    let result = {
         let mut r = room.lock().unwrap();
+        let result = setup(&mut r.world);
         r.world.tick = 35 * TICK_HZ;
         for i in 0..6 {
             r.world.entities[i].bot = false;
@@ -596,16 +604,21 @@ fn opponents(enemy: &str) -> Duel {
             );
         }
         r.world.entities.set_ability_ranks(1, [1, 1, 1]);
-    }
+        result
+    };
     let mut seat = Client::from_room(CasualAral, rooms, room);
     seat.step(&[]);
-    Duel {
-        seat,
-        source: 1,
-        victim: 2,
-        enemy: 1,
-    }
+    (
+        Duel {
+            seat,
+            source: 1,
+            victim: 2,
+            enemy: 1,
+        },
+        result,
+    )
 }
+
 fn hide(d: &mut Duel) {
     d.seat
         .room
@@ -947,3 +960,6 @@ async fn rejoining_camera_retains_both_shreds_and_their_separate_deadlines() {
 
 #[path = "combat_continuity.rs"]
 mod combat_continuity;
+
+#[path = "delivery_edges.rs"]
+mod delivery_edges;
