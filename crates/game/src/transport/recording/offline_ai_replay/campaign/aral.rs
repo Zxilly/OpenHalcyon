@@ -303,6 +303,10 @@ fn enter_scene(
     assert_eq!(room.phase, RoomPhase::Loading);
     // Keep the recorded loading phase independent of host speed. No
     // simulation time elapses while the six offline peers confirm.
+    // Instant::elapsed saturates at zero until this deadline, so a busy
+    // host cannot age the opening shop grants between seat snapshots.
+    let loading_end = Instant::now() + Duration::from_micros(reference.loading_us);
+    room.phase_start = loading_end;
     room.world
         .set_aral_income_phase(reference.loading_us * TICK_HZ / 1_000_000);
     let viewer = reference.viewer;
@@ -335,6 +339,10 @@ fn enter_scene(
         drain(&mut streams, &mut opening);
     }
     assert_eq!(room.phase, RoomPhase::Running);
+    assert!(
+        Instant::now() < loading_end,
+        "offline loading clock advanced"
+    );
     assert_eq!(room.world.tick, 0);
     let ready_counts: Vec<_> = opening[viewer]
         .iter()
