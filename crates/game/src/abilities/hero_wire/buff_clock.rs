@@ -109,7 +109,7 @@ impl AbilityWireState {
         definition: BuffDefinition,
     ) -> BuffDefinition {
         if let Some(active) = self.sim_buffs.get(&(buff.target, buff.instance))
-            && Reapply::for_definition(active.definition) == Reapply::Replace
+            && active.wire_instance != buff.instance
             // The generic EmpowerAttacks snapshot lacks the original form.
             // A refresh can retain that attack even after Malene shifts.
             && (definition == active.definition
@@ -239,6 +239,28 @@ impl Timer {
 }
 
 impl ActiveSimBuffWire {
+    /// A suppressed top-up can leave the simulation running after the
+    /// advertised duration. A later cleanse has no client handle to cancel.
+    pub(super) fn ended_locally(&self, tick: u64) -> bool {
+        let flags = self.definition.native_flags();
+        // Skaarf's zero is an internal marker for a visual burn, not a
+        // stack mutation sent to the client.
+        if self.last_sent_stacks == 0
+            && self.definition != BuffDefinition::SkaarfBurn
+            && flags.ends_on_zero_stacks()
+        {
+            return true;
+        }
+        // Repeated sight pulses extend the first handle independently
+        // of duration messages, just as in flush_due.
+        !is_vision_reveal_buff(self.definition)
+            && flags.client_expires_on_timeout()
+            && !packets::requires_cancel_on_timeout(self.definition)
+            && self.timer.advertised_seconds > 0.
+            && tick.saturating_sub(self.timer.advertised_at) as f32 / TICK_HZ as f32
+                >= self.timer.advertised_seconds
+    }
+
     /// A quiet #266 top-up may be the last event before the client's timer ends.
     pub(super) fn flush_due(
         &mut self,

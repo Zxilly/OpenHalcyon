@@ -5543,6 +5543,7 @@ pub(crate) fn route_aral(
             continue;
         };
         let visible = |id| view.knows(id) && room.visible[usize::from(actor.team)].contains(&id);
+        stealth::retain_witnessed_cancels(view, room.world.tick, seat);
         // Death removes the source from ARAL sight before VisibleTo routes
         // its cleanup. The owner still gets that batch directly.
         for event in events {
@@ -5817,6 +5818,7 @@ fn collect_event_frames(
     // its cancellation is queued for phase four, a later grant on that
     // same slot must follow it even if its normal phase would be earlier.
     let mut retired_after_impact = BTreeSet::new();
+    let mut removed_slots = BTreeSet::new();
     for (ev_idx, event) in events.iter().enumerate() {
         // ARAL 01 #6306..6326. Only divert charge cleanup *after* the
         // effective stun. A shot already fired in this tick keeps its own
@@ -6941,12 +6943,23 @@ fn collect_event_frames(
                 } else {
                     buff_clock::GrantAt::Status
                 };
-                let wire_instance =
-                    if buff.instance != 0 && Reapply::for_definition(def) != Reapply::Replace {
-                        buff.instance
-                    } else {
-                        state.alloc_buff()
-                    };
+                // A silent retirement followed by a new application can still
+                // name a live client grant (rounded duration, or an intervening
+                // slow with no wire effect). An explicit cancel already splits
+                // the two generations in the room's instance table.
+                let recycled = matches!(
+                    buff.kind,
+                    SimBuffKind::Slow | SimBuffKind::Stun | SimBuffKind::GraceHolyShield
+                ) && removed_slots.remove(&(buff.target, buff.instance))
+                    && !retired_after_impact.contains(&(buff.target, buff.instance));
+                let wire_instance = if buff.instance != 0
+                    && !recycled
+                    && Reapply::for_definition(def) != Reapply::Replace
+                {
+                    buff.instance
+                } else {
+                    state.alloc_buff()
+                };
                 let mut batch = Vec::new();
                 // c65272bb Tony 1517 at 48.629s and 49.627s: declare the
                 // new stage at full duration, then trim it to the shared window.
@@ -7182,6 +7195,7 @@ fn collect_event_frames(
                 instance,
                 timed_out,
             }) => {
+                removed_slots.insert((target, instance));
                 // The movement effect can end early on cleanse. A marker with
                 // zero slow does not own any of the target's control effects.
                 field::remove_movement(state, target, instance, timed_out, &mut frames);
@@ -7244,6 +7258,7 @@ fn collect_event_frames(
                         batch.extend(shroudstep_cooldowns.remove(&target));
                     }
                     if !cleared_by_death
+                        && !active.ended_locally(world.tick)
                         && !(timed_out && active.expires_with_attribute())
                         && let Some(m) = packets::end_buff_for_def(
                             active.target_wire,
@@ -7677,6 +7692,7 @@ fn collect_event_frames(
                 for key in dead_sim_buff_keys {
                     if let Some(active) = state.sim_buffs.remove(&key) {
                         if !cleared_by_death(active.definition)
+                            && !active.ended_locally(world.tick)
                             && let Some(m) =
                                 packets::end_buff(active.target_wire, active.wire_instance, false)
                         {

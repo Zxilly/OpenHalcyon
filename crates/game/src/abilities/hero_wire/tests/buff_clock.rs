@@ -4,6 +4,110 @@ use super::*;
 
 const INSTANCE: u32 = 4311;
 
+#[tokio::test]
+async fn silent_slot_replacement_rebinds_snapshot_and_later_cancel() {
+    let (shared, ..) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Reim.as_raw(),
+        EntityTemplate::Grace.as_raw(),
+        EntityTemplate::Sayoc.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let target = room.world.entities[5].id;
+    for (kind, source, seconds, elapsed) in [
+        (SimBuffKind::Stun, 1, 0.3, 6),
+        (SimBuffKind::Slow, 1, 1.95, 39),
+        (SimBuffKind::GraceHolyShield, 2, 1.8, 35),
+    ] {
+        let mut state = AbilityWireState::default();
+        let mut buff = ActiveSimBuff {
+            target,
+            source,
+            instance: halcyon_sim::sim_buff_instance(target, kind),
+            kind,
+            remaining_seconds: seconds,
+            stacks: 1,
+        };
+        let apply = |buff| {
+            Event::Combat(CombatEvent::BuffApplied {
+                buff,
+                projectile: None,
+            })
+        };
+        let remove = |timed_out| {
+            Event::Combat(CombatEvent::BuffRemoved {
+                target,
+                instance: buff.instance,
+                timed_out,
+            })
+        };
+        tick_messages(&room, &mut state, &[apply(buff)]);
+        let first = state.sim_buffs[&(target, buff.instance)].wire_instance;
+        room.world.tick += elapsed;
+        buff.remaining_seconds = 1.2;
+        let messages = tick_messages(&room, &mut state, &[remove(true), apply(buff)]);
+        let active = &state.sim_buffs[&(target, buff.instance)];
+        let next = active.wire_instance;
+        assert_ne!(first, next);
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m.fields(), Ok(Fields::BuffApplication(b))
+            if b.prefix.instance == next))
+        );
+        let mut snapshot = buff;
+        state.resume_instance(room.world.tick, &mut snapshot, active.definition);
+        assert_eq!(snapshot.instance, next);
+        room.world.tick += 1;
+        let ended = tick_messages(&room, &mut state, &[remove(false)]);
+        assert!(
+            ended
+                .iter()
+                .any(|m| m.is(Opcode::CancelBuff) && m.buff_mutation().unwrap().instance == next)
+        );
+    }
+}
+
+#[tokio::test]
+async fn fallback_slow_after_an_unpublished_owner_gets_its_own_handle() {
+    let (shared, ..) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Hero009.as_raw(),
+        EntityTemplate::Ardan.as_raw(),
+        EntityTemplate::Sayoc.as_raw(),
+    );
+    let room = shared.lock().unwrap();
+    let target = room.world.entities[5].id;
+    let instance = halcyon_sim::sim_buff_instance(target, SimBuffKind::Slow);
+    let mut state = AbilityWireState::default();
+    let buff = ActiveSimBuff {
+        target,
+        source: room.world.entities[0].id,
+        instance,
+        kind: SimBuffKind::Slow,
+        remaining_seconds: 1.55,
+        stacks: 1,
+    };
+    let sent = tick_messages(
+        &room,
+        &mut state,
+        &[
+            CombatEvent::BuffRemoved {
+                target,
+                instance,
+                timed_out: false,
+            }
+            .into(),
+            CombatEvent::BuffApplied {
+                buff,
+                projectile: None,
+            }
+            .into(),
+        ],
+    );
+    assert!(!sent.iter().any(|m| m.is(Opcode::CancelBuff)));
+    assert!(sent.iter().any(|m| matches!(m.fields(), Ok(Fields::BuffApplication(b))
+        if b.prefix.instance != instance && b.prefix.definition == BuffDefinition::KrulShadowsEmpowerMeSlow.as_raw())));
+}
+
 fn timer(
     room: &Room,
     state: &mut AbilityWireState,
@@ -54,6 +158,50 @@ fn update(buff: ActiveSimBuff, remaining_seconds: Option<f32>, stacks: Option<u3
         instance: buff.instance,
         remaining_seconds,
         stacks,
+    }
+}
+
+#[tokio::test]
+async fn cleanse_only_cancels_a_grant_still_live_on_the_client() {
+    let (shared, ..) = setup_5v5_room_with_two_peers(243, 244, 245);
+    let mut room = shared.lock().unwrap();
+    for (elapsed, zero_stacks, expect_cancel) in
+        [(3, false, true), (4, false, false), (2, true, false)]
+    {
+        let mut state = AbilityWireState::default();
+        let buff = open(&room, &mut state, 0.15, 1);
+        room.world.tick += 1;
+        let frames = timer(
+            &room,
+            &mut state,
+            update(buff, Some(1.), zero_stacks.then_some(0)),
+        );
+        if zero_stacks {
+            assert!(frames.iter().flat_map(|(_, msgs)| msgs).any(|m| {
+                m.buff_stack()
+                    .is_some_and(|stack| stack.instance == INSTANCE && stack.count == 0)
+            }));
+        } else {
+            assert!(frames.is_empty());
+        }
+        room.world.tick += elapsed - 1;
+        let frames = timer(
+            &room,
+            &mut state,
+            CombatEvent::BuffRemoved {
+                target: buff.target,
+                instance: buff.instance,
+                timed_out: false,
+            },
+        );
+        assert_eq!(
+            frames
+                .iter()
+                .flat_map(|(_, msgs)| msgs)
+                .any(|m| m.is(Opcode::CancelBuff)),
+            expect_cancel
+        );
+        assert!(state.sim_buffs.is_empty());
     }
 }
 

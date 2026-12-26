@@ -843,6 +843,20 @@ struct ActiveBuff {
 }
 
 impl ActiveBuff {
+    fn persistent_controller(&self) -> bool {
+        // Phinn has both a scene passive and a compact simulation grant.
+        // Only the passive spans death. Respawn redeclares the simulation
+        // slot, so a checkpoint on the corpse must not open it early.
+        if self.prefix.definition == BuffDefinition::PhinnPerkResistCc.as_raw()
+            && let Some(hero) = self.prefix.target.checked_sub(messages::wire_id(0).into())
+            && self.prefix.instance
+                == halcyon_sim::sim_buff_instance(hero, halcyon_sim::SimBuffKind::PhinnUnstoppable)
+        {
+            return false;
+        }
+        scene::hero_passives::persists_through_death(self.prefix)
+    }
+
     fn active_at(&self, now: f64) -> bool {
         self.end.is_none_or(|end| end > now)
     }
@@ -1343,7 +1357,7 @@ impl Effects {
             if let Ok(Fields::ActorDeath { victim, .. }) = message.fields() {
                 self.children.remove(victim);
                 self.buffs.retain(|(target, _), buff| {
-                    *target != victim || scene::hero_passives::persists_through_death(buff.prefix)
+                    *target != victim || buff.persistent_controller()
                         || buff.bloodsong()
                         || idris::permanent_paths(buff.prefix).is_some()
                         || replication::rise_map::survives_death(buff.prefix)
@@ -4495,6 +4509,40 @@ mod tests {
             );
             assert!(checkpoint(&effects, 6).is_empty());
         }
+    }
+
+    #[test]
+    fn phinn_seek_keeps_the_scene_passive_and_waits_for_the_respawn_grant() {
+        let hero = 10;
+        let actor = u32::from(messages::wire_id(hero));
+        let def = BuffDefinition::PhinnPerkResistCc;
+        let passive = scene::spawn_stage::periodic_instance(def, hero);
+        let slot = halcyon_sim::sim_buff_instance(hero, halcyon_sim::SimBuffKind::PhinnUnstoppable);
+        let grant = |instance, extras| {
+            BuffApplication {
+                prefix: BuffPrefix::timed_self(actor, instance, def, -1.),
+                extras,
+                suffix: &[],
+            }
+            .to_message()
+            .unwrap()
+        };
+        let mut effects = Effects::default();
+        effects.observe_for(
+            0,
+            &[grant(passive, Some(SINGLE_STACK)), grant(slot, None)],
+            true,
+        );
+        effects.observe_for(1, &[Message::actor_death(actor, 1500)], true);
+        let mut out = Vec::new();
+        let visible = BTreeSet::from([actor]);
+        effects.append_snapshot(2, &visible, &mut out, true);
+        assert_eq!(out, [grant(passive, Some(SINGLE_STACK))]);
+        effects.observe_for(3, &[grant(slot, None)], true);
+        out.clear();
+        effects.append_snapshot(4, &visible, &mut out, true);
+        assert_eq!(out.len(), 2);
+        assert!(out.contains(&grant(slot, Some(SINGLE_STACK))));
     }
 
     #[test]

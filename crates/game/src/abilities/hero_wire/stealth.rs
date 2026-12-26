@@ -4,6 +4,46 @@ use halcyon_protocol::{BuffChange, BuffDefinition, BuffMutation, Message};
 use halcyon_sim::{ActiveStealth, Kind, StealthKind, TICK_HZ, World};
 use std::collections::BTreeMap;
 
+/// Breaking stealth can reveal the actor to a seat that never saw the
+/// application. Check the actual seat projection, including a grant sent
+/// earlier in this tick, before addressing the simulation's stealth slot.
+pub(super) fn retain_witnessed_cancels(
+    view: &super::View,
+    tick: u64,
+    frame: &mut crate::replication::SeatTickFrame,
+) {
+    use halcyon_protocol::{Fields, Opcode};
+    use halcyon_sim::{SimBuffKind, sim_buff_instance};
+
+    frame.phase5_cleanup_clock.retain(|message| {
+        if !message.is(Opcode::CancelBuff) {
+            return true;
+        }
+        let Some(cancel) = message.buff_mutation() else {
+            return true;
+        };
+        let Some(id) = cancel.target.checked_sub(wire_id(0).into()) else {
+            return true;
+        };
+        if cancel.instance != sim_buff_instance(id, SimBuffKind::Stealth) {
+            return true;
+        }
+        view.mirror
+            .get(id)
+            .and_then(|actor| actor.active_buffs.get(&cancel.instance))
+            .is_some_and(|&until| until > tick)
+            || frame
+                .phase1_declare_aoi
+                .iter()
+                .chain(&frame.phase3_cast_launch)
+                .chain(&frame.phase4_impacts_health)
+                .any(|m| {
+                    matches!(m.fields(), Ok(Fields::BuffApplication(app))
+                    if app.prefix.target == cancel.target && app.prefix.instance == cancel.instance)
+                })
+    });
+}
+
 pub(super) struct WireStealth {
     active: ActiveStealth,
     instance: u32,
@@ -159,5 +199,56 @@ pub(super) fn collect(
             },
             batch,
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::replication::{SeatTickFrame, slots::tower_aggro::View};
+    use halcyon_data::EntityTemplate;
+    use halcyon_protocol::HeroSpawnBody;
+    use halcyon_sim::{SimBuffKind, sim_buff_instance};
+
+    #[test]
+    fn stealth_break_requires_an_unexpired_declaration_for_this_seat() {
+        let actor = u32::from(wire_id(1));
+        let instance = sim_buff_instance(1, SimBuffKind::Stealth);
+        let spawn =
+            HeroSpawnBody::new(EntityTemplate::Grumpjaw.as_raw().into(), 0, actor, 1, 16).encode();
+        let grant = packets::apply_buff(
+            actor,
+            wire_id(3).into(),
+            instance,
+            BuffDefinition::FlickerCStealth,
+            1.,
+        )
+        .unwrap();
+        let cancel = packets::end_buff(actor, instance, false).unwrap();
+        let other = packets::end_buff(actor, instance + 1, false).unwrap();
+        let mut view = View::default();
+        view.declarations_at(&[spawn], 0);
+        let cleanup = |view: &View, tick, earlier| {
+            let mut frame = SeatTickFrame::default();
+            if earlier {
+                frame.phase3_cast_launch.push(grant.clone());
+            }
+            frame
+                .phase5_cleanup_clock
+                .extend([cancel.clone(), other.clone()]);
+            retain_witnessed_cancels(view, tick, &mut frame);
+            frame.phase5_cleanup_clock
+        };
+        assert_eq!(cleanup(&view, 1, false), std::slice::from_ref(&other));
+        assert_eq!(cleanup(&view, 1, true), [cancel.clone(), other.clone()]);
+        view.mirror.observe_sent(&grant, 1);
+        assert_eq!(
+            cleanup(&view, TICK_HZ, false),
+            [cancel.clone(), other.clone()]
+        );
+        assert_eq!(
+            cleanup(&view, TICK_HZ + 1, false),
+            std::slice::from_ref(&other)
+        );
     }
 }
