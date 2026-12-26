@@ -774,6 +774,8 @@ pub(crate) struct HeroPresentation {
     pub(crate) team: u32,
     pub(crate) secondary: f32,
     max_secondary: f32,
+    /// A Blitz purchase is sent before the level earned during that tick.
+    published_max_hp: f32,
     pub(crate) position: [f32; 3],
     /// Only 03F8 and 03F9 actually delivered to this seat establish a route.
     pub(crate) waypoint: Option<Position>,
@@ -1187,6 +1189,8 @@ impl ClientActorMirror {
                         team: spawn.team,
                         secondary: spawn.alt_energy,
                         max_secondary: spawn.max_alt_energy + spawn.max_alt_energy_bonus,
+                        published_max_hp: (spawn.max_hp + spawn.max_hp_bonus)
+                            * (1. + spawn.max_hp_pct),
                         position: spawn.position,
                         waypoint: None,
                         death: spawn.death_state,
@@ -1409,14 +1413,21 @@ impl ClientActorMirror {
                     && attr.layer == health.layer()
                     && attr.set_mode == 0
                     && actor.is_hero
-                    && actor.last_known_hp > 0.0
                 {
-                    let later = later_attribute_delta(rest, attr.actor, attr.index, attr.layer);
-                    actor.last_known_hp = resized_pool(
-                        actor.last_known_hp,
-                        attr.value,
-                        world_vitals.map(|v| v.max_hp - later),
-                    );
+                    let maximum = if hp_cap_world.is_some_and(|w| w.blitz_state().is_some())
+                        && let Some(hero) = &mut actor.hero
+                        && hero.published_max_hp > 0.
+                    {
+                        hero.published_max_hp += attr.value;
+                        Some(hero.published_max_hp)
+                    } else {
+                        let later = later_attribute_delta(rest, attr.actor, attr.index, attr.layer);
+                        world_vitals.map(|v| v.max_hp - later)
+                    };
+                    if actor.last_known_hp > 0.0 {
+                        actor.last_known_hp =
+                            resized_pool(actor.last_known_hp, attr.value, maximum);
+                    }
                 }
                 let energy = halcyon_sim::NativeItemStat::Energy;
                 if attr.index == energy.wire_index()
@@ -2128,9 +2139,7 @@ impl ClientActorMirror {
         if let Some((id, levels)) = level_gain(message)
             && let Some(actor) = self.actors.get_mut(&id)
             && actor.is_hero
-            && !actor.dead
             && let Some(index) = world.entities.gameplay_index(id)
-            && world.entities.hp(index) > 0.0
         {
             let per_level = blitz_hp_per_level(world.entities[index].type_id);
             // The world already holds the maximum after every level in the frame.
@@ -2141,8 +2150,14 @@ impl ClientActorMirror {
                 .map(|(_, levels)| levels)
                 .sum();
             let maximum = later_levels.mul_add(-per_level, world.entities.max_hp(index));
-            actor.last_known_hp =
-                resized_pool(actor.last_known_hp, levels * per_level, Some(maximum)).min(maximum);
+            if let Some(hero) = &mut actor.hero {
+                hero.published_max_hp = maximum;
+            }
+            if !actor.dead && world.entities.hp(index) > 0.0 {
+                actor.last_known_hp =
+                    resized_pool(actor.last_known_hp, levels * per_level, Some(maximum))
+                        .min(maximum);
+            }
         }
     }
 
@@ -4974,6 +4989,49 @@ mod tests {
         world.entities.set_hp(0, 1000.0);
         mirror.observe_frame(&[impact(80.0)], 1, 0, Some(&world));
         assert_eq!(mirror.get(1).unwrap().last_known_hp, 1000.0);
+        assert_reconciled(&world, &mut mirror);
+    }
+
+    #[test]
+    fn blitz_level_while_dead_changes_capacity_without_healing() {
+        let (mut world, mut mirror) = blitz_hero(0., 1000., 0.);
+        let maximum = 1000. + blitz_hp_per_level(world.entities[0].type_id);
+        world.entities.set_max_hp(0, maximum);
+        let level = halcyon_protocol::LevelUpBody {
+            actor: 1500,
+            operand: 1,
+        };
+        mirror.observe_frame(&[level.encode_padded()], world.tick, 0, Some(&world));
+        let actor = mirror.get(1).unwrap();
+        assert_eq!(actor.last_known_hp, 0.);
+        assert_eq!(actor.hero.as_ref().unwrap().published_max_hp, maximum);
+    }
+
+    #[test]
+    fn blitz_upgrade_resizes_before_the_same_tick_level() {
+        let (mut world, mut mirror) = blitz_hero(425., 1000., 0.);
+        let gain = blitz_hp_per_level(world.entities[0].type_id);
+        let stat = halcyon_sim::NativeItemStat::Health;
+        let upgrade = [-150., 450.].map(|value| {
+            AttributeChange {
+                actor: 1500,
+                source: u32::MAX,
+                value,
+                index: stat.wire_index(),
+                layer: stat.layer(),
+                set_mode: 0,
+            }
+            .message()
+        });
+        world.entities.set_max_hp(0, 1300. + gain);
+        world.entities.set_hp(0, (1300. + gain) * 0.5);
+        mirror.observe_batch_with_world(&upgrade, world.tick, &world);
+        assert_eq!(mirror.get(1).unwrap().last_known_hp, 650.);
+        let level = halcyon_protocol::LevelUpBody {
+            actor: 1500,
+            operand: 1,
+        };
+        mirror.observe_frame(&[level.encode_padded()], world.tick, 0, Some(&world));
         assert_reconciled(&world, &mut mirror);
     }
 

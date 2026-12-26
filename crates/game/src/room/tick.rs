@@ -10,6 +10,39 @@ use halcyon_sim::{BotDiagnostics, Event};
 use halcyon_sim::{CombatEvent, LifecycleEvent};
 use std::time::{Duration, Instant};
 
+/// ActorUndead starts Alpha at the capacity already published to the viewer.
+/// Termination Protocol can earn a level with its own explosion. In that case
+/// publish the new pool before switching bodies, still between the lethal hit
+/// and the first hit on the rebooting body.
+fn order_reboot_capacity(impacts: &mut [crate::Message], actor: u32, start_len: usize) {
+    use crate::Opcode;
+    use halcyon_protocol::{ActorResource, ActorUndeadBody, ImpactBody, ResourceChange};
+
+    let Some(start) = impacts.iter().position(|m| {
+        m.is(Opcode::ActorUndead)
+            && ActorUndeadBody::read_exact_or_padded(&m.body).is_ok_and(|b| b.actor == actor)
+    }) else {
+        return;
+    };
+    let mut end = start + start_len;
+    for (index, message) in impacts.iter().enumerate().skip(end) {
+        if message.is(Opcode::HealthImpact)
+            && ImpactBody::read_body(&message.body).is_ok_and(|hit| hit.target == actor)
+        {
+            break;
+        }
+        if ResourceChange::read(message).is_some_and(|change| {
+            change.actor == actor
+                && change.resource() == ActorResource::AlternateHp
+                && change.set_mode != 0
+                && change.value > 0.
+        }) {
+            end = index + 1;
+        }
+    }
+    impacts[start..end].rotate_left(start_len);
+}
+
 // ARAL 04 #3357..3358, #6466..6467, #9240..9241. Fortification
 // follows the landing hits and immediately precedes the resource delta.
 fn place_fortification(impacts: &mut Vec<crate::Message>, message: &crate::Message) -> bool {
@@ -866,6 +899,13 @@ impl Room {
                         prior_hits,
                     )
                 {
+                    if self.world.blitz_state().is_some() {
+                        order_reboot_capacity(
+                            &mut frame.phase4_impacts_health,
+                            undead.actor,
+                            msgs.len(),
+                        );
+                    }
                     return;
                 }
             }
@@ -1618,6 +1658,38 @@ mod surrender_tail_tests {
     use halcyon_types::{MatchHost, Reservation};
     use tokio::sync::{mpsc, watch};
     use uuid::Uuid;
+
+    #[test]
+    fn reboot_uses_the_level_earned_by_the_explosion_before_taking_damage() {
+        use halcyon_protocol::{ActorResource, ActorUndeadBody, LevelUpBody, ResourceChange};
+        let actor = 1503;
+        let hit = Message::health_impact(actor, 1500, -487., 5, 0, 0);
+        let start = ActorUndeadBody { actor }.encode();
+        let explosion = Message::health_impact(1502, actor, -602., 5, 0, 0);
+        let level = LevelUpBody { actor, operand: 1 }.encode_padded();
+        let pool = ResourceChange {
+            actor,
+            value: 2600.,
+            index: ActorResource::AlternateHp.raw(),
+            set_mode: 1,
+            flags: [1, 0],
+        }
+        .message();
+        let later_hit = Message::health_impact(actor, 1504, -305., 5, 0, 0);
+        let mut frame = vec![
+            hit.clone(),
+            start.clone(),
+            explosion.clone(),
+            level.clone(),
+            pool.clone(),
+            later_hit.clone(),
+        ];
+        order_reboot_capacity(&mut frame, actor, 1);
+        assert_eq!(frame, [hit, explosion, level, pool, start, later_hit]);
+        let before = frame.clone();
+        order_reboot_capacity(&mut frame, actor, 1);
+        assert_eq!(frame, before);
+    }
 
     #[tokio::test]
     async fn pure_blitz_surrender_keeps_running_combat_then_writes_one_locked_result() {
