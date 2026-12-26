@@ -289,8 +289,8 @@ impl Room<'_> {
             | Hero::Reza
             | Hero::Skaarf
             | Hero::Yates => SimBuffKind::FortifiedHealth,
-            // ARAL Frostguard has a permanent controller declared at spawn.
-            Hero::Reim if !self.is_aral_lane() => SimBuffKind::FortifiedHealth,
+            // Frostguard is a permanent scene controller (8033dd36 #631).
+            // Its pool changes through resource 5, never a second timed 652.
             _ => return None,
         };
         Some(ActiveSimBuff {
@@ -381,5 +381,28 @@ impl Room<'_> {
                 self.sync_sim_buff(buff, policy, events);
             }
         }
+    }
+}
+
+#[test]
+fn blitz_frostguard_keeps_the_pool_without_a_second_controller() {
+    let mut world = crate::World::new(42, 6);
+    world.use_six_human_roster().unwrap();
+    world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+    world.use_blitz().unwrap();
+    world.enable_builtin_hero_kits();
+    world
+        .select_hero(0, "Reim", halcyon_data::GameData::builtin())
+        .unwrap();
+    let source = world.entities[0].id;
+    for amount in [50., 100.] {
+        let tick = world.tick;
+        let kit = world.entities.hero_kit_or_insert(0);
+        kit.fortified_by = Some(source);
+        kit.fortified_health = amount;
+        kit.fortified_until = tick + crate::TICK_HZ;
+        world.entities.sync_shield_state(0, tick);
+        assert!(world.live_hero_fortification(0).is_none());
+        assert_eq!(world.entities.hero_kit(0).unwrap().fortified_health, amount);
     }
 }
