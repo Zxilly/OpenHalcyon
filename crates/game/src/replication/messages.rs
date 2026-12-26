@@ -277,8 +277,10 @@ pub(crate) fn snapshot(world: &World, players: &[Uuid], picks: &[Pick]) -> Messa
 }
 
 /// A play point the server picks itself. ARAL places it on the walkable surface.
-/// Unprojected Rise aims start at ground zero. Resolved casting heights and
-/// player-supplied `0412` vectors bypass this fallback.
+/// Unprojected Rise aims start at zero. In c65272bb, 20/21 plays (0416)
+/// and 14/15 launches (040E) have Y = 0. The exception is a resolved
+/// mortar aim, copied verbatim at launch. Neither value is the F002
+/// movement height. Resolved aims and 0412 vectors bypass this fallback.
 pub(crate) fn surface_point(world: &World, p: halcyon_sim::Position) -> [f32; 3] {
     if world.is_5v5_enabled() {
         return [p.x, 0.0, p.y];
@@ -1619,6 +1621,67 @@ mod combat_tests {
     use super::*;
     use halcyon_protocol::Fields;
     use halcyon_sim::Event;
+
+    #[tokio::test]
+    async fn rise_mortar_elevation_keeps_the_aim_word_in_both_packets() {
+        use crate::Opcode;
+        use crate::protocol_invariants_tests::{confirm_solo_roster, run_match};
+        use halcyon_protocol::RequestPointAbilityBody;
+        use halcyon_sim::Position;
+
+        const PLAY_Y: usize = 8;
+        const LAUNCH_Y: usize = 12;
+        const MORTAR_SELECTOR: u8 = 1;
+        // c65272bb (zero-based rows): last 03F3 position, 0416 aim and
+        // independent 040E Y word. Replay the resolved aim via 0412 since
+        // the VGR does not record the bot's original targeting decision.
+        for (origin, aim, launch_y) in [
+            // #9069, #10523, #10539
+            (
+                [0x4077_03a1, 0xc25e_292c],
+                [0xbc5c_be6f, 0, 0xc263_5fdc],
+                0_u32,
+            ),
+            // #22636, #23265, #23288
+            (
+                [0x4183_ffff, 0xc25a_0000],
+                [0x4112_4678, 0x3af8_fec0, 0xc266_8f57],
+                0x3af8_fec0,
+            ),
+        ] {
+            let (_rooms, _, shared, mut rx, _) =
+                confirm_solo_roster(KnownQueue::SoloBots.as_str(), Some(&["Baron"]), None, None);
+            let mut room = shared.lock().unwrap();
+            let [x, y] = origin.map(f32::from_bits);
+            let position = Position { x, y };
+            room.world.entities.set_position(0, position);
+            room.world.entities.set_ability_ranks(0, [1, 0, 0]);
+            assert_eq!(
+                movement_point(&room.world, position)[1].to_bits(),
+                0x3d75_be29
+            );
+            let request = RequestPointAbilityBody {
+                coordinates: aim.map(f32::from_bits),
+                selector: MORTAR_SELECTOR,
+            };
+            room.receive(0, 0, request.encode_padded()).unwrap();
+            let sent = run_match(&mut room, &mut rx, TICK_HZ);
+            let elevation = |opcode, offset: usize| {
+                let mut packets = sent.iter().filter(|m| m.is(opcode));
+                let packet = packets.next().expect("missing mortar packet");
+                assert!(packets.next().is_none(), "duplicate {opcode:?}");
+                &packet.body[offset..offset + size_of::<f32>()]
+            };
+            assert_eq!(
+                elevation(Opcode::PlayPointAbility, PLAY_Y),
+                aim[1].to_be_bytes()
+            );
+            assert_eq!(
+                elevation(Opcode::FirePointProjectile, LAUNCH_Y),
+                launch_y.to_be_bytes()
+            );
+        }
+    }
 
     #[test]
     fn baron_spawn_tracks_charges_while_the_next_shell_reloads() {
