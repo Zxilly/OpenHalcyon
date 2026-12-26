@@ -95,6 +95,8 @@ GOLD = 6
 XP = 8
 KILLS = 9
 DEATHS = 10
+ASSISTS = 11
+ASSIST_STREAK = 12
 JUNGLE_CS = 14
 TOTAL_CS = 15
 
@@ -1015,6 +1017,97 @@ SLICES = (
           {"kind": "cast_point_ability", "slot": 0, "x": 4.0, "z": 0.0}, 45,
           buffs=frozenset({61, 589}), target=0x05EE, target_opcodes=(APPLY_BUFF_EXTENDED,),
           resources=frozenset({(ENERGY, -1)})),
+    # Varya C (Anvil's Hammer) rank 1 grants slot operand 8, passive buff 960, and +10% attack speed (attr 15).
+    Slice("aral_ability_learn_varya_c", ARAL, (22216, 22218), 0x05E0,
+          (GRANT_ABILITY, APPLY_BUFF_COMPACT, MODIFY_ATTRIBUTE),
+          "aral", "Varya", 6, state(),
+          {"kind": "learn_ability", "slot": 2}, 1,
+          buffs=frozenset({960}), viewer="enemy", attributes=frozenset({15})),
+    # Lyra C (Arcane Passage) rank 1 grants slot operand 3 and +0.5 passive attack range (attr 16).
+    Slice("aral_ability_learn_lyra_c", ARAL, (22114, 22115), 0x05DE,
+          (GRANT_ABILITY, MODIFY_ATTRIBUTE),
+          "aral", "Lyra", 6, state(),
+          {"kind": "learn_ability", "slot": 2}, 1,
+          viewer="enemy", attributes=frozenset({16})),
+    # Solo Rise Tony level-up from 1 -> 2 emits XP gain, ActionLevelUp (delta=1), and +84 base HP (attr 39).
+    Slice("rise_solo_level_up", RISE, (22277, 22280), 0x05ED,
+          (MODIFY_RESOURCE, LEVEL_UP, MODIFY_ATTRIBUTE),
+          "rise5v5_solo", "Tony", 1, state(),
+          {"kind": "grant_xp", "amount": 80.0}, 1,
+          resources=frozenset({(XP, 1)})),
+    # ARAL First Blood hero kill with two assists: victim death + DeathReveal (61) + respawn timer + death counter,
+    # killer +375g + kill counter, both allies +93.75g + assist + 0.5 assist streak, and shared kill XP.
+    Slice("aral_hero_kill_first_blood_assists", ARAL_B98D, (6037, 6060), 0x05E1,
+          (ACTOR_DEATH, APPLY_BUFF_COMPACT, RESPAWN_TIMER, MODIFY_ATTRIBUTE, MODIFY_RESOURCE),
+          "aral", "Ringo", 1,
+          state(position=[0.0, 0.0], target_hero="Lyra", target_position=[4.0, 0.0], target_hp=50.0, subject_seat=4),
+          {"kind": "kill_hero_with_two_assists"}, 15,
+          buffs=frozenset({61}), viewer="enemy",
+          target=0x05DE, target_opcodes=(ACTOR_DEATH, APPLY_BUFF_COMPACT, RESPAWN_TIMER, MODIFY_ATTRIBUTE, MODIFY_RESOURCE),
+          ally=0x05DF, second_ally=0x05DD, ally_opcodes=(MODIFY_RESOURCE,),
+          resources=frozenset({(GOLD, 1), (XP, 1), (KILLS, 1), (DEATHS, 1), (ASSISTS, 1), (ASSIST_STREAK, 1)})),
+    # Solo Rise Baron respawn emits ActorRespawn (0x0432) followed by Sanctuary (251), ShopAccess (174), and CanShopIcon (173).
+    Slice("rise_solo_hero_respawn", RISE, (12855, 12858), 0x05F3,
+          (ACTOR_RESPAWN, APPLY_BUFF_EXTENDED, APPLY_BUFF_COMPACT),
+          "rise5v5_solo", "Baron", 1, state(),
+          {"kind": "advance_to_respawn"}, 1,
+          buffs=frozenset({173, 174, 251})),
+    # Flaregun (518) active emits ItemActivated (0x044C), fires point projectile (0x040E), spawns FlareGun (389),
+    # and is NOT consumed (unlike single-use Flare 481).
+    Slice("aral_item_activate_flaregun", ARAL_8033, (25553, 25607), 0x05E0,
+          (ITEM_ACTIVATED, FIRE_POINT_PROJECTILE, ENTITY_SPAWN),
+          "aral", "Amael", 1, state(position=[0.0, 0.0], items=[518]),
+          {"kind": "activate_point_item", "item_id": 518, "x": 6.0, "z": 0.0}, 15,
+          forbidden=((CONSUME_ITEM, None),), viewer="enemy"),
+    # Outer turret targeting a lane minion immediately switches aggro to Lance after he damages an ally hero,
+    # firing projectile (oper 112), dealing damage, and applying TurretRamp (193 + 0.625 WP/CP).
+    Slice("aral_turret_aggro_switch_hero", ARAL, (72083, 72240), 0x07D5,
+          (PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, FIRE_PROJECTILE, HEALTH_IMPACT, MODIFY_ATTRIBUTE),
+          "aral", "Idris", 1, state(target_hero="Lance"),
+          {"kind": "turret_aggro_switch_to_hero"}, 1,
+          buffs=frozenset({61, 193}), viewer="teammate", target=0x05E1,
+          projectile_operands=frozenset({112})),
+    # Upgrading Void Battery (474) -> Eve of Harvest (511) at level 9 deducts 1900g, strips energy/regen, consumes 474,
+    # grants 511 + stats, applies buffs 308/307/328/329, and initializes vamp capacity stack (0x0443 cnt=690).
+    Slice("aral_item_upgrade_eve_of_harvest", ARAL, (62548, 62564), 0x05E0,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, ITEM_GRANT,
+           APPLY_BUFF_COMPACT, APPLY_BUFF_EXTENDED, MODIFY_BUFF_STACK),
+          "aral", "Varya", 9, state(gold=2500, items=[474]),
+          {"kind": "buy_item", "item_id": 511}, 1,
+          buffs=frozenset({307, 308, 328, 329}), viewer="enemy"),
+    # Multi-component defensive upgrade Kinetic Shield (502) + Light Armor (469) -> Slumbering Husk (525) deducts 1050g,
+    # removes -55 shield / -25 armor, consumes both components, grants 525 + 55 armor + 55 shield, and applies passive 314.
+    Slice("aral_item_upgrade_slumbering_husk", ARAL, (91397, 91407), 0x05DD,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, ITEM_GRANT, APPLY_BUFF_COMPACT),
+          "aral", "Alpha", 1, state(gold=2000, items=[502, 469]),
+          {"kind": "buy_item", "item_id": 525}, 1,
+          buffs=frozenset({314}), viewer="teammate"),
+    # Multi-component upgrade Crystal Bit (459) + Eclipse Prism (462) -> Broken Myth (496) deducts 1950g,
+    # removes -15/-30 CP, consumes both components, grants 496 + 50 CP, and applies pierce buffs 319 (+10%) & 320 (+35%).
+    Slice("aral_item_upgrade_broken_myth", ARAL, (91612, 91624), 0x05DC,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, ITEM_GRANT, APPLY_BUFF_COMPACT),
+          "aral", "Idris", 1, state(gold=2500, items=[462, 459]),
+          {"kind": "buy_item", "item_id": 496}, 1,
+          buffs=frozenset({319, 320}), viewer="teammate"),
+    # Bonesaw (482) basic attack deals weapon impact, applies BonesawShred (265), and shreds target armor (-10% layer 2).
+    Slice("aral_item_bonesaw_shred", ARAL, (74305, 74307), 0x05DD,
+          (HEALTH_IMPACT, APPLY_BUFF_COMPACT, MODIFY_ATTRIBUTE),
+          "aral", "Alpha", 6,
+          state(position=[0.0, 0.0], items=[482], target_hero="Lyra", target_position=[1.5, 0.0]),
+          {"kind": "basic_attack"}, 15,
+          buffs=frozenset({265}), viewer="teammate",
+          target=0x05DE, target_opcodes=(APPLY_BUFF_COMPACT, MODIFY_ATTRIBUTE),
+          attributes=frozenset({7})),
+    # Spellfire (522) crystal ability hit applies SpellfireBurn (324), MortalWounds (29), and -33% heal/regen debuffs
+    # (attrs 35 & 33) immediately before the ability HealthImpact.
+    Slice("aral_item_spellfire_mortal_wounds", ARAL_8033, (43330, 43334), 0x05E1,
+          (APPLY_BUFF_COMPACT, MODIFY_ATTRIBUTE, HEALTH_IMPACT),
+          "aral", "Reim", 1,
+          state(position=[0.0, 0.0], items=[522], target_hero="Caine", target_position=[3.0, 0.0]),
+          {"kind": "cast_point_ability", "slot": 0, "x": 3.0, "z": 0.0}, 15,
+          buffs=frozenset({29, 324}), viewer="teammate",
+          target=0x05DC, target_opcodes=(APPLY_BUFF_COMPACT, MODIFY_ATTRIBUTE),
+          attributes=frozenset({33, 35})),
 )
 
 

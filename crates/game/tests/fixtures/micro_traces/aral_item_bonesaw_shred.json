@@ -1,0 +1,63 @@
+{
+  "id": "aral_item_bonesaw_shred",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    74305,
+    74307
+  ],
+  "mode": "aral",
+  "subject_hero": "Alpha",
+  "viewer": "teammate",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      482
+    ],
+    "active_buffs": [],
+    "target_hero": "Lyra",
+    "target_position": [
+      1.5,
+      0.0
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "basic_attack"
+  },
+  "step_ticks": 15,
+  "expected_sequence": [
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 265
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "target",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 7,
+        "layer": 2,
+        "exact_delta": -0.1
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

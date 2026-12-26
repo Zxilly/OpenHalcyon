@@ -152,6 +152,19 @@ const STORMGUARD_BANNER_ITEM_TEMPLATE: u32 = 513;
 const STORMGUARD_BANNER_EQUIPPED_BUFF: u16 = 333;
 const STORMGUARD_BANNER_HIT_BUFF: u16 = 334;
 const BARON_MORTAR_SLOW_BUFF: u16 = 589;
+const VARYA_C_PASSIVE_BUFF: u16 = 960;
+const SANCTUARY_BUFF: u16 = 251;
+const FLARE_GUN_TEMPLATE: u32 = 389;
+const TURRET_PROJECTILE_OPERAND: u16 = 112;
+const EVE_OF_HARVEST_ITEM_TEMPLATE: u32 = 511;
+const EVE_OF_HARVEST_VAMP_BUFF: u16 = 307;
+const SLUMBERING_HUSK_ITEM_TEMPLATE: u32 = 525;
+const SLUMBERING_HUSK_PASSIVE_BUFF: u16 = 314;
+const BROKEN_MYTH_ITEM_TEMPLATE: u32 = 496;
+const BROKEN_MYTH_PIERCE_BUFF: u16 = 320;
+const BONESAW_SHRED_BUFF: u16 = 265;
+const SPELLFIRE_BURN_BUFF: u16 = 324;
+const MORTAL_WOUNDS_BUFF: u16 = 29;
 /// Body offsets shared by `0x043E` and `0x043F`.
 const BUFF_SOURCE_OFFSET: usize = 4;
 const BUFF_INSTANCE_OFFSET: usize = 10;
@@ -404,6 +417,10 @@ enum MicroAction {
     },
     /// Strike a Solo Rise Big Bear (327) while holding Stormguard Banner (513) to trigger its proc.
     StormguardHitBigBear,
+    /// Land a First Blood hero kill after both allied heroes deal assist damage to the victim.
+    KillHeroWithTwoAssists,
+    /// Outer turret targeting an enemy lane minion switches aggro when an enemy hero damages an ally.
+    TurretAggroSwitchToHero,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -1548,6 +1565,79 @@ impl Replay {
         if matches!(fixture.action, MicroAction::KillLaneMinion) {
             self.await_enemy_minion(fixture.mode);
         }
+        if matches!(fixture.action, MicroAction::KillHeroWithTwoAssists) {
+            let target = self.target;
+            let ally = self.ally;
+            let ally2 = self.ally2;
+            let target_seat = self.target_index();
+            let (ally_seat, ally2_seat, target_pos) = {
+                let mut room = self.client.room.lock().unwrap();
+                let entities = &mut room.world.entities;
+                let ally_seat = (0..entities.len())
+                    .find(|&index| entities[index].id == ally)
+                    .expect("ally hero seat");
+                let ally2_seat = (0..entities.len())
+                    .find(|&index| entities[index].id == ally2)
+                    .expect("second ally hero seat");
+                let pos = entities.position(target_seat);
+                entities.set_hp(target_seat, 10_000.);
+                entities.set_position(
+                    ally_seat,
+                    Position {
+                        x: pos.x - 1.2,
+                        y: pos.y - 0.8,
+                    },
+                );
+                entities.set_position(
+                    ally2_seat,
+                    Position {
+                        x: pos.x - 1.2,
+                        y: pos.y + 0.8,
+                    },
+                );
+                entities.set_position(
+                    ENEMY_SEAT,
+                    Position {
+                        x: pos.x + 2.0,
+                        y: pos.y,
+                    },
+                );
+                (ally_seat, ally2_seat, pos)
+            };
+            // Let both allies damage the target so both earn assist credit.
+            for (attacker, seat) in [(ally, ally_seat), (ally2, ally2_seat)] {
+                let hp_before = self.target_hp();
+                self.client.step(&[(attacker, Command::Attack(target))]);
+                for _ in 0..ATTACK_LIMIT_TICKS {
+                    if self.target_hp() < hp_before {
+                        break;
+                    }
+                    self.client.step(&[]);
+                }
+                assert!(
+                    self.target_hp() < hp_before,
+                    "ally seat {seat} never damaged target for assist credit"
+                );
+                let stop_pos = {
+                    let room = self.client.room.lock().unwrap();
+                    room.world.entities.position(seat)
+                };
+                self.client.step(&[(attacker, Command::MoveTo(stop_pos))]);
+            }
+            {
+                let mut room = self.client.room.lock().unwrap();
+                room.world.entities.set_hp(target_seat, 1.);
+                room.world.entities.set_position(target_seat, target_pos);
+            }
+            self.client.step(&[]);
+        }
+        if matches!(fixture.action, MicroAction::TurretAggroSwitchToHero) {
+            let saved_target = self.target;
+            self.await_enemy_minion(fixture.mode);
+            let minion = self.target;
+            self.target = saved_target;
+            self.target2 = minion;
+        }
         if matches!(fixture.action, MicroAction::KillHealingTreant) {
             self.await_healing_treant();
         }
@@ -2009,6 +2099,67 @@ impl Replay {
         self.step_until_hurt();
     }
 
+    fn turret_aggro_switch_to_hero(&mut self) {
+        let (turret, position, ally_hero, minion_idx) = {
+            let room = self.client.room.lock().unwrap();
+            let entities = &room.world.entities;
+            let team = entities[SUBJECT_SEAT].team;
+            let distance = |index| entities.position(index).x.abs();
+            let turret = (0..entities.len())
+                .filter(|&index| {
+                    entities[index].kind == Kind::Tower && entities[index].team == team
+                })
+                .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
+                .unwrap();
+            let minion_idx = (0..entities.len())
+                .find(|&index| entities[index].id == self.target2)
+                .expect("enemy minion from prepare");
+            (
+                entities[turret].id,
+                entities.position(turret),
+                entities[SUBJECT_SEAT].id,
+                minion_idx,
+            )
+        };
+        self.subject = turret;
+        let front_x = position.x - CLOSE_RANGE * position.x.signum();
+        let target_idx = self.target_index();
+        {
+            let mut room = self.client.room.lock().unwrap();
+            let entities = &mut room.world.entities;
+            entities.set_hp(minion_idx, 5000.);
+            entities.set_position(
+                minion_idx,
+                Position {
+                    x: front_x,
+                    y: position.y - 1.,
+                },
+            );
+            entities.set_position(
+                target_idx,
+                Position {
+                    x: front_x,
+                    y: position.y + 1.,
+                },
+            );
+            entities.set_position(
+                SUBJECT_SEAT,
+                Position {
+                    x: front_x + 1. * position.x.signum(),
+                    y: position.y + 1.,
+                },
+            );
+        }
+        // Let the turret lock onto the lane minion first (PlayTargetAbility + Reveal 61).
+        self.client.step(&[]);
+        self.client.step(&[]);
+        // Enemy hero now attacks our ally hero under the turret, forcing an immediate aggro switch.
+        let enemy_hero = self.target;
+        self.client
+            .step(&[(enemy_hero, Command::Attack(ally_hero))]);
+        self.step_until_hurt();
+    }
+
     fn step_until_hurt(&mut self) {
         let hp = self.target_hp();
         for _ in 0..ATTACK_LIMIT_TICKS {
@@ -2309,6 +2460,8 @@ impl Replay {
                 self.publish(events);
             }
             MicroAction::TurretAttack => self.turret_attack(),
+            MicroAction::TurretAggroSwitchToHero => self.turret_aggro_switch_to_hero(),
+            MicroAction::KillHeroWithTwoAssists => self.command(Command::Attack(self.target)),
             MicroAction::CrossFog => self.cross_fog(),
             MicroAction::KillLaneMinion => self.kill_lane_minion(),
             MicroAction::LearnAbility { slot } => self.command(Command::Learn(ability_slot(slot))),
@@ -5920,6 +6073,322 @@ async fn micro_trace_rise_solo_baron_a_mortar_slow() {
     assert_eq!(
         slows, 1,
         "Baron Porcupine Mortar must apply extended BaronASlow (589) once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ability_learn_varya_c() {
+    let actual = checked_replay("aral_ability_learn_varya_c");
+    let passive = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(VARYA_C_PASSIVE_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        passive, 1,
+        "learning Varya C (Anvil's Hammer) must grant passive buff 960 once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ability_learn_lyra_c() {
+    let actual = checked_replay("aral_ability_learn_lyra_c");
+    let range_bonus = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && matches!(
+                    packet.detail,
+                    PacketDetail::Attribute {
+                        attr: 16,
+                        layer: 1,
+                        value,
+                    } if (value - 0.5).abs() <= FLOAT_TOLERANCE
+                )
+        })
+        .count();
+    assert_eq!(
+        range_bonus, 1,
+        "learning Lyra C (Arcane Passage) must add +0.5 passive attack range once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_level_up() {
+    let actual = checked_replay("rise_solo_level_up");
+    let levels = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.detail == PacketDetail::Level { delta: 1 }
+        })
+        .count();
+    assert_eq!(
+        levels, 1,
+        "Solo Rise Tony XP grant must emit ActionLevelUp (delta=1) once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_hero_kill_first_blood_assists() {
+    let actual = checked_replay("aral_hero_kill_first_blood_assists");
+    let assist_gold = actual
+        .iter()
+        .filter(|packet| {
+            matches!(packet.actor, ActorRoleOnWire::Ally | ActorRoleOnWire::Ally2)
+                && matches!(
+                    packet.detail,
+                    PacketDetail::Resource { resource, value }
+                        if ActorResource::from_raw(resource) == ActorResource::SpendableGold
+                            && (value - 93.75).abs() <= FLOAT_TOLERANCE
+                )
+        })
+        .count();
+    assert_eq!(
+        assist_gold, 2,
+        "First Blood with two allies assisting must pay +93.75g to both allies"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_hero_respawn() {
+    let actual = checked_replay("rise_solo_hero_respawn");
+    let sanctuary = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffExtended
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(SANCTUARY_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        sanctuary, 1,
+        "Solo Rise respawn must apply Sanctuary (251) after ActorRespawn"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_activate_flaregun() {
+    let actual = checked_replay("aral_item_activate_flaregun");
+    let spawns = actual
+        .iter()
+        .filter(|packet| {
+            packet.opcode == Opcode::EntitySpawn
+                && packet.detail
+                    == PacketDetail::EntitySpawn {
+                        template: FLARE_GUN_TEMPLATE,
+                    }
+        })
+        .count();
+    assert_eq!(
+        spawns, 1,
+        "Flaregun activation must spawn FlareGun (389) without consuming the item"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_turret_aggro_switch_hero() {
+    let actual = checked_replay("aral_turret_aggro_switch_hero");
+    let shots = actual
+        .iter()
+        .filter(|packet| {
+            packet.opcode == Opcode::FireProjectile
+                && packet.detail
+                    == PacketDetail::Projectile {
+                        operand: TURRET_PROJECTILE_OPERAND,
+                    }
+        })
+        .count();
+    let ramps = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(TURRET_RAMP_BUFF),
+                    }
+        })
+        .count();
+    assert!(
+        shots >= 1 && ramps == 1,
+        "turret aggro switch onto hero must fire operand-112 shot and ramp once (shots={shots}, ramps={ramps})"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_upgrade_eve_of_harvest() {
+    let actual = checked_replay("aral_item_upgrade_eve_of_harvest");
+    let grants = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ItemGrant
+                && packet.detail
+                    == PacketDetail::Item {
+                        item_id: EVE_OF_HARVEST_ITEM_TEMPLATE,
+                    }
+        })
+        .count();
+    let vamp_buff = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffExtended
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(EVE_OF_HARVEST_VAMP_BUFF),
+                    }
+        })
+        .count();
+    let stack = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ModifyBuffStack
+                && packet.detail == PacketDetail::BuffStack { count: 690 }
+        })
+        .count();
+    assert_eq!(
+        (grants, vamp_buff, stack),
+        (1, 1, 1),
+        "Eve of Harvest upgrade at level 9 must grant 511, apply extended buff 307, and set stack=690"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_upgrade_slumbering_husk() {
+    let actual = checked_replay("aral_item_upgrade_slumbering_husk");
+    let consumes = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::ConsumeItem
+        })
+        .count();
+    let grants = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ItemGrant
+                && packet.detail
+                    == PacketDetail::Item {
+                        item_id: SLUMBERING_HUSK_ITEM_TEMPLATE,
+                    }
+        })
+        .count();
+    let passive = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(SLUMBERING_HUSK_PASSIVE_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        (consumes, grants, passive),
+        (2, 1, 1),
+        "Slumbering Husk upgrade must consume both components, grant 525, and apply passive 314"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_upgrade_broken_myth() {
+    let actual = checked_replay("aral_item_upgrade_broken_myth");
+    let consumes = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::ConsumeItem
+        })
+        .count();
+    let grants = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ItemGrant
+                && packet.detail
+                    == PacketDetail::Item {
+                        item_id: BROKEN_MYTH_ITEM_TEMPLATE,
+                    }
+        })
+        .count();
+    let pierce = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(BROKEN_MYTH_PIERCE_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        (consumes, grants, pierce),
+        (2, 1, 1),
+        "Broken Myth upgrade must consume both components, grant 496, and apply pierce buff 320"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_bonesaw_shred() {
+    let actual = checked_replay("aral_item_bonesaw_shred");
+    let shreds = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(BONESAW_SHRED_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        shreds, 1,
+        "Bonesaw basic attack must apply BonesawShred (265) once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_spellfire_mortal_wounds() {
+    let actual = checked_replay("aral_item_spellfire_mortal_wounds");
+    let burn_idx = actual
+        .iter()
+        .position(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(SPELLFIRE_BURN_BUFF),
+                    }
+        })
+        .expect("Spellfire crystal ability hit must apply SpellfireBurn (324)");
+    let wounds_idx = actual
+        .iter()
+        .position(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(MORTAL_WOUNDS_BUFF),
+                    }
+        })
+        .expect("Spellfire crystal ability hit must apply MortalWounds (29)");
+    assert!(
+        burn_idx < wounds_idx,
+        "SpellfireBurn (324) must precede MortalWounds (29) (burn={burn_idx}, wounds={wounds_idx})"
     );
 }
 
