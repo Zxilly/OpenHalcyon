@@ -508,7 +508,7 @@ fn publish_before_impacts_inner(room: &mut Room, events: &[Event], defer_after_l
         if !legacy::recasts::publish(room, &events[index..]) {
             energy::publish(room, event);
         }
-        legacy::followups::publish(room, event);
+        legacy::followups::publish(room, event, index);
         hero_wire::red_mist::open(room, event);
         legacy::lorelai::publish(room, event, events);
         match *event {

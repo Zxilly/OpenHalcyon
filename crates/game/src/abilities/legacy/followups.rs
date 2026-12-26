@@ -79,7 +79,7 @@ fn hero(room: &Room, source: u32, template: EntityTemplate) -> Option<usize> {
     (room.world.entities[idx].type_id == template.as_raw()).then_some(idx)
 }
 
-pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
+pub(in crate::abilities) fn publish(room: &mut Room, event: &Event, event_index: usize) {
     match *event {
         Event::Combat(CombatEvent::CastStarted {
             source,
@@ -155,6 +155,13 @@ pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
             {
                 batch.push(play);
                 hero_wire::field::reveal_cast(source, origin, &mut room.ability_wire, &mut batch);
+            }
+            // ARAL 07 #16542..53. The plays precede movement, but the
+            // early release closes the charge only after ForcedMove.
+            if phase == ArcRecursionPhase::Early && room.world.is_aral_lane() {
+                publish_visible(room, &[source], &batch);
+                batch.clear();
+                room.ability_wire.defer_legacy_event = Some(event_index);
             }
             hero_wire::arc_recursion::dash(
                 &room.world,

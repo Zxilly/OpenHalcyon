@@ -465,6 +465,50 @@ mod tests {
     }
 
     #[test]
+    fn early_arc_accounts_for_one_opening_barrier_and_clipped_energy() {
+        // 2becf48d #16615..23: two minion contacts, three barrier shares.
+        let mut world = aral(45.);
+        world.entities.set_max_hp(0, 1182.);
+        world.entities.set_max_energy(0, 1150.);
+        world.entities.set_energy(0, 1080.);
+        let first = minion(&mut world, 4.);
+        let second = minion(&mut world, 3.);
+        let mut events = Vec::new();
+        arc_contacts(
+            &mut HeroKitContext::new(&mut world, &mut events, 0),
+            Position { x: 4., y: 5. },
+            2,
+            ArcRecursionPhase::Early,
+        );
+        let hits = events
+            .iter()
+            .filter_map(|event| match *event {
+                Event::HeroAbility(HeroAbilityEvent::VaryaArcHit {
+                    source: 1,
+                    target,
+                    energy,
+                    charges,
+                    barrier,
+                }) => Some((target, energy, charges, barrier)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            hits,
+            [
+                (world.entities[first].id, 57.5, 1, 35.46),
+                (world.entities[second].id, 12.5, 1, 35.46),
+            ]
+        );
+        assert_eq!(world.entities.energy(0), 1080. + hits[0].1 + hits[1].1);
+        assert_eq!(
+            world.entities.shield_state(0).barrier,
+            2. * hits[0].3 + hits[1].3
+        );
+        world.verify_shield_states_synced().unwrap();
+    }
+
+    #[test]
     fn varya_arc_keeps_the_three_nearest_and_doubles_only_a_hero_reward() {
         let mut world = aral(60.);
         world.entities.set_position(1, Position { x: 2., y: 4. });

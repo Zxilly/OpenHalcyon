@@ -1289,15 +1289,39 @@ async fn varya_early_move_ends_charge_and_reconciles_unspent_barrier_after_two_s
                 },
             )
             .unwrap();
-        let _ = advance(r, rx, 4);
-        let _ = drain(&mut observer);
+        let opening = advance(r, rx, 4);
+        let remote_opening = drain(&mut observer);
         r.world
             .command(1, Command::MoveTo(Position { x: 4.5, y: 4. }))
             .unwrap();
         let first = advance(r, rx, 7);
         let other = drain(&mut observer);
-        for sent in [&first, &other] {
+        for (begin, sent) in [(&opening, &first), (&remote_opening, &other)] {
+            // 2becf48d #16548..53. Movement precedes both cancellations
+            // and each cancellation must refer to the original handle.
+            let dash = sent
+                .iter()
+                .position(|m| {
+                    m.forced_move().is_some_and(|d| {
+                        d.actor == 1500 && d.mode == halcyon_protocol::ForcedMoveMode::Dash
+                    })
+                })
+                .unwrap();
             let quick = at(sent, Def::VaryaQuickSpearAvailable);
+            let mut previous = dash;
+            for def in [Def::VaryaBChargingFx, Def::VaryaBMoveAvailable] {
+                let id = grant(&begin[at(begin, def)]).unwrap().prefix.instance;
+                let end = sent
+                    .iter()
+                    .position(|m| {
+                        m.is(Opcode::CancelBuff)
+                            && m.buff_mutation()
+                                .is_some_and(|mutation| mutation.instance == id)
+                    })
+                    .unwrap();
+                assert!(previous < end && end < quick);
+                previous = end;
+            }
             compare_marker(&sent[quick], &orig[&6999], 1500, 1500, None);
             compare_marker(&sent[quick + 1], &orig[&7000], 1500, 1500, None);
             let mut cooldown = ModifyCooldownBody::read_body(&orig[&7037].body).unwrap();
