@@ -9773,6 +9773,42 @@ fn assert_respawn_pulses(id: &str) {
 
 fn assert_respawn_pulses_from(id: &str, source: u32) {
     let packets = checked_replay(id);
+    check_respawn_pulses(&packets, source);
+}
+
+fn assert_public_shop(id: &str, icon: u32) {
+    let fixture = load(id);
+    let grant = &fixture.expected_sequence[3];
+    assert_eq!(
+        (grant.opcode, grant.capture_instance, grant.duration_bits),
+        (Opcode::ApplyBuffCompact, Some(icon), Some(0xbc00))
+    );
+    let packets = checked_replay(id);
+    check_respawn_pulses(&packets, 1);
+    let icons: Vec<_> = packets
+        .iter()
+        .filter(|p| {
+            p.actor == ActorRoleOnWire::Subject
+                && p.opcode == Opcode::ApplyBuffCompact
+                && p.detail
+                    == PacketDetail::Buff {
+                        definition: Some(173),
+                    }
+        })
+        .collect();
+    assert_eq!(icons.len(), 1);
+    let handle = icons[0].instance.unwrap();
+    assert_eq!(
+        (icons[0].duration_bits, icons[0].buff_source),
+        (Some(0xbc00), Some(u32::from(wire_id(1))))
+    );
+    assert!(!packets.iter().any(
+        |p| matches!(p.opcode, Opcode::CancelBuff | Opcode::TimeoutBuff)
+            && p.instance == Some(handle)
+    ));
+}
+
+fn check_respawn_pulses(packets: &[ActualPacket], source: u32) {
     let start = packets
         .iter()
         .position(|p| p.actor == ActorRoleOnWire::Subject && p.opcode == Opcode::ActorRespawn)
@@ -10147,4 +10183,39 @@ async fn micro_trace_aral_lyra_ends_idris_double() {
 #[tokio::test]
 async fn micro_trace_aral_ardan_avenges_karas() {
     assert_micro_trace("aral_ardan_avenges_karas");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_public_shop_ff8a() {
+    assert_public_shop("aral_lance_public_shop_ff8a", 6313);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_public_shop_ff8a() {
+    assert_public_shop("aral_varya_public_shop_ff8a", 9243);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_public_shop_8033() {
+    assert_public_shop("aral_amael_public_shop_8033", 9214);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_public_shop_b98d() {
+    assert_public_shop("aral_lance_public_shop_b98d", 7648);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_public_shop_8454() {
+    assert_public_shop("aral_ardan_public_shop_8454", 8565);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_public_shop_2bec() {
+    assert_public_shop("aral_ylva_public_shop_2bec", 8310);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_public_shop_2f70() {
+    assert_public_shop("aral_blackfeather_public_shop_2f70", 9085);
 }

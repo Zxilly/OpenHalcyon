@@ -2887,6 +2887,13 @@ SLICES = (
                   1500, "Idris", 1504, 1505, prior_victim="subject", double_kill=True, last_hits=5),
     assisted_kill("aral_ardan_avenges_karas", ARAL_8454, (66720, 66734), 1500, "Ardan", 11,
                   1503, "Ringo", 1504, prior_victim="ally", subject_died=True, last_hits=1),
+    respawn_run("aral_lance_public_shop_ff8a", ARAL, (19063, 19411), 1505, "Lance", 5, "enemy"),
+    respawn_run("aral_varya_public_shop_ff8a", ARAL, (42267, 42708), 1504, "Varya", 7, "enemy"),
+    respawn_run("aral_amael_public_shop_8033", ARAL_8033, (39925, 40221), 1504, "Amael", 8, "enemy"),
+    respawn_run("aral_lance_public_shop_b98d", ARAL_B98D, (22200, 22599), 1501, "Lance", 7, "enemy"),
+    respawn_run("aral_ardan_public_shop_8454", ARAL_8454, (49403, 49715), 1500, "Ardan", 10, "enemy"),
+    respawn_run("aral_ylva_public_shop_2bec", ARAL_2BEC, (30857, 31428), 1505, "Ylva", 7, "enemy"),
+    respawn_run("aral_blackfeather_public_shop_2f70", ARAL_2F70, (28381, 28915), 1501, "Blackfeather", 7, "enemy"),
 )
 
 
@@ -3342,7 +3349,7 @@ def verify_aral_viewer(path: Path, spec: Slice) -> None:
 
 def build(path: Path, spec: Slice, names: dict[int, str]) -> dict:
     if spec.mode == "aral" and (spec.check_activation or spec.check_origins
-                                or spec.respawn_pulses and "subject_seat" in spec.pre_state):
+                                or spec.respawn_pulses and ("subject_seat" in spec.pre_state or spec.viewer == "enemy")):
         verify_aral_viewer(path, spec)
     action = spec.action.copy()
     if action["kind"] == "fish_food_interrupt":
