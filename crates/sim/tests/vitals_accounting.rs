@@ -1912,6 +1912,94 @@ mod sequences {
         assert_eq!(cuts.len(), 1);
     }
 
+    fn energy_credits(events: &[Event], actor: u32) -> Vec<(f32, f32)> {
+        events
+            .iter()
+            .filter_map(|event| match *event {
+                Event::Progression(ProgressionEvent::EnergyRestored { id, amount, energy })
+                    if id == actor =>
+                {
+                    Some((amount, energy))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn passive_energy_at_a_small_cap_reports_only_the_clamped_gain() {
+        for arena in [Arena::HalcyonFold, Arena::SovereignsRise] {
+            for cap in [0.5, 1., 1.5] {
+                let mut w = arena.world();
+                w.entities.set_position(0, Position::default());
+                w.entities.set_max_energy(0, cap);
+                w.entities.set_energy(0, 0.25);
+                let mut d = Duel::new(w, arena, "Ringo");
+                for tick in 1..=2 * TICK_HZ {
+                    let credits = energy_credits(&d.step(), d.heroes[0].actor_id);
+                    let pulse = (tick == TICK_HZ).then_some((cap - 0.25, cap));
+                    assert_eq!(credits, pulse.as_slice(), "{arena:?} tick {tick}");
+                }
+                assert_eq!(d.heroes[0].energy, cap);
+                assert_eq!(d.world.entities.pending_energy_regen(0), 0.);
+            }
+        }
+    }
+
+    #[test]
+    fn passive_energy_matches_the_primary_pool_of_every_playable_hero() {
+        let heroes: Vec<_> = halcyon_data::playable_hero_ability_profiles()
+            .map(|profile| profile.hero_id)
+            .collect();
+        for arena in [Arena::HalcyonFold, Arena::SovereignsRise] {
+            for group in heroes.chunks(arena.seats()) {
+                let roster: Vec<_> = group.iter().copied().enumerate().collect();
+                let mut w = arena.world_with_heroes(&roster);
+                for &(seat, _) in &roster {
+                    w.entities.set_position(seat, Position::default());
+                    w.entities.set_energy(seat, 0.);
+                }
+                let events: Vec<_> = (0..TICK_HZ).flat_map(|_| w.step()).collect();
+                for (seat, hero) in roster {
+                    let unit = GameData::builtin().full_unit(hero).unwrap();
+                    let expected = unit.energy_regen.min(unit.energy);
+                    let credits = energy_credits(&events, w.entities[seat].id);
+                    let pulse = (expected > 0.).then_some((expected, expected));
+                    assert_eq!(credits, pulse.as_slice(), "{arena:?} {hero}");
+                    assert_eq!(w.entities.energy(seat), expected, "{arena:?} {hero}");
+                    assert_eq!(w.entities.pending_energy_regen(seat), 0.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_point_pool_flushes_partial_regen_before_level_up_or_death() {
+        for level_up in [false, true] {
+            // Revamp accrues per tick. Interrupt it before the first 1 Hz report.
+            let mut w = Arena::HalcyonFold.world();
+            w.use_blitz_variant(halcyon_sim::map_blitz::BlitzVariant::Revamp)
+                .unwrap();
+            w.entities.set_level(0, 1);
+            w.entities.set_position(0, Position::default());
+            w.entities.set_max_energy(0, 1.);
+            w.entities.set_energy(0, 0.);
+            let actor = w.entities[0].id;
+            w.step();
+            let gained = w.entities.energy(0);
+            assert!(gained > 0. && gained < 1.);
+            assert_eq!(w.entities.pending_energy_regen(0), gained);
+            let events = if level_up {
+                w.award_mode_pace(0, 1000.)
+            } else {
+                w.apply_true_damage(actor, w.entities.hp(0))
+            };
+            let credits = energy_credits(&events, actor);
+            assert_eq!(credits, [(gained, gained)], "{events:?}");
+            assert_eq!(w.entities.pending_energy_regen(0), 0.);
+        }
+    }
+
     #[test]
     fn potion_at_a_one_point_energy_cap_reports_exactly_one_credit() {
         let mut w = prepare("Ringo");

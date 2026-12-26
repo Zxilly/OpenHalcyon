@@ -4129,7 +4129,9 @@ impl Room<'_> {
                         0.
                     })
                 .min(vitals.max_energy);
-                if self.hero_kit_enabled() && !validation_layout && vitals.max_energy > 1.0 {
+                // Account for the actual clamped gain, even when the entire
+                // pool is one point. A zero-capacity pool gains nothing.
+                if self.hero_kit_enabled() && !validation_layout {
                     let id = e.id;
                     let gained = (vitals.energy - energy_before).max(0.);
                     let delta = if energy_pulse {
