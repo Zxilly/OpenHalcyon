@@ -479,6 +479,8 @@ enum MicroAction {
     },
     /// Amael A (Super Punch) charged release cast after reaching the Charged (1365) state.
     CastAmaelSuperPunchRelease {
+        #[serde(default)]
+        empowered: bool,
         rank: u8,
         x: f32,
         z: f32,
@@ -583,6 +585,10 @@ enum ActorRole {
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum PacketConstraint {
+    Respawn {
+        bits: [u32; 3],
+    },
+    UntargetedActivation,
     ResourceReset {
         resource: u8,
     },
@@ -700,6 +706,10 @@ fn opcode_name<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Opcode, D::
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum PacketDetail {
+    Respawn {
+        bits: [u32; 3],
+    },
+    UntargetedActivation,
     SubjectKill,
     CancelAbility {
         reference: u32,
@@ -825,6 +835,8 @@ impl PacketConstraint {
             expected.is_none_or(|expected| (expected - value).abs() <= FLOAT_TOLERANCE)
         };
         match (self, detail) {
+            (Self::Respawn { bits }, PacketDetail::Respawn { bits: actual }) => bits == actual,
+            (Self::UntargetedActivation, PacketDetail::UntargetedActivation) => true,
             (Self::Any, _) => true,
             (Self::Coordinates { bits }, PacketDetail::Coordinates { bits: actual }) => {
                 bits == actual
@@ -1190,6 +1202,18 @@ impl Replay {
     fn open(fixture: &MicroTraceFixture) -> Self {
         let subject = fixture.subject_hero.as_str();
         let subject_seat = fixture.pre_state.subject_seat.unwrap_or(SUBJECT_SEAT);
+        // Each ARAL slot has its own respawn coordinates. Rotate the two
+        // teams together for captures from the other side of the lane.
+        let seated_respawn = matches!(fixture.mode, MicroMode::Aral)
+            && matches!(fixture.action, MicroAction::AdvanceToRespawn)
+            && fixture.pre_state.subject_seat.is_some();
+        let seat = |index: usize| {
+            if seated_respawn {
+                (subject_seat + index) % 6
+            } else {
+                index
+            }
+        };
         let client = match fixture.mode {
             MicroMode::Aral => {
                 let mut heroes = ["Ardan", "Gwen", "Ardan", "Alpha", "Lyra", "Malene"];
@@ -1222,12 +1246,16 @@ impl Replay {
             let room = client.room.lock().unwrap();
             let entities = &room.world.entities;
             let team = |seat: usize| entities[seat].team;
-            let ally_seat = if subject_seat == TEAMMATE_SEAT {
+            let ally_seat = if seated_respawn {
+                seat(TEAMMATE_SEAT)
+            } else if subject_seat == TEAMMATE_SEAT {
                 SUBJECT_SEAT
             } else {
                 TEAMMATE_SEAT
             };
-            let ally2_seat = if subject_seat == TEAMMATE2_SEAT {
+            let ally2_seat = if seated_respawn {
+                seat(TEAMMATE2_SEAT)
+            } else if subject_seat == TEAMMATE2_SEAT {
                 SUBJECT_SEAT
             } else {
                 TEAMMATE2_SEAT
@@ -1235,9 +1263,9 @@ impl Replay {
             if matches!(fixture.mode, MicroMode::Aral) {
                 assert_eq!(team(ally_seat), team(subject_seat));
                 assert_eq!(team(ally2_seat), team(subject_seat));
-                assert_ne!(team(TARGET_SEAT), team(subject_seat));
-                assert_eq!(team(SECOND_TARGET_SEAT), team(TARGET_SEAT));
-                assert_eq!(team(ENEMY_SEAT), team(TARGET_SEAT));
+                assert_ne!(team(seat(TARGET_SEAT)), team(subject_seat));
+                assert_eq!(team(seat(SECOND_TARGET_SEAT)), team(seat(TARGET_SEAT)));
+                assert_eq!(team(seat(ENEMY_SEAT)), team(seat(TARGET_SEAT)));
             }
             let target_seat = if matches!(fixture.mode, MicroMode::Rise5v5Solo)
                 && fixture.pre_state.target_hero.is_some()
@@ -1247,19 +1275,23 @@ impl Replay {
                     .find(|&i| entities[i].kind == Kind::Hero && entities[i].team != subject_team)
                     .expect("expected enemy hero in Solo Rise roster")
             } else {
-                TARGET_SEAT
+                seat(TARGET_SEAT)
             };
             (
                 entities[subject_seat].id,
                 entities[ally_seat].id,
                 entities[ally2_seat].id,
                 entities[target_seat].id,
-                entities[SECOND_TARGET_SEAT].id,
+                entities[seat(SECOND_TARGET_SEAT)].id,
             )
         };
         let observer = match fixture.viewer {
+            Viewer::Subject if seated_respawn && subject_seat != SUBJECT_SEAT => {
+                Some(Observer::join(&client, subject_seat))
+            }
             Viewer::Subject => None,
-            Viewer::Teammate => Some(Observer::join(&client, TEAMMATE_SEAT)),
+            Viewer::Teammate if seated_respawn && seat(TEAMMATE_SEAT) == SUBJECT_SEAT => None,
+            Viewer::Teammate => Some(Observer::join(&client, seat(TEAMMATE_SEAT))),
             Viewer::Enemy => Some(Observer::join(&client, ENEMY_SEAT)),
         };
         let base_position = {
@@ -1531,6 +1563,41 @@ impl Replay {
                     .amael_empower_meter(self.subject),
                 1
             );
+        }
+        if matches!(
+            fixture.action,
+            MicroAction::CastAmaelSuperPunchRelease {
+                empowered: true,
+                ..
+            }
+        ) {
+            // Two prior hero contacts bank Power Ready. Keep the third release
+            // separate so its launch-time stun owns the entire interrupt sweep.
+            for meter in 1..=halcyon_data::ability_profiles::AMAEL_PUMP_HITS {
+                {
+                    let mut room = self.client.room.lock().unwrap();
+                    let e = &mut room.world.entities;
+                    e.set_position(self.subject_seat, Position { x: 0., y: 4. });
+                    e.set_position(TARGET_SEAT, Position { x: 4., y: 4. });
+                }
+                self.command(Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::SelfCast,
+                });
+                for _ in 0..35 {
+                    self.client.step(&[]);
+                }
+                self.command(Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Point(Position { x: 5., y: 4. }),
+                });
+                for _ in 0..25 {
+                    self.client.step(&[]);
+                }
+                let mut room = self.client.room.lock().unwrap();
+                assert_eq!(room.world.amael_empower_meter(self.subject), meter);
+                room.world.practice_reset_cooldowns(self.subject).unwrap();
+            }
         }
         if matches!(fixture.action, MicroAction::BaronMortarThenAttack { .. }) {
             // The recorded mortar leaves the alternate tube. Fire once at
@@ -3950,7 +4017,7 @@ impl Replay {
                         .unwrap()
                         .world
                         .entities
-                        .hp(SUBJECT_SEAT)
+                        .hp(self.subject_seat)
                         > 0.
                     {
                         return start;
@@ -4129,6 +4196,20 @@ fn decode(message: &Message, definitions: &mut BTreeMap<u32, u16>) -> PacketDeta
     let body = &message.body;
     let detail =
         match message.known_opcode() {
+            Some(Opcode::ActorRespawn) => halcyon_protocol::ActorRespawnBody::read_body(body)
+                .ok()
+                .map(|r| PacketDetail::Respawn {
+                    bits: r.position.map(f32::to_bits),
+                }),
+            Some(Opcode::ItemActivated) => match message.fields() {
+                Ok(Fields::Live(halcyon_protocol::LiveFields::Item(ItemAction::Activation {
+                    target_word: u32::MAX,
+                    coordinate_bits: [0, 0],
+                    mode: halcyon_protocol::ItemActivationMode::Untargeted,
+                    ..
+                }))) => Some(PacketDetail::UntargetedActivation),
+                _ => None,
+            },
             Some(Opcode::MoveTo) => halcyon_protocol::MoveToBody::read_body(body).ok().map(|p| {
                 PacketDetail::Coordinates {
                     bits: [p.x.to_bits(), p.y.to_bits()],
@@ -9687,6 +9768,10 @@ async fn micro_trace_rise_solo_tony_second_jawbreaker() {
 }
 
 fn assert_respawn_pulses(id: &str) {
+    assert_respawn_pulses_from(id, 1);
+}
+
+fn assert_respawn_pulses_from(id: &str, source: u32) {
     let packets = checked_replay(id);
     let start = packets
         .iter()
@@ -9707,7 +9792,7 @@ fn assert_respawn_pulses(id: &str) {
     for pulse in pulses {
         assert_eq!(
             (pulse.buff_source, pulse.duration_bits),
-            (Some(u32::from(wire_id(1))), Some(0x4500))
+            (Some(u32::from(wire_id(source))), Some(0x4500))
         );
     }
 }
@@ -9797,4 +9882,269 @@ async fn micro_trace_aral_celeste_reveal_after_kill() {
 #[tokio::test]
 async fn micro_trace_aral_ylva_opening_reveal() {
     assert_reentry("aral_ylva_opening_reveal");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rank_lyra_sigil() {
+    assert_micro_trace("aral_rank_lyra_sigil");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rank_lance_wall() {
+    assert_micro_trace("aral_rank_lance_wall");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rank_celeste_solar_storm() {
+    assert_micro_trace("aral_rank_celeste_solar_storm");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rank_amael_elbow_drop() {
+    assert_micro_trace("aral_rank_amael_elbow_drop");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rank_reim_chill_winds() {
+    assert_micro_trace("aral_rank_reim_chill_winds");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rank_ardan_vanguard() {
+    assert_micro_trace("aral_rank_ardan_vanguard");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rank_ringo_crystal_hellfire() {
+    assert_micro_trace("aral_rank_ringo_crystal_hellfire");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rank_karas_typhoon() {
+    assert_micro_trace("aral_rank_karas_typhoon");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rank_baptiste_shade() {
+    assert_micro_trace("aral_rank_baptiste_shade");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rank_magnus_missile() {
+    assert_micro_trace("aral_rank_magnus_missile");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rank_skaarf_goop() {
+    assert_micro_trace("aral_rank_skaarf_goop");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rank_caine_draw() {
+    assert_micro_trace("aral_rank_caine_draw");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rank_blackfeather_feint() {
+    assert_micro_trace("aral_rank_blackfeather_feint");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rank_ylva_rearm() {
+    assert_micro_trace("aral_rank_ylva_rearm");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_hourglass_pulses() {
+    assert_micro_trace("aral_lyra_hourglass_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_treads_pulses() {
+    assert_micro_trace("aral_lance_treads_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_reim_twin_bit_pulses() {
+    assert_micro_trace("aral_reim_twin_bit_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_defense_pulses() {
+    assert_micro_trace("aral_rona_defense_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_oakheart_pulses() {
+    assert_micro_trace("aral_karas_oakheart_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_battery_pulses() {
+    assert_micro_trace("aral_ylva_battery_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skye_salvo_pulses() {
+    assert_micro_trace("aral_skye_salvo_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_departure_ff8a() {
+    assert_respawn_pulses_from("aral_alpha_departure_ff8a", 3);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_departure_8033() {
+    assert_respawn_pulses_from("aral_ylva_departure_8033", 4);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_departure_b98d() {
+    assert_respawn_pulses_from("aral_amael_departure_b98d", 1);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_departure_8454() {
+    assert_respawn_pulses_from("aral_rona_departure_8454", 2);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_departure_2f70() {
+    assert_respawn_pulses_from("aral_idris_departure_2f70", 5);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_departure_8454() {
+    assert_respawn_pulses_from("aral_ringo_departure_8454", 6);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_leaves_sight() {
+    assert_reentry("aral_karas_leaves_sight");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_baron_wave_credit() {
+    assert_micro_trace("rise_solo_baron_wave_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_inara_wave_credit() {
+    assert_micro_trace("rise_solo_inara_wave_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_idris_wave_credit() {
+    assert_micro_trace("rise_solo_idris_wave_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_wave_credit() {
+    assert_micro_trace("aral_idris_wave_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_wave_credit() {
+    assert_micro_trace("aral_amael_wave_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_saw_wave_credit() {
+    assert_micro_trace("aral_saw_wave_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_wave_credit() {
+    assert_micro_trace("aral_caine_wave_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skye_wave_credit() {
+    assert_micro_trace("aral_skye_wave_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_blade() {
+    assert_micro_trace("aral_lorelai_blade");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_opening_crystal() {
+    assert_micro_trace("aral_varya_opening_crystal");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_opening_crystal() {
+    assert_micro_trace("aral_celeste_opening_crystal");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_twin_blades() {
+    assert_micro_trace("aral_ardan_twin_blades");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_twin_crystals() {
+    assert_micro_trace("aral_karas_twin_crystals");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_crystal_defense() {
+    assert_micro_trace("aral_varya_crystal_defense");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_opening_weapon() {
+    assert_micro_trace("aral_ylva_opening_weapon");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_inara_opening_banner() {
+    assert_micro_trace("rise_solo_inara_opening_banner");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_varya_double_bit() {
+    assert_micro_trace("rise_solo_varya_double_bit");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_bloodsong_interrupts_inara_lance() {
+    assert_micro_trace("aral_bloodsong_interrupts_inara_lance");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_caine_flares() {
+    assert_stun_interrupts("aral_varya_caine_flares", 14);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_caine_boots() {
+    assert_stun_interrupts("aral_varya_caine_boots", 15);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_interrupts_inara() {
+    assert_stun_interrupts("aral_amael_interrupts_inara", 15);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_interrupts_ringo() {
+    assert_stun_interrupts("aral_amael_interrupts_ringo", 13);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_second_alpha() {
+    assert_micro_trace("aral_lance_second_alpha");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_ends_idris_double() {
+    assert_micro_trace("aral_lyra_ends_idris_double");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_avenges_karas() {
+    assert_micro_trace("aral_ardan_avenges_karas");
 }

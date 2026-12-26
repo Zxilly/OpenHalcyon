@@ -35,7 +35,9 @@ ARAL_2BEC = "20260404_195459_2becf48d/packets.bin"
 ARAL_2F70 = "20260404_200352_2f7085e8/packets.bin"
 RISE = "vgr_decoded.jsonl"
 
+MATCH_SETTINGS = 0x03E9
 ENTITY_SPAWN = 0x03F2
+HERO_SPAWN = 0x03F3
 MOVE_TO = 0x03F8
 STOP_ACTOR = 0x03FB
 AUTO_ACTOR_BOUNCE = 0x0402
@@ -120,6 +122,9 @@ DIRECTED_PROJECTILE_OPERAND_OFFSET = 40
 POINT_PROJECTILE_Y_OFFSET = 12
 POINT_PLAY_COORDINATES_OFFSET = 4
 CORRECTION_COORDINATES_OFFSET = 4
+RESPAWN_POSITION_OFFSET = 4
+ACTIVATION_TARGET_OFFSET = 8
+UNTARGETED_ACTIVATION = 2
 MOVE_DESTINATION_OFFSET = 1
 KARAS_RETREAT_SLOT = 0x14  # 8454884c, row 23917
 POINT_PLAY_Y_OFFSET = 8
@@ -195,6 +200,8 @@ class Slice(NamedTuple):
     # Guard-link traces also verify the size of each decrement.
     check_decrements: bool = False
     check_killer: bool = False
+    check_origins: bool = False
+    check_activation: bool = False
     # Only the position and reveal immediately attached to the point cast.
     point_cast_anchor: bool = False
     # Keep child reveals while excluding later walk corrections.
@@ -294,13 +301,14 @@ def assisted_kill(name: str, capture: str, rows: tuple[int, int], actor: int, he
 
 
 def flask_pulses(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str,
-                 level: int, viewer: str, items: list[int]) -> Slice:
+                 level: int, viewer: str, items: list[int], *, check_activation: bool = False) -> Slice:
     return Slice(name, capture, rows, actor, (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, HEALTH_IMPACT),
                  "rise5v5_solo" if capture == RISE else "aral", hero, level,
                  state(position=[0., 0.], hp=300., energy=100., items=items,
                        subject_seat=2 if capture == RISE else 0),
                  {"kind": "activate_item", "item_id": 2000}, 24, viewer=viewer,
-                 check_item_instances=True, buffs=frozenset({259}), bind_instances=frozenset({259}),
+                 check_item_instances=True, check_activation=check_activation,
+                 buffs=frozenset({259}), bind_instances=frozenset({259}),
                  check_grant_durations=True, resources=frozenset({(BARRIER, 1)}), exact_resources=(BARRIER,),
                  check_delta_bits=True, self_impact_sources=frozenset({actor}), exact_impacts=True,
                  check_impact_flags=True)
@@ -314,22 +322,27 @@ def respawn(name: str, capture: str, row: int, actor: int, hero: str, level: int
 
 
 def respawn_run(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str, level: int,
-                viewer: str) -> Slice:
+                viewer: str, *, seat: int | None = None) -> Slice:
     """The opening recharge carries seven stacks. Each speed pulse allocates a fresh handle."""
     spec = respawn(name, capture, rows[0], actor, hero, level, viewer)
+    if seat is not None:
+        spec = spec._replace(pre_state=state(subject_seat=seat))
     definitions = frozenset({251, 174, 173, 253})
     return spec._replace(rows=rows, step_ticks=41, buffs=definitions, bind_instances=definitions, respawn_pulses=True)
 
 
 def stun_sweep(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str, level: int,
                target: int, victim: str, items: list[int], target_items: list[int], action: dict,
-               viewer: str, **setup) -> Slice:
+               viewer: str, *, origin: tuple[float, float] | None = None,
+               caster: tuple[float, float] | None = None, **setup) -> Slice:
     """The impact interrupts every ability and each held active item in native order."""
     ops = (APPLY_BUFF_COMPACT, MOVE_TO_CORRECTION, CANCEL_ABILITY)
+    x, z = origin or (4., 0.)
     return Slice(name, capture, rows, actor, ops, "aral", hero, level,
-                 state(position=[0., 0.], target_hero=victim, target_position=[4., 0.],
+                 state(position=list(caster or (x - 4., z)), target_hero=victim, target_position=[x, z],
                        items=items, target_items=target_items, **setup),
                  action, 50, viewer=viewer, target=target, target_opcodes=ops, buffs=frozenset({22}),
+                 check_origins=origin is not None,
                  bind_instances=frozenset({22}), check_grant_durations=True, check_cast_fields=True)
 
 
@@ -360,6 +373,18 @@ def moving_gust(name: str, rows: tuple[int, int], level: int, rank: int, height:
                  buffs=frozenset({61, 1346}), bind_instances=frozenset({61, 1346}), projectile_operands=frozenset({226}),
                  resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), check_delta_bits=True,
                  exact_impacts=True, check_cast_fields=True, check_grant_durations=True, check_impact_flags=True)
+
+
+def lane_bounty(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str, level: int,
+                viewer: str, minion: int) -> Slice:
+    """Unshared last hit, including the corpse reveal, both CS counters and the full XP award."""
+    counters = (GOLD, JUNGLE_CS, TOTAL_CS, XP)
+    return Slice(name, capture, rows, actor, (ACTOR_DEATH, APPLY_BUFF_COMPACT, MODIFY_RESOURCE),
+                 "rise5v5_solo" if capture == RISE else "aral", hero, level, state(),
+                 {"kind": "kill_lane_minion"}, 10, viewer=viewer, target=minion,
+                 target_opcodes=(ACTOR_DEATH, APPLY_BUFF_COMPACT), check_killer=True,
+                 buffs=frozenset({61}), bind_instances=frozenset({61}), check_grant_durations=True,
+                 resources=frozenset((r, 1) for r in counters), exact_resources=counters, check_delta_bits=True)
 
 
 SLICES = (
@@ -2754,6 +2779,114 @@ SLICES = (
     Slice("aral_ylva_opening_reveal", ARAL_2F70, (5777, 5890), 1502,
           (MODIFY_VISIBILITY,), "aral", "Skye", 4, state(target_hero="Ylva"),
           {"kind": "reenter_sight"}, 1, target=1504, target_opcodes=(MODIFY_VISIBILITY,)),
+    aral_unlock("aral_rank_lyra_sigil", ARAL, (11857, 12266), 1502, "Lyra", 0, "enemy", level=4),
+    aral_unlock("aral_rank_lance_wall", ARAL, (21671, 22132), 1505, "Lance", 1, "enemy"),
+    aral_unlock("aral_rank_celeste_solar_storm", ARAL_8033, (16731, 17015), 1502, "Celeste", 2, "enemy"),
+    aral_unlock("aral_rank_amael_elbow_drop", ARAL_8033, (17054, 17278), 1504, "Amael", 2, "enemy"),
+    aral_unlock("aral_rank_reim_chill_winds", ARAL_8033, (9060, 9172), 1505, "Reim", 1, "teammate", level=4),
+    aral_unlock("aral_rank_ardan_vanguard", ARAL_8454, (8624, 8845), 1500, "Ardan", 0, "enemy", level=4),
+    aral_unlock("aral_rank_ringo_crystal_hellfire", ARAL_8454, (13505, 13625), 1503, "Ringo", 2, "teammate"),
+    aral_unlock("aral_rank_karas_typhoon", ARAL_8454, (17765, 17885), 1504, "Karas", 2, "enemy"),
+    aral_unlock("aral_rank_baptiste_shade", ARAL_36D9, (13933, 14129), 1500, "Baptiste", 2, "enemy"),
+    aral_unlock("aral_rank_magnus_missile", ARAL_36D9, (8621, 9083), 1502, "Magnus", 0, "enemy", level=4),
+    aral_unlock("aral_rank_skaarf_goop", ARAL_2BEC, (7342, 7357), 1501, "Hero010", 1, "enemy", level=4),
+    aral_unlock("aral_rank_caine_draw", ARAL_2BEC, (13677, 13916), 1503, "Caine", 0, "teammate"),
+    aral_unlock("aral_rank_blackfeather_feint", ARAL_2F70, (10738, 10759), 1501, "Blackfeather", 0, "enemy", level=4),
+    aral_unlock("aral_rank_ylva_rearm", ARAL_2F70, (10527, 10693), 1504, "Ylva", 0, "enemy", level=4),
+    flask_pulses("aral_lyra_hourglass_pulses", ARAL, (38128, 38468), 1502, "Lyra", 7, "enemy",
+                 [538, 462, 472, 473], check_activation=True),
+    flask_pulses("aral_lance_treads_pulses", ARAL, (13350, 13621), 1505, "Lance", 5, "enemy",
+                 [534], check_activation=True),
+    flask_pulses("aral_reim_twin_bit_pulses", ARAL_8033, (35350, 35522), 1505, "Reim", 8, "teammate",
+                 [490, 459, 459], check_activation=True),
+    flask_pulses("aral_rona_defense_pulses", ARAL_8454, (84888, 85120), 1501, "Hero016", 12, "teammate",
+                 [513, 477, 475, 519, 479, 507, 533, 489, 463], check_activation=True),
+    flask_pulses("aral_karas_oakheart_pulses", ARAL_8454, (27860, 28049), 1504, "Karas", 7, "enemy",
+                 [459, 460, 477, 463, 509, 467], check_activation=True),
+    flask_pulses("aral_ylva_battery_pulses", ARAL_2BEC, (26276, 26538), 1505, "Ylva", 7, "enemy",
+                 [512, 462, 472], check_activation=True),
+    flask_pulses("aral_skye_salvo_pulses", ARAL_2F70, (38571, 38725), 1502, "Skye", 8, "teammate",
+                 [512, 475, 538, 463, 477, 465], check_activation=True),
+    respawn_run("aral_alpha_departure_ff8a", ARAL, (34211, 34688), 1501, "Alpha", 6, "teammate", seat=2),
+    respawn_run("aral_ylva_departure_8033", ARAL_8033, (17332, 17563), 1503, "Ylva", 5, "teammate", seat=3),
+    respawn_run("aral_amael_departure_b98d", ARAL_B98D, (12012, 12337), 1500, "Amael", 5, "teammate", seat=0),
+    respawn_run("aral_rona_departure_8454", ARAL_8454, (67267, 67461), 1501, "Hero016", 12, "teammate", seat=1),
+    respawn_run("aral_idris_departure_2f70", ARAL_2F70, (25403, 25784), 1505, "Idris", 6, "subject", seat=4),
+    respawn_run("aral_ringo_departure_8454", ARAL_8454, (62088, 62311), 1503, "Ringo", 11, "teammate", seat=5),
+    Slice("aral_karas_leaves_sight", ARAL_8454, (82584, 85335), 1502,
+          (MODIFY_VISIBILITY,), "aral", "Lorelai", 11, state(target_hero="Karas"),
+          {"kind": "reenter_sight"}, 1, viewer="subject", target=1504, target_opcodes=(MODIFY_VISIBILITY,)),
+    lane_bounty("rise_solo_baron_wave_credit", RISE, (38427, 38432), 1523, "Baron", 2, "subject", 11584),
+    lane_bounty("rise_solo_inara_wave_credit", RISE, (24393, 24398), 1515, "Inara", 1, "subject", 9613),
+    lane_bounty("rise_solo_idris_wave_credit", RISE, (20073, 20078), 1522, "Idris", 1, "subject", 8445),
+    lane_bounty("aral_idris_wave_credit", ARAL, (17623, 17628), 1500, "Idris", 5, "teammate", 5341),
+    lane_bounty("aral_amael_wave_credit", ARAL_B98D, (23304, 23309), 1500, "Amael", 6, "teammate", 6414),
+    lane_bounty("aral_saw_wave_credit", ARAL_36D9, (4260, 4265), 1505, "SAW", 4, "teammate", 3890),
+    lane_bounty("aral_caine_wave_credit", ARAL_2BEC, (3693, 3698), 1503, "Caine", 4, "teammate", 3364),
+    lane_bounty("aral_skye_wave_credit", ARAL_2F70, (7430, 7435), 1502, "Skye", 4, "teammate", 4444),
+    shop_pair("aral_lorelai_blade", ARAL, (3901, 3954), 1503, "Lorelai", 4,
+              "subject", [], (505, 461), (121, 254)),
+    shop_pair("aral_varya_opening_crystal", ARAL, (3532, 3592), 1504, "Varya", 4,
+              "enemy", [], (512, 459), (121, 254)),
+    shop_pair("aral_celeste_opening_crystal", ARAL_8033, (2226, 2274), 1502, "Celeste", 4,
+              "enemy", [], (512, 459), (121, 254)),
+    shop_pair("aral_ardan_twin_blades", ARAL_8454, (1501, 1546), 1500, "Ardan", 4,
+              "enemy", [], (458, 458), (121, 254)),
+    shop_pair("aral_karas_twin_crystals", ARAL_8454, (53124, 53239), 1504, "Karas", 10,
+              "enemy", [459, 460, 477, 463, 509, 467, 485, 523], (512, 462)),
+    shop_pair("aral_varya_crystal_defense", ARAL_2BEC, (4080, 4261), 1502, "Varya", 4,
+              "enemy", [], (512, 475), (121, 254)),
+    shop_pair("aral_ylva_opening_weapon", ARAL_2F70, (3396, 3430), 1504, "Ylva", 4,
+              "enemy", [], (461, 458), (121, 254)),
+    Slice("rise_solo_inara_opening_banner", RISE, (5925, 5928), 1515,
+          (MODIFY_RESOURCE, ITEM_GRANT, MODIFY_ATTRIBUTE, APPLY_BUFF_COMPACT), "rise5v5_solo", "Inara", 1,
+          state(gold=600), {"kind": "buy_item", "item_id": 513}, 1, resources=frozenset({(GOLD, -1)}),
+          buffs=frozenset({333}), bind_instances=frozenset({333}), check_grant_durations=True,
+          check_delta_bits=True, check_item_instances=True),
+    Slice("rise_solo_varya_double_bit", RISE, (5912, 5973), 1518,
+          (MODIFY_RESOURCE, ITEM_GRANT, MODIFY_ATTRIBUTE), "rise5v5_solo", "Varya", 1,
+          state(gold=600), {"kind": "buy_pair", "first": 459, "second": 459}, 6,
+          resources=frozenset({(GOLD, -1)}), check_delta_bits=True, check_item_instances=True),
+    Slice("aral_bloodsong_interrupts_inara_lance", ARAL_B98D, (27913, 27945), 1504,
+          (APPLY_BUFF_COMPACT, MOVE_TO_CORRECTION, CANCEL_ABILITY), "aral", "Glaive", 7,
+          state(position=[-42.5, 6.], items=[505, 500, 461, 508, 491], talent_slot=1, target_hero="Inara",
+                target_position=[-42.91170883178711, 4.615787982940674],
+                target2_hero="Lance", target2_position=[-42.02900695800781, 7.666513919830322],
+                target_items=[490, 459, 459], target2_items=[505, 500, 481, 479, 490, 506, 458, 458, 493]),
+          {"kind": "cast_glaive_bloodsong_with_stack"}, 25, viewer="teammate", target=1503, second_target=1501,
+          target_opcodes=(APPLY_BUFF_COMPACT, MOVE_TO_CORRECTION, CANCEL_ABILITY),
+          buffs=frozenset({22}), bind_instances=frozenset({22}), check_grant_durations=True, check_cast_fields=True,
+          check_origins=True),
+    stun_sweep("aral_varya_caine_flares", ARAL_2BEC, (8268, 8283), 1502, "Varya", 4,
+               1503, "Caine", [512, 475, 460], [505, 461, 481, 481, 481, 481],
+               {"kind": "cast_point_ability", "slot": 0, "rank": 3, "x": 10., "z": 0.}, "enemy",
+               origin=(-13.263879776000977, 10.162748336791992),
+               talent_slot=0, talent_level=1),
+    stun_sweep("aral_varya_caine_boots", ARAL_2BEC, (44066, 44082), 1502, "Varya", 8,
+               1503, "Caine", [512, 475, 460, 465, 463, 469, 477, 538, 478, 474],
+               [505, 461, 481, 481, 481, 481, 464, 463, 499, 477, 463, 481, 481, 481, 481],
+               {"kind": "cast_point_ability", "slot": 0, "rank": 5, "x": 10., "z": 0.}, "enemy",
+               origin=(-56.206111907958984, 6.755648136138916),
+               talent_slot=0, talent_level=1),
+    stun_sweep("aral_amael_interrupts_inara", ARAL_B98D, (9096, 9112), 1500, "Amael", 4,
+               1503, "Inara", [458, 499, 460, 477, 467, 504], [490, 459, 459],
+               {"kind": "cast_amael_super_punch_release", "rank": 3, "x": 5., "z": 0., "empowered": True},
+               "teammate", origin=(-6.411514759063721, 5.197512149810791),
+               talent_slot=0, talent_level=20),
+    # Keep Ringo alive under the base turret during the reconstructed charge.
+    # The capture covers the interrupt sweep, not turret damage.
+    stun_sweep("aral_amael_interrupts_ringo", ARAL_B98D, (22854, 22868), 1500, "Amael", 6,
+               1505, "Ringo", [458, 499, 460, 477, 467, 504, 505, 500], [472, 500, 458, 460, 517],
+               {"kind": "cast_amael_super_punch_release", "rank": 3, "empowered": True,
+                "x": -2.8978424072265625, "z": 1.4883432388305664},
+               "teammate", origin=(-41.56257247924805, 6.2196221351623535),
+               caster=(-39.21681213378906, 4.503449440002441), target_hp=5000., talent_slot=0, talent_level=20),
+    assisted_kill("aral_lance_second_alpha", ARAL, (30467, 30483), 1505, "Lance", 6,
+                  1501, "Alpha", 1502, 1504, prior_deaths=1, last_hits=1, subject_died=True),
+    assisted_kill("aral_lyra_ends_idris_double", ARAL, (55551, 55567), 1502, "Lyra", 9,
+                  1500, "Idris", 1504, 1505, prior_victim="subject", double_kill=True, last_hits=5),
+    assisted_kill("aral_ardan_avenges_karas", ARAL_8454, (66720, 66734), 1500, "Ardan", 11,
+                  1503, "Ringo", 1504, prior_victim="ally", subject_died=True, last_hits=1),
 )
 
 
@@ -3085,9 +3218,17 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
             check_target_play=spec.check_cast_fields,
             check_impact_words=spec.check_impact_words or spec.exact_impacts,
         )
-        if opcode in (MOVE_TO, MOVE_TO_CORRECTION) and spec.action["kind"] == "fish_food_interrupt":
+        if opcode in (MOVE_TO, MOVE_TO_CORRECTION) and (
+                spec.check_origins or spec.action["kind"] == "fish_food_interrupt"):
             offset = MOVE_DESTINATION_OFFSET if opcode == MOVE_TO else CORRECTION_COORDINATES_OFFSET
             matcher = {"kind": "coordinates", "bits": list(struct.unpack_from(">II", body, offset))}
+        if opcode == ACTOR_RESPAWN and spec.respawn_pulses and "subject_seat" in spec.pre_state:
+            matcher = {"kind": "respawn", "bits": list(struct.unpack_from(">III", body, RESPAWN_POSITION_OFFSET))}
+        if opcode == ITEM_ACTIVATED and spec.check_activation:
+            fields = struct.unpack_from(">IIIB", body, ACTIVATION_TARGET_OFFSET)
+            if fields != (0xffffffff, 0, 0, UNTARGETED_ACTIVATION):
+                raise CaptureError(f"{spec.id}: row {row} is not an untargeted Flask activation")
+            matcher = {"kind": "untargeted_activation"}
         if opcode == CANCEL_ABILITY and spec.check_cast_fields:
             reference, shared, item = struct.unpack_from(">IBB", body, CANCEL_REFERENCE_OFFSET)
             matcher = {"kind": "cancel_ability", "reference": reference, "cancel_shared": shared, "is_item": item}
@@ -3177,7 +3318,32 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
     return packets
 
 
+def verify_aral_viewer(path: Path, spec: Slice) -> None:
+    """The recipient is in MatchSettings. Actor IDs alone do not encode teams."""
+    viewer = None
+    teams = {}
+    for _, packet in read_rows(path, 0, spec.rows[0]):
+        if len(packet) < OPCODE_WIDTH:
+            continue
+        opcode, = struct.unpack_from(">H", packet)
+        if opcode == MATCH_SETTINGS:
+            viewer, = struct.unpack_from(">I", packet, OPCODE_WIDTH)
+        elif opcode == HERO_SPAWN:
+            actor, team = struct.unpack_from(">II", packet, OPCODE_WIDTH + SPAWN_ACTOR_OFFSET)
+            teams[actor] = team
+        if viewer in teams and spec.actor in teams:
+            role = "subject" if viewer == spec.actor else (
+                "teammate" if teams[viewer] == teams[spec.actor] else "enemy")
+            if spec.viewer != role:
+                raise CaptureError(f"{spec.id}: actor {viewer} is a {role} viewer")
+            return
+    raise CaptureError(f"{spec.id}: incomplete opening roster")
+
+
 def build(path: Path, spec: Slice, names: dict[int, str]) -> dict:
+    if spec.mode == "aral" and (spec.check_activation or spec.check_origins
+                                or spec.respawn_pulses and "subject_seat" in spec.pre_state):
+        verify_aral_viewer(path, spec)
     action = spec.action.copy()
     if action["kind"] == "fish_food_interrupt":
         row = action.pop("move_row")
