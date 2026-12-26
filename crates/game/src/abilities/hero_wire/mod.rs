@@ -1228,6 +1228,22 @@ pub(crate) fn order_dash_plays(world: &World, batch: &mut [Message]) {
     }
 }
 
+/// The ARAL opening uses the live attack grant. Keep its periodic handle
+/// and padding, but resume the current recharge instead of starting one.
+fn restore_boomstick_timers(world: &World, opening: &mut [Message]) {
+    for message in opening {
+        if message.is(crate::Opcode::ApplyBuffCompact)
+            && let Ok(halcyon_protocol::Fields::BuffApplication(mut grant)) = message.fields()
+            && grant.prefix.definition == BuffDefinition::GwenPerkTimer.as_raw()
+            && let Some(id) = grant.prefix.target.checked_sub(u32::from(wire_id(0)))
+            && let Some(ticks) = world.gwen_boomstick_remaining_ticks(id)
+        {
+            grant.prefix.set_duration(ticks as f32 / TICK_HZ as f32);
+            *message = grant.to_message().expect("resumed Boomstick timer");
+        }
+    }
+}
+
 struct RonaWhirlwindWire {
     whirlwind: u32,
     fortification: u32,
@@ -1866,6 +1882,9 @@ impl AbilityWireState {
             }
             view
         };
+        if world.is_aral_lane() {
+            restore_boomstick_timers(world, opening);
+        }
         let frames = self.reconnect_frames(world, &snapshot_view(opening), viewer_team);
         self.replace_and_extend(world.tick, opening, frames);
         // A native replacement may itself be hidden. Count only the grants

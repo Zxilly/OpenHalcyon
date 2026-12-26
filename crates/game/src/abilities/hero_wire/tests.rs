@@ -10559,6 +10559,67 @@ async fn ringo_and_glaive_still_clear_their_attack_overrides() {
 }
 
 #[tokio::test]
+async fn aral_boomstick_reconnect_keeps_one_timer_until_the_original_deadline() {
+    let (_rooms, shared, _, _streams) = crate::abilities::tests::aral_streams(EntityTemplate::Gwen);
+    let mut room = shared.lock().unwrap();
+    let world = &mut room.world;
+    world
+        .select_hero(0, "Gwen", halcyon_data::GameData::builtin())
+        .unwrap();
+    world.use_aral_lane().unwrap();
+    world.enable_builtin_hero_kits();
+    world.set_external_bot_driver(true);
+    world.tick = 30 * TICK_HZ;
+    let target = world.practice_spawn_dummy(world.entities.position(0));
+    assert_eq!(world.gwen_boomstick_remaining_ticks(1), Some(0));
+    world
+        .command(1, halcyon_sim::Command::Attack(target))
+        .unwrap();
+    for _ in 0..2 * TICK_HZ {
+        world.step();
+        if !world.gwen_boomstick_ready(1) {
+            break;
+        }
+    }
+    world.command(1, halcyon_sim::Command::Stop).unwrap();
+    let ticks = world.gwen_boomstick_remaining_ticks(1).unwrap();
+    assert!(ticks > 10);
+    let deadline = world.tick + ticks;
+    world.tick = deadline - 10;
+    assert_eq!(world.gwen_boomstick_remaining_ticks(1), Some(10));
+    let mut opening = vec![messages::spawn(world.entities.view(0), &[], None)];
+    messages::append_hero_snapshot(&mut opening, world, world.entities.view(0));
+    let timers = |batch: &[Message]| {
+        batch
+            .iter()
+            .filter_map(|message| match message.fields().ok()? {
+                Fields::BuffApplication(b)
+                    if b.prefix.definition == BuffDefinition::GwenPerkTimer.as_raw() =>
+                {
+                    Some(b.prefix)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let [mut expected] = timers(&opening)[..] else {
+        panic!("one periodic timer")
+    };
+    expected.duration_bits = 0x3800; // 10 ticks at 20 Hz, binary16 0.5
+    AbilityWireState::default().append_reconnect_frames(
+        world,
+        world.entities[0].team,
+        &mut opening,
+    );
+    assert_eq!(timers(&opening), [expected]);
+    world.tick = deadline;
+    assert!(world.gwen_boomstick_ready(1));
+    let mut ready = Vec::new();
+    messages::append_hero_snapshot(&mut ready, world, world.entities.view(0));
+    assert!(timers(&ready).is_empty());
+}
+
+#[tokio::test]
 async fn shimmer_strike_detach_stamina_resumes_until_expiry_death_or_reattach() {
     let (shared, ..) = setup_5v5_room_with_two_peers(
         EntityTemplate::Idris.as_raw(),

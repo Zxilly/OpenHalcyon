@@ -4525,15 +4525,20 @@ impl Room<'_> {
 
     /// Whether Gwen's `Boomstick` heroic perk is currently armed on `actor_id`.
     pub fn gwen_boomstick_ready(&self, actor_id: u32) -> bool {
-        let Some(i) = self.index(actor_id) else {
-            return false;
-        };
-        self.entities[i].type_id == halcyon_data::EntityTemplate::Gwen.as_raw()
-            && self.entities.hp(i) > 0.0
-            && self
-                .entities
-                .hero_kit(i)
-                .is_none_or(|k| self.tick >= k.timers[0])
+        self.gwen_boomstick_remaining_ticks(actor_id) == Some(0)
+    }
+
+    /// A living Gwen has zero ticks left when armed. Use the attack's stored
+    /// deadline even if her attack speed changed during the recharge.
+    pub fn gwen_boomstick_remaining_ticks(&self, actor_id: u32) -> Option<u64> {
+        let i = self.index(actor_id)?;
+        (self.entities[i].type_id == halcyon_data::EntityTemplate::Gwen.as_raw()
+            && self.entities.hp(i) > 0.0)
+            .then(|| {
+                self.entities
+                    .hero_kit(i)
+                    .map_or(0, |k| k.timers[0].saturating_sub(self.tick))
+            })
     }
 
     /// Whether Alpha's `Infinite Reboot` heroic perk is currently ready on `actor_id`.
