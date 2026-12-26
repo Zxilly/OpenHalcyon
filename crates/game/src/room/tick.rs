@@ -10,6 +10,62 @@ use halcyon_sim::{BotDiagnostics, Event};
 use halcyon_sim::{CombatEvent, LifecycleEvent};
 use std::time::{Duration, Instant};
 
+/// Sight reconciliation can copy the remaining timer of a field pulse
+/// that the ability projector is about to deliver in full to this seat.
+/// Keep the authoritative application, including its original duration.
+fn coalesce_flicker_reveal(frame: &mut crate::replication::SeatTickFrame) {
+    use halcyon_protocol::{BuffDefinition, Fields, Opcode};
+    let pulse = |message: &crate::Message| {
+        if message.is(Opcode::ApplyBuffCompact)
+            && let Ok(Fields::BuffApplication(grant)) = message.fields()
+            && grant.prefix.definition == BuffDefinition::FlickerBSlow.as_raw()
+        {
+            return Some(grant.prefix);
+        }
+        None
+    };
+    frame.phase1_declare_aoi.retain(|message| {
+        let Some(reveal) = pulse(message) else {
+            return true;
+        };
+        for later in frame
+            .phase2_movement
+            .iter()
+            .chain(&frame.phase3_cast_launch)
+            .chain(&frame.phase4_impacts_health)
+            .chain(&frame.phase5_cleanup_clock)
+        {
+            if let Some(change) = later.buff_mutation()
+                && (change.target, change.instance) == (reveal.target, reveal.instance)
+            {
+                break;
+            }
+            if let Some(full) = pulse(later)
+                && (full.target, full.source, full.instance)
+                    == (reveal.target, reveal.source, reveal.instance)
+            {
+                return reveal.duration() > full.duration();
+            }
+        }
+        true
+    });
+}
+
+/// An existing oil pool becomes a damage source on ignition. Publish its
+/// marker and destruction clock together before resolving that tick's hits.
+fn ignites_pool(actor: u32, batch: &[crate::Message]) -> bool {
+    use halcyon_protocol::{BuffDefinition, Fields};
+    let [marker, timer, ..] = batch else {
+        return false;
+    };
+    matches!((marker.fields(), timer.fields()),
+        (Ok(Fields::BuffApplication(flame)), Ok(Fields::BuffApplication(clock)))
+        if flame.prefix.target == actor && clock.prefix.target == actor
+            && flame.prefix.source == clock.prefix.source
+            && flame.prefix.definition == BuffDefinition::SkaarfGoopPoolOnFire.as_raw()
+            && clock.prefix.definition == BuffDefinition::DelayedDestroy.as_raw())
+}
+
 /// ActorUndead starts Alpha at the capacity already published to the viewer.
 /// Termination Protocol can earn a level with its own explosion. In that case
 /// publish the new pool before switching bodies, still between the lethal hit
@@ -509,7 +565,13 @@ impl Room {
             SamuelBStandingInDarkField, Slow,
         };
         let replacements: &[_] = if legacy {
-            &[ItemTravel, Slow, SamuelBStandingInDarkField, FlickerBSlow]
+            &[
+                ItemTravel,
+                Slow,
+                SamuelBStandingInDarkField,
+                FlickerBSlow,
+                BlockDebuffs,
+            ]
         } else if self.world.is_5v5_enabled() {
             &[Slow, BlockDebuffs, BlackfeatherUltBonusDefense]
         } else if self.is_standard_blitz() {
@@ -518,6 +580,9 @@ impl Room {
             return;
         };
         for (view, frame) in self.scene_views.iter().zip(frames) {
+            if self.is_standard_blitz() {
+                coalesce_flicker_reveal(frame);
+            }
             view.mirror
                 .close_replaced_grants(self.world.tick, frame, replacements);
         }
@@ -1100,6 +1165,11 @@ impl Room {
                 ) {
                     frame.phase3_cast_launch.extend(msgs.iter().cloned());
                 }
+            } else if let TargetedDelivery::DeclaredChild { actor, .. } = delivery
+                && self.is_standard_blitz()
+                && ignites_pool(actor, msgs)
+            {
+                frame.phase3_cast_launch.extend(msgs.iter().cloned());
             } else if matches!(delivery, TargetedDelivery::DeclaredChild { .. })
                 && msgs.iter().any(|m| m.is(Opcode::ActorDeath))
             {
@@ -2522,6 +2592,138 @@ mod surrender_tail_tests {
             [Message::position(1501, -14., 1.), dash]
         );
         assert!(frames[1].phase2_movement.is_empty());
+    }
+
+    #[test]
+    fn blitz_reveal_keeps_only_the_full_same_frame_flicker_pulse() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use halcyon_protocol::BuffDefinition::FlickerBSlow;
+        let pulse = |actor, source, id, duration| {
+            apply_buff(actor, source, id, FlickerBSlow, duration).unwrap()
+        };
+        let mut frame = crate::replication::SeatTickFrame::default();
+        let mut expected = Vec::new();
+        for (actor, id) in [(1500, 9577), (1502, 9578), (2346, 9579), (2348, 9580)] {
+            frame.phase1_declare_aoi.push(pulse(actor, 1503, id, 0.1));
+            expected.push(pulse(actor, 1503, id, 0.15));
+        }
+        let other = [
+            pulse(1501, 1503, 9577, 0.1),
+            pulse(1500, 1505, 9577, 0.1),
+            pulse(1500, 1503, 9581, 0.1),
+        ];
+        frame.phase1_declare_aoi.extend(other.clone());
+        frame.phase5_cleanup_clock = expected.clone();
+        coalesce_flicker_reveal(&mut frame);
+        assert_eq!(frame.phase1_declare_aoi, other);
+        assert_eq!(frame.phase5_cleanup_clock, expected);
+    }
+
+    #[tokio::test]
+    async fn aral_block_debuffs_replacement_respects_the_extended_deadline() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use halcyon_protocol::{BuffChange, BuffDefinition::BlockDebuffs, BuffMutation};
+        let roster = [
+            "Blackfeather",
+            "Malene",
+            "Flicker",
+            "Gwen",
+            "Grumpjaw",
+            "Tony",
+        ];
+        let (_rooms, _, shared, _rx, opening) =
+            crate::protocol_invariants_tests::confirm_solo_roster(
+                "battle_royale_bots_solo",
+                Some(&roster),
+                None,
+                Some(569),
+            );
+        let mut room = shared.lock().unwrap();
+        room.scene_views[0].declarations(&opening);
+        let grant = |duration| apply_buff(1500, 1500, 18330, BlockDebuffs, duration).unwrap();
+        let mirror = &mut room.scene_views[0].mirror;
+        mirror.observe_sent(&grant(0.9), 6835);
+        mirror.observe_sent(
+            &BuffMutation {
+                target: 1500,
+                instance: 18330,
+                change: BuffChange::Duration(0.7),
+                padding: &[],
+            }
+            .to_message()
+            .unwrap(),
+            6852,
+        );
+        for (tick, count) in [(6864, 2), (6866, 1)] {
+            room.world.tick = tick;
+            let mut frame = crate::replication::SeatTickFrame::default();
+            frame.phase5_cleanup_clock.push(grant(0.15));
+            for _ in 0..2 {
+                room.close_replaced_grants(true, std::slice::from_mut(&mut frame));
+            }
+            assert_eq!(frame.phase5_cleanup_clock.len(), count);
+            assert_eq!(frame.phase5_cleanup_clock.last(), Some(&grant(0.15)));
+            if count == 2 {
+                let end = frame.phase5_cleanup_clock[0].buff_mutation().unwrap();
+                assert_eq!(
+                    (end.target, end.instance, end.change),
+                    (1500, 18330, BuffChange::Cancel)
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn blitz_ignition_precedes_same_tick_death_only_for_the_declared_pool() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use halcyon_protocol::BuffDefinition::{DelayedDestroy, SkaarfGoopPoolOnFire};
+        let roster = ["Sanfeng", "Lyra", "Ishtar", "Hero010", "Sayoc", "Catherine"];
+        let (_rooms, _, shared, _rx, _) = crate::protocol_invariants_tests::confirm_solo_roster(
+            "blitz_bots_solo",
+            Some(&roster),
+            None,
+            Some(20261332),
+        );
+        let mut room = shared.lock().unwrap();
+        let actor = 40039;
+        let slot = 199;
+        let marker = apply_buff(actor, 1503, 13539, SkaarfGoopPoolOnFire, -1.).unwrap();
+        let timer = apply_buff(actor, 1503, 13540, DelayedDestroy, 5.).unwrap();
+        let batch = [marker, timer];
+        assert!(!ignites_pool(actor + 1, &batch));
+        assert!(!ignites_pool(actor, &batch[..1]));
+        let mut frames = vec![crate::replication::SeatTickFrame::default(); room.seats.len()];
+        let spawn = halcyon_protocol::EntitySpawnBody::new(
+            u32::from(halcyon_data::CombatChildTemplate::SkaarfGoop.as_raw()),
+            1,
+            actor,
+            slot,
+            1,
+        );
+        frames[0].phase3_cast_launch.push(spawn.encode());
+        frames[0]
+            .phase4_impacts_health
+            .push(Message::actor_death(1503, 1504));
+        room.route_ability_delivery_to_seats(
+            abilities::TargetedDelivery::DeclaredChild { slot, actor },
+            &batch,
+            false,
+            &Default::default(),
+            &Default::default(),
+            &mut frames,
+        );
+        assert_eq!(&frames[0].phase3_cast_launch[1..], &batch);
+        assert!(frames[0].phase5_cleanup_clock.is_empty());
+        frames[0].phase3_cast_launch.clear();
+        room.route_ability_delivery_to_seats(
+            abilities::TargetedDelivery::DeclaredChild { slot, actor },
+            &batch,
+            false,
+            &Default::default(),
+            &Default::default(),
+            &mut frames,
+        );
+        assert!(frames[0].phase3_cast_launch.is_empty());
     }
 
     #[tokio::test]
