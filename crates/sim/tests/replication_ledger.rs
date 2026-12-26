@@ -4003,3 +4003,374 @@ fn non_hero_actors_stay_accounted_across_all_four_arenas() {
         mismatches.join("\n")
     );
 }
+
+// Check the whole frame before accepting another event. In particular, do not
+// copy shield state from the world between two sub-second updates.
+impl LedgerRun {
+    fn assert_frame(&mut self, events: &[Event]) {
+        self.apply_events(events);
+        self.check_shields_strict = true;
+        self.compare();
+        assert!(self.mismatches.is_empty(), "{}", self.mismatches.join("\n"));
+    }
+
+    fn checked_step(&mut self) -> Vec<Event> {
+        let events = self.world.step();
+        self.assert_frame(&events);
+        events
+    }
+}
+
+#[test]
+fn gwen_boomstick_restarts_at_each_launch_and_rearms_on_the_deadline() {
+    let arena = Arena::Blitz;
+    let mut world = arena.world_with_heroes(&[(0, "Gwen")]);
+    world.install_map_data(GameData::builtin()).unwrap();
+    for _ in 0..25 * TICK_HZ {
+        world.step();
+    }
+    world.entities.set_position(0, Position { x: -3., y: 4.5 });
+    world.entities.set_position(1, Position { x: 2., y: 4.5 });
+    world.step();
+    let source = world.entities[0].id;
+    let target = world.entities[1].id;
+    let mut shooter = ShadowHero::observe(&world, arena, 0, "Gwen");
+    let mut run = LedgerRun::from_world(world, arena, 1, "Ringo", "Boomstick victim".into());
+    assert_eq!(shooter.level, 9);
+    run.world.command(source, Command::Attack(target)).unwrap();
+    let mut launches = Vec::new();
+    let mut hits = Vec::new();
+    let mut empowered = Vec::new();
+    let mut releases = Vec::new();
+    let mut deadline = None;
+    let mut resumed = false;
+    for _ in 0..6 * TICK_HZ {
+        let events = run.checked_step();
+        let tick = run.world.tick;
+        for event in &events {
+            shooter.apply(
+                &run.world,
+                event,
+                "Gwen",
+                &mut run.coverage,
+                &mut run.mismatches,
+            );
+            match *event {
+                Event::Combat(CombatEvent::Attack {
+                    source: s,
+                    target: t,
+                    ..
+                }) if (s, t) == (source, target) => releases.push(tick),
+                Event::HeroAbility(HeroAbilityEvent::GwenBoomstick {
+                    source: s,
+                    target: t,
+                }) if (s, t) == (source, target) => empowered.push(tick),
+                Event::Combat(CombatEvent::GwenProjectile {
+                    source: s,
+                    target: t,
+                    charged,
+                    perk_recharge_seconds,
+                    ..
+                }) if (s, t) == (source, target) => {
+                    // Unequipped level nine. 1.10742 s rounds up to 23 simulation ticks.
+                    assert!((perk_recharge_seconds.unwrap() - 1.10742).abs() < 0.0005);
+                    deadline = Some(tick + 23);
+                    launches.push((tick, charged));
+                    if launches.len() >= 2 {
+                        run.world.command(source, Command::Stop).unwrap();
+                    }
+                }
+                Event::Combat(CombatEvent::Damage {
+                    source: s,
+                    target: t,
+                    amount,
+                    ..
+                }) if (s, t) == (source, target) => hits.push((tick, amount)),
+                _ => {}
+            }
+        }
+        shooter.compare(&run.world, "Gwen", true, &mut run.mismatches);
+        assert!(run.mismatches.is_empty(), "{:?}", run.mismatches);
+        if let Some(at) = deadline {
+            let remaining = at.saturating_sub(tick);
+            assert_eq!(
+                run.world.gwen_boomstick_remaining_ticks(source),
+                Some(remaining)
+            );
+            assert_eq!(run.world.gwen_boomstick_ready(source), remaining == 0);
+            if !resumed && launches.len() == 2 && tick == at {
+                run.world.command(source, Command::Attack(target)).unwrap();
+                resumed = true;
+            }
+        }
+        if hits.len() == 3 && tick > hits[2].0 + TICK_HZ {
+            break;
+        }
+    }
+    assert!(resumed);
+    assert_eq!(releases.len(), 3);
+    assert_eq!(empowered, [releases[0], releases[2]]);
+    assert_eq!(
+        launches,
+        [
+            (releases[0] + 2, true),
+            (releases[1] + 4, false),
+            (releases[2] + 2, true)
+        ]
+    );
+    assert_eq!(hits.len(), 3);
+    for ((at, amount), (launch, charged)) in hits.into_iter().zip(launches) {
+        assert_eq!(at, launch + 4);
+        let expected = if charged { 111.67022 } else { 71.38962 };
+        assert!((amount - expected).abs() < 0.001, "{amount} vs {expected}");
+    }
+}
+
+#[test]
+fn kestrel_one_shot_debits_half_damage_from_exposed_structure_only() {
+    use halcyon_sim::{ARAL_FIRST_STATIC_ACTOR, ARAL_SIDE_SLOTS};
+    const ENEMY_BASE: u32 = ARAL_FIRST_STATIC_ACTOR + ARAL_SIDE_SLOTS as u32;
+    const OUTER: u32 = ENEMY_BASE + 7;
+    const CRYSTAL: u32 = ENEMY_BASE + 1;
+    for structure in [OUTER, CRYSTAL] {
+        let mut world = Arena::Aral.world_with_heroes(&[(0, "Kestrel")]);
+        world.entities.set_level(0, 6);
+        world.entities.set_ability_ranks(0, [1, 1, 1]);
+        if structure == CRYSTAL {
+            for i in 0..world.entities.len() {
+                if world.entities[i].team == 1 && world.entities[i].kind == Kind::Tower {
+                    world.entities.set_hp(i, 0.);
+                }
+            }
+        }
+        let source = world.entities[0].id;
+        let index = world.entities.gameplay_index(structure).unwrap();
+        for (i, x) in [(0, 0.), (index, 4.), (1, 8.)] {
+            world.entities.set_position(i, Position { x, y: 30. });
+        }
+        let mut caster = ShadowHero::observe(&world, Arena::Aral, 0, "Kestrel");
+        let mut coverage = Coverage::default();
+        let mut ledger = NonHeroLedger::observe(world, "Kestrel One Shot", false);
+        let before = ledger.actors[&structure].hp;
+        ledger
+            .world
+            .command(
+                source,
+                Command::Cast {
+                    slot: AbilitySlot::C,
+                    target: CastTarget::Point(Position { x: 12., y: 30. }),
+                },
+            )
+            .unwrap();
+        let mut hits = Vec::new();
+        for _ in 0..3 * TICK_HZ {
+            for event in ledger.step() {
+                caster.apply(
+                    &ledger.world,
+                    &event,
+                    "Kestrel",
+                    &mut coverage,
+                    &mut ledger.mismatches,
+                );
+                if let Event::Combat(CombatEvent::Damage {
+                    source: s,
+                    target,
+                    amount,
+                    ..
+                }) = event
+                    && s == source
+                {
+                    hits.push((target, amount));
+                }
+            }
+            caster.compare(&ledger.world, "Kestrel", true, &mut ledger.mismatches);
+            assert!(ledger.mismatches.is_empty(), "{:?}", ledger.mismatches);
+        }
+        const RANK_ONE_DAMAGE: f32 = 600.;
+        let expected = RANK_ONE_DAMAGE * 0.5 * 100. / (100. + ledger.world.entities[index].armor());
+        assert_eq!(hits, [(structure, expected)]);
+        assert!((before - ledger.actors[&structure].hp - expected).abs() < 0.001);
+    }
+}
+
+#[test]
+fn rona_red_mist_accounts_for_prepaid_pulses_absorption_and_tail() {
+    let arena = Arena::Aral;
+    let mut world = arena.world_with_heroes(&[(0, "Hero016")]);
+    world.entities.set_level(0, 6);
+    world.entities.set_ability_ranks(0, [1, 1, 1]);
+    world.entities.set_position(0, Position { x: 0., y: 4. });
+    world.entities.set_position(1, Position { x: 1., y: 4. });
+    world.entities.set_max_hp(1, 10000.);
+    world.entities.set_hp(1, 10000.);
+    let source = world.entities[0].id;
+    let target = world.entities[1].id;
+    let mut run = LedgerRun::from_world(world, arena, 0, "Hero016", "Red Mist".into());
+    run.world.command(source, Command::Attack(target)).unwrap();
+    for _ in 0..12 * TICK_HZ {
+        run.checked_step();
+        if run.shadow.secondary_resource.unwrap().0 >= 56. {
+            break;
+        }
+    }
+    assert_eq!(run.shadow.secondary_resource.unwrap().0, 56.);
+    run.world.command(source, Command::Stop).unwrap();
+    run.world
+        .command(
+            source,
+            Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::SelfCast,
+            },
+        )
+        .unwrap();
+    let mut costs = Vec::new();
+    let mut layers = Vec::new();
+    let mut hits = Vec::new();
+    let mut reset = None;
+    for _ in 0..5 * TICK_HZ {
+        let tick = run.world.tick + 1;
+        // Red Mist's final layers time out one second after the SET 0.
+        if reset.is_some_and(|end| tick == end + TICK_HZ) {
+            assert_eq!(run.shadow.fortified_health, 180.);
+            run.shadow.fortified_health = 0.;
+        }
+        for event in run.checked_step() {
+            match event {
+                Event::Progression(ProgressionEvent::Bloodrage { id, delta })
+                    if id == source && delta < 0. =>
+                {
+                    assert_eq!(delta, -12.5);
+                    costs.push(tick);
+                }
+                Event::Progression(ProgressionEvent::SecondaryResource {
+                    id,
+                    current,
+                    delta,
+                    ..
+                }) if id == source => {
+                    // Four payments leave six rage plus the nominal 40 damage reward.
+                    let residual = 6. + 35. * 40. / run.shadow.max_hp;
+                    assert_eq!(current, 0.);
+                    assert!((delta + residual).abs() < 0.001);
+                    assert!(reset.replace(tick).is_none());
+                }
+                Event::HeroAbility(HeroAbilityEvent::RonaRedMistLayer {
+                    source: s,
+                    stacks,
+                    amount,
+                    after,
+                }) if s == source => layers.push((tick, stacks, amount, after)),
+                Event::Combat(CombatEvent::Damage {
+                    source: s,
+                    target: t,
+                    effect: halcyon_sim::ImpactEffect::RonaRedMist,
+                    ..
+                }) if (s, t) == (source, target) => hits.push(tick),
+                _ => {}
+            }
+        }
+        if costs.as_slice() == [tick] {
+            let damage = run.world.apply_true_damage(source, 40.);
+            run.assert_frame(&damage);
+            assert_eq!(run.coverage.fortified_absorbed, 20.);
+        }
+        if reset.is_some_and(|end| tick == end + TICK_HZ) {
+            break;
+        }
+    }
+    let start = costs[0];
+    let period = TICK_HZ / 2;
+    assert_eq!(
+        costs,
+        [
+            start,
+            start + period,
+            start + 2 * period,
+            start + 3 * period
+        ]
+    );
+    assert_eq!(
+        hits,
+        [
+            start + period,
+            start + 2 * period,
+            start + 3 * period,
+            start + 4 * period
+        ]
+    );
+    assert_eq!(
+        layers,
+        [
+            (start, 1, 50., 50.),
+            (start, 2, 50., 100.),
+            (start + TICK_HZ, 3, 50., 130.),
+            (start + 2 * TICK_HZ, 4, 50., 180.)
+        ]
+    );
+    assert_eq!(reset, Some(start + 4 * period));
+    assert_eq!(run.shadow.secondary_resource.unwrap().0, 0.);
+    assert_eq!(run.shadow.fortified_health, 0.);
+    assert!(run.world.rona_whirlwind_buffs(source).is_none());
+}
+
+#[test]
+fn blitz_alpha_keeps_body_and_reboot_capacity_separate_during_upgrades_and_growth() {
+    let arena = Arena::Blitz;
+    let mut world = arena.world_with_heroes(&[(0, "Alpha")]);
+    let id = world.entities[0].id;
+    world.entities.set_gold(0, STARTING_GOLD);
+    let max = world.entities.max_hp(0);
+    world.entities.set_hp(0, max * 0.5);
+    let mut run = LedgerRun::from_world(world, arena, 0, "Alpha", "Blitz Alpha".into());
+    let capacity = |run: &LedgerRun| {
+        run.shadow
+            .growth
+            .alpha_reboot_max_hp(run.shadow.level, run.shadow.max_energy)
+    };
+    let check = |run: &mut LedgerRun, current: f32| {
+        run.assert_frame(&[]);
+        let (actual, maximum) = run.world.actor_alt_hp(id).unwrap();
+        assert!((maximum - capacity(run)).abs() < BAR_TOLERANCE);
+        assert!(
+            (actual - current).abs() < BAR_TOLERANCE,
+            "{actual} vs {current}"
+        );
+    };
+    let initial = capacity(&run);
+    for item in [BasicItem::Oakheart, BasicItem::Dragonheart] {
+        let receipt = run.purchase_and_apply(item);
+        if item == BasicItem::Dragonheart {
+            assert_eq!(receipt.consumed[0].kind, BasicItem::Oakheart);
+        }
+        check(&mut run, initial);
+    }
+    assert_eq!(run.shadow.max_hp, max + 350.);
+    run.purchase_and_apply(BasicItem::EnergyBattery);
+    check(&mut run, initial + 65.);
+    run.world
+        .entities
+        .set_position(0, Position { x: 0., y: 4.5 });
+    let trigger = run.world.apply_true_damage(id, 10000.);
+    run.assert_frame(&trigger);
+    assert_eq!(run.coverage.reboots_started, 1);
+    let damage = run.world.apply_true_damage(id, 150.);
+    run.assert_frame(&damage);
+    let remaining = initial + 65. - 150.;
+    check(&mut run, remaining);
+    let need = run.world.native_xp_required(run.shadow.level).unwrap();
+    let gain = run.world.award_mode_pace(0, need);
+    run.assert_frame(&gain);
+    assert_eq!(run.coverage.levels_gained, 1);
+    assert!(capacity(&run) > initial + 65.);
+    check(&mut run, remaining);
+    for _ in 0..10 * TICK_HZ {
+        run.checked_step();
+        if run.coverage.reboots_recovered == 1 {
+            break;
+        }
+        check(&mut run, remaining);
+    }
+    assert_eq!(run.coverage.reboots_recovered, 1);
+    check(&mut run, 0.);
+}

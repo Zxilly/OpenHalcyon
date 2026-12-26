@@ -1387,3 +1387,211 @@ fn live_and_die_shielded(hero: &str, grant: ShieldGrant) {
         trial.step();
     }
 }
+
+fn aral_accounting_world(hero: &str) -> World {
+    let data = GameData::builtin();
+    let mut world = World::from_data(77, 6, data).unwrap();
+    world.use_six_human_roster().unwrap();
+    world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+    world.enable_builtin_hero_kits();
+    for seat in 0..6 {
+        world
+            .select_hero(seat, if seat == SUBJECT { hero } else { "Ringo" }, data)
+            .unwrap();
+    }
+    world.use_aral_lane().unwrap();
+    for seat in 0..6 {
+        world.entities[seat].bot = false;
+        world.entities.set_gold(seat, 20_000);
+    }
+    world
+}
+
+#[test]
+fn baptiste_fragments_credit_only_actual_healing_even_at_the_cap() {
+    use halcyon_sim::{CombatEvent, Event, HealKind, ProgressionEvent, Reap};
+    for (talent, crystal, nominal) in [
+        (false, false, 38.),
+        (false, true, 42.5),
+        (true, false, 17.1),
+    ] {
+        let mut world = aral_accounting_world("Baptiste");
+        let id = world.entities[SUBJECT].id;
+        if talent {
+            world
+                .set_named_talent(
+                    id,
+                    Some(("Talent_Baptiste_TheReaper", std::num::NonZeroU8::MIN)),
+                    GameData::builtin(),
+                )
+                .unwrap();
+        }
+        if crystal {
+            world.purchase(id, BasicItem::CrystalBit).unwrap();
+        }
+        world
+            .entities
+            .set_position(SUBJECT, Position { x: 0., y: 4. });
+        world
+            .entities
+            .set_position(ENEMY, Position { x: 1., y: 4. });
+        world.entities.set_max_hp(ENEMY, 10000.);
+        world.entities.set_hp(ENEMY, 10000.);
+        let max = world.entities.max_hp(SUBJECT);
+        let mut hp = max - 2.5 * nominal;
+        world.entities.set_hp(SUBJECT, hp);
+        let victim = world.entities[ENEMY].id;
+        world.command(id, Command::Attack(victim)).unwrap();
+        let mut hits = 0;
+        let mut fragments = 0;
+        let mut clipped = false;
+        for _ in 0..10 * TICK_HZ {
+            let mut credited = 0.;
+            let mut fragment = false;
+            for event in world.step() {
+                match event {
+                    Event::Combat(CombatEvent::Damage { source, target, .. })
+                        if (source, target) == (id, victim) =>
+                    {
+                        hits += 1
+                    }
+                    Event::Combat(CombatEvent::BaptisteReap {
+                        actor,
+                        change: Reap::Fragment { heal, .. },
+                    }) if actor == id => {
+                        assert!(!fragment);
+                        assert!((heal - nominal).abs() < 0.001);
+                        fragment = true;
+                        fragments += 1;
+                    }
+                    Event::Combat(CombatEvent::Heal {
+                        target,
+                        amount,
+                        kind: HealKind::SoulFragment,
+                        ..
+                    }) if target == id => {
+                        credited += amount;
+                    }
+                    Event::Progression(ProgressionEvent::HealthRegenerated {
+                        id: actor,
+                        delta,
+                    }) if actor == id => hp += delta,
+                    _ => {}
+                }
+            }
+            let expected = if fragment {
+                nominal.min((max - hp).max(0.))
+            } else {
+                0.
+            };
+            assert!(
+                (credited - expected).abs() < 0.01,
+                "tick {}: {credited} != {expected}",
+                world.tick
+            );
+            clipped |= credited > 0. && credited < nominal - 0.01;
+            hp += credited;
+            let observed = world.entities.hp(SUBJECT) - world.entities.pending_hp_regen(SUBJECT);
+            assert!(
+                (observed - hp).abs() < 0.01,
+                "tick {}: {observed} != {hp}",
+                world.tick
+            );
+            if hits == 5 {
+                break;
+            }
+        }
+        assert_eq!(hits, 5);
+        assert_eq!(fragments, if talent { 5 } else { 4 });
+        assert!(clipped);
+        assert_eq!(world.baptiste_souls(id), 4);
+    }
+}
+
+#[test]
+fn war_treads_wearer_swap_retires_only_the_previous_grant() {
+    use halcyon_sim::{CombatEvent, Event, SimBuffKind};
+    let mut world = aral_accounting_world("Ringo");
+    let recipient = world.entities[SUBJECT].id;
+    let wearers = [ALLY, 4].map(|seat| {
+        let id = world.entities[seat].id;
+        let instance = world
+            .purchase(id, BasicItem::WarTreads)
+            .unwrap()
+            .granted
+            .instance;
+        (id, instance)
+    });
+    for (seat, x) in [(SUBJECT, 0.), (ALLY, 1.), (4, -1.)] {
+        world.entities.set_position(seat, Position { x, y: 4. });
+    }
+    world.tick = halcyon_sim::ARAL_PREP_TICKS + halcyon_sim::ARAL_STAGE_SPEED_TICKS;
+    for _ in 0..TICK_HZ {
+        world.step();
+    }
+    let start = world.tick;
+    let baseline = world.actor_move_speed_snapshot(SUBJECT).effective;
+    let mut active = None;
+    let mut removals = Vec::new();
+    let mut sources = Vec::new();
+    for elapsed in 0..=4 * TICK_HZ {
+        if elapsed == 0 || elapsed == TICK_HZ {
+            let (actor, instance) = wearers[usize::from(elapsed != 0)];
+            world
+                .command(
+                    actor,
+                    Command::ActivateItem {
+                        instance,
+                        target: ItemTarget::SelfCast,
+                    },
+                )
+                .unwrap();
+        }
+        for event in world.step() {
+            match event {
+                Event::Combat(CombatEvent::BuffApplied { buff, .. })
+                    if buff.target == recipient && buff.kind == SimBuffKind::WarTreadsSpeed =>
+                {
+                    assert!(active.is_none(), "old wearer still active");
+                    assert_eq!(buff.remaining_seconds, 3.);
+                    active = Some((buff.source, buff.instance, elapsed + 3 * TICK_HZ));
+                    sources.push(buff.source);
+                }
+                Event::Combat(CombatEvent::BuffRemoved {
+                    target,
+                    instance,
+                    timed_out,
+                }) if target == recipient
+                    && active.is_some_and(|(_, handle, _)| handle == instance) =>
+                {
+                    active = None;
+                    removals.push((elapsed, timed_out));
+                }
+                _ => {}
+            }
+        }
+        let current: Vec<_> = world
+            .active_actor_buffs(recipient)
+            .into_iter()
+            .filter(|b| b.kind == SimBuffKind::WarTreadsSpeed)
+            .collect();
+        if let Some((source, instance, until)) = active {
+            assert_eq!(current.len(), 1);
+            assert_eq!((current[0].source, current[0].instance), (source, instance));
+            assert_eq!(
+                current[0].remaining_seconds,
+                (start + until - world.tick) as f32 / TICK_HZ as f32
+            );
+            assert!(
+                world.actor_move_speed_snapshot(SUBJECT).effective > baseline,
+                "{elapsed} {baseline} {:?}",
+                world.actor_move_speed_snapshot(SUBJECT)
+            );
+        } else {
+            assert!(current.is_empty());
+            assert_eq!(world.actor_move_speed_snapshot(SUBJECT).effective, baseline);
+        }
+    }
+    assert_eq!(sources, wearers.map(|(id, _)| id));
+    assert_eq!(removals, [(TICK_HZ, false), (4 * TICK_HZ - 1, true)]);
+}
