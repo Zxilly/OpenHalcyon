@@ -258,6 +258,10 @@ ARAL_PAD_INVALIDATIONS = {
 }
 GRACE_TEMPLATE = 406
 GRACE_GUARD_OMNI = 923
+GRACE_INTERVENTION = 931
+TALENT_BONUS_DEFENSE = 2
+INTERVENTION_GUARD_BITS = 0x3F33  # binary16 1.8 s
+INTERVENTION_RELEASE_TICKS = 35
 GRACE_PASSIVE_REDUCTION = 0.08
 GRACE_GUARD_REDUCTION = 0.4
 TONY_TEMPLATE = 397
@@ -882,6 +886,7 @@ class TurretEvidence:
         self.grace = set()
         self.guards = defaultdict(list)
         self.guard_instances = {}
+        self.interventions = {}
         self.barrier_at_impact = {}
         self.weapon_impacts = set()
         self.vanguard_barriers = defaultdict(list)
@@ -939,11 +944,48 @@ class TurretEvidence:
             return None
         return loss + changes[0] * 100 / (100 + armor)
 
+    def allied_guard(self, rows, i, target, source, instance):
+        """Divine Intervention grants Guard to both heroes again on release."""
+        ci, t, op, body = rows[i]
+        tick = simulation_tick(t)
+        grant = aral_grant(body)
+        if (tick is None or not instance or op != OP_APPLY_BUFF_COMPACT or not grant
+                or grant[2] != INTERVENTION_GUARD_BITS or i + 1 >= len(rows)):
+            return False
+        key = source, target
+        after = rows[i+1]
+        if after[:3] != (ci, t, op):
+            return False
+        other = aral_grant(after[3])
+        if not other or not other[3] or other[3] == instance:
+            return False
+        if other[:3] == (source, source, grant[2]) and other[4] == GRACE_GUARD_OMNI:
+            release, prior = self.interventions.pop(key, (None, None))
+            return (tick == release and prior != instance
+                    and (target, prior) in self.guard_instances)
+        if (i < 2 or i+2 >= len(rows) or other[:2] != (target, target)
+                or other[4] != TALENT_BONUS_DEFENSE
+                or rows[i+2][:3] != (ci, t, op)
+                or rows[i-2][:3] != (ci, t, OP_PLAY_TGT_ABILITY)
+                or rows[i-1][:3] != (ci, t, op)):
+            return False
+        play = rows[i-2][3]
+        cast = aral_grant(rows[i-1][3])
+        own = aral_grant(rows[i+2][3])
+        if (not zero_padded(play, 9) or play[:9] != struct.pack(">IIB", source, target, 2)
+                or not cast or cast[:3] != (source, source, grant[2])
+                or cast[4] != GRACE_INTERVENTION or not own or own[:2] != (source, source)
+                or own[4] != GRACE_GUARD_OMNI or other[2] != own[2]
+                or struct.unpack(">e", rows[i+2][3][8:10])[0] * REPLAY_TICK_HZ != INTERVENTION_RELEASE_TICKS
+                or not cast[3] or not own[3] or len({instance, cast[3], own[3], other[3]}) != 4):
+            return False
+        self.interventions[key] = tick + INTERVENTION_RELEASE_TICKS, instance
+        return True
+
     def reduction(self, hero, when):
-        if hero not in self.grace:
-            return 0.0
         guarded = any(left <= when < right for left, right in self.guards[hero])
-        return GRACE_PASSIVE_REDUCTION + (GRACE_GUARD_REDUCTION if guarded else 0.0)
+        passive = GRACE_PASSIVE_REDUCTION if hero in self.grace else 0.
+        return passive + (GRACE_GUARD_REDUCTION if guarded else 0.0)
 
     def guarded_peak(self, tower, hero, burst, shots, hits, resets, barriers):
         """Undo Guard only after predicting every tower contact across hero switches."""
@@ -951,10 +993,17 @@ class TurretEvidence:
         end = burst[-1][0]
         opening = self.reduction(hero, start)
         armor = self.armor_at(hero, start)
-        if (opening != GRACE_PASSIVE_REDUCTION or armor is None
+        # ff8a37e1 #83706/84116/86328 and b98d3255 #18119/18670/18880
+        # establish the unmitigated sequence. For an ally require a fourth
+        # hit at cap and verify each contact against its own Guard lifetime.
+        ally = hero not in self.grace
+        if ((ally and (opening != 0. or len(burst) < 4))
+                or (not ally and opening != GRACE_PASSIVE_REDUCTION) or armor is None
                 or not any(self.reduction(hero, t) > opening for t, _ in burst[1:])):
             return None
         chain = [s for s in shots if start - 1.0 <= s[0] < end]
+        if ally and (len(chain) != len(burst) or any(target != hero for _, _, target in chain)):
+            return None
         if (not chain or chain[0][2] != hero or chain[-1][2] != hero
                 or not 0 < start - chain[0][0] <= 1.0
                 or len({pid for _, pid, _ in chain}) != len(chain)
@@ -2731,8 +2780,49 @@ def aral_grant(body):
     return None
 
 
+REIM_TEMPLATE = 266
+WINTER_SPIRE_COOLDOWN = 0x59E6B9C5
+
+
+def spire_resume(rows, i, actor, stop_index):
+    """8033dd36 #8050..63: stop, anchored point play, debit, pursuit.
+
+    Fold places the correction immediately before the point play. Require
+    Winter Spire's own release on the intervening tick. A second pursuit
+    or another order by the caster invalidates this sequence.
+    """
+    if stop_index is None or i < stop_index + 4:
+        return False
+    chunk, t, command, order = rows[i]
+    ci, at, op, stop = rows[stop_index]
+    tick = simulation_tick(at)
+    if (ci != chunk or op != OP_STOP_ACTOR or command != OP_SRV_MOVE
+            or tick is None or simulation_tick(t) != tick + 2
+            or not zero_padded(stop, 17) or stop[16] or aral_actor(stop) != actor
+            or not zero_padded(order, 14) or order[13] != 1):
+        return False
+    events = []
+    for part, when, code, body in rows[stop_index+1:i]:
+        if part != ci or (code in (OP_MOVE_TO, OP_SRV_MOVE) and body[:1] == order[:1]):
+            return False
+        if aral_actor(body) == actor and code in (
+                OP_MOVE_CORR, OP_PLAY_PT_ABILITY, OP_MOD_COOLDOWN, OP_PLAY_TGT_ABILITY,
+                OP_STOP_ACTOR, OP_AUTO_MOVE, OP_TELEPORT_TO, OP_CANCEL_ABILITY, OP_MOVE_AND_FACE):
+            events.append((simulation_tick(when), code, body))
+    if [(step, code) for step, code, _ in events] != [
+            (tick, OP_MOVE_CORR), (tick, OP_PLAY_PT_ABILITY), (tick + 1, OP_MOD_COOLDOWN)]:
+        return False
+    fix, play, debit = (event[2] for event in events)
+    if not (zero_padded(fix, 12) and fix[:12] == stop[:8] + stop[12:16]
+            and zero_padded(play, 17) and play[16] == 0 and zero_padded(debit, 13)):
+        return False
+    _, key, seconds, mode = struct.unpack_from(">IIfB", debit)
+    return (key == WINTER_SPIRE_COOLDOWN and mode == 1 and 0 < seconds < math.inf
+            and all(map(math.isfinite, struct.unpack_from(">3f", play, 4))))
+
+
 def caine_reload(rows, i, actor):
-    """Rise empty clip. The local boost belongs to the two-second reload."""
+    """8033dd36 #11434..40: empty clip, three overrides and the reload speed grant."""
     if i < 4 or i + 1 >= len(rows):
         return False
     ci, t, _, _ = rows[i]
@@ -2757,19 +2847,41 @@ GUST_COOLDOWN_KEY = 0x6CAED088
 FOLD_GUST_SLOW_BY_COOLDOWN_BITS = {0x41300000: 1.75, 0x40E66666: 2.5}
 
 
-def fold_gust_cast(rows, i, actor):
+def fold_gust_cast(rows, i, actor, stationary=None):
     # Fold anchors before PlayPointAbility and immediately debits Gust.
     ci, t, _, body = rows[i]
     if not i or i+1 >= len(rows) or not zero_padded(body, 17):
         return None
     anchor, cooldown = rows[i-1], rows[i+1]
+    # The caster may still be standing at the preceding weapon release.
+    # Require the same facing point, correction and target, then check the
+    # launch against that origin and the cast aim in LandingEvidence.
+    origin = None
     if (anchor[:3] == (ci, t, OP_MOVE_CORR) and zero_padded(anchor[3], 12)
-            and aral_actor(anchor[3]) == actor
-            and cooldown[:3] == (ci, t, OP_MOD_COOLDOWN) and zero_padded(cooldown[3], 13)):
+            and aral_actor(anchor[3]) == actor):
+        origin = struct.unpack_from(">ff", anchor[3], 4)
+    elif stationary is not None:
+        for j in range(i-1, 0, -1):
+            chunk, at, op, fix = rows[j]
+            if chunk != ci or t - at > .25:
+                break
+            if op != OP_MOVE_CORR or aral_actor(fix) != actor:
+                continue
+            face, play = rows[j-1], rows[j+1]
+            if (face[:3] == (ci, at, OP_MOVE_AND_FACE) and zero_padded(face[3], 20)
+                    and play[:3] == (ci, at, OP_PLAY_TGT_ABILITY) and zero_padded(play[3], 9)
+                    and play[3][8] >= 3 and face[3][:8] == play[3][:8]
+                    and zero_padded(fix, 12) and face[3][:4] == fix[:4]
+                    and face[3][8:12] + face[3][16:20] == fix[4:12]
+                    and struct.unpack_from(">ff", fix, 4) == stationary):
+                origin = stationary
+            break
+    if (origin is not None and cooldown[:3] == (ci, t, OP_MOD_COOLDOWN)
+            and zero_padded(cooldown[3], 13)):
         caster, key, bits, mode = NOTE_COOLDOWN.unpack_from(cooldown[3])
         slow = FOLD_GUST_SLOW_BY_COOLDOWN_BITS.get(bits)
         if (caster, key, mode) == (actor, GUST_COOLDOWN_KEY, 1) and slow is not None:
-            return struct.unpack_from(">ff", anchor[3], 4), slow
+            return origin, slow
     return None
 
 
@@ -2780,6 +2892,37 @@ def fold_gust_slow(rows, i):
         return None
     target, source, value, word, school, flag = ARAL_IMPACT.unpack_from(body)
     fire, slow = rows[i-2], rows[i-1]
+    # 8454884c #5468..5660: one Gust can pierce multiple victims.
+    # Fold batches the slows before damage. Require both contacts and
+    # their distinct handles when the second grant separates the first hit.
+    if (fire[:3] == slow[:3] == (ci, t, OP_APPLY_BUFF_COMPACT)
+            and i >= 3 and i + 2 < len(rows)):
+        first, second = aral_grant(fire[3]), aral_grant(slow[3])
+        heal, other = rows[i+1:i+3]
+        if not (first and second and second[0] not in (target, source)
+                and second[1:3] == first[1:3] and second[3] and second[3] != first[3]
+                and second[4] == GENERIC_SLOW
+                and heal[:3] == other[:3] == (ci, t, OP_HEALTH_IMPACT)
+                and zero_padded(heal[3], ARAL_IMPACT.size) and zero_padded(other[3], ARAL_IMPACT.size)):
+            return None
+        receiver, payer, amount, kind, ty, flags = ARAL_IMPACT.unpack_from(heal[3])
+        victim, caster, damage, tag, element, pad = ARAL_IMPACT.unpack_from(other[3])
+        if ((receiver, payer, kind, ty, flags) != (source, source, BASIC_ATTACK_IMPACT_WORD, 0, 0)
+                or not 0 < amount < -value or not -math.inf < damage < 0
+                or (victim, caster, tag, element, pad) != (second[0], source, CRYSTAL_IMPACT_WORD, 1, 0)):
+            return None
+        slow, fire = fire, rows[i-3]
+        if fire[:3] != (ci, t, OP_FIRE_PROJ):
+            # A different caster can spend a targeted ability between
+            # weapon release and the two grants. Never skip a contact.
+            if i < 5:
+                return None
+            fire, play, debit = rows[i-5:i-2]
+            if (play[:3] != (ci, t, OP_PLAY_TGT_ABILITY) or not zero_padded(play[3], 9)
+                    or debit[:3] != (ci, t, OP_MOD_COOLDOWN) or not zero_padded(debit[3], 13)
+                    or play[3][:4] != debit[3][:4] or aral_actor(play[3]) in (source, target, second[0])
+                    or debit[3][12] != 1):
+                return None
     grant = aral_grant(slow[3])
     if (fire[:3] == (ci, t, OP_FIRE_PROJ) and slow[:3] == (ci, t, OP_APPLY_BUFF_COMPACT)
             and grant and grant[:2] == (target, source) and grant[3] and grant[4] == GENERIC_SLOW
@@ -4810,6 +4953,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
     hero_last_dash_t: Dict[int, float] = defaultdict(lambda: -999.0)
     hero_last_03f9_t: Dict[int, float] = defaultdict(lambda: -999.0)
     hero_last_03fb_t: Dict[int, float] = defaultdict(lambda: -999.0)
+    hero_last_stop_index = {}
     hero_rev_180_by_actor: Counter = Counter()
     hero_042e_err1_by_actor: Counter = Counter()
     hero_f9fb_stutter_by_actor: Counter = Counter()
@@ -5341,7 +5485,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     origin = struct.unpack_from(">ff", records[record_index+1][3], 4)
                     landings.gust_cast(a, t, sel, origin, struct.unpack_from(">3f", body, 4))
                 elif fold and entity_tpl.get(a) == KARAS:
-                    gust = fold_gust_cast(records, record_index, a)
+                    gust = fold_gust_cast(records, record_index, a, walking_position(a, t))
                     if gust is not None:
                         origin, slow = gust
                         landings.gust_cast(a, t, sel, origin, struct.unpack_from(">3f", body, 4),
@@ -5419,7 +5563,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                         hero_last_move_dir[a] = (t, ux_s, uz_s)
                     hero_sim[a][3], hero_sim[a][4], hero_sim[a][5] = x, z, True
                     hero_sim[a][6], hero_sim[a][7] = eff_ms(a), t
-                if 0.0 < (t - hero_last_03fb_t[a]) <= 0.20:
+                if (0.0 < (t - hero_last_03fb_t[a]) <= 0.20
+                        and not (fold and entity_tpl.get(a) == REIM_TEMPLATE
+                                 and spire_resume(records, record_index, a, hero_last_stop_index.get(a)))):
                     hero_f9fb_stutter_by_actor[a] += 1
                 hero_last_03f9_t[a] = t
             elif is_unowned_lane_minion(a):
@@ -5451,6 +5597,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                         records, record_index, blitz=standard_blitz, rise=ci in rise_scene_chunks):
                     hero_f9fb_stutter_by_actor[a] += 1
                 hero_last_03fb_t[a] = t
+                hero_last_stop_index[a] = record_index
             elif is_unowned_lane_minion(a):
                 minion_03fb_total += 1
         elif op == OP_FACE_DIR and len(body) >= 4:
@@ -5592,11 +5739,15 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     and body[16:] in (b"", bytes(6))):
                 previous = records[record_index - 1] if record_index else None
                 barrage.contact(src, tgt, t, inst, previous, ci)
-            if (df == GRACE_GUARD_OMNI and src == tgt and tgt in turret_evidence.grace
-                    and not is_chunk_kf_buff and struct.unpack_from(">e", body, 8)[0] == 3.0):
-                guard = [t, t + 3.0]
-                turret_evidence.guards[tgt].append(guard)
-                turret_evidence.guard_instances[(tgt, inst)] = guard
+            if df == GRACE_GUARD_OMNI and src in turret_evidence.grace and not is_chunk_kf_buff:
+                duration = struct.unpack_from(">e", body, 8)[0]
+                if ((src == tgt and duration == 3.) or
+                        (fold and src != tgt and tgt in hero_set and tgt not in turret_evidence.grace
+                         and hero_meta[src]["team"] == hero_meta[tgt]["team"]
+                         and turret_evidence.allied_guard(records, record_index, tgt, src, inst))):
+                    guard = [t, t + duration]
+                    turret_evidence.guards[tgt].append(guard)
+                    turret_evidence.guard_instances[(tgt, inst)] = guard
             if df == TONY_PERK_BARRIER:
                 pending_tony_grants.pop(tgt, None)
             if df == HERO_BARRIER:
@@ -5683,7 +5834,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     barrier = [t, t + duration]
                     turret_evidence.vanguard_barriers[tgt].append(barrier)
                     turret_evidence.guard_instances[tgt, inst] = barrier
-            if (df == CAINE_SPEED and source_kind == "manifest:5v5_bots_solo"
+            if (df == CAINE_SPEED and source_kind in {"manifest:5v5_bots_solo", "manifest:standard_bots_solo"}
                     and entity_tpl.get(tgt) == CAINE_TEMPLATE and not is_chunk_kf_buff
                     and caine_reload(records, record_index, tgt)):
                 window = [t, t + 2., .5]

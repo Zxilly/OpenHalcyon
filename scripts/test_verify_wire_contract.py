@@ -1455,6 +1455,32 @@ def checkpoint_metrics(first, second, source="manifest:5v5_bots_solo"):
 
 
 class NativeWalkClockTests(unittest.TestCase):
+    def test_fold_spire_requires_a_single_anchored_cast_and_the_release_tick(self):
+        from verify_wire_contract import spire_resume
+        # Fold, 370.45. 8033dd36 #8050..63 has the same stop and release,
+        # with the retail correction following the point play.
+        sample = [
+            (0, 1., 0x3fb, bytes.fromhex("000005e140b3e9bd3be7a8f840866d55000000000000")),
+            (0, 1., 0x42e, bytes.fromhex("000005e140b3e9bd40866d55")),
+            (0, 1., 0x416, bytes.fromhex("000005e1bf03386c3be7a8f840709cab00")),
+            (0, 1.0499999523162842, 0x428, bytes.fromhex("000005e159e6b9c5402ccccd0100")),
+            (0, 1.100000023841858, 0x3f9, bytes.fromhex("163e52a2e63be7a8f84073cbc401")),
+        ]
+        def valid(rows):
+            return spire_resume(rows, len(rows)-1, 1505, 0)
+        self.assertTrue(valid(sample))
+        for j in range(len(sample)):
+            self.assertFalse(valid(sample[:j] + sample[j+1:]))
+        for j, byte in [(0, 3), (1, 7), (2, 16), (3, 3), (3, 6), (3, 12), (4, 13)]:
+            rows = sample.copy()
+            body = bytearray(rows[j][3])
+            body[byte] ^= 1
+            rows[j] = (*rows[j][:3], bytes(body))
+            self.assertFalse(valid(rows), (j, byte))
+        self.assertFalse(valid(sample[:-1] + sample[-2:]))
+        self.assertFalse(valid(sample + sample[-1:]))
+        self.assertFalse(valid(sample[:3] + [(0, sample[-1][1], *sample[3][2:]), sample[-1]]))
+
     # c65272bb #11705, #11843, #11857, #12291..12301 and #12587..12597.
     ROUTE = bytes.fromhex("1241035c29c263e1480000000000")
     STOP = bytes.fromhex("000005ee40745e3a3d75be29c2626698000000000000")
@@ -2190,8 +2216,12 @@ class VanguardWalkTests(unittest.TestCase):
                 data += frame(42.1, 0x445, struct.pack(">II", 1505, 48493))
             data += frame(42.5, 0x42e, struct.pack(">Iff", 1505, 10., 10.))
             data += frame(43.5, 0x3fb, struct.pack(">IfffB", 1505, 16. if change == "speed" else 15.3, 0., 10., 0))
-            metrics = replay_chunks(data)["metrics"]["movement"]
-            self.assertEqual(metrics["walk_segments_over_10pct_fast"], int(bool(change)), change)
+            # The Fold and Rise empty clips use the same controller sequence
+            # as the final round in 8033dd36 #11434..40.
+            for mode in ("5v5_bots_solo", "standard_bots_solo"):
+                with self.subTest(mode=mode, change=change):
+                    metrics = replay_chunks(data, source="manifest:" + mode)["metrics"]["movement"]
+                    self.assertEqual(metrics["walk_segments_over_10pct_fast"], int(bool(change)))
 
     def walk(self, *, source=257, team=1, cancel=False, distance=5.181):
         # Solo Rise. Tony is slowed to 2.94 u/s. Ardan's local speed
@@ -2718,6 +2748,44 @@ class BlitzBoostTests(unittest.TestCase):
 
 
 class TurretBarrierTests(unittest.TestCase):
+    def test_fold_intervention_requires_both_guard_windows_and_every_turret_hit(self):
+        # Fold, 379.95..383.85. The 1.625 and 2.25 shots follow the
+        # ff8a37e1 #83706/84116/86328 ramp before mitigation.
+        for change in ("", "team", "play", "caster", "duration", "release", "pair", "talent",
+                       "cancel", "windup", "duplicate", "damage"):
+            tower = bytearray(120)
+            struct.pack_into(">III", tower, 0, 370, 0, 2102)
+            tower[116] = 32
+            victim = bytearray(hero(245, 1506, 1, 17))
+            struct.pack_into(">f", victim, 294, 9.)
+            struct.pack_into(">f", victim, 190, 64.55)
+            data = frame(110., 0x3f2, tower) + frame(110., 0x3f3, victim)
+            data += frame(110., 0x3f3, hero(406, 1504, 2 if change == "team" else 1, 19))
+            grant = AralWireTests.grant
+            release = 113.6 if change == "release" else 113.55
+            events = [
+                (111.8, 0x415, struct.pack(">IIB", 1504, 1506, 1 if change == "play" else 2)),
+                (111.8, 0x43e, grant(1504, 1504, 931, 1.8, 90)),
+                (111.8, 0x43e, grant(1506, 1505 if change == "caster" else 1504, 923,
+                                    1.75 if change == "duration" else 1.8, 91)),
+                (111.8, 0x43e, grant(1506, 1506, 3 if change == "talent" else 2, 1.75, 92)),
+                (111.8, 0x43e, grant(1504, 1504, 923, 1.75, 93)),
+                (release, 0x43e, grant(1506, 1504, 923, 1.8, 94)),
+                (release, 0x43e, grant(1504, 1504, 923, 1.8, 94 if change == "pair" else 95)),
+            ]
+            if change == "cancel":
+                events.append((112., 0x445, struct.pack(">II", 1506, 91)))
+            for j, damage in enumerate([100., 97.5, 135., 135.]):
+                t = 111. + j
+                if j != 2 or change != "windup":
+                    events.append((t-.3, 0x415, struct.pack(">IIB", 2102, 1506, 0)))
+                events.append((t, *self.shot(100 if change == "duplicate" else 100+j)))
+                events.append((t+.5, *self.hit(damage + (j == 2 and change == "damage"))))
+            data += b"".join(frame(*row) for row in sorted(events, key=lambda r: r[0]))
+            result = replay_chunks(data, source="manifest:standard_bots_solo")
+            self.assertEqual(result["checks"]["turret_damage_ramps_on_heroes"]["pass"],
+                             not change, change)
+
     @staticmethod
     def shot(pid, slot=17):
         return 0x040D, struct.pack(">IIIH3B5x", pid, 0x1813FA9A, 0, 113, 32, 32, slot)
@@ -3134,6 +3202,50 @@ class TurretBarrierTests(unittest.TestCase):
 
 
 class RangedBonusTests(unittest.TestCase):
+    def test_fold_piercing_gust_requires_both_contacts_and_stationary_origin(self):
+        # Fold R7, 1219.10. Compare the piercing wave in 8454884c #5468..5660.
+        rows = [
+            (1218.45, 0x3fa, "000005dd000005dc4071cefc3be7a8f841b6dd0d0000"),
+            (1218.45, 0x42e, "000005dd4071cefc41b6dd0d"),
+            (1218.45, 0x415, "000005dd000005dc09"),
+            (1218.70, 0x42e, "000005dc3fd58a1341c0a947"),
+            (1218.70, 0x416, "000005dd3fd58a133be7a8f841c0a94700"),
+            (1218.70, 0x428, "000005dd6caed08840e666660100"),
+            (1219., 0x40f, "00001d03b38580174071cefc3be7a8f841b6dd0dbf5d67d53f00834dbf5d67d53f00834d0000000000e21212"),
+            (1219.10, 0x415, "000005dd000005dc08"),
+            (1219.10, 0x40d, "00001d04ec4de3f10000000000de1212110000000000"),
+            (1219.10, 0x43e, "000005dc000005dd410000005bbd0023"),
+            (1219.10, 0x43e, "000005de000005dd410000005bbe0023"),
+            (1219.10, 0x41e, "000005dc000005ddc3b8dbf5000a0100000000000000"),
+            (1219.10, 0x41e, "000005dd000005dd42846a6000050000000000000000"),
+            (1219.10, 0x41e, "000005de000005ddc3e7b32f000a0100000000000000"),
+            (1219.25, 0x41e, "000005dc000005ddc3183cac00050100000000000000"),
+        ]
+        for change in (None, 0, 1, 2, 4, 5, 6, 9, 12, 13, "handle", "source", "rank", "victim",
+                       "other cast", "wrong debit", "other impact"):
+            data = b"".join(frame(0., 0x3f3, hero(tpl, a, team, a - 1483))
+                            for tpl, a, team in [(926, 1501, 2), (245, 1500, 1), (249, 1502, 1)])
+            for i, (t, op, body) in enumerate(rows):
+                if i == change:
+                    continue
+                if i == 9 and change in ("other cast", "wrong debit", "other impact"):
+                    data += frame(t, 0x41e if change == "other impact" else 0x415,
+                                  bytes.fromhex("000005df000016b501"))
+                    payer = 1501 if change == "wrong debit" else 1503
+                    data += frame(t, 0x428, struct.pack(">IIfB", payer, 0xd875fe29, 14.45, 1))
+                if i == 10 and change == "handle":
+                    body = body.replace("5bbe", "5bbd")
+                if i == 10 and change == "rank":
+                    body = body.replace("4100", "3f00")
+                if i == 13 and change == "source":
+                    body = body.replace("05dd", "05de")
+                if i == 13 and change == "victim":
+                    body = body.replace("05de", "05dd")
+                data += frame(t, op, bytes.fromhex(body))
+            result = replay_chunks(data, source="manifest:standard_bots_solo")
+            self.assertEqual(result["checks"]["no_premature_0ms_ranged_bonus"]["pass"],
+                             change in (None, "other cast"), change)
+
     def test_hero_labels_match_the_native_templates(self):
         for template, name in [
             (244, "Adagio"),
