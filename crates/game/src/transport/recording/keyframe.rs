@@ -1494,7 +1494,18 @@ impl Effects {
                     .is_some_and(|flags| !flags.ends_on_zero_stacks());
             let masked =
                 masked_blitz.contains(&buff.prefix.target) && blitz::observed_controller(buff);
-            if !(visible.contains(&buff.prefix.target) || masked)
+            // ARAL retains hidden roster slots. A witnessed Bright Bulwark
+            // immunity survives both loss of sight and death. Restore its
+            // remaining time only on an actually declared recipient.
+            let immunity = buff.prefix.definition == BuffDefinition::LyraBulwarkImmunity.as_raw()
+                && !visible.contains(&buff.prefix.target)
+                && !masked_blitz.contains(&buff.prefix.target)
+                && out.iter().any(|m| {
+                    m.is(Opcode::HeroSpawn)
+                        && HeroSpawnBody::read_summary_prefix(&m.body)
+                            .is_ok_and(|h| h.actor == buff.prefix.target)
+                });
+            if !(visible.contains(&buff.prefix.target) || masked || immunity)
                 || (devices.contains(&buff.prefix.target) && scouts::controller(buff.prefix))
                 || (solo_rise && scene::rise_shop::keeper_self_effect(buff.prefix))
                 || (!masked
@@ -2046,6 +2057,39 @@ mod tests {
         room.world.entities.set_hp(3, 0.);
         room.world.entities.set_respawn(3, 10 * TICK_HZ);
         assert_eq!(observed(&room).hp, 0.);
+    }
+
+    #[tokio::test]
+    async fn aral_seek_keeps_witnessed_bulwark_on_a_hidden_hero_until_expiry() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        let (rooms, id) = aral_seek_room();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        let opening = aral::opening(&mut room, 0, None);
+        room.scene_views[0].declarations(&opening);
+        assert!(!room.world.visible_index(0, 3));
+        let mut effects = Effects::default();
+        let immunity = BuffDefinition::LyraBulwarkImmunity;
+        let grant = apply_buff(1503, 1500, 9188, immunity, 4.).unwrap();
+        let start = room.world.tick;
+        effects.observe(start, &[grant]);
+        let remaining = |batch: Batch| {
+            batch.iter().find_map(|m| match m.fields() {
+                Ok(Fields::BuffApplication(b)) if b.prefix.instance == 9188 => {
+                    Some(b.prefix.duration())
+                }
+                _ => None,
+            })
+        };
+        room.world.tick += TICK_HZ;
+        let snapshot = Snapshot::capture(&room, 0, room.world.tick);
+        assert_eq!(remaining(snapshot.render(&effects)), Some(3.));
+        assert_eq!(remaining(snapshot.render(&Effects::default())), None);
+        room.world.tick += 3 * TICK_HZ;
+        assert_eq!(
+            remaining(Snapshot::capture(&room, 0, room.world.tick).render(&effects)),
+            None
+        );
     }
 
     #[tokio::test]

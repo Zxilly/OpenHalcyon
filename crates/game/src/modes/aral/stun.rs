@@ -381,6 +381,40 @@ fn launch(
     matching.next().is_none().then_some(first)
 }
 
+/// A knockback that replaces an existing slide has its own origin
+/// and DisplacementInterruption (ff8a37e1 #9297..9299). Keep that pair
+/// with its launch, not on an overlapping Stunned marker, which has no
+/// interruption selectors of its own.
+fn anchor_interrupted_slide(
+    frame: &mut SeatTickFrame,
+    events: &[Event],
+    index: usize,
+    buff: ActiveSimBuff,
+) {
+    let hits = &mut frame.phase4_impacts_health;
+    let Some(at) = hits.iter().position(|m| *m == marker(buff)) else {
+        return;
+    };
+    let Some(interruption) = hits.get(at + 2) else {
+        return;
+    };
+    let actor = u32::from(wire_id(buff.target));
+    if !matches!(interruption.fields(), Ok(halcyon_protocol::Fields::BuffApplication(b))
+        if b.prefix.target == actor && b.prefix.source == actor
+            && b.prefix.definition == BuffDefinition::DisplacementInterruption.as_raw())
+    {
+        return;
+    }
+    if let Some(flight) = launch(events, index, buff, &frame.phase2_movement)
+        && hits[at + 1] == flight.anchor(buff.target)
+    {
+        let after = flight.movement_index + 1;
+        frame
+            .phase2_movement
+            .splice(after..after, hits.drain(at + 1..=at + 2));
+    }
+}
+
 fn covers(group: &[Message], cancel: CancelAbilityBody) -> bool {
     group.iter().any(|m| {
         m.is(crate::Opcode::CancelAbility)
@@ -678,6 +712,7 @@ pub(crate) fn collect_plan(
                 // Consult the preceding grants before processing later cancellations
                 // on the same tick (including Alpha entering reboot).
                 for (frame, view) in frames.iter_mut().zip(&mut room.scene_views) {
+                    anchor_interrupted_slide(frame, plan.events(), index, buff);
                     projection::resume_lock(&room.world, view, frame, buff);
                     view.aral_stuns.deadline(
                         buff.target,

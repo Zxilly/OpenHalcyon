@@ -1918,3 +1918,50 @@ async fn stun_during_non_horizontal_forced_move_retains_initial_correction() {
         assert!(stream[2..].iter().all(|m| m.is(Opcode::CancelAbility)));
     });
 }
+
+#[test]
+fn overlapping_stun_keeps_the_interrupted_slide_origin_with_its_own_launch() {
+    use halcyon_protocol::ForcedMove;
+    let buff = stun();
+    let origin = Position {
+        x: -39.350258,
+        y: 8.338711,
+    };
+    let destination = Position { x: -34., y: 7. };
+    let events = [Event::Combat(CombatEvent::ForcedMove {
+        actor: buff.target,
+        source: buff.source,
+        kind: ForcedMoveKind::Knockback,
+        origin,
+        destination,
+        speed: 22.,
+        height: 0.,
+        duration_seconds: 0.25,
+        lock: None,
+    })];
+    let movement = ForcedMove {
+        actor: 1500,
+        speed: 22.,
+        destination: [destination.x, 0., destination.y],
+        mode: ForcedMoveMode::Knockback,
+    }
+    .encode_padded();
+    let anchor = Message::position(1500, origin.x, origin.y);
+    let interrupted = crate::abilities::hero_wire::packets::apply_buff(
+        1500,
+        1500,
+        1234,
+        BuffDefinition::DisplacementInterruption,
+        0.5,
+    )
+    .unwrap();
+    let mut frame = SeatTickFrame::default();
+    let hits = vec![marker(buff), anchor.clone(), interrupted.clone()];
+    frame.phase4_impacts_health.clone_from(&hits);
+    anchor_interrupted_slide(&mut frame, &events, 0, buff);
+    assert_eq!(frame.phase4_impacts_health, hits);
+    frame.phase2_movement.push(movement.clone());
+    anchor_interrupted_slide(&mut frame, &events, 0, buff);
+    assert_eq!(frame.phase2_movement, [movement, anchor, interrupted]);
+    assert_eq!(frame.phase4_impacts_health, [marker(buff)]);
+}
