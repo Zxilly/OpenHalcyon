@@ -52,6 +52,11 @@ const REGENERATION_PULSE_LIMIT: f32 = 15.;
 /// client gets them with the next renewal.
 const BRIEF_SECONDS: f32 = 1.5;
 const RESPAWN_APPROACH: u8 = 1;
+const SURRENDER_TEAM_OFFSET: usize = 148;
+const SURRENDER_PHASE_OFFSET: usize = SURRENDER_TEAM_OFFSET + 1;
+const PAUSE_COOLDOWN_FLAG_OFFSET: usize = 8;
+const PLAY_ABILITY_SELECTOR_OFFSET: usize = 20;
+const MODIFY_ITEM_STACK_COUNT_OFFSET: usize = 8;
 /// Kestrel A in `0x0416` and `0x0429`.
 const GLIMMERSHOT_SELECTOR: u8 = 0;
 /// `StatBlock.stat[29]` (`0x1d`) unspent skill points checked by `0x043A` (`0xc02fa4`)
@@ -1174,8 +1179,11 @@ impl WireClientModel {
                 self.basic_attack_target = target.target;
             }
         } else if message.is(Opcode::TeamSurrenderStateChanged) {
-            if body.len() >= 150 {
-                self.surrender_board = Some((body[148], SurrenderPhase::from_wire(body[149])));
+            if body.len() > SURRENDER_PHASE_OFFSET {
+                self.surrender_board = Some((
+                    body[SURRENDER_TEAM_OFFSET],
+                    SurrenderPhase::from_wire(body[SURRENDER_PHASE_OFFSET]),
+                ));
             }
         } else if message.is(Opcode::MakeAnnouncement) {
             if let Ok(announcement) = AnnouncementBody::read_exact_or_padded(body) {
@@ -1640,7 +1648,7 @@ impl WireClientModel {
                 if let (Some(actor_id), Some(key)) = (words.next(), words.next())
                     && let Some(actor) = self.actors.get_mut(&actor_id)
                 {
-                    let paused = body.get(8).copied().unwrap_or(1) != 0;
+                    let paused = body.get(PAUSE_COOLDOWN_FLAG_OFFSET).copied().unwrap_or(1) != 0;
                     if paused {
                         actor.paused_cooldowns.insert(key);
                     } else {
@@ -1660,7 +1668,7 @@ impl WireClientModel {
                     && let Some(actor) = self.actors.get_mut(&actor_id)
                     && actor.life.is_alive()
                 {
-                    let selector = body.get(20).copied().unwrap_or(0);
+                    let selector = body.get(PLAY_ABILITY_SELECTOR_OFFSET).copied().unwrap_or(0);
                     actor.active_cast = Some(WireActiveCast {
                         selector,
                         target: (target != u32::MAX).then_some(target),
@@ -1679,7 +1687,7 @@ impl WireClientModel {
                 if let (Some(actor_id), Some(instance)) = (words.next(), words.next())
                     && let Some(actor) = self.actors.get_mut(&actor_id)
                     && let Some(stack) = actor.items.get_mut(&instance)
-                    && let Some(&count) = body.get(8)
+                    && let Some(&count) = body.get(MODIFY_ITEM_STACK_COUNT_OFFSET)
                 {
                     stack.count = u32::from(count);
                 }
