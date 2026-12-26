@@ -830,6 +830,9 @@ pub(crate) struct MirroredActor {
     pub(crate) move_speed_flat: f32,
     pub(crate) move_speed_pct: f32,
     flat_decay_active: bool,
+    // Pursuit can advertise only the armed attack, without its speed grant.
+    pursuit_until: u64,
+    pursuit_extra_distance: f32,
     pub(crate) inventory_instances: halcyon_protocol::ItemStacks,
     pub(crate) shields: ActorShieldState,
     /// Shield balance after every wire record so far. Frame assembly advances
@@ -1044,7 +1047,15 @@ impl MirroredActor {
             return;
         }
         let step = speed * (dt_ticks as f32 / TICK_HZ as f32);
-        self.predicted_pos = advance_towards(self.predicted_pos, active.destination, step);
+        let next = advance_towards(self.predicted_pos, active.destination, step);
+        if tick < self.pursuit_until {
+            // Bound the gap to a viewer advancing solely on the advertised
+            // walk speed. A short waypoint cannot consume the whole step.
+            let walked = (next.x - self.predicted_pos.x).hypot(next.y - self.predicted_pos.y);
+            let ordinary = self.effective_speed().max(0.) * dt_ticks as f32 / TICK_HZ as f32;
+            self.pursuit_extra_distance += (walked - ordinary).max(0.);
+        }
+        self.predicted_pos = next;
     }
 }
 
@@ -1293,6 +1304,8 @@ impl ClientActorMirror {
                 move_speed_flat,
                 move_speed_pct,
                 flat_decay_active: false,
+                pursuit_until: 0,
+                pursuit_extra_distance: 0.,
                 inventory_instances: Default::default(),
                 shields: ActorShieldState::default(),
                 hp_shields: ActorShieldState::default(),
@@ -1533,6 +1546,7 @@ impl ClientActorMirror {
                         actor.predicted_tick = tick;
                     }
                     actor.last_corr_tick = Some(tick);
+                    actor.pursuit_extra_distance = 0.;
                     actor.pending_release_position = false;
                 }
             }
@@ -1885,6 +1899,9 @@ impl ClientActorMirror {
                         unit.revealed_until = until;
                     }
                     match definition {
+                        Some(BuffDefinition::CatherineMercilessPursuitSpeed) => {
+                            actor.pursuit_until = 0;
+                        }
                         Some(BuffDefinition::LanceCircleStrafing) => {
                             // Refreshes extend the first grant this connection
                             // saw, even after its original deadline.
@@ -1919,6 +1936,13 @@ impl ClientActorMirror {
                                     .is_some() =>
                         {
                             actor.pending_attack = Some((buff.prefix.instance, def));
+                            if def == BuffDefinition::CatherineMercilessPursuitStun
+                                && actor.is_hero
+                                && buff.prefix.target == buff.prefix.source
+                            {
+                                actor.pursuit_until = until;
+                                actor.pursuit_extra_distance = 0.;
+                            }
                         }
                         _ => {}
                     }
@@ -2691,7 +2715,14 @@ impl ClientActorMirror {
         mirrored.advance_prediction(tick);
         let error = (mirrored.predicted_pos.x - authoritative.x)
             .hypot(mirrored.predicted_pos.y - authoritative.y);
-        if error < PROTECTIVE_CORRECTION_MIN_DIST {
+        // A full two-second Pursuit adds 5.5 units. Give the client a
+        // post-step origin before that difference exceeds the glide range,
+        // even if our boosted prediction still agrees with the simulation.
+        let pursuit_anchor = tick < mirrored.pursuit_until
+            && mirrored.active_move.is_some()
+            && mirrored.pursuit_extra_distance
+                >= PROTECTIVE_CORRECTION_MAX_DIST - PROTECTIVE_CORRECTION_MIN_DIST;
+        if error < PROTECTIVE_CORRECTION_MIN_DIST && !pursuit_anchor {
             return false;
         }
         // Avoid firing a reversal 0x042E within 0.20s of an explicit 0x03FB stop
@@ -2734,6 +2765,7 @@ impl ClientActorMirror {
         mirrored.predicted_pos = authoritative;
         mirrored.predicted_tick = tick;
         mirrored.last_corr_tick = Some(tick);
+        mirrored.pursuit_extra_distance = 0.;
         true
     }
 
@@ -3009,6 +3041,57 @@ mod tests {
         }
         assert!(out.is_empty());
         assert!((mirror.get(1).unwrap().predicted_pos.x - pos.x).abs() < 1e-4);
+    }
+
+    #[test]
+    fn pursuit_bounds_unadvertised_travel_without_repeating_corrections() {
+        // Blitz f4fa6f7e: 371 at 242.25s, no 372, uninterrupted walking
+        // until the face-target correction at 247.65s.
+        for explicit_speed in [false, true] {
+            let mut mirror = ClientActorMirror::default();
+            let mut spawn = HeroSpawnBody::new(242, 0, 1500, 4, 16);
+            spawn.position = [0.; 3];
+            spawn.move_speed = 4.6;
+            mirror.observe_declaration(&spawn.encode(), 0, true);
+            let mut grant = |instance, definition| {
+                let message = BuffApplication {
+                    prefix: BuffPrefix::timed_self(spawn.actor, instance, definition, 2.),
+                    extras: None,
+                    suffix: &[],
+                }
+                .to_message()
+                .unwrap();
+                mirror.observe_sent(&message, 0);
+            };
+            grant(1, BuffDefinition::CatherineMercilessPursuitStun);
+            if explicit_speed {
+                grant(2, BuffDefinition::CatherineMercilessPursuitSpeed);
+            }
+            assert_eq!(
+                mirror.get(1).unwrap().pending_attack,
+                Some((1, BuffDefinition::CatherineMercilessPursuitStun))
+            );
+            let goal = Position { x: 40., y: 0. };
+            let mut pos = Position::default();
+            let mut out = Vec::new();
+            let boosted = spawn.move_speed + 2.75;
+            mirror.record_move_issued(1, goal, None, boosted, 0);
+            for tick in 1..=3 * TICK_HZ {
+                let speed = if tick < 2 * TICK_HZ {
+                    boosted
+                } else {
+                    spawn.move_speed
+                };
+                pos.x += speed / TICK_HZ as f32;
+                mirror.update_active_move_speed(1, speed);
+                if mirror.protective_position_sync(1, pos, unexpected_elevation, tick, &mut out) {
+                    let ordinary = spawn.move_speed * tick as f32 / TICK_HZ as f32;
+                    assert!(pos.x - ordinary < PROTECTIVE_CORRECTION_MAX_DIST);
+                    assert_eq!(out, [Message::position(wire_id(1), pos.x, pos.y)]);
+                }
+            }
+            assert_eq!(out.len(), usize::from(!explicit_speed));
+        }
     }
 
     #[test]
