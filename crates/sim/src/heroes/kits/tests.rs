@@ -7177,6 +7177,41 @@ mod mage_mechanics {
     }
 
     #[test]
+    fn goop_applies_oil_on_arrival_and_remembers_a_flame_between_samples() {
+        let data = GameData::builtin();
+        let mut world = World::from_data(77, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.select_hero(0, "Hero010", data).unwrap();
+        world.use_halcyon_fold().unwrap();
+        let enemy = 1;
+        let center = Position { x: 3., y: 4. };
+        world.entities.set_position(0, Position { x: 0., y: 4. });
+        world.entities.set_position(enemy, center);
+        world.entities.set_ability_ranks(0, [1, 1, 0]);
+        release(&mut world, AbilitySlot::B, CastTarget::Point(center));
+        let arrival = step_ticks(&mut world, (TICK_HZ / 4) as usize);
+        assert!(arrival.iter().any(|event| matches!(event,
+            Event::HeroAbility(crate::HeroAbilityEvent::SkaarfPoolContact {
+                target, burning: false, ..
+            }) if *target == world.entities[enemy].id
+        )));
+        world.step();
+        let mut events = Vec::new();
+        super::super::skaarf::ignite(
+            &mut HeroKitContext::new(&mut world, &mut events, 0),
+            center,
+            center,
+            0.,
+        );
+        assert!(!world.active_combat_children().next().unwrap().active_phase);
+        assert!(!has_buff(&world, enemy, SimBuffKind::SkaarfBurn));
+        world.step();
+        assert!(world.active_combat_children().next().unwrap().active_phase);
+        assert!(has_buff(&world, enemy, SimBuffKind::SkaarfBurn));
+    }
+
+    #[test]
     fn skaarf_spitfire_ignites_goop_on_flight_and_burn_cancels() {
         let (mut world, _, enemy) = matchup("Hero010");
         let point = CastTarget::Point(world.entities.position(enemy));

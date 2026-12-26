@@ -136,6 +136,32 @@ pub(super) fn burn_snapshot(active: &super::ActiveSimBuffWire, seconds: f32) -> 
     .expect("burn refresh")
 }
 
+// Field contacts are collected before status changes. A burning pool may
+// touch several units at once, even when the caster is dead. Keep each
+// victim's 489 and 493 together without changing either delivery scope.
+pub(super) fn push_burn(
+    frames: &mut super::AbilityTickFrames,
+    delivery: super::TargetedDelivery,
+    batch: Vec<Message>,
+) {
+    use halcyon_protocol::Fields;
+    let impacts = &mut frames.impact_and_cleanup;
+    let slow = batch.first().and_then(|message| {
+        let Ok(Fields::BuffApplication(burn)) = message.fields() else {
+            return None;
+        };
+        impacts.iter().rposition(|(_, contact)| {
+            matches!(contact.last().map(Message::fields),
+                Some(Ok(Fields::BuffApplication(grant)))
+                if grant.prefix.definition == Def::SkaarfBurningGoopSlow.as_raw()
+                    && grant.prefix.target == burn.prefix.target
+                    && grant.prefix.source == burn.prefix.source)
+        })
+    });
+    let at = slow.map_or(impacts.len(), |i| i + 1);
+    impacts.insert(at, (delivery, batch));
+}
+
 // Simulation damages arrive before the ability projector. In #5636..5646
 // the ordering is direct hit, burn, new pool, burst, detonation. A whiff
 // can still leave a pool, in which case there is no hit to splice after.
@@ -207,4 +233,28 @@ pub(crate) fn place_burn(impacts: &mut Vec<Message>, m: &Message) -> bool {
     } else {
         false
     }
+}
+
+#[test]
+fn burning_goop_pairs_each_slow_with_its_own_burn() {
+    use super::{AbilityTickFrames, TargetedDelivery};
+    let mut frames = AbilityTickFrames::default();
+    let delivery = |target| TargetedDelivery::VisibleTo {
+        source: 1,
+        target: Some(target),
+    };
+    let mut expected = Vec::new();
+    for target in [2, 3] {
+        let slow = packets::grant_effect(target, 1, target, Def::SkaarfBurningGoopSlow, 0.4, None);
+        let burn = packets::grant_effect(target, 1, target + 2, Def::SkaarfBurn, 4., None);
+        frames
+            .impact_and_cleanup
+            .push((delivery(target), vec![slow.clone()]));
+        expected.push((delivery(target), vec![slow]));
+        expected.push((delivery(target), vec![burn]));
+    }
+    for i in [1, 3] {
+        push_burn(&mut frames, expected[i].0, expected[i].1.clone());
+    }
+    assert_eq!(frames.impact_and_cleanup, expected);
 }

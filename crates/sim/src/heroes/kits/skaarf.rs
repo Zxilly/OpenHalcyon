@@ -18,6 +18,10 @@ const BURN_PERIOD: u64 = TICK_HZ / 2;
 const GOOP_TRAVEL: u64 = TICK_HZ / 4;
 const BURN_STRUCTURE_REDUCTION: f32 = 0.33;
 
+fn lane_contacts(ctx: &HeroKitContext<'_, '_>) -> bool {
+    ctx.room.is_aral_lane() || ctx.room.halcyon_fold_state().is_some()
+}
+
 fn structure(kind: Kind) -> bool {
     matches!(kind, Kind::Tower | Kind::Crystal | Kind::Armory)
 }
@@ -94,7 +98,13 @@ pub(crate) fn place(
     };
     let pool = SkaarfPool {
         arrives,
-        next_tick: arrives + CONTACT_DELAY,
+        // 2becf48d #9585..89 and #53895..53905: in lane play
+        // ordinary oil contacts on arrival. Sludge waits a frame.
+        next_tick: if !sludge && lane_contacts(ctx) {
+            arrives
+        } else {
+            arrives + CONTACT_DELAY
+        },
         end_tick: arrives
             + if sludge {
                 burn_ticks
@@ -136,6 +146,7 @@ fn set_fire(pool: &mut SkaarfPool, now: u64) -> bool {
 
 pub(crate) fn ignite(ctx: &mut HeroKitContext<'_, '_>, from: Position, to: Position, width: f32) {
     let tick = ctx.tick;
+    let sampled = lane_contacts(ctx);
     let handles = ctx.owned_effect_handles(|e| {
         matches!(e.kind,
         KitEffectKind::SkaarfGoop(pool) if tick>=pool.arrives && tick<pool.end_tick
@@ -149,6 +160,12 @@ pub(crate) fn ignite(ctx: &mut HeroKitContext<'_, '_>, from: Position, to: Posit
         let KitEffectKind::SkaarfGoop(pool) = &mut effect.kind else {
             continue;
         };
+        // A flame can cross between two 100 ms field samples. Latch
+        // contact even if the projectile is gone by the next sample.
+        if sampled && !pool.burning && !(tick - pool.arrives).is_multiple_of(CONTACT_DELAY) {
+            pool.last_flame = Some(tick);
+            continue;
+        }
         let first = set_fire(pool, tick);
         let config = *pool;
         if let Some(child) = &mut effect.child {
@@ -161,6 +178,13 @@ pub(crate) fn ignite(ctx: &mut HeroKitContext<'_, '_>, from: Position, to: Posit
 }
 
 pub(crate) fn advance(ctx: &mut HeroKitContext<'_, '_>, center: Position, pool: &mut SkaarfPool) {
+    if !pool.burning
+        && pool.last_flame.is_some()
+        && (ctx.tick - pool.arrives).is_multiple_of(CONTACT_DELAY)
+        && set_fire(pool, ctx.tick)
+    {
+        explode(ctx, center, *pool);
+    }
     if ctx.tick < pool.next_tick {
         return;
     }

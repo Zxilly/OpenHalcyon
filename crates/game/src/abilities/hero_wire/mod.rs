@@ -7227,13 +7227,15 @@ fn collect_event_frames(
                     } else {
                         &mut frames.cast_and_launch
                     };
-                    delivery.push((
-                        TargetedDelivery::VisibleTo {
-                            source: buff.target,
-                            target: (source != buff.target).then_some(source),
-                        },
-                        batch,
-                    ));
+                    let audience = TargetedDelivery::VisibleTo {
+                        source: buff.target,
+                        target: (source != buff.target).then_some(source),
+                    };
+                    if def == BuffDefinition::SkaarfBurn {
+                        skaarf::push_burn(&mut frames, audience, batch);
+                    } else {
+                        delivery.push((audience, batch));
+                    }
                 }
             }
             Event::Combat(CombatEvent::BuffUpdated {
@@ -7249,7 +7251,7 @@ fn collect_event_frames(
                     && let Some(pair) =
                         skaarf::refresh(state, (target, instance), world.tick, seconds)
                 {
-                    frames.impact_and_cleanup.push((pair.0, vec![pair.1]));
+                    skaarf::push_burn(&mut frames, pair.0, vec![pair.1]);
                     continue;
                 }
                 if state
