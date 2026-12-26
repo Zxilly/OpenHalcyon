@@ -157,6 +157,83 @@ class AralWireTests(unittest.TestCase):
                            (1500, step, 6., 5.86), (1500, 1., 6., 5.53)]:
             self.assertFalse(e.landing(a, t, 1.5, x, 2., d))
 
+    def test_sight_anchor_requires_hidden_enemy_and_viewer_sight_gain(self):
+        from verify_wire_contract import AralEvidence, MATCH_VIEWER, ARAL_MODE, OP_MATCH_SETTINGS
+        for side, hidden, viewer, mask, expected in [
+            (2, 0, 1, 1, True), (1, 0, 1, 1, False), (2, 1, 1, 1, False),
+            (2, 0, 2, 1, False), (2, 0, 1, 0, False),
+        ]:
+            records = [(0, 0., OP_MATCH_SETTINGS, MATCH_VIEWER.pack(1500, ARAL_MODE, 1)), self.scene,
+                       (0, 0., 0x03F3, hero(245, 1501, side, 17)),
+                       (0, .5, 0x042B, struct.pack(">I4B", 1501, 1, 1, hidden, 0)),
+                       (0, 1., 0x042E, struct.pack(">Iff", 1501, 1., 2.)),
+                       (0, 1., 0x042B, struct.pack(">I4B", 1501, viewer, 1, 4, mask))]
+            e = AralEvidence(records, {})
+            for i in range(5):
+                e.observe(records, i)
+            self.assertEqual(e.sight_anchor(records, 4), expected)
+
+    def test_chase_stop_needs_matching_face_swing_and_both_reveals(self):
+        for x, target, selector, df, expected in [
+            (1., 1501, 11, 66, True), (1.1, 1501, 11, 66, False), (1., 1500, 11, 66, False),
+            (1., 1501, 3, 66, False), (1., 1501, 11, 61, False),
+        ]:
+            e, r = self.evidence(256, [
+                (1., 0x03FB, struct.pack(">IfffB", 1500, 1., 0., 2., 0)),
+                (1., 0x03FA, struct.pack(">IIfff", 1500, 1501, x, 0., 2.)),
+                (1., 0x0415, struct.pack(">IIB", 1500, target, selector)),
+                (1., 0x043E, self.grant(1500, 1500, 61, 2.2)),
+                (1., 0x043E, self.grant(1500, 1500, df, 2.2, 43)),
+            ])
+            self.assertEqual(e.attack_stop(r, 1), expected)
+
+    def test_alpha_followup_needs_slow_on_play_target(self):
+        for target, df, expected in [(1501, 691, True), (1500, 691, False), (1501, 690, False)]:
+            e, r = self.evidence(268, [
+                (1., 0x0415, struct.pack(">IIB", 1500, 1501, 3)),
+                (1., 0x042E, struct.pack(">Iff", 1500, 0., 1.)),
+                (1., 0x043E, self.grant(1500, 1500, 61, 2.2)),
+                (1., 0x043E, self.grant(1500, 1500, 66, 2.2, 43)),
+                (1., 0x0445, struct.pack(">II", 1500, 12)),
+                (1., 0x043E, self.grant(target, 1500, df, 1.5, 44)),
+            ])
+            self.assertEqual(e.attack_anchor(r, 2), expected)
+
+    def test_polite_company_requires_the_allied_speed_and_health_grants(self):
+        for team, speed, df, expected in [(1, 3.1, 632, True), (2, 3.1, 632, False),
+                                           (1, -1., 632, False), (1, 3.1, 631, False)]:
+            e, _ = self.evidence(279, [
+                (0., 0x03F3, hero(279, 1500, 1, 16)),
+                (0., 0x03F3, hero(245, 1501, team, 17)),
+                (1., 0x041C, struct.pack(">IIf4B", 1501, 0xffffffff, speed, 18, 1, 0, 0)),
+                (1., 0x043E, self.grant(1501, 1500, df, 2.)),
+                (1., 0x043E, self.grant(1501, 1501, 21, 2., 43)),
+            ])
+            self.assertEqual(bool(e.sprints[1501]), expected)
+
+    def test_bounce_landing_requires_an_exact_in_flight_position(self):
+        anchor = (1., 0x042E, struct.pack(">Iff", 1500, 0., 0.))
+        e, _ = self.evidence(273, [
+            (1., 0x0403, struct.pack(">IffffB", 1500, 20., 9., 0., 0., 1)), anchor,
+            (1., 0x0402, struct.pack(">IffI", 1500, 10., 4.5, 1)), anchor,
+        ])
+        for end, prior, ok in [(1.5, (5., 0.), True), (1.5, (4., 0.), False),
+                               (1.5, (5., .1), False), (1.25, (5., 0.), False)]:
+            self.assertEqual(e.landing(1500, 1.25, end, 9., 0., 4., prior), ok)
+
+    def test_delayed_control_owns_only_its_exact_third_origin(self):
+        anchor = (2., 0x042E, struct.pack(">Iff", 2001, 1., 2.))
+        for source, hold, x, expected in [(1500, .5, 1., True), (1501, .5, 1., False),
+                                         (1500, .6, 1., False), (1500, .5, 1.1, False)]:
+            e, r = self.evidence(440, [
+                (2., 0x0403, struct.pack(">IffffB", 2001, 30., 4., 0., 2., 1)), anchor,
+                (2., 0x0402, struct.pack(">IffI", 2001, 10., 1., 1)), anchor,
+                (2., 0x043E, self.grant(2001, 1500, 34, .1)),
+                (2., 0x043F, self.grant(2001, source, 23, .1, 43) + struct.pack(">Hf12x", 1, hold)),
+                (2., 0x042E, struct.pack(">Iff", 2001, x, 2.)),
+            ])
+            self.assertEqual(e.delayed_origin(r, 7), expected)
+
     def test_only_independent_minion_actions_share_a_fix(self):
         anchor = (2., 0x042E, struct.pack(">Iff", 2001, 1., 2.))
         slide = (2., 0x0403, struct.pack(">IffffB", 2001, 15., 6., 0., 2., 1))
@@ -291,6 +368,53 @@ class AralWireTests(unittest.TestCase):
             ])
             e.marked_hit(r, 5, None)
             self.assertEqual((1500, 1501, 1.3) in e.resonance, ok)
+
+    def test_barrier_award_after_countdown_still_needs_live_original_and_damage(self):
+        for duration, delta, origin, expected in [(4., 2., 1500, 1), (3., 2., 1500, 0),
+                                                  (4., 1., 1500, 0), (4., 2., 1501, 0)]:
+            e, _ = self.evidence(258, [
+                (1., 0x043E, self.grant(1500, 1500, 347, duration)),
+                (2., 0x0441, struct.pack(">IIf", 1500, 42, delta)),
+                (3., 0x041E, self.hit(1501, origin, -60.)),
+                (3., 0x041D, struct.pack(">IfBBBx", 1500, 10., 4, 0, 1)),
+                (3., 0x0441, struct.pack(">IIf", 1500, 42, 4.)),
+            ])
+            self.assertEqual(e.refreshes[347], expected)
+
+    def test_ion_cannon_requires_its_warning_clock_and_blast_geometry(self):
+        for start, owner, instance, x, expected in [(1., 1500, 42, 2., True),
+                (1.5, 1500, 42, 2., False), (1., 1501, 42, 2., False),
+                (1., 1500, 41, 2., False), (1., 1500, 42, 6., False)]:
+            close = struct.unpack(">f", struct.pack(">f", start + 1.3))[0]
+            e, r = self.evidence(261, [
+                (start, 0x0416, struct.pack(">IfffB", 1500, 0., 0., 0., 3)),
+                (start, 0x03F2, self.spawn(264, owner)),
+                (start, 0x043E, self.grant(4000, 1500, 594, 1.3)),
+                (close, 0x0445, struct.pack(">II", 4000, instance)),
+                (close, 0x040B, struct.pack(">I", 4000)),
+                (4., 0x041E, self.hit(1501, 1500, -400.)),
+            ])
+            e.spell_contact(r, 6, (x, 0.))
+            self.assertEqual(bool(e.ion_hits), expected)
+
+    def test_glimmer_splash_requires_primary_pair_leech_geometry_and_detonation(self):
+        from verify_wire_contract import AralEvidence
+        t = struct.unpack(">f", struct.pack(">f", 1.05))[0]
+        for pid, word, heal, pos, expected in [
+            (3000, 5, 15., (3., .5), True), (3001, 5, 15., (3., .5), False),
+            (3000, 10, 15., (3., .5), False), (3000, 5, 10., (3., .5), False),
+            (3000, 5, 15., (3., 1.1), False), (3000, 5, 15., (4.1, 0.), False),
+        ]:
+            rows = [self.scene]
+            for target, code, kind in [(2001, word, 0), (2001, 10, 1), (1501, 10, 1)]:
+                rows.append((0, t, 0x041E, self.hit(target, 1500, -100., code, kind)))
+                rows.append((0, t, 0x041E, self.hit(1500, 0xffffffff, heal, 5, 0)))
+            rows.append((0, t, 0x0410, struct.pack(">I3fB", pid, 1., .5, 0., 1)))
+            e = AralEvidence(rows, {1500: 267, 1501: 245, 2001: 287})
+            e.arrows[3000] = 1500, 1., 0., 0., 1., 0.
+            e.spell_contact(rows, 5, pos)
+            e.short_shot(rows, 7)
+            self.assertEqual(bool(e.arrow_hits), expected)
 
     def test_short_directional_pair_requires_an_earlier_matching_arrow(self):
         for start, pid, word, expected in [(1., 3000, 5, True), (1.05, 3000, 5, False),
@@ -2428,7 +2552,7 @@ class RangedBonusTests(unittest.TestCase):
 
     def test_aral_karas_gust_cannot_excuse_an_extra_basic_bonus(self):
         # 1107a107, 713.35..714.45. Actual directed flight and target fix.
-        def replay(skip=None, mutate=None, extra=None):
+        def replay(skip=None, mutate=None, extra=None, launch=0x040F):
             rows = [
                 AralWireTests.scene[1:],
                 (0., 0x03F3, hero(926, 1503, 1, 19)),
@@ -2436,7 +2560,7 @@ class RangedBonusTests(unittest.TestCase):
                 (713.35, 0x0416, bytes.fromhex("000005dfc1e3991c3d192e1f40b11bc0000000000000")),
                 (713.35, 0x042E, bytes.fromhex("000005dfc218379340b273170000")),
                 (713.35, 0x043E, bytes.fromhex("000005df000005df406600006caa003d000000000000")),
-                (713.65, 0x040F, bytes.fromhex(
+                (713.65, launch, bytes.fromhex(
                     "000010afb3858017c21837933d192e1f40b273173f7fff60bb8f1bbd3f7fff60bb8efd330000000000e213130000")),
                 (714., 0x042E, bytes.fromhex("000005e0c1e3991c40b11bc00000")),
                 (714.05, 0x0415, bytes.fromhex("000005df000005e0090000000000")),
@@ -2466,6 +2590,7 @@ class RangedBonusTests(unittest.TestCase):
             with self.subTest(mutate=change):
                 self.check_bonus(replay(mutate=change), 1)
         self.check_bonus(replay(extra=(0x041E, AralWireTests.hit(1504, 1503, -70.))), 1)
+        self.check_bonus(replay(launch=0x040E), 1)
         self.check_bonus(replay(extra=(0x0410, struct.pack(">I3fB", 4271, -28., 0., 5., 1))), 1)
 
     def landing_replay(self, template, records):
