@@ -185,6 +185,21 @@ impl Room<'_> {
             cmd = Command::Stop;
         }
 
+        // A last-hit opportunity can open on the final windup tick.
+        // Finish a committed hit on a hero before turning to farm.
+        if !urgent_move
+            && self.is_5v5_enabled()
+            && self.entities.combat_clock(i).swinging()
+            && let (Command::Attack(id), Command::Attack(next)) = (prev_order, cmd)
+            && let (Some(target), Some(other)) = (self.index(id), self.index(next))
+            && self.entities[target].kind == Kind::Hero
+            && self.entities[other].kind != Kind::Hero
+            && self.bot_can_target(hero_team, target)
+            && !self.point_inside_undefended_enemy_turret(hero_team, self.entities.position(target))
+        {
+            cmd = prev_order;
+        }
+
         let final_heading = order_heading(self, cmd);
         if let Some(live_bb) = self.state.bot_brains.blackboard_mut(actor_id) {
             if matches!(cmd, Command::MoveTo(_))

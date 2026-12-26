@@ -643,6 +643,32 @@ mod tests {
     use halcyon_data::BotDifficulty;
 
     #[test]
+    fn rise_bot_finishes_a_live_melee_swing_before_retargeting() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(1, 10, data).unwrap();
+        world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        world.select_hero(0, "Grumpjaw", data).unwrap();
+        world.tick = 30 * TICK_HZ;
+        for (i, x) in [(0, 0.), (1, 2.), (2, 1.)] {
+            world.entities[i].team = u8::from(i != 0);
+            world.entities.set_position(i, Position { x, y: 0. });
+            world.entities[i].bot = false;
+        }
+        world.entities.set_ability_ranks(0, [0; 3]);
+        world.entities[2].kind = Kind::Minion;
+        world.entities.set_hp(2, 1.);
+        world.step();
+        let first = world.entities[1].id;
+        let next = world.entities[2].id;
+        world.entities.set_order(0, Command::Attack(first));
+        let played = world.tick;
+        world.entities.combat_clock_mut(0).attempt = Some(crate::combat::Attempt::Melee { played });
+        assert_eq!(world.modern_hero_policy_order(0).0, Command::Attack(first));
+        world.entities.combat_clock_mut(0).interrupt_attack();
+        assert_eq!(world.modern_hero_policy_order(0).0, Command::Attack(next));
+    }
+
+    #[test]
     fn bot_drivers_do_not_start_combat_during_native_prep() {
         let data = halcyon_data::GameData::builtin();
         let mut fold = World::from_data(3, 6, data).unwrap();
