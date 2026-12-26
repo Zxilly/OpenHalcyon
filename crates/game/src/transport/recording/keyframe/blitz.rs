@@ -4,8 +4,8 @@ use super::{ActiveBuff, Batch, BlitzInventory, Room, messages};
 use crate::replication::hero_progress::ATTRIBUTE_MAX_ALT_HP;
 use halcyon_protocol::{
     ActorResource, AttributeChange, BuffApplication, BuffDefinition, DestroyEntityBody,
-    GrantAbilityBody, HeroDeathState, HeroSpawnBody, ItemStacks, LevelUpBody, Message, Opcode,
-    ResourceChange,
+    GrantAbilityBody, HeroDeathState, HeroSpawnBody, ItemStacks, LevelUpBody, Message,
+    ModifyAbilityChargesBody, Opcode, ResourceChange,
 };
 use halcyon_sim::NativeItemStat;
 use std::collections::{BTreeMap, BTreeSet};
@@ -103,16 +103,19 @@ fn apply_pool_resource(body: &mut HeroSpawnBody, change: ResourceChange) {
     }
 }
 
+fn ability_index(body: &HeroSpawnBody, selector: u32) -> Option<usize> {
+    let count = (body.ability_count as usize).min(body.ability_slots.len());
+    body.ability_slots[..count]
+        .iter()
+        .position(|&slot| slot == selector)
+}
+
 /// Mirror `0x043A GrantAbility` (`0xc02fa4` -> `0xc5134c`) on an observed Blitz hero declaration.
 fn apply_grant_ability(body: &mut HeroSpawnBody, operand: u32) {
     if body.skill_points <= 0.0 {
         return;
     }
-    let count = (body.ability_count as usize).min(body.ability_slots.len());
-    let Some(slot_index) = body.ability_slots[..count]
-        .iter()
-        .position(|&slot| slot == operand)
-    else {
+    let Some(slot_index) = ability_index(body, operand) else {
         return;
     };
     let next_rank = body.ability_levels[slot_index] + 1;
@@ -203,6 +206,22 @@ impl Recording {
                         && let Some(body) = self.declarations.get_mut(&grant.actor)
                     {
                         apply_grant_ability(body, grant.operand);
+                    }
+                }
+                Some(Opcode::ModifyAbilityCharges) => {
+                    // 0xc53bfc indexes the native selector, not the 03F3 array.
+                    // Only carry counts this seat actually received into fog.
+                    if let Ok(change) = ModifyAbilityChargesBody::read_exact_or_padded(&row.body)
+                        && let Some(body) = self.declarations.get_mut(&change.owner)
+                        && let Some(index) = ability_index(body, change.ability_slot)
+                    {
+                        let count = &mut body.ability_cooldown_flags[index];
+                        let next = if change.mode == 0 {
+                            u32::from(*count).saturating_add_signed(change.operand as i32)
+                        } else {
+                            change.operand
+                        };
+                        *count = u8::try_from(next).unwrap_or(u8::MAX);
                     }
                 }
                 _ => {}
@@ -571,6 +590,39 @@ mod tests {
             ((masked.max_hp + masked.max_hp_bonus) * (1.0 + masked.max_hp_pct)) >= masked.hp,
             "restored masked max_hp must cover observed HP so subsequent 0x041E heals are not clamped"
         );
+    }
+
+    #[tokio::test]
+    async fn masked_blitz_seek_uses_only_witnessed_mortar_counts() {
+        let (_, _, shared, _rx, opening) = confirm_seeded_solo_room(
+            "blitz_bots_solo",
+            Some(["Churnwalker", "Baron", "Grace", "Malene", "Reim", "Varya"]),
+            None,
+            Some(0x5eed_0003),
+        );
+        let mut room = shared.lock().unwrap();
+        let mut recording = Recording::default();
+        recording.begin_scene(&opening);
+        let actor = 1501;
+        assert_eq!(hero(&opening, actor).unwrap().ability_slots, [1, 2, 3]);
+        room.world.entities.set_ability_ranks(1, [1, 0, 0]);
+        let snapshot = Snapshot::capture(&room, 0, room.world.tick);
+        assert!(!snapshot.visible.contains(&actor));
+        let counts = |recording: &Recording| {
+            let out = snapshot.render_recorded(&Effects::default(), &[], Some(recording));
+            hero(&out, actor).unwrap().ability_cooldown_flags
+        };
+        assert_eq!(counts(&recording), [0; 3]);
+        for (mode, operand, expected) in [(1, 2, 2), (0, u32::MAX, 1), (1, 0, 0)] {
+            recording.observe(&[ModifyAbilityChargesBody {
+                owner: actor,
+                ability_slot: 1,
+                operand,
+                mode,
+            }
+            .encode_padded()]);
+            assert_eq!(counts(&recording), [expected, 0, 0]);
+        }
     }
 
     #[tokio::test]

@@ -2536,6 +2536,21 @@ fn multiple_charges(world: &World, actor: u32, slot: AbilitySlot) -> bool {
         .is_some_and(|capacity| capacity > 1)
 }
 
+fn sends_charge_updates(
+    world: &World,
+    actor: halcyon_sim::ActorView<'_>,
+    slot: AbilitySlot,
+    spec: &SlotWireSpec,
+) -> bool {
+    // Rise c65272bb has no 0429 for Baron. Blitz declares the two
+    // Ability__Baron__A charges on selector 1 and needs explicit counts
+    // for both release and reload, independent of the 586 tube visual.
+    let blitz_mortar = actor.type_id == EntityTemplate::Baron.as_raw()
+        && slot == AbilitySlot::A
+        && world.blitz_state().is_some();
+    (spec.has_charges || blitz_mortar) && multiple_charges(world, actor.id, slot)
+}
+
 /// Use the active cooldown, including item and talent adjustments. Fall
 /// back to the rank table for a cast without a running simulation timer.
 fn effective_wire_cooldown(
@@ -4398,8 +4413,8 @@ fn collect_cast_release_followup(
     let cd_seconds =
         effective_wire_cooldown(world, source, actor.type_id, slot, cast_form, rank, tick);
     let caster_wire = u32::from(wire_id(source));
-    let ammo_now = (slot_spec.has_charges && multiple_charges(world, source, slot))
-        .then(|| world.kit_ammo(source, slot));
+    let ammo_now =
+        sends_charge_updates(world, actor, slot, slot_spec).then(|| world.kit_ammo(source, slot));
     let primary_selector =
         catalog::primary_selector(actor.type_id, slot).unwrap_or(sim_slot_idx(slot) as u8);
     let range = world
@@ -4864,6 +4879,8 @@ fn collect_cast_release_followup(
         return;
     }
 
+    // Keep the mortar's cooldown, energy, tube marker and launch contiguous.
+    let before_cooldown = batch.len();
     // 5. Recast override lifecycle & cooldown emission (`0x041A`/`0x041B`/`0x0428`).
     if recast_active {
         // Warhawk can aim multiple missiles in a single window. An intermediate
@@ -4961,11 +4978,13 @@ fn collect_cast_release_followup(
         let suppress_kestrel_cast_decrement =
             actor.type_id == EntityTemplate::Kestrel.as_raw() && slot == AbilitySlot::A;
         if !suppress_kestrel_cast_decrement && prev != Some(ammo) {
-            batch.push(packets::modify_charges(
-                caster_wire,
-                u32::from(primary_selector),
-                u32::from(ammo),
-            ));
+            let update =
+                packets::modify_charges(caster_wire, u32::from(primary_selector), u32::from(ammo));
+            if actor.type_id == EntityTemplate::Baron.as_raw() && slot == AbilitySlot::A {
+                batch.insert(before_cooldown, update);
+            } else {
+                batch.push(update);
+            }
         }
     }
 
@@ -5324,8 +5343,7 @@ fn collect_housekeeping(
         }
         if let Some(profile) = hero_wire_profile(e.type_id) {
             for slot in ALL_SLOTS {
-                if profile.slot(data_slot(slot), 0).has_charges
-                    && multiple_charges(world, e.id, slot)
+                if sends_charge_updates(world, e, slot, profile.slot(data_slot(slot), 0))
                     && let Some(sel) = catalog::primary_selector(e.type_id, slot)
                 {
                     let slot_idx = sim_slot_idx(slot) as u8;
