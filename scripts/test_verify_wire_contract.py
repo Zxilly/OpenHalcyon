@@ -22,6 +22,39 @@ from verify_wire_contract import (
 
 
 class FoldBindingTests(unittest.TestCase):
+    def test_ribbon_requires_the_aimed_victim_root_and_exact_first_step_detonation(self):
+        from verify_wire_contract import binary32, ribbon_landing
+
+        # Fold R9 +401. As in retail 8454884c #18244 and #18302..03,
+        # match the directional ID across the crystal hit and detonation.
+        rows = [
+            (50, 503.6, 0x42e, bytes.fromhex("0000107d420bebea4205cd15")),
+            (50, 504.05, 0x416, bytes.fromhex("000005e1420bebea3be7a8f84205cd1500")),
+            (50, 504.3, 0x40f, bytes.fromhex("000011c53e3270a0420b4b980000000042014f14"
+                                            "3e0d631b3f7d8c4c3e0d631b3f7d8c4c41400000004c1616")),
+            (50, 504.35, 0x40d, bytes.fromhex("000011c72bd51ff70000000000441616420000000000")),
+            (50, 504.35, 0x43e, bytes.fromhex("0000107d000005e13c00000036e20061")),
+            (50, 504.35, 0x41e, bytes.fromhex("0000107d000005e1c2cd199a000a0100000000000000")),
+            (50, 504.35, 0x410, bytes.fromhex("000011c5420ba06d3f0000004203af9801")),
+        ]
+        rows = [(ci, binary32(t), op, b) for ci, t, op, b in rows]
+        self.assertTrue(ribbon_landing(rows, 5, 22))
+        self.assertFalse(ribbon_landing(rows, 5, 21))
+        for i, offsets in [(0, [3, 7]), (1, [3, 7, 16]), (2, [3, 7, 8, 20, 36, 41, 42, 43]),
+                           (3, [3]), (4, [3, 7, 8, 15]), (5, [3, 7, 13, 14]), (6, [3, 7, 15, 16])]:
+            for offset in offsets:
+                changed = rows.copy()
+                ci, t, op, body = rows[i]
+                bad = bytearray(body)
+                bad[offset] ^= 2 if i == 3 else 1
+                changed[i] = ci, t, op, bad
+                self.assertFalse(ribbon_landing(changed, 5, 22), (i, offset))
+        for i in (1, 2, 4, 6):
+            changed = rows.copy()
+            ci, t, op, body = rows[i]
+            changed[i] = ci, t - .05, op, body
+            self.assertFalse(ribbon_landing(changed, 5, 22), i)
+
     def test_shin_slow_requires_matching_caster_rank_and_timer(self):
         body = bytearray(HERO_RANKS_OFFSET + 12)
         for rank, duration, strength in [(1, 3., .3), (4, 3., .375), (5, 3.5, .4)]:
@@ -210,6 +243,43 @@ class AralWireTests(unittest.TestCase):
             hits, heals = sigil_payments(rows, {1500: 269}, lambda _: False, set())
             self.assertFalse(hits)
             self.assertEqual(heals, set() if change else {len(rows)-4}, change)
+
+    def test_idle_terminal_sigil_needs_two_measured_pulses_and_unchanged_healing_stats(self):
+        from verify_wire_contract import sigil_payments
+
+        # ff8a37e1 #77815..22. The earlier child's formatter measures
+        # 13.75 HP per sample. The second field has only enemy contacts.
+        for change in ("", "mode", "marker", "single", "rank", "health", "gap", "cost", "amount", "handle"):
+            first = self.sigil_rows(change if change == "marker" else "", rise=False)
+            marker = next(i for i, row in enumerate(first) if row[2] == 0x43f)
+            pulse = first[marker-1:marker+1]
+            for n in range(29 if change == "single" else 28, 30):
+                t = self.at_tick(20+2*n)
+                at = next(i for i, row in enumerate(first) if row[1] == t)
+                first[at:at] = [(ci, t, op, b) for ci, _, op, b in pulse]
+            if change == "rank":
+                first.append((0, 4.5, 0x43a, struct.pack(">II", 1500, 0)))
+            if change == "health":
+                first.append((0, 4.5, 0x41c, struct.pack(">IIf4B", 1500, 1, 50., 0, 1, 0, 0)))
+            second = self.sigil_rows(change if change in ("amount", "handle") else "", rise=False)
+            for ci, t, op, body in second[2:]:
+                if op == 0x43f or (op == 0x41e and struct.unpack_from(">f", body, 8)[0] > 1):
+                    continue
+                if op == 0x41d:
+                    if t == self.at_tick(32) and change == "gap":
+                        continue
+                    if t == self.at_tick(82):
+                        if change != "cost":
+                            body = struct.pack(">If4B", 4000, -25/3, 0, 0, 1, 0)
+                    else:
+                        first.append((ci, self.at_tick(round(t*20)+100), 0x41e, self.hit(1501, 1500, -10.)))
+                if op == 0x3f2:
+                    body = body[:8] + struct.pack(">I", 4001) + body[12:]
+                elif body[:4] == struct.pack(">I", 4000):
+                    body = struct.pack(">I", 4001) + body[4:]
+                first.append((ci, self.at_tick(round(t*20)+100), op, body))
+            _, heals = sigil_payments(first, {1500: 269}, lambda _: False, set(), aral=change != "mode")
+            self.assertEqual(len(first)-4 in heals, not change, change)
 
     def test_bloodsong_requires_two_stat_layers_and_exact_adjacent_payment(self):
         from verify_wire_contract import AralEvidence
@@ -634,6 +704,30 @@ class AralWireTests(unittest.TestCase):
                 other = AralEvidence(r[1:], e.templates)
                 self.assertFalse(other.face_anchor(r, 2) or other.cast_anchor(r, 2))
 
+    def test_aral_correction_tracks_only_live_self_departure_grants(self):
+        # Respawn pulses game 0 #12340, platform b98d3255 #3050.
+        def drift(definition, duration, distance, *, source=1500, instance=42, cancel=False):
+            actor = bytearray(hero(245, 1500, 1, 16))
+            struct.pack_into(">f", actor, HERO_MOVE_SPEED_OFFSET, 4.)
+            data = frame(*self.scene[1:]) + frame(0., 0x3f3, actor)
+            data += frame(2., 0x43e, self.grant(1500, source, definition, duration, instance))
+            if cancel:
+                data += frame(2., 0x445, struct.pack(">II", 1500, instance))
+            data += frame(2., 0x3f8, struct.pack(">Bff", 16, 20., 0.))
+            data += frame(3., 0x42e, struct.pack(">Iff", 1500, distance, 0.))
+            with TemporaryDirectory() as tmp:
+                path = Path(tmp) / "aral.vgr"
+                path.write_bytes(data)
+                return verify_replay(path)["checks"]["hero_no_oscillation_or_large_042e_drift"]["pass"]
+
+        for definition, duration, distance in [(253, 5., 5.845), (254, 20., 7.9)]:
+            self.assertTrue(drift(definition, duration, distance))
+            self.assertFalse(drift(definition, duration, distance + 1.5))
+            self.assertFalse(drift(definition, duration, distance, cancel=True))
+            self.assertFalse(drift(definition, duration, distance, source=1501))
+            self.assertFalse(drift(definition, duration, distance, instance=0))
+            self.assertFalse(drift(definition, duration + 1., distance))
+
     def test_platform_tail_is_local_decaying_and_does_not_stack(self):
         for source, duration, distance in [(1500, 20., 2.5), (1501, 20., 0.), (1500, 21., 0.)]:
             grant = self.grant(1500, source, 254, duration)
@@ -756,6 +850,42 @@ class AralWireTests(unittest.TestCase):
                 (1., 0x043E, self.grant(1501, 1501, 21, 2., 43)),
             ])
             self.assertEqual(bool(e.sprints[1501]), expected)
+
+    def test_alpha_charge_needs_the_timed_grant_and_measured_midpoint(self):
+        # ff8a37e1 #10507..09. The mode-zero charge lasts four ticks.
+        def check(*, template=268, source=1500, definition=693, duration=.2, speed=50.,
+                  anchor=1500, mode=0, prior=5., end=10., tick=22):
+            e, _ = self.evidence(template, [
+                (1., 0x43e, self.grant(1500, source, definition, duration)),
+                (1., 0x403, struct.pack(">IffffB", 1500, speed, 10., 0., 0., mode)),
+                (1., 0x42e, struct.pack(">Iff", anchor, 0., 0.)),
+            ])
+            return e.landing(1500, self.at_tick(tick), 1.5, end, 0., end-prior, (prior, 0.))
+
+        self.assertTrue(check())
+        for change in (dict(template=440), dict(source=1501), dict(definition=692), dict(duration=.25),
+                       dict(speed=49.), dict(anchor=1501), dict(mode=1), dict(prior=4.9),
+                       dict(end=10.1), dict(tick=21), dict(tick=24)):
+            self.assertFalse(check(**change), change)
+
+    def test_kick_route_needs_paired_anchors_lock_and_own_interruption(self):
+        # b98d3255 #27476..80. The new route has a separate lock.
+        def check(*, template=440, speed=30., anchor=0., lock=.1, source=1500,
+                  interrupt=1501, definition=19, instance=43):
+            e, rows = self.evidence(template, [
+                (1., 0x403, struct.pack(">IffffB", 1501, speed, 3., 0., 0., 1)),
+                (1., 0x42e, struct.pack(">Iff", 1501, 0., 0.)),
+                (1., 0x402, struct.pack(">IffI", 1501, 10., 1., 1)),
+                (1., 0x42e, struct.pack(">Iff", 1501, anchor, 0.)),
+                (1., 0x43e, self.grant(1501, source, 34, lock)),
+                (1., 0x43e, self.grant(1501, interrupt, definition, .5, instance)),
+            ])
+            return e.kick_replaces_dash(rows, 6)
+
+        self.assertTrue(check())
+        for change in (dict(template=268), dict(speed=29.), dict(anchor=.1), dict(lock=.2),
+                       dict(source=1501), dict(interrupt=1500), dict(definition=20), dict(instance=42)):
+            self.assertFalse(check(**change), change)
 
     def test_bounce_landing_requires_an_exact_in_flight_position(self):
         anchor = (1., 0x042E, struct.pack(">Iff", 1500, 0., 0.))
@@ -1867,6 +1997,30 @@ class SkyeVolleyTests(unittest.TestCase):
 
 
 class SkaarfBurnTests(unittest.TestCase):
+    def test_fold_burn_needs_successive_live_goop_contacts(self):
+        # Retail 2becf48d #4565..66, #4621..22, #4670. Fold sends
+        # each same-target pair in slow, burn order.
+        def audit(*, target=1501, source=1504, duration=4., slow=.4, instance=44,
+                  refresh=11.2, pulse=15., word=16, first=True):
+            grant = AralWireTests.grant
+            data = frame(0., 0x3f3, hero(255, 1504, 1, 20))
+            data += frame(0., 0x3f3, hero(257, 1501, 2, 17))
+            data += frame(10., 0x430, struct.pack(">II6x", 1504, 1501))
+            if first:
+                data += frame(11., 0x43e, grant(1501, 1504, 489, .4, 41))
+                data += frame(11., 0x43e, grant(1501, 1504, 493, 4., 42))
+            data += frame(refresh, 0x43e, grant(target, source, 489, slow, 43))
+            data += frame(refresh, 0x43f, grant(1501, 1504, 493, duration, instance) + bytes(18))
+            data += frame(pulse, 0x41e, AralWireTests.hit(1501, 1504, -14.625, word))
+            result = replay_chunks(data, source="manifest:standard_bots_solo")
+            return result["checks"]["no_dead_hero_actions"]["pass"]
+
+        self.assertTrue(audit())
+        for change in (dict(target=1500), dict(source=1501), dict(duration=4.5), dict(slow=.5),
+                       dict(instance=41), dict(refresh=11.25), dict(pulse=15.3), dict(word=10),
+                       dict(first=False)):
+            self.assertFalse(audit(**change), change)
+
     CONTACT = "000a0100"
     BURN = "00100100"
 
