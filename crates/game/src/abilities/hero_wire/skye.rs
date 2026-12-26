@@ -476,10 +476,51 @@ struct Projection<'a> {
     frames: &'a mut AbilityTickFrames,
 }
 
+enum LockUpdate {
+    Unconditional,
+    Refresh {
+        indicator: u32,
+        mark: u32,
+        seconds: f32,
+    },
+    End {
+        indicator: u32,
+    },
+}
+
 impl Projection<'_> {
-    fn target(&mut self, source: u32, target: u32, recipient: Recipient, messages: Vec<Message>) {
+    // A hidden target can receive a lock in the simulation while the viewer
+    // gets only Skye's own markers. The permanent 603 identifies the pair,
+    // including across refreshes that carry fresh 602 application IDs.
+    fn witnessed(&self, seat: usize, target: u32, indicator: u32) -> bool {
+        if self.views[seat]
+            .mirror
+            .get(target)
+            .is_some_and(|actor| actor.active_buffs.contains_key(&indicator))
+        {
+            return true;
+        }
+        // The first grant and a retarget may share one frame.
+        let actor = u32::from(wire_id(target));
+        self.frames.impact_and_cleanup.iter().any(|(route, batch)| {
+            *route == TargetedDelivery::PrivateSeat(seat)
+                && batch.iter().any(|message| {
+                    matches!(message.fields(), Ok(halcyon_protocol::Fields::BuffApplication(app))
+                        if app.prefix.target == actor && app.prefix.instance == indicator)
+                })
+        })
+    }
+
+    fn target(
+        &mut self,
+        source: u32,
+        target: u32,
+        recipient: Recipient,
+        messages: Vec<Message>,
+        update: LockUpdate,
+    ) {
         match recipient {
-            Recipient::Unit => self.emit(source, target, messages),
+            Recipient::Unit => self.emit(source, target, messages, update),
             Recipient::Mine(slot) => self.frames.impact_and_cleanup.push((
                 TargetedDelivery::DeclaredChild {
                     slot,
@@ -491,7 +532,7 @@ impl Projection<'_> {
         }
     }
 
-    fn emit(&mut self, source: u32, recipient: u32, messages: Vec<Message>) {
+    fn emit(&mut self, source: u32, recipient: u32, messages: Vec<Message>, update: LockUpdate) {
         let target = (recipient != source).then_some(recipient);
         for (seat, view) in self.views.iter().enumerate() {
             let Some(viewer) = self.world.entities.get(seat) else {
@@ -506,9 +547,39 @@ impl Projection<'_> {
                     })
             };
             if known(source) && target.is_none_or(known) {
+                let batch = match update {
+                    LockUpdate::End { indicator }
+                        if !self.witnessed(seat, recipient, indicator) =>
+                    {
+                        continue;
+                    }
+                    LockUpdate::Refresh {
+                        indicator,
+                        mark,
+                        seconds,
+                    } if !self.witnessed(seat, recipient, indicator) => vec![
+                        apply(
+                            source,
+                            recipient,
+                            mark,
+                            Def::SkyeLockedOnTarget,
+                            seconds,
+                            false,
+                        ),
+                        apply(
+                            source,
+                            recipient,
+                            indicator,
+                            Def::SkyeHardLockIndicator,
+                            -1.,
+                            false,
+                        ),
+                    ],
+                    _ => messages.clone(),
+                };
                 self.frames
                     .impact_and_cleanup
-                    .push((TargetedDelivery::PrivateSeat(seat), messages.clone()));
+                    .push((TargetedDelivery::PrivateSeat(seat), batch));
             }
         }
         self.frames
@@ -531,7 +602,15 @@ impl Projection<'_> {
             ends.push(cancel(old.target, old.target_mark.instance));
         }
         ends.push(cancel(old.target, old.indicator));
-        self.target(source, old.target, old.recipient, ends);
+        self.target(
+            source,
+            old.target,
+            old.recipient,
+            ends,
+            LockUpdate::End {
+                indicator: old.indicator,
+            },
+        );
     }
 
     fn clear(&mut self, source: u32, lock: Lock) {
@@ -548,7 +627,7 @@ impl Projection<'_> {
         if lock.strafe.until > self.world.tick {
             ends.push(cancel(source, lock.strafe.instance));
         }
-        self.emit(source, source, ends);
+        self.emit(source, source, ends, LockUpdate::Unconditional);
     }
 
     fn hit(
@@ -587,6 +666,11 @@ impl Projection<'_> {
                 seconds,
                 false,
             )],
+            refresh.map_or(LockUpdate::Unconditional, |active| LockUpdate::Refresh {
+                indicator: active.indicator,
+                mark: instance,
+                seconds,
+            }),
         );
         if let Some(previous) = old.filter(|l| l.target != target) {
             self.clear_target(source, previous);
@@ -607,6 +691,7 @@ impl Projection<'_> {
                     -1.,
                     false,
                 )],
+                LockUpdate::Unconditional,
             );
             id
         };
@@ -632,6 +717,7 @@ impl Projection<'_> {
                     false,
                 ),
             ],
+            LockUpdate::Unconditional,
         );
         state.skye.entry(source).or_default().lock = Some(Lock {
             target,
@@ -1045,6 +1131,7 @@ pub(super) fn collect(
                     cancel(source, pending.instance),
                     launch.jets(source, timer, tick, false),
                 ],
+                LockUpdate::Unconditional,
             );
         }
     }

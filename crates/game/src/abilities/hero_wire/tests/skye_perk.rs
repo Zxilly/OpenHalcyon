@@ -4,13 +4,21 @@ use crate::replication::{SeatTickFrame, npc_projectile};
 use halcyon_protocol::{BuffApplication, BuffPrefix};
 
 fn collect(room: &mut Room, events: &[Event]) -> AbilityTickFrames {
-    collect_tick_frames(
+    let frames = collect_tick_frames(
         &room.world,
         &mut room.ability_wire,
         &room.seats,
         &room.scene_views,
         events,
-    )
+    );
+    for (route, batch) in &frames.impact_and_cleanup {
+        if let TargetedDelivery::PrivateSeat(seat) = *route {
+            room.scene_views[seat]
+                .mirror
+                .observe_batch(batch, room.world.tick);
+        }
+    }
+    frames
 }
 
 fn messages(frames: &AbilityTickFrames, seat: usize) -> Vec<&Message> {
@@ -351,5 +359,96 @@ async fn suri_strike_updates_both_peers_only_when_it_shortens_forward_barrage() 
             }
         }
         assert_eq!(refunded, cast_a);
+    }
+}
+
+#[tokio::test]
+async fn hidden_lock_is_declared_on_first_visible_refresh_before_death_cleanup() {
+    for refresh in [false, true] {
+        let (shared, _owner, _ally, _enemy) =
+            setup_5v5_room_with_two_peers(EntityTemplate::Skye.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        let source = room.world.entities[0].id;
+        let target = room.world.entities[5].id;
+        let mut body = super::messages::hero_spawn_body(
+            Some(&room.world),
+            room.world.entities.view(5),
+            &room.picks,
+            None,
+        );
+        assert!(room.scene_views[1].release_effect(target));
+        let opening = collect(&mut room, &[mark(source, target, 9154, 5.)]);
+        let indicator = app(messages(&opening, 0)[1]).prefix.instance;
+        assert_eq!(messages(&opening, 1).len(), 2);
+        body.slot = 22;
+        room.scene_views[1].declarations(&[body.encode()]);
+        assert!(room.scene_views[1].knows(target));
+        room.world.tick += TICK_HZ;
+        if refresh {
+            let hit = collect(
+                &mut room,
+                &[CombatEvent::BuffUpdated {
+                    target,
+                    instance: 9154,
+                    remaining_seconds: Some(5.),
+                    stacks: None,
+                }
+                .into()],
+            );
+            let late = messages(&hit, 1);
+            assert_eq!(
+                late.iter()
+                    .map(|m| app(m).prefix.definition)
+                    .collect::<Vec<_>>(),
+                [602, 603, 601, 604]
+            );
+            assert_eq!(app(late[0]).prefix.instance, 9154);
+            assert_eq!(app(late[1]).prefix.instance, indicator);
+            assert_eq!(messages(&hit, 0).len(), 3);
+        }
+        room.world.tick += 7;
+        room.world.entities.set_hp(5, 0.);
+        let end = collect(&mut room, &[remove(target, 9154)]);
+        for seat in [0, 1] {
+            let cancelled = messages(&end, seat)
+                .into_iter()
+                .filter_map(|m| m.buff_mutation())
+                .filter(|b| b.target == u32::from(wire_id(target)))
+                .map(|b| b.instance)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                cancelled,
+                if seat == 0 || refresh {
+                    vec![indicator]
+                } else {
+                    vec![]
+                }
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn lock_granted_and_removed_in_one_frame_keeps_its_cancellations() {
+    let (shared, _owner, _ally, _enemy) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Skye.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    let source = room.world.entities[0].id;
+    let target = room.world.entities[5].id;
+    let frame = collect(
+        &mut room,
+        &[mark(source, target, 9154, 4.), remove(target, 9154)],
+    );
+    let batch = messages(&frame, 0);
+    let (grants, ends) = batch.split_at(4);
+    assert_eq!(ends.len(), grants.len());
+    for (grant, end) in grants.iter().zip(ends) {
+        let issued = app(grant).prefix;
+        assert!(end.is(Opcode::CancelBuff));
+        let cancelled = end.buff_mutation().unwrap();
+        assert_eq!(
+            (cancelled.target, cancelled.instance),
+            (issued.target, issued.instance)
+        );
     }
 }
