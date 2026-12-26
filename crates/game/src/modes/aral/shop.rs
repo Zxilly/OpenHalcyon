@@ -433,6 +433,56 @@ fn recharge(room: &mut Room, actor: u32, ticks: u64) -> Message {
     .expect("ARAL respawn recharge")
 }
 
+/// War Treads can be activated while a teammate is in fog. A sight fix
+/// restores the walk origin, but the client also needs the remaining
+/// speed grant, which is outside the ordinary movement attribute.
+fn resume_sprint(room: &Room, seat: usize, id: u32, frame: &mut SeatTickFrame) {
+    use halcyon_protocol::PositionBody;
+    let view = &room.scene_views[seat];
+    let actor = u32::from(wire_id(id));
+    if !frame.phase1_declare_aoi.iter().any(|m| {
+        m.is(Opcode::MoveToCorrection)
+            && PositionBody::read_body(&m.body).is_ok_and(|p| p.actor == actor)
+    }) {
+        return;
+    }
+    let Some(sent) = view.mirror.get(id).filter(|a| a.visible && !a.dead) else {
+        return;
+    };
+    let tick = room.world.tick;
+    for mut buff in room.world.active_actor_buffs(id) {
+        if buff.kind != halcyon_sim::SimBuffKind::WarTreadsSpeed
+            || buff.remaining_seconds <= 0.
+            || !view
+                .mirror
+                .get(buff.source)
+                .is_some_and(|source| source.visible)
+        {
+            continue;
+        }
+        room.ability_wire
+            .resume_instance(tick, &mut buff, Buff::ItemWarTreadsSpeed);
+        if sent
+            .active_buffs
+            .get(&buff.instance)
+            .is_some_and(|&end| end > tick)
+            || frame
+                .phase1_declare_aoi
+                .iter()
+                .chain(&frame.phase3_cast_launch)
+                .chain(&frame.phase4_impacts_health)
+                .chain(&frame.phase5_cleanup_clock)
+                .any(|m| {
+                    matches!(m.fields(), Ok(Fields::BuffApplication(b))
+                    if b.prefix.target == actor && b.prefix.instance == buff.instance)
+                })
+        {
+            continue;
+        }
+        crate::replication::mirror::encode_active_sim_buff(&buff, &mut frame.phase1_declare_aoi);
+    }
+}
+
 pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
     let tick = room.world.tick;
     let countdown = room.world.match_prep_ticks().is_some_and(|end| tick <= end);
@@ -457,6 +507,7 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
                 continue;
             }
             let actor = u32::from(wire_id(id));
+            resume_sprint(room, seat, id, frame);
             room.scene_views[seat]
                 .mirror
                 .order_aral_travel(id, tick, frame);
@@ -887,6 +938,59 @@ mod tests {
             aral::resume_visible_dashes(room, &mut frames);
             assert_eq!(frames[1].phase2_movement, [dash.encode_padded()]);
             assert!(frames[0].phase2_movement.is_empty());
+        });
+    }
+
+    #[tokio::test]
+    async fn aral_sight_resumes_war_treads_once_with_the_remaining_duration() {
+        use halcyon_sim::{BasicItem, Command, ItemTarget};
+        fixture(|room, _| {
+            room.phase = crate::RoomPhase::Running;
+            let world = &mut room.world;
+            world.entities.set_gold(0, 5000);
+            let instance = world
+                .purchase(1, BasicItem::WarTreads)
+                .unwrap()
+                .granted
+                .instance;
+            world.tick = halcyon_sim::ARAL_PREP_TICKS + 1;
+            for i in 0..2 {
+                world.entities.set_position(i, Position::default());
+            }
+            world
+                .command(
+                    1,
+                    Command::ActivateItem {
+                        instance,
+                        target: ItemTarget::SelfCast,
+                    },
+                )
+                .unwrap();
+            world.step();
+            world.step();
+            let tick = world.tick;
+            let mut frame = SeatTickFrame::default();
+            room.scene_views[0].mirror.set_visible(2, true, tick);
+            resume_sprint(room, 0, 2, &mut frame);
+            assert!(frame.phase1_declare_aoi.is_empty());
+            frame
+                .phase1_declare_aoi
+                .push(Message::position(1501, 0., 0.));
+            room.scene_views[0].mirror.set_visible(1, false, tick);
+            resume_sprint(room, 0, 2, &mut frame);
+            assert_eq!(frame.phase1_declare_aoi.len(), 1);
+            room.scene_views[0].mirror.set_visible(1, true, tick);
+            resume_sprint(room, 0, 2, &mut frame);
+            resume_sprint(room, 0, 2, &mut frame);
+            assert_eq!(frame.phase1_declare_aoi.len(), 2);
+            let grant = frame.phase1_declare_aoi.pop().unwrap();
+            let buff = application(&grant).prefix;
+            assert_eq!((buff.target, buff.source), (1501, 1500));
+            assert_eq!(buff.definition, Buff::ItemWarTreadsSpeed.as_raw());
+            assert!(buff.duration() > 0. && buff.duration() < 3.);
+            room.scene_views[0].mirror.observe_sent(&grant, tick);
+            resume_sprint(room, 0, 2, &mut frame);
+            assert_eq!(frame.phase1_declare_aoi.len(), 1);
         });
     }
 
