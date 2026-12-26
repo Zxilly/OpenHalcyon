@@ -1829,16 +1829,40 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             .reset_attack(self.tick);
     }
 
-    pub(crate) fn reset_slot_cd(&mut self, slot: AbilitySlot) {
+    /// Cast, takedown and hero-specific events can already carry a timer
+    /// change. Their callers must not also publish a generic adjustment.
+    pub(crate) fn reset_slot_cd_for_event(&mut self, slot: AbilitySlot) {
         self.room.entities.cooldown_mut(self.caster)[slot.idx()] = self.tick;
     }
 
+    pub(crate) fn reduce_slot_cd_for_event(&mut self, slot: AbilitySlot, seconds: f32) {
+        self.cut_slot_ticks(slot, seconds_to_ticks(seconds));
+    }
+
+    pub(crate) fn reset_slot_cd(&mut self, slot: AbilitySlot) {
+        self.shorten_slot_cd(slot, u64::MAX);
+    }
+
     pub(crate) fn reduce_slot_cd(&mut self, slot: AbilitySlot, seconds: f32) {
-        let ticks = seconds_to_ticks(seconds);
-        let tick = self.tick;
-        let cur = self.room.entities.cooldown(self.caster)[slot.idx()];
-        self.room.entities.cooldown_mut(self.caster)[slot.idx()] =
-            cur.saturating_sub(ticks).max(tick);
+        self.shorten_slot_cd(slot, seconds_to_ticks(seconds));
+    }
+
+    fn cut_slot_ticks(&mut self, slot: AbilitySlot, ticks: u64) -> u64 {
+        let ready = &mut self.room.entities.cooldown_mut(self.caster)[slot.idx()];
+        let cut = ticks.min(ready.saturating_sub(self.tick));
+        *ready = (*ready - cut).max(self.tick);
+        cut
+    }
+
+    fn shorten_slot_cd(&mut self, slot: AbilitySlot, ticks: u64) {
+        let cut = self.cut_slot_ticks(slot, ticks);
+        if cut > 0 {
+            self.after_impact(crate::HeroAbilityEvent::AbilityCooldownReduction {
+                source: self.caster_id(),
+                slot,
+                seconds: cut as f32 / TICK_HZ as f32,
+            });
+        }
     }
 
     pub(crate) fn open_recast(
@@ -4878,14 +4902,12 @@ impl Room<'_> {
             if b_active {
                 let pct_a = ctx.talent_mod("COOLDOWN_REDUCTION_A").unwrap_or(0.1);
                 let pct_c = ctx.talent_mod("COOLDOWN_REDUCTION_C").unwrap_or(0.05);
-                for (slot_idx, pct) in [(0usize, pct_a), (2usize, pct_c)] {
-                    let cd = ctx.room.entities.cooldown(ctx.caster)[slot_idx];
+                for (slot, pct) in [(AbilitySlot::A, pct_a), (AbilitySlot::C, pct_c)] {
+                    let cd = ctx.room.entities.cooldown(ctx.caster)[slot.idx()];
                     if cd > ctx.tick && pct > 0.0 {
                         let rem = cd - ctx.tick;
                         let cut = ((rem as f32 * pct).round() as u64).max(1);
-                        let tick = ctx.tick;
-                        ctx.room.entities.cooldown_mut(ctx.caster)[slot_idx] =
-                            tick + rem.saturating_sub(cut);
+                        ctx.shorten_slot_cd(slot, cut);
                     }
                 }
             }
@@ -4988,12 +5010,12 @@ impl Room<'_> {
         {
             match s.special {
                 TalentSpecial::RingoAnotherRoundKillReset => {
-                    ctx.reset_slot_cd(AbilitySlot::C);
+                    ctx.reset_slot_cd_for_event(AbilitySlot::C);
                 }
                 TalentSpecial::AnkaRefreshAllOnKill => {
-                    ctx.reset_slot_cd(AbilitySlot::A);
-                    ctx.reset_slot_cd(AbilitySlot::B);
-                    ctx.reset_slot_cd(AbilitySlot::C);
+                    ctx.reset_slot_cd_for_event(AbilitySlot::A);
+                    ctx.reset_slot_cd_for_event(AbilitySlot::B);
+                    ctx.reset_slot_cd_for_event(AbilitySlot::C);
                 }
                 TalentSpecial::IshtarKillStackDefenses => {
                     let max_stacks = ctx

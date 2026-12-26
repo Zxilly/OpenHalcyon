@@ -155,7 +155,7 @@ fn reduce(ctx: &mut HeroKitContext<'_, '_>, trigger: MagnusTrigger) -> Option<[f
         // The recording uses -1.31 for rank two B and -0.61 for A,
         // including repeated contacts (#4758, #4833, #5174).
         let seconds = ctx.vars(id, ranks[i]).var("COOLDOWN", [0.; 5]) * amount + 0.01;
-        ctx.reduce_slot_cd(slot, seconds);
+        ctx.reduce_slot_cd_for_event(slot, seconds);
         deltas[i] = -seconds;
     }
     Some(deltas)

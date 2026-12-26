@@ -160,7 +160,7 @@ impl Room<'_> {
         let energy_before = vitals.energy;
         vitals.energy = (energy_before + energy).min(vitals.max_energy);
         // A pulsed flask already reports its energy with the pulse.
-        if !self.uses_flask_pulses() && vitals.energy > energy_before && vitals.max_energy > 1.0 {
+        if !self.uses_flask_pulses() && vitals.energy > energy_before {
             events.push(
                 ProgressionEvent::EnergyRestored {
                     id: actor,
@@ -294,20 +294,22 @@ mod tests {
         w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
         w.use_halcyon_fold().unwrap();
         assert!(!w.uses_flask_pulses());
-        w.entities.set_max_energy(0, 400.);
-        w.entities.set_energy(0, 0.);
-        let rule = w.shop.flask.unwrap();
-        w.start_flask(0, rule);
-        let mut vitals = w.entities.vitals(0);
-        let mut events = Vec::new();
-        w.advance_flask(0, &mut vitals, &mut events);
-        assert!(vitals.energy > 0.);
-        let actor = w.entities[0].id;
-        assert!(events.iter().any(|event| matches!(
-            event,
-            Event::Progression(ProgressionEvent::EnergyRestored { id, amount, energy })
-                if *id == actor && *amount == vitals.energy && *energy == vitals.energy
-        )));
+        for maximum in [400., 1.] {
+            w.entities.set_max_energy(0, maximum);
+            w.entities.set_energy(0, 0.);
+            let rule = w.shop.flask.unwrap();
+            w.start_flask(0, rule);
+            let mut vitals = w.entities.vitals(0);
+            let mut events = Vec::new();
+            w.advance_flask(0, &mut vitals, &mut events);
+            assert!(vitals.energy > 0.);
+            let actor = w.entities[0].id;
+            assert!(events.iter().any(|event| matches!(
+                event,
+                Event::Progression(ProgressionEvent::EnergyRestored { id, amount, energy })
+                    if *id == actor && *amount == vitals.energy && *energy == vitals.energy
+            )));
+        }
     }
 
     #[test]

@@ -1089,7 +1089,7 @@ fn grace_c_cast(
         ctx.heal_unit(ctx.caster, heal * 0.75);
     }
     if ctx.room.entities.ability_ranks(ctx.caster)[0] >= 5 {
-        ctx.reset_slot_cd(AbilitySlot::A);
+        ctx.reset_slot_cd_for_event(AbilitySlot::A);
     }
     Ok(true)
 }
@@ -1301,7 +1301,7 @@ fn land_impale(
     }
     let recovery = if hit {
         if rank >= 5 {
-            ctx.reset_slot_cd(AbilitySlot::C);
+            ctx.reset_slot_cd_for_event(AbilitySlot::C);
             let reset = crate::HeroAbilityEvent::LanceCombatRollReset {
                 source: ctx.caster_id(),
             };

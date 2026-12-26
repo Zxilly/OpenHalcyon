@@ -139,7 +139,7 @@ pub(super) fn hit(ctx: &mut HeroKitContext<'_, '_>, victim: usize) {
     let seconds = ctx
         .vars("Ability__Caine__B", rank)
         .var("ATTACK_COOLDOWN_REDUCTION", [1.0; 5]);
-    ctx.reduce_slot_cd(crate::AbilitySlot::B, seconds);
+    ctx.reduce_slot_cd_for_event(crate::AbilitySlot::B, seconds);
     impact(ctx, victim, CaineImpact::OnceMoreReduction { seconds });
 }
 
@@ -470,10 +470,10 @@ pub(super) fn once_more(ctx: &mut HeroKitContext<'_, '_>, rounds: u8) {
         instance: fast_cast,
         until: ctx.tick + CAINE_FAST_CAST_TICKS,
     });
-    ctx.reset_slot_cd(crate::AbilitySlot::A);
+    ctx.reset_slot_cd_for_event(crate::AbilitySlot::A);
     let reset_c = ctx.talent_special() != TalentSpecial::CaineHigherExecuteNoRefresh;
     if reset_c {
-        ctx.reset_slot_cd(crate::AbilitySlot::C);
+        ctx.reset_slot_cd_for_event(crate::AbilitySlot::C);
     }
     publish(
         ctx,

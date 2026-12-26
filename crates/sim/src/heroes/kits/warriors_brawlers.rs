@@ -64,7 +64,7 @@ fn alpha_on_basic_attack(
         let seconds = ctx
             .vars("Ability__Alpha__B", rank)
             .var("-BCooldown per Default Attack", [1., 1., 1., 1., 1.2]);
-        ctx.reduce_slot_cd(AbilitySlot::B, seconds);
+        ctx.reduce_slot_cd_for_event(AbilitySlot::B, seconds);
         ctx.after_impact(crate::HeroAbilityEvent::AlphaCoreChargeReduction {
             source: ctx.caster_id(),
             seconds,
@@ -2228,13 +2228,15 @@ fn rona_attack_reward(ctx: &mut HeroKitContext<'_, '_>, victim: usize) {
     // including #3350..51 before the first B and all 16 follow-ups.
     let slot = AbilitySlot::B;
     let seconds = 1.;
-    ctx.reduce_slot_cd(slot, seconds);
     if ctx.room.is_aral_lane() && ctx.room.entities.ability_ranks(ctx.caster)[slot.idx()] > 0 {
+        ctx.reduce_slot_cd_for_event(slot, seconds);
         ctx.after_impact(crate::HeroAbilityEvent::AbilityCooldownReduction {
             source: ctx.caster_id(),
             slot,
             seconds,
         });
+    } else {
+        ctx.reduce_slot_cd(slot, seconds);
     }
 }
 
@@ -2619,7 +2621,7 @@ fn rona_c_cast(
     ctx.start_rona_fortification(rank, fort, fort_duration);
     if aral {
         ctx.spend_resource(RONA_WHIRLWIND_PULSE_COST);
-        ctx.reset_slot_cd(slot);
+        ctx.reset_slot_cd_for_event(slot);
     }
     ctx.set_unstoppable(ctx.caster, 3.0);
     if ctx.talent_special() == TalentSpecial::RonaWhirlwindMoveSpeed {

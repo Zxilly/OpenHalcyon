@@ -1,9 +1,9 @@
 //! ARAL 08 #38254..66. A single Gwen ability hit has two damage
 //! components, one Clockwork timer and one series of adjustments.
 use crate::ecs::progression::ImpactSpan;
+use crate::{AbilitySlot, HeroAbilityEvent, ItemEvent, Room, TICK_HZ};
 #[cfg(test)]
 use crate::{CombatEvent, Event};
-use crate::{ItemEvent, Room};
 
 impl Room<'_> {
     pub fn aral_clockwork(&self, actor: u32) -> Option<ItemEvent> {
@@ -30,16 +30,27 @@ impl Room<'_> {
         });
         self.entities.item_runtime_or_insert(index).clockwork_ready =
             tick + rules.clockwork_lockout;
-        if !self.is_aral_lane() {
-            return;
-        }
+        let actor = self.entities[index].id;
         let instance = self.state.next_id;
-        let Some(next) = instance.checked_add(1) else {
+        // Only ARAL has a native Clockwork grant carrying all three cuts.
+        // Other modes still owe every timer adjustment to the owner.
+        let Some(next) = instance.checked_add(1).filter(|_| self.is_aral_lane()) else {
+            for (slot, cut) in [AbilitySlot::A, AbilitySlot::B, AbilitySlot::C]
+                .into_iter()
+                .zip(reductions)
+            {
+                if cut > 0 {
+                    output.before(HeroAbilityEvent::AbilityCooldownReduction {
+                        source: actor,
+                        slot,
+                        seconds: cut as f32 / TICK_HZ as f32,
+                    });
+                }
+            }
             return;
         };
         self.state.next_id = next;
         self.entities.item_runtime_or_insert(index).clockwork_effect = Some(instance);
-        let actor = self.entities[index].id;
         output.before(ItemEvent::ClockworkTriggered {
             actor,
             instance,
@@ -52,7 +63,7 @@ impl Room<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BasicItem, DamageSchool, Kind, TICK_HZ, World};
+    use crate::{BasicItem, DamageSchool, Kind, World};
 
     #[test]
     fn aral_clockwork_emits_actual_cuts_once_for_a_two_component_ability() {

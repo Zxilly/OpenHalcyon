@@ -56,7 +56,7 @@ fn anka_on_kill_assist(ctx: &mut HeroKitContext<'_, '_>, _v: usize, _k: bool, is
     // A takedown refreshes Shimmer Blade. The old blink must not
     // replace the newly available dagger or restart its timer later.
     ctx.clear_recast(AbilitySlot::A);
-    ctx.reset_slot_cd(AbilitySlot::A);
+    ctx.reset_slot_cd_for_event(AbilitySlot::A);
 }
 
 fn anka_a_recast(
@@ -634,7 +634,7 @@ fn gwen_b_cast(
     ctx.add_action_speed_boost(ctx.caster, ms, dur);
     let talent_reset = ctx.room.entities.speed_loader(ctx.caster).is_some();
     if talent_reset {
-        ctx.reset_slot_cd(AbilitySlot::A);
+        ctx.reset_slot_cd_for_event(AbilitySlot::A);
     }
     ctx.room
         .emit_skedaddle(ctx.caster_id(), imm, dur, talent_reset, ctx.events);
@@ -1389,7 +1389,7 @@ fn kinetic_b_cast(
     let dest = ctx.resolve_target_pos(target, range);
     ctx.move_self_forced(dest, crate::ForcedMoveKind::Dash, range / duration, 0.0);
     ctx.add_mark(ctx.caster, marks::CHARGED_KINETIC, 1, 1, charge_duration);
-    ctx.reset_slot_cd(AbilitySlot::A);
+    ctx.reset_slot_cd_for_event(AbilitySlot::A);
     Ok(true)
 }
 

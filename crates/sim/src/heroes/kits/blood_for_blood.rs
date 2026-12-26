@@ -61,7 +61,7 @@ pub(super) fn vanguard_overdrive(ctx: &mut HeroKitContext<'_, '_>, rank: u8) {
 
 fn reduce(ctx: &mut HeroKitContext<'_, '_>, ratio: f32) {
     let seconds = ctx.room.blood_for_blood_capacity(ctx.caster) * ratio;
-    ctx.reduce_slot_cd(SLOT, seconds);
+    ctx.reduce_slot_cd_for_event(SLOT, seconds);
     // 04 #3675..77. The melee reduction precedes the victim's rage.
     // Overdrive casts have no attack anchor and append normally.
     ctx.after_impact(HeroAbilityEvent::BloodForBloodReduction {
@@ -122,7 +122,7 @@ impl Room<'_> {
         };
         let seconds = ctx.room.blood_for_blood_capacity(i) * ratio;
         if seconds > 0. {
-            ctx.reduce_slot_cd(SLOT, seconds);
+            ctx.reduce_slot_cd_for_event(SLOT, seconds);
         }
         let instance = ctx.room.state.next_id;
         ctx.room.state.next_id += 1;

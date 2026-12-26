@@ -2688,21 +2688,24 @@ impl Room<'_> {
     pub(crate) fn restore_energy(&mut self, index: usize, gain: f32) -> Option<Event> {
         let mut vitals = self.entities.vitals(index);
         let before = vitals.energy;
-        vitals.energy = (before + gain).min(vitals.max_energy);
+        let energy = (before + gain).min(vitals.max_energy);
+        if energy <= before || !gain.is_finite() {
+            return None;
+        }
+        vitals.energy = energy;
         self.entities.set_vitals_accounted(
             index,
             vitals,
             crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
         );
-        let id = self.entities[index].id;
-        (vitals.energy > before && vitals.max_energy > 1.0).then(|| {
+        Some(
             crate::ProgressionEvent::EnergyRestored {
-                id,
-                amount: vitals.energy - before,
-                energy: vitals.energy,
+                id: self.entities[index].id,
+                amount: energy - before,
+                energy,
             }
-            .into()
-        })
+            .into(),
+        )
     }
 
     fn activate_halcyon_potion(&mut self, i: usize, held: HeldItem) -> Result<(), &'static str> {

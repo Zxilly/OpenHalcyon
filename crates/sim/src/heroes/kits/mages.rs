@@ -1426,7 +1426,7 @@ fn samuel_a_cast(
     ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, speed_boost, delay);
     if empowered {
         let cd = v_cooldown_samuel(ctx, rank);
-        ctx.reduce_slot_cd(slot, cd * 0.5);
+        ctx.reduce_slot_cd_for_event(slot, cd * 0.5);
     }
     ctx.spawn_effect_with_projectile(bolt.clone(), origin, end, Some(definition));
     ctx.spawn_effect(
@@ -1972,7 +1972,7 @@ fn skye_strike_tick(ctx: &mut HeroKitContext<'_, '_>) {
         );
         let previous = ctx.room.entities.cooldown(ctx.caster)[AbilitySlot::A.idx()];
         if previous > ctx.tick && strike.refund_seconds > 0. {
-            ctx.reduce_slot_cd(AbilitySlot::A, strike.refund_seconds);
+            ctx.reduce_slot_cd_for_event(AbilitySlot::A, strike.refund_seconds);
             let ready_tick = ctx.room.entities.cooldown(ctx.caster)[AbilitySlot::A.idx()];
             if ready_tick < previous {
                 ctx.events.push(
