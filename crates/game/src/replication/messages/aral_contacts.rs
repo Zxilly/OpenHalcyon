@@ -542,6 +542,9 @@ fn gwen(room: &Room, seat: usize, index: usize, batch: &mut Batch) {
 }
 
 pub(super) fn resume_boomstick(world: &halcyon_sim::World, id: u32) -> Message {
+    if let Some(ticks) = world.gwen_boomstick_remaining_ticks(id).filter(|&t| t > 0) {
+        return boomstick_timer_seconds(id, ticks as f32 / halcyon_sim::TICK_HZ as f32);
+    }
     // The attack reveal and recharge start on the same attack. A reveal
     // can be renewed by another action, so the ready override also closes
     // a timer that would otherwise run past the authoritative deadline.
@@ -574,7 +577,26 @@ pub(super) fn resume_boomstick(world: &halcyon_sim::World, id: u32) -> Message {
 }
 
 fn boomstick_timer(world: &halcyon_sim::World, id: u32) -> Message {
+    if let Some(ticks) = world.gwen_boomstick_remaining_ticks(id).filter(|&t| t > 0) {
+        return boomstick_timer_seconds(id, ticks as f32 / halcyon_sim::TICK_HZ as f32);
+    }
     recharge(world, id, 0.)
+}
+
+fn boomstick_timer_seconds(id: u32, seconds: f32) -> Message {
+    let instance = crate::modes::scene::spawn_stage::periodic_instance(Def::GwenPerkTimer, id);
+    BuffApplication {
+        prefix: BuffPrefix::timed_self(
+            u32::from(wire_id(id)),
+            instance,
+            Def::GwenPerkTimer,
+            seconds.max(1. / halcyon_sim::TICK_HZ as f32),
+        ),
+        extras: None,
+        suffix: &[0; 6],
+    }
+    .to_message()
+    .expect("Boomstick timer")
 }
 
 fn recharge(world: &halcyon_sim::World, id: u32, elapsed: f32) -> Message {
@@ -589,19 +611,7 @@ fn recharge(world: &halcyon_sim::World, id: u32, elapsed: f32) -> Message {
     } else {
         1.6 / (1. + world.entities[index].item_stats.attack_speed.max(0.))
     };
-    let instance = crate::modes::scene::spawn_stage::periodic_instance(Def::GwenPerkTimer, id);
-    BuffApplication {
-        prefix: BuffPrefix::timed_self(
-            u32::from(wire_id(id)),
-            instance,
-            Def::GwenPerkTimer,
-            (seconds - elapsed).max(1. / halcyon_sim::TICK_HZ as f32),
-        ),
-        extras: None,
-        suffix: &[0; 6],
-    }
-    .to_message()
-    .expect("Boomstick timer")
+    boomstick_timer_seconds(id, seconds - elapsed)
 }
 
 pub(crate) fn attack_markers(
