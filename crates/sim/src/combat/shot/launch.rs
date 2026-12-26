@@ -88,8 +88,11 @@ impl Room<'_> {
                 Some(Hero::Ishtar) => self.halcyon_fold_state().is_some() || self.is_5v5_enabled(),
                 // Rise d8f6ff75 at 949.50s: Wait for It hits on the
                 // attack play. Vox's weapon still has its own windup.
-                // Magnus has the same overlap with his spell in 52f37ff4.
-                Some(Hero::Vox | Hero::Magnus) => self.is_5v5_enabled(),
+                // Magnus and Celeste have the same spell overlap. Caine's
+                // final round starts the reload sprint only at bullet release.
+                Some(Hero::Vox | Hero::Magnus | Hero::Celeste | Hero::Caine) => {
+                    self.is_5v5_enabled()
+                }
                 Some(Hero::Silvernail) => self.uses_standard_blitz_basic_attack_phases(),
                 Some(Hero::Kestrel) => self.halcyon_fold_state().is_some(),
                 _ => false,

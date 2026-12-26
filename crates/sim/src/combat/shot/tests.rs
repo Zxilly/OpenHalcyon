@@ -189,6 +189,16 @@ fn rise_magnus_reserves_the_weapon_until_after_attack_play() {
     check_rise_weapon_release("Magnus");
 }
 
+#[test]
+fn rise_celeste_reserves_the_weapon_until_after_attack_play() {
+    check_rise_weapon_release("Celeste");
+}
+
+#[test]
+fn rise_caine_spends_the_round_on_release() {
+    check_rise_weapon_release("Caine");
+}
+
 fn check_rise_weapon_release(hero: &str) {
     let data = GameData::builtin();
     let mut w = World::from_data(77, 10, data).unwrap();
@@ -204,6 +214,7 @@ fn check_rise_weapon_release(hero: &str) {
     let id = play(&mut w);
     let played = w.tick;
     let hp = w.entities.hp(1);
+    let rounds = w.caine_magazine(1).map(|clip| clip.remaining);
     let fire = (0..8)
         .map(|_| step(&mut w, 1))
         .find(|events| !launches(events).is_empty())
@@ -211,6 +222,9 @@ fn check_rise_weapon_release(hero: &str) {
     assert_eq!(launches(&fire), [id]);
     assert!(w.tick > played);
     assert_eq!(w.entities.hp(1), hp);
+    if hero == "Caine" {
+        assert_eq!(w.caine_magazine(1).unwrap().remaining + 1, rounds.unwrap());
+    }
     let impact = step(&mut w, 20);
     assert_eq!(ended(&impact), [(id, ProjectileEnd::Arrived)]);
     assert!(w.entities.hp(1) < hp);
