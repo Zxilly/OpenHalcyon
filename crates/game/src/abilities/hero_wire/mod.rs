@@ -1591,6 +1591,12 @@ impl AbilityWireState {
         }
     }
 
+    /// The caster gets only the payment live. A replay joining
+    /// mid-cast has no local cast history to drive the remaining speed.
+    pub(crate) fn skedaddle_on_seek(&self, id: u32, tick: u64) -> Option<Message> {
+        self.skedaddle.get(&id)?.resume(id, tick, None)
+    }
+
     pub(crate) fn skedaddle_on_reveal(
         &self,
         id: u32,

@@ -367,6 +367,27 @@ impl Snapshot {
                     };
                     messages::append_hero_snapshot_for(&mut actors, &room.world, actor, target);
                     fold_blitz::append_blitz_score_snapshot(&mut actors, actor);
+                    if aral && in_sight {
+                        // Only the local caster loses its own input history on
+                        // seek. Other seats keep their observed effects only.
+                        if actor.id == viewer.id {
+                            actors.extend(room.ability_wire.skedaddle_on_seek(actor.id, tick));
+                        }
+                        // 03F3 clears the route. Resume only the last corner this
+                        // seat received, not a pending order or a hidden pursuit.
+                        if let Some(sent) = view.mirror.get(actor.id)
+                            && let Some(waypoint) = sent.hero.as_ref().and_then(|h| h.waypoint)
+                            && sent.active_move.is_some_and(|m| m.destination == waypoint)
+                            && actor.position() != waypoint
+                            && room
+                                .world
+                                .entities
+                                .movement_step(index, room.world.tick)
+                                .is_some()
+                        {
+                            published_waypoint = Some(waypoint);
+                        }
+                    }
                 } else if actor.kind == Kind::Minion {
                     replication::ace::append_snapshot(&mut actors, &room.world, actor.id);
                 }
@@ -1895,6 +1916,60 @@ mod tests {
             })
             .unwrap();
         (rooms, id)
+    }
+
+    #[tokio::test]
+    async fn aral_seek_resumes_the_last_skedaddle_step_and_published_route() {
+        use halcyon_sim::{Command, HeroAbilityEvent, Position};
+        crate::abilities::aral_input_tests::aral(halcyon_data::EntityTemplate::Gwen, |room, _| {
+            let start = room.world.tick;
+            let cast = HeroAbilityEvent::Skedaddle {
+                source: 1,
+                immunity_instance: 700,
+                speed_instance: 701,
+                immunity_seconds: 0.5,
+                speed_seconds: 2.2,
+                talent_reset: true,
+            };
+            crate::abilities::publish_before_impacts(room, &[cast.into()]);
+            let expiry = start + 44;
+            room.world.tick = expiry - 3;
+            let goal = Position { x: 12., y: 4. };
+            room.world.command(1, Command::MoveTo(goal)).unwrap();
+            room.world.step();
+            let route = point_move::destination(16, goal);
+            let seek = |room: &Room, tick| Snapshot::capture(room, 0, tick).render_timeline(&[]);
+            assert!(!seek(room, expiry - 1).contains(&route));
+            room.scene_views[0]
+                .mirror
+                .observe_batch(std::slice::from_ref(&route), room.world.tick);
+            let batch = seek(room, expiry - 1);
+            let grants = |messages: &[Message]| {
+                messages
+                    .iter()
+                    .filter_map(|m| match m.fields() {
+                        Ok(Fields::BuffApplication(b)) if b.prefix.target == 1500 => Some(b.prefix),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                grants(&batch),
+                [BuffPrefix::timed_self(
+                    1500,
+                    701 + u32::from(messages::wire_id(0)),
+                    BuffDefinition::GwenBActiveSpeed,
+                    0.05,
+                )]
+            );
+            let speed = batch
+                .iter()
+                .position(|m| m.is(Opcode::ApplyBuffCompact))
+                .unwrap();
+            let movement = batch.iter().position(|m| *m == route).unwrap();
+            assert!(speed < movement);
+            assert!(grants(&seek(room, expiry)).is_empty());
+        });
     }
 
     #[tokio::test]
