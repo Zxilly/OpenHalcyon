@@ -1,0 +1,205 @@
+{
+  "id": "aral_ringo_assists_double_down",
+  "source_capture": "20260403_213752_b98d3255.jsonl",
+  "source_lines": [
+    10009,
+    10200
+  ],
+  "mode": "aral",
+  "subject_hero": "Ringo",
+  "viewer": "enemy",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Amael",
+    "target_position": [
+      4.0,
+      0.0
+    ],
+    "target_hp": null,
+    "subject_seat": 4,
+    "first_blood_taken": true
+  },
+  "action": {
+    "kind": "kill_hero_with_two_assists"
+  },
+  "step_ticks": 24,
+  "expected_sequence": [
+    {
+      "opcode": "ActionActorDie",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionStartRespawnTimer",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "target",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 42,
+        "layer": 0,
+        "exact_delta": 1.0
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "target",
+      "matcher": {
+        "kind": "resource",
+        "resource": 10,
+        "sign": 1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 250.0
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 41,
+        "layer": 0,
+        "exact_delta": 1.0
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 9,
+        "sign": 1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "ally",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 62.5
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "ally",
+      "matcher": {
+        "kind": "resource",
+        "resource": 11,
+        "sign": 1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "ally",
+      "matcher": {
+        "kind": "resource",
+        "resource": 12,
+        "sign": 1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "ally2",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 62.5
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "ally2",
+      "matcher": {
+        "kind": "resource",
+        "resource": 11,
+        "sign": 1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "ally2",
+      "matcher": {
+        "kind": "resource",
+        "resource": 12,
+        "sign": 1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 379
+      }
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 8,
+        "ability": 3
+      }
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 9,
+        "ability": 3
+      }
+    },
+    {
+      "opcode": "ActionOverrideAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "override",
+        "selector": 10,
+        "ability": 3
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

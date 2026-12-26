@@ -86,6 +86,12 @@ ZONE_SOURCE_OFFSET = 4
 ZONE_RADIUS_OFFSET = 12
 ZONE_FLAG_OFFSET = 24
 PROJECTILE_OPERAND_OFFSET = 12
+POINT_PROJECTILE_OPERAND_OFFSET = 24
+POINT_PROJECTILE_Y_OFFSET = 12
+POINT_PLAY_Y_OFFSET = 8
+POINT_PLAY_SELECTOR_OFFSET = 16
+OPCODE_WIDTH = 2
+REVEALED = 61
 
 HEALTH = 0
 ENERGY = 2
@@ -143,10 +149,15 @@ class Slice(NamedTuple):
     next_target_opcodes: tuple[int, ...] = ()
     # Sources kept for HealthImpact targeting the subject when unrelated hits occur.
     self_impact_sources: Optional[frozenset[int]] = None
-    # Projectile operands kept for 0x040D FireProjectile when unrelated shots occur.
+    # Projectile operands kept for tracked or point launches when unrelated shots occur.
     projectile_operands: Optional[frozenset[int]] = None
     # Separate shop transactions and bounties from periodic income of the same sign.
     gold_values: Optional[frozenset[float]] = None
+    # For windows containing unrelated basic attacks, associate each
+    # self-reveal with its triggering action on the same actor.
+    reveal_after: Optional[int] = None
+    # Guard-link traces also verify the size of each decrement.
+    check_decrements: bool = False
 
 
 def state(**changes) -> dict:
@@ -293,7 +304,7 @@ SLICES = (
           "aral", "Idris", 1, state(), {"kind": "destroy_outer_turret"}, 1,
           viewer="teammate", ally=0x05DD, second_ally=0x05DF, ally_opcodes=(MODIFY_RESOURCE,),
           target=0x07DF, target_opcodes=(ACTOR_DEATH, APPLY_BUFF_COMPACT),
-          next_target=0x07DE, next_target_opcodes=(DECREMENT_BUFF_STACK,)),
+          next_target=0x07DE, next_target_opcodes=(DECREMENT_BUFF_STACK,), check_decrements=True),
     # Idris A (Shroudstep) pays stamina, plays both selectors, applies dash buffs, and emits 0x0403 AutoMoveTo.
     Slice("aral_dash_idris_a_shroudstep", ARAL, (9548, 9559), 0x05DC,
           (MODIFY_RESOURCE, STOP_ACTOR, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, AUTO_MOVE_TO),
@@ -976,7 +987,7 @@ SLICES = (
           buffs=frozenset({61}), viewer="enemy",
           ally=0x05DC, second_ally=0x05E0, ally_opcodes=(MODIFY_RESOURCE,),
           target=0x07DC, target_opcodes=(ACTOR_DEATH, APPLY_BUFF_COMPACT),
-          next_target=0x07D9, next_target_opcodes=(DECREMENT_BUFF_STACK,)),
+          next_target=0x07D9, next_target_opcodes=(DECREMENT_BUFF_STACK,), check_decrements=True),
     # Upgrading Sprint Boots (477) -> War Treads (497) deducts 1300 gold, cancels 274, consumes 477,
     # grants 497 + 400 HP, and applies Travel Boots (275) + Travel passive (273).
     Slice("aral_item_upgrade_war_treads", ARAL_8033, (45330, 45338), 0x05DC,
@@ -1186,8 +1197,105 @@ SLICES = (
           (ACTOR_DEATH, MODIFY_RESOURCE, APPLY_BUFF_COMPACT, OVERRIDE_ABILITY, DECREMENT_BUFF_STACK),
           "aral", "Ringo", 1, state(subject_seat=4), {"kind": "destroy_outer_turret"}, 21,
           viewer="teammate", target=2006, target_opcodes=(ACTOR_DEATH,), next_target=2005,
-          next_target_opcodes=(DECREMENT_BUFF_STACK,), ally=0x05DF, second_ally=0x05DD,
+          next_target_opcodes=(DECREMENT_BUFF_STACK,), check_decrements=True, ally=0x05DF, second_ally=0x05DD,
           ally_opcodes=(MODIFY_RESOURCE,), buffs=frozenset({379}), resources=frozenset({(GOLD, 1)})),
+    # Rise c65272bb. The bot's original input is absent. Start from its
+    # resolved mortar aim. The next basic lands before the mortar slow.
+    Slice("rise_solo_baron_projected_mortar", RISE, (23264, 23748), 1523,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, APPLY_BUFF_EXTENDED,
+           FIRE_POINT_PROJECTILE, HEALTH_IMPACT), "rise5v5_solo", "Baron", 1,
+          state(position=[16.499998, -54.5], target_hero="Varya", target_position=[10.85, -57.0]),
+          {"kind": "baron_mortar_then_attack", "coordinates": [9.142204, 0.001899682, -57.63998], "delay_ticks": 6}, 36,
+          buffs=frozenset({61, 586, 589}), target=1518, target_opcodes=(APPLY_BUFF_EXTENDED,),
+          resources=frozenset({(ENERGY, -1)}), projectile_operands=frozenset({13})),
+    # A normal bot aim produces two plays and one launch on the zero plane.
+    Slice("rise_solo_varya_spear_launch", RISE, (30660, 31106), 1518,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, FIRE_POINT_PROJECTILE),
+          "rise5v5_solo", "Varya", 1, state(position=[15.3, -57.5], energy=475.0),
+          {"kind": "cast_point_ability", "slot": 0, "x": 6.0, "z": 0.0}, 32,
+          buffs=frozenset({61, 965}), resources=frozenset({(ENERGY, -1)}), projectile_operands=frozenset({132})),
+    # Both impacts of the killing swing precede the Stormguard marker and CS.
+    Slice("rise_solo_stormguard_bear_last_hit", RISE, (14154, 14565), 1517,
+          (HEALTH_IMPACT, APPLY_BUFF_COMPACT, ACTOR_DEATH, MODIFY_RESOURCE),
+          "rise5v5_solo", "Tony", 1, state(items=[513], target_hp=100.0), {"kind": "kill_big_bear"}, 25, reveal_after=ACTOR_DEATH,
+          buffs=frozenset({334, 61}), target=9203, target_opcodes=(APPLY_BUFF_COMPACT, ACTOR_DEATH),
+          resources=frozenset({(GOLD, 1), (JUNGLE_CS, 1), (TOTAL_CS, 1), (XP, 1)}), gold_values=frozenset({90})),
+    Slice("rise_solo_tony_crystal_treant_finisher", RISE, (35317, 35554), 1521,
+          (PLAY_TARGET_ABILITY, HEALTH_IMPACT, APPLY_BUFF_COMPACT, CANCEL_BUFF, CLEAR_ABILITY_OVERRIDE,
+           MODIFY_ATTRIBUTE, ACTOR_DEATH, FIRE_PROJECTILE, MODIFY_RESOURCE, CANCEL_ABILITY),
+          "rise5v5_solo", "Tony", 1, state(), {"kind": "tony_finish_crystal_treant"}, 28,
+          buffs=frozenset({61, 62, 22, 862, 863, 1066, 220}), target=9204,
+          target_opcodes=(APPLY_BUFF_COMPACT, ACTOR_DEATH, CANCEL_ABILITY), self_impact_sources=frozenset({9204}),
+          resources=frozenset({(GOLD, 1), (JUNGLE_CS, 1), (TOTAL_CS, 1), (XP, 1)}),
+          projectile_operands=frozenset({46})),
+    # The wave takes a lethal shot without the hero-only ramp.
+    Slice("aral_turret_wave_last_hit", ARAL_B98D, (6292, 6466), 2007,
+          (PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, FIRE_PROJECTILE, HEALTH_IMPACT, ACTOR_DEATH),
+          "aral", "Ringo", 1, state(), {"kind": "turret_kill_minion"}, 10,
+          viewer="teammate", buffs=frozenset({61}), target=4052,
+          target_opcodes=(ACTOR_DEATH, APPLY_BUFF_COMPACT), projectile_operands=frozenset({112}),
+          forbidden=((APPLY_BUFF_COMPACT, 193),)),
+    # Losing the last lane turret releases both Vain turrets, one stack each.
+    Slice("aral_twin_turret_unlock", ARAL_8033, (27883, 28014), 1502,
+          (ACTOR_DEATH, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, DECREMENT_BUFF_STACK),
+          "aral", "Celeste", 6, state(subject_seat=2), {"kind": "destroy_last_lane_turret"}, 23,
+          buffs=frozenset({61}), viewer="enemy", ally=1500, second_ally=1504, ally_opcodes=(MODIFY_RESOURCE,),
+          target=2013, target_opcodes=(ACTOR_DEATH, APPLY_BUFF_COMPACT, DECREMENT_BUFF_STACK),
+          next_target=2011, next_target_opcodes=(DECREMENT_BUFF_STACK,), check_decrements=True, second_target=2012,
+          resources=frozenset({(GOLD, 1)}), gold_values=frozenset({300})),
+    # After first blood the split changes to 250 / 62.5 / 62.5. Double Down
+    # arms after both assists have been reported.
+    Slice("aral_ringo_assists_double_down", ARAL_B98D, (10009, 10200), 1505,
+          (ACTOR_DEATH, APPLY_BUFF_COMPACT, RESPAWN_TIMER, MODIFY_ATTRIBUTE, MODIFY_RESOURCE, OVERRIDE_ABILITY),
+          "aral", "Ringo", 1, state(position=[0.0, 0.0], target_hero="Amael", target_position=[4.0, 0.0],
+                                    subject_seat=4, first_blood_taken=True),
+          {"kind": "kill_hero_with_two_assists"}, 24, buffs=frozenset({61, 379}), viewer="enemy",
+          target=1500, target_opcodes=(ACTOR_DEATH, APPLY_BUFF_COMPACT, RESPAWN_TIMER, MODIFY_ATTRIBUTE, MODIFY_RESOURCE),
+          ally=1503, second_ally=1501, ally_opcodes=(MODIFY_RESOURCE,), attributes=frozenset({41, 42}),
+          resources=frozenset({(GOLD, 1), (KILLS, 1), (DEATHS, 1), (ASSISTS, 1), (ASSIST_STREAK, 1)}),
+          gold_values=frozenset({250, 62.5})),
+    Slice("aral_chargers_then_fountain", ARAL, (74224, 74578), 1502,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, FIRE_PROJECTILE, HEALTH_IMPACT),
+          "aral", "Lyra", 1, state(hp=400.0, position=[0.0, 0.0], items=[490, 487]),
+          {"kind": "chargers_then_fountain", "delay_ticks": 6}, 20, buffs=frozenset({281, 61, 270}), reveal_after=ITEM_ACTIVATED,
+          viewer="enemy", ally=1504, second_ally=1505, ally_opcodes=(APPLY_BUFF_COMPACT, HEALTH_IMPACT),
+          self_impact_sources=frozenset({1502}), projectile_operands=frozenset({36})),
+    Slice("aral_scout_cam_aura", ARAL, (5062, 5169), 1504,
+          (ITEM_ACTIVATED, ENTITY_SPAWN, APPLY_BUFF_COMPACT), "aral", "Varya", 1,
+          state(position=[0.0, 0.0]), {"kind": "activate_point_item", "item_id": 2001, "x": 3.0, "z": 0.0},
+          24, viewer="teammate", buffs=frozenset({287}), target=4701, target_opcodes=(APPLY_BUFF_COMPACT,)),
+    # Double Bullets spends all three rounds even when the volley misses.
+    Slice("aral_caine_missed_volley", ARAL_8033, (4597, 4787), 1500,
+          (PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, FIRE_POINT_PROJECTILE, MODIFY_BUFF_STACK),
+          "aral", "Caine", 1, state(position=[0.0, 0.0], talent_slot=2),
+          {"kind": "cast_caine_quick_draw", "x": 6.0, "z": 0.0}, 24, viewer="enemy",
+          buffs=frozenset({61, 1205}), projectile_operands=frozenset({194}),
+          forbidden=((DETONATE_PROJECTILE, None), (APPLY_BUFF_COMPACT, 1207))),
+    Slice("aral_varya_talent_stun", ARAL, (49182, 49559), 1504,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, FIRE_POINT_PROJECTILE,
+           HEALTH_IMPACT, DETONATE_PROJECTILE), "aral", "Varya", 1,
+          state(position=[-6.0, 0.0], talent_slot=0, target_hero="Idris", target_position=[2.0, 0.0]),
+          {"kind": "cast_point_ability", "slot": 0, "x": 10.0, "z": 0.0}, 35,
+          viewer="enemy", buffs=frozenset({965, 966, 22}), target=1500, target_opcodes=(APPLY_BUFF_COMPACT,),
+          resources=frozenset({(ENERGY, -1)}), projectile_operands=frozenset({132})),
+    Slice("aral_heavy_steel_then_barbed_needle", ARAL_B98D, (19188, 19437), 1500,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, CANCEL_BUFF, ITEM_GRANT, APPLY_BUFF_COMPACT),
+          "aral", "Amael", 1, state(gold=2000, items=[458, 499]),
+          {"kind": "buy_pair", "first": 505, "second": 500}, 4, viewer="enemy",
+          buffs=frozenset({325, 326, 327, 329}), resources=frozenset({(GOLD, -1)})),
+    Slice("aral_item_upgrade_spellfire", ARAL_8033, (39651, 39888), 1505,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, ITEM_GRANT, APPLY_BUFF_COMPACT),
+          "aral", "Reim", 1, state(gold=3000, items=[459, 459]),
+          {"kind": "buy_item", "item_id": 522}, 25, viewer="teammate",
+          buffs=frozenset({323}), resources=frozenset({(GOLD, -1)})),
+    Slice("aral_piercing_shard_then_eclipse_prism", ARAL_8033, (41104, 41273), 1505,
+          (BUY_ITEM, MODIFY_RESOURCE, ITEM_GRANT, MODIFY_ATTRIBUTE, APPLY_BUFF_COMPACT),
+          "aral", "Reim", 1, state(gold=2000), {"kind": "buy_pair", "first": 510, "second": 462}, 9,
+          viewer="teammate", buffs=frozenset({319}), resources=frozenset({(GOLD, -1)})),
+    Slice("aral_item_upgrade_contraption", ARAL_8033, (38211, 38410), 1504,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, ITEM_GRANT),
+          "aral", "Amael", 1, state(gold=2000, items=[518]),
+          {"kind": "buy_item", "item_id": 516}, 27, viewer="enemy", resources=frozenset({(GOLD, -1)})),
 )
 
 
@@ -1252,8 +1360,13 @@ def actor_role(
         or spec.projectile_operands is not None
         or (opcode == FIRE_POINT_PROJECTILE and ITEM_ACTIVATED in spec.opcodes)
     ):
-        if opcode == FIRE_POINT_PROJECTILE and spec.target is not None:
-            directed_projectiles.add(actor)
+        if opcode == FIRE_POINT_PROJECTILE:
+            if spec.projectile_operands is not None:
+                operand = struct.unpack_from(">H", body, POINT_PROJECTILE_OPERAND_OFFSET)[0]
+                if operand not in spec.projectile_operands:
+                    return None  # Its later detonation belongs to the other shot too.
+            if spec.target is not None:
+                directed_projectiles.add(actor)
         # A projectile packet names the projectile, not its owner.
         return "any"
     if opcode == FIRE_DIRECTED_PROJECTILE and spec.target is not None:
@@ -1317,7 +1430,17 @@ def constraint(
     body: bytes,
     granted: dict[tuple[int, int], int],
     projectile_operands: Optional[frozenset[int]] = None,
+    *,
+    check_decrements: bool = False,
+    check_point_play: bool = False,
 ) -> dict:
+    if opcode == PLAY_POINT_ABILITY and check_point_play:
+        return {"kind": "point_play", "selector": body[POINT_PLAY_SELECTOR_OFFSET],
+                "y_bits": struct.unpack_from(">I", body, POINT_PLAY_Y_OFFSET)[0]}
+    if opcode == FIRE_POINT_PROJECTILE and projectile_operands is not None:
+        operand = struct.unpack_from(">H", body, POINT_PROJECTILE_OPERAND_OFFSET)[0]
+        return {"kind": "point_launch", "operand": operand,
+                "y_bits": struct.unpack_from(">I", body, POINT_PROJECTILE_Y_OFFSET)[0]}
     if opcode == FIRE_PROJECTILE and projectile_operands is not None:
         return {"kind": "projectile", "operand": struct.unpack_from(">H", body, PROJECTILE_OPERAND_OFFSET)[0]}
     if opcode == MODIFY_RESOURCE:
@@ -1335,7 +1458,7 @@ def constraint(
     if opcode == MODIFY_COOLDOWN:
         key, value, mode = struct.unpack_from(">IfB", body, COOLDOWN_KEY_OFFSET)
         return {"kind": "cooldown", "key": key, "value": number(value), "mode": mode}
-    if opcode == MODIFY_BUFF_STACK:
+    if opcode == MODIFY_BUFF_STACK or (opcode == DECREMENT_BUFF_STACK and check_decrements):
         count = struct.unpack_from(">I", body, BUFF_STACK_COUNT_OFFSET)[0]
         return {"kind": "buff_stack", "count": count}
     if opcode == ENTITY_SPAWN:
@@ -1376,17 +1499,26 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
     orbit_children: set[int] = set()
     zones: set[int] = set()
     granted = granted_buffs(path, spec) if set(BUFF_REMOVALS) & set(spec.opcodes) else {}
+    previous = None
     for _, packet in read_rows(path, *spec.rows):
         if len(packet) < 6:
             continue
         opcode, actor = struct.unpack_from(">HI", packet)
+        prior, previous = previous, (opcode, actor)
         if opcode not in spec.opcodes:
             continue
-        role = actor_role(spec, opcode, actor, packet[2:], directed_projectiles, orbit_children, zones)
+        body = packet[OPCODE_WIDTH:]
+        role = actor_role(spec, opcode, actor, body, directed_projectiles, orbit_children, zones)
         if role is None:
             continue
-        matcher = constraint(opcode, actor, packet[2:], granted, spec.projectile_operands)
+        matcher = constraint(
+            opcode, actor, body, granted, spec.projectile_operands, check_decrements=spec.check_decrements,
+            check_point_play=spec.capture == RISE and FIRE_POINT_PROJECTILE in spec.opcodes,
+        )
         if matcher["kind"] == "projectile" and matcher["operand"] not in spec.projectile_operands:
+            continue
+        if (spec.reveal_after is not None and opcode in BUFF_GRANTS and matcher["definition"] == REVEALED
+                and prior != (spec.reveal_after, actor)):
             continue
         if matcher["kind"] == "buff" and spec.buffs is not None and matcher["definition"] not in spec.buffs:
             continue

@@ -13,10 +13,10 @@ use halcyon_data::{AbilityAction, AbilitySetEntry, EntityTemplate};
 use halcyon_protocol::ce::KnownQueue;
 use halcyon_protocol::{
     ActorBounceBody, ActorResource, AttributeChange, BuyItemBody, ConfirmSceneOwnerBody,
-    EntitySpawnBody, Fields, GrantAbilityBody, ImpactBody, ItemAction, ItemGrantBody, LevelUpBody,
-    ModifyCooldownBody, NativeBuffFlags, OverrideAbilityBody, ProjectileAction,
-    RequestPointAbilityBody, RequestTargetAbilityBody, ResourceChange, TalentSelection,
-    VisibilityBody, ZoneAction,
+    DecrementBuffStackBody, EntitySpawnBody, Fields, GrantAbilityBody, ImpactBody, ItemAction,
+    ItemGrantBody, LevelUpBody, ModifyCooldownBody, NativeBuffFlags, OverrideAbilityBody,
+    PlayPointAbilityBody, ProjectileAction, RequestPointAbilityBody, RequestTargetAbilityBody,
+    ResourceChange, TalentSelection, VisibilityBody, ZoneAction,
 };
 use halcyon_sim::{AbilitySlot, BasicItem, CastTarget, Command, Event, Kind, Position, TICK_HZ};
 use serde::{Deserialize, Deserializer, de::Error as _};
@@ -248,6 +248,16 @@ enum MicroAction {
         sold: u32,
         bought: u32,
     },
+    ChargersThenFountain {
+        delay_ticks: u64,
+    },
+    BaronMortarThenAttack {
+        coordinates: [f32; 3],
+        delay_ticks: u64,
+    },
+    DestroyLastLaneTurret,
+    TurretKillMinion,
+    TonyFinishCrystalTreant,
     ActivateThenCast {
         item_id: u32,
         slot: u8,
@@ -491,6 +501,14 @@ enum PacketConstraint {
         value: f32,
         mode: u8,
     },
+    PointPlay {
+        selector: u8,
+        y_bits: u32,
+    },
+    PointLaunch {
+        operand: u16,
+        y_bits: u32,
+    },
     BuffStack {
         count: u32,
     },
@@ -536,6 +554,11 @@ fn opcode_name<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Opcode, D::
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum PacketDetail {
+    CancelAbility {
+        reference: u32,
+        cancel_shared: u8,
+        is_item: u8,
+    },
     Opaque,
     Resource {
         resource: u8,
@@ -573,6 +596,14 @@ enum PacketDetail {
         key: u32,
         value: f32,
         mode: u8,
+    },
+    PointPlay {
+        selector: u8,
+        y_bits: u32,
+    },
+    PointLaunch {
+        operand: u16,
+        y_bits: u32,
     },
     BuffStack {
         count: u32,
@@ -680,6 +711,20 @@ impl PacketConstraint {
                     mode: actual_mode,
                 },
             ) => (key, mode) == (actual_key, actual_mode) && close(Some(value), actual_value),
+            (
+                Self::PointPlay { selector, y_bits },
+                PacketDetail::PointPlay {
+                    selector: actual,
+                    y_bits: y,
+                },
+            ) => (selector, y_bits) == (actual, y),
+            (
+                Self::PointLaunch { operand, y_bits },
+                PacketDetail::PointLaunch {
+                    operand: actual,
+                    y_bits: y,
+                },
+            ) => (operand, y_bits) == (actual, y),
             (Self::BuffStack { count }, PacketDetail::BuffStack { count: actual }) => {
                 count == actual
             }
@@ -988,6 +1033,24 @@ impl Replay {
         }
         if state.first_blood_taken {
             self.spend_first_blood();
+            if matches!(fixture.action, MicroAction::KillHeroWithTwoAssists) {
+                // The first casualty is needed alive to earn assist credit.
+                for _ in 0..RESPAWN_LIMIT_TICKS {
+                    let alive = self
+                        .client
+                        .room
+                        .lock()
+                        .unwrap()
+                        .world
+                        .entities
+                        .hp(TEAMMATE_SEAT)
+                        > 0.;
+                    if alive {
+                        break;
+                    }
+                    self.client.step(&[]);
+                }
+            }
         }
         if fixture.level > 1 {
             let mut room = self.client.room.lock().unwrap();
@@ -1003,7 +1066,10 @@ impl Replay {
         for &item in &state.items {
             self.grant_gold(u32::MAX / 2);
             if self.subject_seat == SUBJECT_SEAT
-                && matches!(fixture.action, MicroAction::BuyItem { .. })
+                && matches!(
+                    fixture.action,
+                    MicroAction::BuyItem { .. } | MicroAction::BuyPair { .. }
+                )
             {
                 self.buy(item);
             } else {
@@ -1043,6 +1109,8 @@ impl Replay {
             | MicroAction::CastLyraSigilDetonate { .. }
             | MicroAction::TonyJawbreakerPunch
             | MicroAction::TonyJawbreakerPunch3
+            | MicroAction::TonyFinishCrystalTreant
+            | MicroAction::BaronMortarThenAttack { .. }
             | MicroAction::CastCaineQuickDraw { .. }
             | MicroAction::CastVaryaQuickSpear { .. }
             | MicroAction::CastGlaiveAfterburnPunt => Some((0, 1)),
@@ -1093,6 +1161,17 @@ impl Replay {
                 1
             );
         }
+        if matches!(fixture.action, MicroAction::BaronMortarThenAttack { .. }) {
+            // The recorded mortar leaves the alternate tube. Fire once at
+            // the fountain to advance the launcher's alternating state.
+            self.command(Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(self.subject_position()),
+            });
+            for _ in 0..2 * TICK_HZ {
+                self.client.step(&[]);
+            }
+        }
         if let Some(gold) = state.gold {
             self.grant_gold(gold.trunc() as u32);
             self.grant_quarter_coins((gold.fract() * 4.) as u8);
@@ -1108,7 +1187,9 @@ impl Replay {
             if let Some(energy) = state.energy {
                 entities.set_energy(subject_seat, energy);
             }
-            if let Some(hp) = state.target_hp {
+            if let Some(hp) = state.target_hp
+                && state.target_hero.is_some()
+            {
                 entities.set_hp(target_seat, hp);
             }
             for (seat, point) in [
@@ -1175,7 +1256,8 @@ impl Replay {
                     fixture.action,
                     MicroAction::ActivateItem {
                         item_id: FOUNTAIN_ITEM_TEMPLATE
-                    } | MicroAction::CastStunOnAttackingTarget { .. }
+                    } | MicroAction::ChargersThenFountain { .. }
+                        | MicroAction::CastStunOnAttackingTarget { .. }
                         | MicroAction::KillLaneMinion
                         | MicroAction::BasicAttack
                 )
@@ -1193,7 +1275,7 @@ impl Replay {
                 fixture.action,
                 MicroAction::ActivateItem {
                     item_id: FOUNTAIN_ITEM_TEMPLATE
-                }
+                } | MicroAction::ChargersThenFountain { .. }
             ) {
                 let origin = entities.position(SUBJECT_SEAT);
                 for (seat, dx, dy) in [(TEAMMATE_SEAT, 2., 0.), (TEAMMATE2_SEAT, 0., 2.)] {
@@ -1299,7 +1381,25 @@ impl Replay {
             });
             self.client.step(&[]);
         }
-        if matches!(fixture.action, MicroAction::TonyJawbreakerPunch3) {
+        if matches!(fixture.action, MicroAction::TonyFinishCrystalTreant) {
+            self.await_neutral_template(EntityTemplate::CrystalTreant);
+            let target = self.target_index();
+            let mut room = self.client.room.lock().unwrap();
+            let entities = &mut room.world.entities;
+            let pos = entities.position(target);
+            entities.set_position(
+                self.subject_seat,
+                Position {
+                    x: pos.x + 1.,
+                    ..pos
+                },
+            );
+            entities.set_hp(self.subject_seat, 500.);
+        }
+        if matches!(
+            fixture.action,
+            MicroAction::TonyJawbreakerPunch3 | MicroAction::TonyFinishCrystalTreant
+        ) {
             // Activate Jawbreaker and land punches 1 and 2 so stage 3 (862) is active.
             let target = self.target;
             let target_seat = self.target_index();
@@ -1338,6 +1438,15 @@ impl Replay {
                 stage3,
                 "Tony never reached Jawbreaker stage 3 (862) during prepare"
             );
+            if matches!(fixture.action, MicroAction::TonyFinishCrystalTreant) {
+                self.client
+                    .room
+                    .lock()
+                    .unwrap()
+                    .world
+                    .entities
+                    .set_hp(target_seat, 1.);
+            }
         }
         if matches!(fixture.action, MicroAction::CastYlvaTetherRelease { .. }) {
             // Start charging Tether Mine and wait until YlvaCharged (1049) is active.
@@ -1618,7 +1727,10 @@ impl Replay {
             }));
             assert_ne!(self.subject_position(), from, "the subject never walked");
         }
-        if matches!(fixture.action, MicroAction::KillLaneMinion) {
+        if matches!(
+            fixture.action,
+            MicroAction::KillLaneMinion | MicroAction::TurretKillMinion
+        ) {
             self.await_enemy_minion(fixture.mode);
         }
         if matches!(fixture.action, MicroAction::KillHeroWithTwoAssists) {
@@ -1784,6 +1896,53 @@ impl Replay {
             }
             let mut room = self.client.room.lock().unwrap();
             room.world.entities.set_energy(self.subject_seat, 400.);
+        }
+        if matches!(fixture.action, MicroAction::DestroyLastLaneTurret) {
+            // ARAL #27883: only the innermost ordinary turret and the
+            // two Vain turrets behind it are still standing.
+            let mut room = self.client.room.lock().unwrap();
+            let entities = &mut room.world.entities;
+            let team = entities[self.subject_seat].team;
+            let mut lane = Vec::new();
+            let mut twins = Vec::new();
+            for i in 0..entities.len() {
+                let actor = &entities[i];
+                if actor.kind == Kind::Tower && actor.team != team {
+                    if actor.type_id == EntityTemplate::VainTurret.as_raw() {
+                        twins.push(actor.id);
+                    } else {
+                        lane.push(i);
+                    }
+                }
+            }
+            lane.sort_by(|&a, &b| {
+                entities
+                    .position(a)
+                    .x
+                    .abs()
+                    .total_cmp(&entities.position(b).x.abs())
+            });
+            let last = lane.pop().unwrap();
+            for i in lane {
+                entities.set_hp(i, 0.);
+            }
+            let pos = entities.position(last);
+            entities.set_hp(last, 1.);
+            entities.set_position(
+                self.subject_seat,
+                Position {
+                    x: pos.x - CLOSE_RANGE * pos.x.signum(),
+                    ..pos
+                },
+            );
+            self.target = entities[last].id;
+            let [first, second] = twins[..] else {
+                panic!("expected both Vain turrets")
+            };
+            self.next_target = Some(first);
+            self.target2 = second;
+            drop(room);
+            self.client.step(&[]);
         }
         if matches!(fixture.action, MicroAction::DestroyVainTurret) {
             let (vain_turret, crystal, turret_pos) = {
@@ -2333,14 +2492,14 @@ impl Replay {
         self.client.step(&[(target, Command::Attack(subject))]);
     }
 
-    fn kill_healing_treant(&mut self) {
+    fn kill_camp(&mut self, hp: f32) {
         let target = self.target_index();
         {
             let mut room = self.client.room.lock().unwrap();
             let entities = &mut room.world.entities;
             let pos = entities.position(target);
             entities.set_position(SUBJECT_SEAT, pos);
-            entities.set_hp(target, 1.);
+            entities.set_hp(target, hp);
             entities.set_hp(SUBJECT_SEAT, 500.);
             entities.set_energy(SUBJECT_SEAT, 100.);
         }
@@ -2352,7 +2511,7 @@ impl Replay {
             }
             self.client.step(&[]);
         }
-        panic!("Healing Treant did not die");
+        panic!("camp target did not die");
     }
 
     fn destroy_outer_turret(&mut self) {
@@ -2466,6 +2625,13 @@ impl Replay {
                 self.sell(sold);
                 self.buy_after_one_second(bought);
             }
+            MicroAction::ChargersThenFountain { delay_ticks } => {
+                self.activate(HALCYON_CHARGERS_ITEM_TEMPLATE);
+                for _ in 1..delay_ticks {
+                    self.client.step(&[]);
+                }
+                self.activate(FOUNTAIN_ITEM_TEMPLATE);
+            }
             MicroAction::ActivateThenCast {
                 item_id,
                 slot,
@@ -2506,6 +2672,22 @@ impl Replay {
                         y: origin.y + z,
                     },
                 );
+            }
+            MicroAction::BaronMortarThenAttack {
+                coordinates,
+                delay_ticks,
+            } => {
+                self.client
+                    .room
+                    .lock()
+                    .unwrap()
+                    .world
+                    .command_cast_point(self.subject, AbilitySlot::A, coordinates)
+                    .unwrap();
+                for _ in 0..delay_ticks {
+                    self.client.step(&[]);
+                }
+                self.command(Command::Attack(self.target));
             }
             MicroAction::CastPointAbility { slot, x, z } => {
                 let origin = self.subject_position();
@@ -2559,6 +2741,17 @@ impl Replay {
                 self.publish(events);
             }
             MicroAction::TurretAttack => self.turret_attack(),
+            MicroAction::TurretKillMinion => {
+                let target = self.target_index();
+                self.client
+                    .room
+                    .lock()
+                    .unwrap()
+                    .world
+                    .entities
+                    .set_hp(target, 1.);
+                self.turret_attack();
+            }
             MicroAction::TurretAggroSwitchToHero => self.turret_aggro_switch_to_hero(),
             MicroAction::KillHeroWithTwoAssists => self.command(Command::Attack(self.target)),
             MicroAction::CrossFog => self.cross_fog(false),
@@ -2573,7 +2766,9 @@ impl Replay {
             | MicroAction::KillGoldTreant
             | MicroAction::KillCrystalTreant
             | MicroAction::KillBigBear
-            | MicroAction::KillSmallBear => self.kill_healing_treant(),
+            | MicroAction::KillSmallBear => {
+                self.kill_camp(fixture.pre_state.target_hp.unwrap_or(1.))
+            }
             MicroAction::EnterBaseShop => {
                 let base = self.base_position;
                 {
@@ -2617,7 +2812,7 @@ impl Replay {
                     target: CastTarget::SelfCast,
                 });
             }
-            MicroAction::DestroyVainTurret => {
+            MicroAction::DestroyVainTurret | MicroAction::DestroyLastLaneTurret => {
                 self.client
                     .step(&[(self.subject, Command::Attack(self.target))]);
                 if self.target_hp() > 0. {
@@ -2736,6 +2931,7 @@ impl Replay {
             MicroAction::CastGlaiveAfterburnPunt
             | MicroAction::RingoDoubleDownAttack
             | MicroAction::TonyJawbreakerPunch3
+            | MicroAction::TonyFinishCrystalTreant
             | MicroAction::CaineFireLastRound
             | MicroAction::CastYlvaTetherRelease { .. }
             | MicroAction::GlaiveBloodsongAttack => {
@@ -2937,6 +3133,33 @@ fn decode(message: &Message, definitions: &mut BTreeMap<u32, u16>) -> PacketDeta
                     value: cd.value,
                     mode: cd.mode,
                 }),
+            Some(Opcode::CancelAbility) => {
+                halcyon_protocol::CancelAbilityBody::read_exact_or_padded(body)
+                    .ok()
+                    .map(|cancel| PacketDetail::CancelAbility {
+                        reference: cancel.reference,
+                        cancel_shared: cancel.cancel_shared,
+                        is_item: cancel.is_item,
+                    })
+            }
+            Some(Opcode::DecrementBuffStack) => DecrementBuffStackBody::read_exact_or_padded(body)
+                .ok()
+                .map(|stack| PacketDetail::BuffStack { count: stack.count }),
+            Some(Opcode::PlayPointAbility) => PlayPointAbilityBody::read_exact_or_padded(body)
+                .ok()
+                .map(|play| PacketDetail::PointPlay {
+                    selector: play.selector,
+                    y_bits: play.coordinates[1].to_bits(),
+                }),
+            Some(Opcode::FirePointProjectile) => match message.fields() {
+                Ok(Fields::Projectile(ProjectileAction::FirePoint(fire))) => {
+                    Some(PacketDetail::PointLaunch {
+                        operand: fire.operand,
+                        y_bits: fire.values[1].to_bits(),
+                    })
+                }
+                _ => None,
+            },
             Some(Opcode::ModifyBuffStack) => message
                 .buff_stack()
                 .map(|stack| PacketDetail::BuffStack { count: stack.count }),
@@ -2996,6 +3219,22 @@ fn replay(fixture: &MicroTraceFixture) -> Vec<ActualPacket> {
     let start = replay.act(fixture);
     for _ in 1..fixture.step_ticks {
         replay.client.step(&[]);
+    }
+    if let MicroAction::ActivatePointItem {
+        item_id: STARTER_SCOUT_CAM_INSTANCE,
+        ..
+    } = fixture.action
+    {
+        let room = replay.client.room.lock().unwrap();
+        replay.target = room
+            .world
+            .vision_devices()
+            .find(|device| {
+                device.owner == replay.subject
+                    && device.kind == halcyon_sim::VisionDeviceKind::ScoutCam
+            })
+            .expect("subject deployed Scout Cam")
+            .id;
     }
     replay.packets_since(start)
 }
@@ -6560,6 +6799,127 @@ async fn micro_trace_aral_ringo_minion_double_down() {
 #[tokio::test]
 async fn micro_trace_aral_ringo_turret_double_down() {
     assert_micro_trace("aral_ringo_turret_double_down");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_baron_projected_mortar() {
+    assert_micro_trace("rise_solo_baron_projected_mortar");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_varya_spear_launch() {
+    assert_micro_trace("rise_solo_varya_spear_launch");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_stormguard_bear_last_hit() {
+    assert_micro_trace("rise_solo_stormguard_bear_last_hit");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_tony_crystal_treant_finisher() {
+    let packets = checked_replay("rise_solo_tony_crystal_treant_finisher");
+    // c65272bb #35322..26 interrupt each treant controller slot in order.
+    let interrupts: Vec<_> = packets
+        .iter()
+        .filter(|p| p.actor == ActorRoleOnWire::Target && p.opcode == Opcode::CancelAbility)
+        .map(|p| &p.detail)
+        .collect();
+    assert_eq!(interrupts.len(), 5);
+    for (reference, interrupt) in (0..5).zip(interrupts) {
+        assert_eq!(
+            interrupt,
+            &PacketDetail::CancelAbility {
+                reference,
+                cancel_shared: 0,
+                is_item: 0,
+            }
+        );
+    }
+    let stuns = packets
+        .iter()
+        .filter(|p| {
+            p.actor == ActorRoleOnWire::Target
+                && p.detail
+                    == PacketDetail::Buff {
+                        definition: Some(STUNNED_BUFF),
+                    }
+                && p.opcode == Opcode::ApplyBuffCompact
+        })
+        .count();
+    assert_eq!(stuns, 1);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_turret_wave_last_hit() {
+    assert_micro_trace("aral_turret_wave_last_hit");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_twin_turret_unlock() {
+    let packets = checked_replay("aral_twin_turret_unlock");
+    for turret in [ActorRoleOnWire::NextTarget, ActorRoleOnWire::Target2] {
+        assert_eq!(
+            packets
+                .iter()
+                .filter(|p| p.actor == turret && p.opcode == Opcode::DecrementBuffStack)
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_assists_double_down() {
+    assert_micro_trace("aral_ringo_assists_double_down");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_chargers_then_fountain() {
+    assert_micro_trace("aral_chargers_then_fountain");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_scout_cam_aura() {
+    assert_micro_trace("aral_scout_cam_aura");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_missed_volley() {
+    let packets = checked_replay("aral_caine_missed_volley");
+    let rounds: Vec<_> = packets
+        .iter()
+        .filter_map(|p| match p.detail {
+            PacketDetail::BuffStack { count } if p.actor == ActorRoleOnWire::Subject => Some(count),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rounds, [11, 10, 9]);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_talent_stun() {
+    assert_micro_trace("aral_varya_talent_stun");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_heavy_steel_then_barbed_needle() {
+    assert_micro_trace("aral_heavy_steel_then_barbed_needle");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_upgrade_spellfire() {
+    assert_micro_trace("aral_item_upgrade_spellfire");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_piercing_shard_then_eclipse_prism() {
+    assert_micro_trace("aral_piercing_shard_then_eclipse_prism");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_upgrade_contraption() {
+    assert_micro_trace("aral_item_upgrade_contraption");
 }
 
 #[tokio::test]

@@ -1,0 +1,116 @@
+{
+  "id": "rise_solo_baron_projected_mortar",
+  "source_capture": "vgr_decoded.jsonl",
+  "source_lines": [
+    23264,
+    23748
+  ],
+  "mode": "rise5v5_solo",
+  "subject_hero": "Baron",
+  "viewer": "subject",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      16.499998,
+      -54.5
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Varya",
+    "target_position": [
+      10.85,
+      -57.0
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "baron_mortar_then_attack",
+    "coordinates": [
+      9.142204,
+      0.001899682,
+      -57.63998
+    ],
+    "delay_ticks": 6
+  },
+  "step_ticks": 36,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 1,
+        "y_bits": 989396672
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Extended",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 586
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_Point",
+      "actor": "any",
+      "matcher": {
+        "kind": "point_launch",
+        "operand": 13,
+        "y_bits": 989396672
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Extended",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 589
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

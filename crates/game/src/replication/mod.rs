@@ -74,6 +74,229 @@ fn order_fountain_pulses(events: &[Event], batch: &mut [Message]) {
     }
 }
 
+/// Rise resolves the killing impact before the ability pass has supplied
+/// the hit marker or retired the attack overrides. Keep one shared plan
+/// for the tick, but require the impact and death on each connection.
+pub(crate) struct CampFinisher {
+    source: u32,
+    target: u32,
+    effect: CampEffect,
+}
+
+enum CampEffect {
+    Stormguard,
+    Jawbreaker {
+        reveal: Message,
+        mark: Message,
+        stun: Message,
+    },
+}
+
+impl CampFinisher {
+    fn from_event(room: &Room, event: &Event, events: &[Event]) -> Option<Self> {
+        use halcyon_protocol::BuffDefinition;
+        use halcyon_sim::ImpactEffect;
+        let Event::Combat(CombatEvent::Damage {
+            source,
+            target,
+            hp,
+            effect,
+            ..
+        }) = *event
+        else {
+            return None;
+        };
+        if hp > 0.
+            || !matches!(
+                effect,
+                ImpactEffect::StormguardHit | ImpactEffect::TonyFinalPunch
+            )
+        {
+            return None;
+        }
+        // The simulation can have despawned the camp by projection time.
+        // The last-hit reward retains both its identity and its template.
+        let template = events.iter().find_map(|event| match *event {
+            Event::Progression(ProgressionEvent::GoldAward {
+                id,
+                reward: halcyon_sim::RewardSource::CampLastHit { victim, template },
+                ..
+            }) if (id, victim) == (source, target) => Some(template),
+            _ => None,
+        })?;
+        let actor = u32::from(wire_id(source));
+        let victim = u32::from(wire_id(target));
+        let effect = match effect {
+            ImpactEffect::StormguardHit => CampEffect::Stormguard,
+            ImpactEffect::TonyFinalPunch if template == EntityTemplate::CrystalTreant.as_raw() => {
+                // c65272bb #35317..42. A lethal punch leaves no live stun
+                // in the status snapshot, but still interrupts the treant.
+                let entities = &room.world.entities;
+                let [rank, _, _] = entities.ability_ranks(entities.gameplay_index(source)?);
+                let seconds = room
+                    .data
+                    .as_deref()?
+                    .ability_ranks_for_slot(
+                        EntityTemplate::Tony,
+                        halcyon_data::AbilitySlot::A,
+                        halcyon_data::AbilityParameter::AreaStunDuration.as_str(),
+                    )?
+                    .get(usize::from(rank.checked_sub(1)?))?;
+                CampEffect::Jawbreaker {
+                    reveal: attack_reveal_buff_message(
+                        source,
+                        room.allocate_combat_buff_instance(),
+                        BuffDefinition::Revealed,
+                    )?,
+                    mark: attack_sight_message(
+                        source,
+                        target,
+                        room.allocate_combat_buff_instance(),
+                        BuffDefinition::RevealToBestowersTeam,
+                    )?,
+                    stun: crate::abilities::hero_wire::packets::apply_buff(
+                        victim,
+                        actor,
+                        room.allocate_combat_buff_instance(),
+                        BuffDefinition::Stunned,
+                        *seconds,
+                    )?,
+                }
+            }
+            _ => return None,
+        };
+        Some(Self {
+            source: actor,
+            target: victim,
+            effect,
+        })
+    }
+
+    fn place(&self, batch: &mut Batch) {
+        use halcyon_protocol::{
+            BuffDefinition, CancelAbilityBody, DeathBody, ImpactBody, Opcode, PlayTargetAbilityBody,
+        };
+        let (source, target) = (self.source, self.target);
+        let Some(death) = batch.iter().position(|m| {
+            m.is(Opcode::ActorDeath)
+                && DeathBody::read_body(&m.body)
+                    .is_ok_and(|d| (d.source, d.victim) == (source, target))
+        }) else {
+            return;
+        };
+        let Some(hit) = batch[..death].iter().rposition(|m| {
+            m.is(Opcode::HealthImpact)
+                && ImpactBody::read_body(&m.body)
+                    .is_ok_and(|h| (h.source, h.target) == (source, target) && h.operand < 0.)
+        }) else {
+            return;
+        };
+        match &self.effect {
+            CampEffect::Stormguard => {
+                // #14155..74: weapon hit, item hit, 334, then death.
+                let key = (
+                    target,
+                    source,
+                    BuffDefinition::ItemStormguardBannerHitPfx.as_raw(),
+                );
+                if let Some(at) = batch[death..]
+                    .iter()
+                    .position(|m| buff_grant_key(m) == Some(key))
+                {
+                    batch[hit + 1..=death + at].rotate_right(1);
+                }
+            }
+            CampEffect::Jawbreaker { reveal, mark, stun } => {
+                let Some(play) = batch[..hit].iter().rposition(|m| {
+                    m.is(Opcode::PlayTargetAbility)
+                        && PlayTargetAbilityBody::read_exact_or_padded(&m.body)
+                            .is_ok_and(|p| (p.actor, p.target) == (source, target))
+                }) else {
+                    return;
+                };
+                if let Some(teardown) = jawbreaker_teardown(&batch[death..], source) {
+                    batch[death..death + teardown.end].rotate_right(teardown.len());
+                }
+                let stunned = (target, source, BuffDefinition::Stunned.as_raw());
+                if !batch[hit + 1..death]
+                    .iter()
+                    .any(|m| buff_grant_key(m) == Some(stunned))
+                {
+                    // The Crystal Treant has five controller entries.
+                    const TREANT_SLOTS: u32 = 5;
+                    let cancels = (0..TREANT_SLOTS).map(|reference| {
+                        CancelAbilityBody {
+                            actor: target,
+                            reference,
+                            cancel_shared: 0,
+                            is_item: 0,
+                        }
+                        .encode_padded()
+                    });
+                    batch.splice(
+                        hit + 1..hit + 1,
+                        std::iter::once(stun.clone()).chain(cancels),
+                    );
+                }
+                let marked = (
+                    target,
+                    source,
+                    BuffDefinition::RevealToBestowersTeam.as_raw(),
+                );
+                if !batch[play + 1..hit]
+                    .iter()
+                    .any(|m| buff_grant_key(m) == Some(marked))
+                {
+                    batch.insert(hit, mark.clone());
+                }
+                let sight = (source, source, BuffDefinition::Revealed.as_raw());
+                if !batch[play + 1..hit]
+                    .iter()
+                    .any(|m| buff_grant_key(m) == Some(sight))
+                {
+                    batch.insert(play + 1, reveal.clone());
+                }
+            }
+        }
+    }
+}
+
+/// Only move a complete, contiguous retirement of this caster's punch
+/// and speed buff. Other same-tick cancellations stay with their owners.
+fn jawbreaker_teardown(batch: &[Message], source: u32) -> Option<std::ops::Range<usize>> {
+    use halcyon_protocol::{AttributeChange, ClearAbilityOverrideBody, Opcode};
+    const PUNCH_KEYS: [u32; 6] = [1, 2, 3, 10, 11, 12];
+    const RANGE_INDEX: u8 = 16;
+    let cancel = |m: &Message| {
+        m.is(Opcode::CancelBuff) && m.buff_mutation().is_some_and(|b| b.target == source)
+    };
+    for (start, m) in batch.iter().enumerate() {
+        if !cancel(m) {
+            continue;
+        }
+        let mut tail = batch[start + 1..].iter();
+        if PUNCH_KEYS.iter().all(|&key| {
+            tail.next().is_some_and(|m| {
+                m.is(Opcode::ClearAbilityOverride)
+                    && ClearAbilityOverrideBody::read_exact_or_padded(&m.body)
+                        .is_ok_and(|c| (c.actor, c.key) == (source, key))
+            })
+        }) && tail
+            .next()
+            .and_then(AttributeChange::read)
+            .is_some_and(|a| {
+                a.actor == source
+                    && a.index == RANGE_INDEX
+                    && a.value == -halcyon_data::ability_profiles::TONY_JAWBREAKER_RANGE_BONUS
+            })
+            && tail.next().is_some_and(cancel)
+        {
+            return Some(start..batch.len() - tail.len());
+        }
+    }
+    None
+}
+
 /// Single-tick causally ordered outbound frame buffer for one human seat.
 ///
 /// Declare actors before referencing them. Ordinary launches precede impacts.
@@ -84,6 +307,7 @@ pub(crate) struct SeatTickFrame {
     /// Actors who died this tick and were actually in sight immediately
     /// beforehand. A retained declaration or visibility hold does not qualify.
     pub(crate) visible_deaths: Vec<u32>,
+    pub(crate) camp_finishers: Option<std::sync::Arc<[CampFinisher]>>,
     /// Causal positions in phase 4, recorded only for late contact projections.
     pub(crate) delivered: Vec<impact::Delivered>,
     /// Phase-4 offsets at the exact simulation position of each `IdrisAttach`
@@ -860,15 +1084,23 @@ pub(crate) fn attack_reveal_buff_message(
     instance: u32,
     definition: halcyon_protocol::BuffDefinition,
 ) -> Option<Message> {
-    let wire = wire_id(actor_id);
-    if wire == u16::MAX {
+    attack_sight_message(actor_id, actor_id, instance, definition)
+}
+
+fn attack_sight_message(
+    source: u32,
+    target: u32,
+    instance: u32,
+    definition: halcyon_protocol::BuffDefinition,
+) -> Option<Message> {
+    let (source, target) = (wire_id(source), wire_id(target));
+    if source == u16::MAX || target == u16::MAX {
         return None;
     }
-    let actor = u32::from(wire);
     halcyon_protocol::BuffApplication {
         prefix: halcyon_protocol::BuffPrefix {
-            target: actor,
-            source: actor,
+            target: u32::from(target),
+            source: u32::from(source),
             duration_bits: halcyon_sim::ATTACK_REVEAL_DURATION_BITS,
             instance,
             definition: definition.as_raw(),
@@ -1149,6 +1381,17 @@ impl Room {
         };
         let mut seat_frames = vec![SeatTickFrame::default(); self.seats.len()];
         if self.world.is_5v5_enabled() && !frame.fallen.is_empty() {
+            let finishes: Vec<_> = events
+                .iter()
+                .filter_map(|event| CampFinisher::from_event(self, event, events))
+                .collect();
+            if !finishes.is_empty() {
+                self.hold_observers();
+                let shared: std::sync::Arc<[_]> = finishes.into();
+                for frame in &mut seat_frames {
+                    frame.camp_finishers = Some(shared.clone());
+                }
+            }
             // Team visibility below drops dead actors and clears their holds.
             for (delivery, viewer) in seat_frames.iter_mut().zip(&self.world.entities) {
                 let team = usize::from(viewer.team);
@@ -1182,6 +1425,16 @@ impl Room {
     /// Flushes each seat's single causally ordered [`SeatTickFrame`] in one `peer.send()`.
     /// Teammates receiving identical batches share one encrypted [`transport::TeamBatch`].
     pub(crate) fn flush_seat_frames(&mut self, seat_frames: Vec<SeatTickFrame>) {
+        if let Some(finishes) = seat_frames
+            .first()
+            .and_then(|frame| frame.camp_finishers.as_deref())
+        {
+            self.splice_observer_scenes(|_, batch| {
+                for finisher in finishes {
+                    finisher.place(batch);
+                }
+            });
+        }
         self.release_observers(crate::abilities::hero_wire::order_treant_orbs);
         let tick = self.world.tick;
         let mut combined_per_seat: Vec<Option<(u8, Batch)>> = Vec::with_capacity(seat_frames.len());
@@ -1214,6 +1467,7 @@ impl Room {
                     )
                 })
                 .count();
+            let finishes = frame.camp_finishers.take();
             let mut combined = frame.into_combined_for_mode(self.world.is_aral_lane());
             crate::abilities::hero_wire::order_dash_plays(&self.world, &mut combined);
             if let Some(view) = self.scene_views.get(seat_idx) {
@@ -1223,6 +1477,11 @@ impl Room {
                 slots::point_move::pair_solo_cast_stops(&self.world, &mut combined);
             }
             if self.world.is_5v5_enabled() {
+                if let Some(finishes) = finishes {
+                    for finisher in finishes.iter() {
+                        finisher.place(&mut combined);
+                    }
+                }
                 crate::abilities::hero_wire::order_treant_orbs(&mut combined);
             }
             if let Some(view) = self.scene_views.get_mut(seat_idx) {
