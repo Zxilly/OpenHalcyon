@@ -7,7 +7,7 @@ import unittest
 if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from wire_landings import BLADE_REACH, ISHTAR, LandingEvidence, moving_tendril
+from wire_landings import BLADE_REACH, ISHTAR, LandingEvidence, moving_tendril, paired_bolts
 from wire_piercing import PiercingEvidence
 
 
@@ -89,7 +89,45 @@ class GlimmershotTests(unittest.TestCase):
                 self.assertFalse(self.confirms(**change))
 
 
+class SamuelBoltTests(unittest.TestCase):
+    def test_first_bolt_needs_both_headings_and_exact_first_step(self):
+        # Samuel A fires two bolts, one second apart (ability table +2800).
+        def shot(pid, direction=1., speed=30., definition=98, owner=23):
+            return struct.pack(">II8fHBB", pid, 0x3e3270a0, 0., 0., 0., direction, 0.,
+                               direction, 0., speed, definition, owner, 23)
+
+        def end(pid=101, x=1.5, flag=1):
+            return struct.pack(">I3fB", pid, x, .5, 0., flag)
+
+        first = shot(101)
+        for second, terminal, aim, valid in [
+            (shot(102), end(), (2.5, 0.), True),
+            (shot(101), end(), (2.5, 0.), False),
+            (shot(102, -1.), end(), (2.5, 0.), False),
+            (shot(102, speed=31.), end(), (2.5, 0.), False),
+            (shot(102, definition=99), end(), (2.5, 0.), False),
+            (shot(102, owner=22), end(), (2.5, 0.), False),
+            (shot(102), end(102), (2.5, 0.), False),
+            (shot(102), end(x=1.51), (2.5, 0.), False),
+            (shot(102), end(flag=0), (2.5, 0.), False),
+            (shot(102), end(), (3.1, 0.), False),
+        ]:
+            with self.subTest(second=second, terminal=terminal, aim=aim):
+                self.assertEqual(paired_bolts(first, second, terminal, aim, 23, 20), valid)
+
+
 class GustTests(unittest.TestCase):
+    def test_kraken_requires_a_single_ground_ray_and_the_fourth_sweep(self):
+        evidence = LandingEvidence({1501: {"template": 926}}, lambda t: t, 20)
+        evidence.gust_cast(1501, 0, 0, (0., 0.), (10., 0., 0.), expected_slow=2.5)
+        shot = struct.pack(">II8fHBB", 50, 0xb3858017, 0., .06, 0., 1., 0., 1., 0., 0., 226, 18, 18)
+        evidence.sweep(1501, 6, shot)
+        self.assertTrue(evidence.kraken_gust(1501, 14, (8.2, .5)))
+        for step, point in [(13, (8.2, .5)), (14, (7., 0.)), (14, (8.9, 0.)), (14, (8., 1.3))]:
+            self.assertFalse(evidence.kraken_gust(1501, step, point))
+        evidence.sweep(1501, 6, shot)
+        self.assertFalse(evidence.kraken_gust(1501, 14, (8.2, .5)))
+
     def confirms(self, hero=926, selector=0, muzzle=0xB3858017, shot=226, basic=222,
                  speed=0., source=19, launch=6, hit=12, along=7.7, aside=.4,
                  slow=2.5, school=1, stop=False, duplicate=False, aim=1., expected_slow=None):

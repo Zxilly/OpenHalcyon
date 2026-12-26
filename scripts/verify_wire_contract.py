@@ -108,7 +108,10 @@ from rise_entities import (
     NEUTRAL_DRAGON_SPAWN_S,
     RISE_BASE_SHOPS, RISE_RIVER_OPEN_S, RISE_RIVER_SHOPS, RISE_STATIC_ACTORS, spawn_problem,
 )
-from wire_landings import GUST, ISHTAR, KARAS, MAGNUS, LandingEvidence, moving_tendril
+from wire_landings import (
+    GUST, ISHTAR, KARAS, KARAS_BASICS, MAGNUS, SAMUEL, SAMUEL_BASIC, SAMUEL_BOLT,
+    LandingEvidence, moving_tendril, paired_bolts,
+)
 from wire_piercing import PiercingEvidence
 
 
@@ -373,6 +376,10 @@ SHIN_B_SLOW = 1357
 SHIN_B_PENALTIES = (.3, .325, .35, .375, .4)
 PHINN_TEMPLATE = 279
 GRUMPJAW_TEMPLATE = 396
+METAL_JACKET = 471
+FOLD_BASE_TURRET, FOLD_BASE_WEAPON = 369, 300.
+LIVING_ARMOR_FULL = .70
+JACKET_REDUCTION = .15
 SLOW_OPERAND_OFFSET = BUFF_PREFIX.size + 2  # extended application's stack count
 
 
@@ -902,6 +909,7 @@ class TurretEvidence:
 
     def __init__(self):
         self.armor = defaultdict(list)
+        self.jacket = defaultdict(dict)
         self.grace = set()
         self.living_grace = set()
         self.allied_guards = defaultdict(list)
@@ -1079,7 +1087,40 @@ class TurretEvidence:
             return None
         return first / 2.25
 
-    def ramp_peak(self, tower, hero, burst, chain, hits, barriers, raw, opening):
+    def armored_switch(self, tower, hero, burst, shots, hits, resets, barriers):
+        """Prove a blocked base-turret opener and all three hits on Grumpjaw."""
+        # HF_BaseTurret weapon = 300 (units_full), Item_MetalJacket passive
+        # at +808 = 15% (items_full), Kindred 841 Living Armor. Require
+        # the full five-stack multiplier on every hit, never infer it from
+        # the observed ratio. ff8a37e1 #83706/84116/86328 give the ramp.
+        if len(burst) != 3:
+            return None
+        start, end = burst[0][0], burst[-1][0]
+        before = [s for s in shots if s[0] < start]
+        if len(before) < 2:
+            return None
+        chain = before[-2:] + [s for s in shots if start <= s[0] < end]
+        fired, _, other = chain[0]
+        if (len(chain) != 4 or other == hero or any(a != hero for _, _, a in chain[1:])
+                or len({pid for _, pid, _ in chain if pid}) != 4
+                or any(simulation_tick(t) is None for t, _, _ in chain)
+                or any(simulation_tick(b[0]) - simulation_tick(a[0]) != REPLAY_TICK_HZ
+                       for a, b in zip(chain, chain[1:]))
+                or any(fired <= t <= end for t in resets)
+                or any(fired <= t < start for t, _, _ in hits)):
+            return None
+        for when, _ in burst:
+            stamp = next((s[0] for s in reversed(self.armor[hero]) if s[0] <= when), None)
+            if (not self.jacket[hero].get(stamp) or self.reduction(hero, when)
+                    or self.armor_at(hero, when) is None):
+                return None
+        retained = LIVING_ARMOR_FULL * (1 - JACKET_REDUCTION)
+        if self.ramp_peak(tower, hero, burst, chain, hits, barriers, FOLD_BASE_WEAPON, 0.,
+                          retained=retained) is None:
+            return None
+        return FOLD_BASE_WEAPON * retained * 100 / (100 + self.armor_at(hero, start))
+
+    def ramp_peak(self, tower, hero, burst, chain, hits, barriers, raw, opening, *, retained=1.):
         """Require one windup and exactly one measured contact for every launch."""
         end = burst[-1][0]
         windups = {}
@@ -1123,6 +1164,8 @@ class TurretEvidence:
                     or (tower, actor, when) in self.barrier_at_impact):
                 return None
             fraction = 1 - self.reduction(target, when)
+            if target == hero:
+                fraction *= retained
             expected = incoming * 100 / (100 + defense) * fraction
             if not math.isclose(damage, expected, abs_tol=0.001):
                 return None
@@ -3121,6 +3164,156 @@ def caine_reload(rows, i, actor):
 # with generic slow 35 and publishes the cast cooldown on the caster.
 GUST_COOLDOWN_KEY = 0x6CAED088
 FOLD_GUST_SLOW_BY_COOLDOWN_BITS = {0x41300000: 1.75, 0x40E66666: 2.5}
+HF_CAPTURED_KRAKEN, TANK_MINION = 364, 289
+BROKEN_MYTH = 496
+HERO_CRYSTAL_OFFSET = 158
+SAMUEL_A_COOLDOWN = 0x81077EDD
+
+
+def recent_declaration(rows, i, actor):
+    ci, t = rows[i][:2]
+    for j in range(i-1, -1, -1):
+        chunk, when, op, b = rows[j]
+        if chunk != ci or t - when > REPLAY_CHUNK_SECONDS:
+            break
+        if op == OP_HERO_SPAWN and len(b) >= 746 and aral_actor(b[8:]) == actor:
+            return b
+        if op in (OP_ITEM_GRANT, OP_LEVEL_UP, OP_ACTOR_DEATH) and aral_actor(b) == actor:
+            break
+    return None
+
+
+def samuel_first_bolt(rows, i, actor, target, slot, damage, template, position):
+    # Ability__Samuel__A binary variables +2424/+2496: the last two
+    # ranks spend 55/60 and debit 4/3 seconds. +2720/+2800 give 100 ms
+    # to contact and one second between bolts. No splash on definition 98.
+    ci, t, _, basic = rows[i]
+    tick = simulation_tick(t)
+    caster = recent_declaration(rows, i, actor)
+    victim = recent_declaration(rows, i, target)
+    if (tick is None or not caster or not victim or not zero_padded(basic, 17)
+            or basic[14:17] != bytes([slot, slot, victim[745]])
+            or any(struct.unpack_from(">3f", caster, HERO_CRYSTAL_OFFSET))):
+        return False
+    base, bonus, pct = struct.unpack_from(">3f", victim, HERO_SHIELD_OFFSET)
+    if not (base > 0 and bonus >= 0 and pct == 0):
+        return False
+    casts, bolts, ends, hits = [], [], [], []
+    left = i
+    while left and rows[left-1][0] == ci and t - rows[left-1][1] < .2:
+        left -= 1
+    for j in range(left, len(rows)):
+        chunk, when, op, b = rows[j]
+        if chunk != ci or when - t > 1.:
+            break
+        if op == OP_PLAY_PT_ABILITY and aral_actor(b) == actor and when <= t:
+            casts.append(j)
+        elif (op == OP_FIRE_DIR_PROJ and len(b) >= 44 and b[42] == slot
+              and struct.unpack_from(">H", b, 40)[0] == SAMUEL_BOLT):
+            bolts.append(j)
+        elif op == OP_DETONATE_PROJ:
+            ends.append(j)
+        elif (when == t and op == OP_HEALTH_IMPACT and zero_padded(b, ARAL_IMPACT.size)
+              and aral_actor(b[4:]) == actor and struct.unpack_from(">f", b, 8)[0] < 0):
+            hits.append(j)
+    if len(casts) != 1 or len(bolts) != 2 or len(hits) != 1:
+        return False
+    cast = casts[0]
+    first, second = bolts
+    if (not cast or not cast < first < i < hits[0] < second
+            or [simulation_tick(rows[j][1]) for j in (cast, first, second)]
+            != [tick-2, tick-1, tick-1+REPLAY_TICK_HZ]):
+        return False
+    play, launch = rows[cast][3], rows[first][3]
+    fee, debit = rows[cast-1], rows[first-1]
+    if (not zero_padded(play, 17) or play[16] != 1
+            or fee[:3] != (ci, rows[cast][1], OP_MOD_RES) or not zero_padded(fee[3], 12)
+            or fee[3][:4] != play[:4] or fee[3][8:12] != bytes([2, 0, 1, 0])
+            or debit[:3] != (ci, rows[first][1], OP_MOD_COOLDOWN) or not zero_padded(debit[3], 13)
+            or launch[:4] == basic[:4] or rows[second][3][:4] == basic[:4]):
+        return False
+    cost = -struct.unpack_from(">f", fee[3], 4)[0]
+    if cost not in (55., 60.):
+        return False
+    cooldown, raw = (4., 150.) if cost == 55. else (3., 210.)
+    if struct.unpack_from(">IIfB", debit[3]) != (actor, SAMUEL_A_COOLDOWN, cooldown, 1):
+        return False
+    expected = raw * 100 / (100 + base + bonus)
+    if template == GRUMPJAW_TEMPLATE:
+        expected *= LIVING_ARMOR_FULL
+    if (not math.isclose(-damage, expected, abs_tol=.001)
+            or ARAL_IMPACT.unpack_from(rows[hits[0]][3]) != (target, actor, damage, CRYSTAL_IMPACT_WORD, 1, 0)):
+        return False
+    aim = struct.unpack_from(">f4xf", play, 4)
+    if position is None:
+        # During forced movement the target's 0403 destination replaces
+        # the walking estimate. Require the same exact XZ as Samuel's aim.
+        for j in range(cast-1, -1, -1):
+            chunk, when, op, b = rows[j]
+            if chunk != ci or t - when > .25:
+                break
+            if op == OP_AUTO_MOVE and aral_actor(b) == target:
+                if zero_padded(b, 20):
+                    position = struct.unpack_from(">f4xf", b, 8)
+                break
+    if position != aim:
+        return False
+    ends = [j for j in ends if rows[j][3][:4] == launch[:4]]
+    return (len(ends) == 1 and ends[0] > hits[0] and rows[ends[0]][1] == t
+            and zero_padded(rows[ends[0]][3], 17)
+            and paired_bolts(launch, rows[second][3], rows[ends[0]][3], aim, slot, REPLAY_TICK_HZ))
+
+
+def kraken_gust_hit(rows, i, actor, target, damage, templates, landings, followup):
+    # 8454884c #5468..5660: Gust pierces on 100 ms pulses. The retail
+    # Ability__Karas__A table (+1504/+1808) gives 290 + 1.2 CP at 22 u/s.
+    # Only heroes receive the slow. Check a full tank-minion payment two
+    # pulses earlier, then Broken Myth (+912) against HF Kraken's 100 shield.
+    ci, t, _, basic = rows[i]
+    tick = simulation_tick(t)
+    caster = recent_declaration(rows, i, actor)
+    if (tick is None or not caster or not zero_padded(basic, 17)
+            or basic[14:16] != bytes([caster[745]]) * 2):
+        return False
+    count, *items = HERO_ITEM_TABLE.unpack_from(caster, HERO_ITEM_COUNT_OFFSET)
+    power, flat, pct = struct.unpack_from(">3f", caster, HERO_CRYSTAL_OFFSET)
+    if not (count <= len(items) and BROKEN_MYTH in items[:count] and power > 0 and flat == pct == 0):
+        return False
+    full = (290 + 1.2 * power) * .7
+    if not math.isclose(-damage, full * (100 + .45 * 100) / 200, abs_tol=.001):
+        return False
+    payments = []
+    for j in range(i-1, -1, -1):
+        chunk, when, op, b = rows[j]
+        if chunk != ci or t - when > .4:
+            break
+        if (op == OP_HEALTH_IMPACT and aral_actor(b[4:]) == actor and zero_padded(b, ARAL_IMPACT.size)
+                and ARAL_IMPACT.unpack_from(b)[2] < 0):
+            victim, _, value, word, school, flags = ARAL_IMPACT.unpack_from(b)
+            if victim == target:
+                return False
+            if (templates.get(victim) == TANK_MINION and simulation_tick(when) == tick-4
+                    and (word, school, flags) == (CRYSTAL_IMPACT_WORD, 1, 0)
+                    and math.isclose(-value, full, abs_tol=.001)):
+                payments.append(victim)
+    if len(payments) != 1:
+        return False
+    hits, fixes = [], []
+    for j in range(i+1, len(rows)):
+        chunk, when, op, b = rows[j]
+        if chunk != ci or when > followup:
+            break
+        if aral_actor(b) != target:
+            continue
+        if op == OP_MOVE_CORR and zero_padded(b, 12) and t < when < followup:
+            if simulation_tick(when) is None or simulation_tick(followup) != simulation_tick(when) + 1:
+                return False
+            fixes.append(struct.unpack_from(">ff", b, 4))
+        elif op == OP_HEALTH_IMPACT and aral_actor(b[4:]) == actor and zero_padded(b, ARAL_IMPACT.size):
+            hits.append((when, *ARAL_IMPACT.unpack_from(b)[2:]))
+    return (len(hits) == 2 and hits[0] == (t, damage, CRYSTAL_IMPACT_WORD, 1, 0)
+            and hits[1][0] == followup and hits[1][2:] == (BASIC_ATTACK_IMPACT_WORD, 1, 0)
+            and len(fixes) == 1 and landings.kraken_gust(actor, tick, fixes[0]))
 
 
 def fold_gust_cast(rows, i, actor, stationary=None):
@@ -3144,6 +3337,15 @@ def fold_gust_cast(rows, i, actor, stationary=None):
             if op != OP_MOVE_CORR or aral_actor(fix) != actor:
                 continue
             face, play = rows[j-1], rows[j+1]
+            # Movement for other actors can separate the two-packet stop
+            # from the cast. The caster must still be at that exact stop.
+            if (at == t and face[:3] == (ci, t, OP_STOP_ACTOR)
+                    and zero_padded(face[3], 17) and zero_padded(fix, 12)
+                    and face[3][:8] + face[3][12:16] == fix
+                    and struct.unpack_from(">ff", fix, 4) == stationary
+                    and all(aral_actor(row[3]) != actor for row in rows[j+1:i])):
+                origin = stationary
+                break
             if (face[:3] == (ci, at, OP_MOVE_AND_FACE) and zero_padded(face[3], 20)
                     and play[:3] == (ci, at, OP_PLAY_TGT_ABILITY) and zero_padded(play[3], 9)
                     and play[3][8] >= 3 and face[3][:8] == play[3][:8]
@@ -5483,7 +5685,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         1500 if 1500 in hero_set else (hero_actors[0] if hero_actors else None)
     )
     aa_0415_ticks: set = set()
-    hero_040d_fires: List[Tuple[int, float, int, int, int]] = []
+    hero_040d_fires: List[Tuple[int, float, int, int, int, int]] = []
     hero_040d_times: Dict[Tuple[int, int], List[float]] = defaultdict(list)
     hero_040d_by_shooter: Dict[int, List[Tuple[float, int]]] = defaultdict(list)
     hero_tgt_abc_casts: Dict[int, List[float]] = defaultdict(list)
@@ -5939,6 +6141,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             armor = struct.unpack_from(">3f", body, HERO_ARMOR_OFFSET)
             shield = struct.unpack_from(">3f", body, HERO_SHIELD_OFFSET)
             turret_evidence.armor[a].append((sample_t, level, *armor))
+            if entity_tpl[a] == GRUMPJAW_TEMPLATE:
+                count, *items = HERO_ITEM_TABLE.unpack_from(body, HERO_ITEM_COUNT_OFFSET)
+                turret_evidence.jacket[a][sample_t] = count <= len(items) and METAL_JACKET in items[:count]
             if armor[2] == shield[2] == 0 and min(armor[:2] + shield[:2]) >= 0:
                 turret_evidence.lane_defenses[a].append(
                     (sample_t, entity_tpl[a], sum(armor[:2]), sum(shield[:2]))
@@ -6850,7 +7055,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 proj_owner_fire_t[pid] = (shooter, t)
                 hero_040d_by_shooter[shooter].append((t, opd))
                 if proj_target is not None:
-                    hero_040d_fires.append((ci, t, shooter, proj_target, opd))
+                    hero_040d_fires.append((ci, t, shooter, proj_target, opd, record_index))
                     landings.home(pid, shooter, proj_target, t, opd)
                     hero_040d_times[(shooter, proj_target)].append(t)
                 tm = hero_meta[shooter]["team"]
@@ -7551,6 +7756,17 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 )
             if absorbed and not absorbed.already_capped:
                 first_d = absorbed.equivalent_opener or absorbed.damage
+            armored_opener = None
+            if (absorbed is None and source_kind == "manifest:standard_bots_solo"
+                    and entity_tpl.get(turret_a) == FOLD_BASE_TURRET
+                    and entity_tpl.get(hero_a) == GRUMPJAW_TEMPLATE):
+                armored_opener = turret_evidence.armored_switch(
+                    turret_a, hero_a, b, shots, all_t_hits, resets, hero_barriers
+                )
+                if armored_opener is not None:
+                    # Compare the capped shot to the shielded opener at
+                    # the new target's defenses, keeping the burst in scope.
+                    first_d = armored_opener
             ratio_b = max_d / first_d
             entry = {
                 "turret": turret_a,
@@ -7565,6 +7781,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             }
             if absorbed:
                 entry.update(shielded_target=absorbed.target, shielded_damage=round(absorbed.damage, 3))
+            elif armored_opener is not None:
+                entry.update(shielded_opener=round(armored_opener, 3))
             elif ratio_b < 1.4:
                 if source_kind == "manifest:standard_bots_solo":
                     opener = turret_evidence.shielded_switch(
@@ -7618,7 +7836,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
     # after targeted cast / homing projectile / detonation / >=3-target AoE explosion).
     premature_0ms_ranged_bonus: List[dict] = []
     seen_premature_keys: set = set()
-    for ci_p, tp, sh, tg, cur_opd in hero_040d_fires:
+    for ci_p, tp, sh, tg, cur_opd, fire_index in hero_040d_fires:
         tkey = round(tp, 4)
         key = (ci_p, tkey, sh, tg)
         if key in seen_premature_keys or key not in aa_0415_ticks:
@@ -7659,7 +7877,11 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         # spawned child/zone) and periodic summon/DoT ticks hitting on non-AA ticks within +-2.0s.
         if any(w0 <= tp <= w1 for w0, w1 in summon_debuff_windows.get((sh, tg), ())):
             continue
-        if len(bonuses) >= 2 and not ((aral.enabled or fold) and hero_meta[sh]["template"] == KARAS):
+        # A single non-empowered Samuel bolt cannot account for a second
+        # crystal payment on the same victim.
+        single_bolt = (source_kind == "manifest:5v5_bots_solo"
+                       and entity_tpl[sh] == SAMUEL and cur_opd == SAMUEL_BASIC)
+        if len(bonuses) >= 2 and not (single_bolt or ((aral.enabled or fold) and hero_meta[sh]["template"] == KARAS)):
             continue
         if (
             any(0.30 <= tp - ct <= 4.0 for ct in hero_pt_ab_casts.get(sh, ()))
@@ -7686,6 +7908,16 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         )
         if (not has_intervening_fire and not piercing.confirms(sh, tg, tp, *bonuses[0])
                 and not (len(bonuses) == 1 and landings.confirms(sh, tg, tp, cur_opd, bonuses[0][1]))):
+            if len(bonuses) == 1 and bonuses[0][1] == 1:
+                if (single_bolt and tg in hero_set
+                        and samuel_first_bolt(records, fire_index, sh, tg, hero_meta[sh]["slot"],
+                                              bonuses[0][0], entity_tpl[tg],
+                                              landings.positions.get((tg, simulation_tick(tp))))):
+                    continue
+                if (fold and entity_tpl[sh] == KARAS and entity_tpl.get(tg) == HF_CAPTURED_KRAKEN
+                        and cur_opd in KARAS_BASICS and kraken_gust_hit(
+                            records, fire_index, sh, tg, bonuses[0][0], entity_tpl, landings, tf_first)):
+                    continue
             seen_premature_keys.add(key)
             premature_0ms_ranged_bonus.append({
                 "t": round(tp, 3),

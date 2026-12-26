@@ -3106,6 +3106,43 @@ class BlitzBoostTests(unittest.TestCase):
 
 
 class TurretBarrierTests(unittest.TestCase):
+    def test_fold_base_switch_to_armored_grumpjaw_needs_four_measured_contacts(self):
+        # HF_BaseTurret weapon 300. Lorelai absorbs the first shot and
+        # Grumpjaw takes the other three through Living Armor and Jacket.
+        for change in ("", "tower", "victim", "item", "shield", "armor", "windup",
+                       "duplicate", "opener", "second", "last", "reset"):
+            tower = bytearray(120)
+            struct.pack_into(">III", tower, 0, 372 if change == "tower" else 369, 0, 2102)
+            tower[116] = 32
+            data = frame(110., 0x3f2, tower)
+            for a, tpl, slot, defense in [(1505, 409, 16, 209.095825), (1506, 396, 17, 200.)]:
+                body = bytearray(hero(245 if change == "victim" else tpl, a, 1, slot))
+                struct.pack_into(">f", body, 294, 10.)
+                struct.pack_into(">f", body, 190, defense + int(change == "armor" and slot == 17))
+                if slot == 17:
+                    struct.pack_into(">II", body, 350, 1, 470 if change == "item" else 471)
+                data += frame(110., 0x3f3, body)
+            rows = [(110.8, *self.shield(585.45453, 1505)),
+                    (111.5, *self.shield(488.39725 + int(change == "shield"), 1505))]
+            for j in range(4):
+                t = 111. + j
+                if change != "windup" or j != 1:
+                    rows.append((t-.3, 0x415, struct.pack(">IIB", 2102, 1506 if j else 1505, 0)))
+                rows.append((t, *self.shot(100 if change == "duplicate" else 100+j, 17 if j else 16)))
+                if j:
+                    amount = 96.6875 if j == 1 else 133.875
+                    if change == ("opener", "second", "last")[j-1]:
+                        amount += .01
+                    rows.append((t+.5, *self.hit(amount)))
+            if change == "reset":
+                rows.append((111.8, 0x415, struct.pack(">IIB", 2102, 3100, 0)))
+            data += b"".join(frame(*row) for row in sorted(rows, key=lambda r: r[0]))
+            result = replay_chunks(data, source="manifest:standard_bots_solo")
+            ramp = result["checks"]["turret_damage_ramps_on_heroes"]
+            self.assertEqual(ramp["pass"], not change, change)
+            if not change:
+                self.assertEqual(ramp["value"], "1/1 fresh >=3-hit bursts ramped (min_ratio=2.25x)")
+
     def test_fold_switch_requires_both_shield_losses_and_each_capped_impact(self):
         # Fold R7. The first two turret shots land on different shields.
         # ff8a37e1 #83706/84116/86328 give 1, 1.625, 2.25 before armor.
@@ -3685,6 +3722,93 @@ class TurretBarrierTests(unittest.TestCase):
 
 
 class RangedBonusTests(unittest.TestCase):
+    def test_rise_malice_first_step_needs_a_paid_pair_and_its_own_terminal(self):
+        # Rise 587f6ffe, 652.35 s. Rank four, no CP, 45.459 shield.
+        for change in ("", "fee", "cooldown", "shield", "direction", "terminal", "destination",
+                       "late", "damage", "missing second", "duplicate", "extra impact"):
+            victim = bytearray(hero(412, 1508, 1, 18))
+            struct.pack_into(">f", victim, 202, 45.459 + int(change == "shield"))
+            data = frame(650., 0x3f3, hero(276, 1509, 2, 23)) + frame(650., 0x3f3, victim)
+            if change != "destination":
+                data += frame(652.25, 0x403, bytes.fromhex("000005e44180000041d882e53d75be29c23204e70000"))
+            rows = [
+                (652.35, 0x41d, "000005e5c25c0000020001000000"),
+                (652.35, 0x416, "000005e541d882e500000000c23204e7010000000000"),
+                (652.40, 0x428, "000005e581077edd408000000100"),
+                (652.40, 0x40f, "000021d53e3270a041ea33b600000000c2378f2cbf58f52b3f07e327bf58f52b3f07e32741f00000006217170000"),
+                (652.45, 0x415, "000005e5000005e40a0000000000"),
+                (652.45, 0x40d, "000021d645f6bf5800000000005f1717120000000000"),
+                (652.45, 0x41e, "000005e4000005e5c2ce3e60000a0100000000000000"),
+                (652.45, 0x410, "000021d541e008383f000000c2345fd9010000000000"),
+                (652.60, 0x41e, "000005e4000005e5c30f45d100050000000000000000"),
+                (653.40, 0x40f, "000021e63e3270a04202a10600000000c236d609bf58f52f3f07e322bf58f52f3f07e32241f00000006217170000"),
+            ]
+            for j, (t, op, body) in enumerate(rows):
+                if (change, j) in (("fee", 0), ("cooldown", 2), ("missing second", 9)):
+                    continue
+                if change == "direction" and j == 9:
+                    body = body.replace("bf58", "3f58")
+                if change == "duplicate" and j == 9:
+                    body = body.replace("21e6", "21d5")
+                if change == "terminal" and j == 7:
+                    body = body.replace("21d5", "21d6")
+                if change == "late" and j == 9:
+                    t += .05
+                if change == "damage" and j == 6:
+                    body = body.replace("c2ce", "c2cf")
+                data += frame(t, op, bytes.fromhex(body))
+                if change == "extra impact" and j == 6:
+                    data += frame(t, op, bytes.fromhex(body))
+            result = replay_chunks(data)
+            self.assertEqual(result["checks"]["no_premature_0ms_ranged_bonus"]["pass"], not change, change)
+
+    def test_fold_gust_kraken_requires_minion_damage_and_swept_contact(self):
+        # Fold R7 at 1004.90. Gust hits a tank at 1004.70 and a captured
+        # Kraken on pulse four. Neither target receives the hero-only slow.
+        for change in ("", "anchor", "power", "item", "debit", "heading", "tank", "tank amount",
+                       "target", "correction", "damage", "duplicate", "detonation"):
+            caster = bytearray(hero(926, 1501, 2, 18))
+            struct.pack_into(">f", caster, 158, 240. + int(change == "power"))
+            struct.pack_into(">II", caster, 350, 1, 495 if change == "item" else 496)
+            data = frame(1000., 0x3f3, caster)
+            for template, actor, slot in [(364 if change != "target" else 289, 5160, 54), (289, 5317, 55)]:
+                body = bytearray(120)
+                struct.pack_into(">III", body, 0, template, 0, actor)
+                body[116] = slot
+                data += frame(1000., 0x3f2, body)
+            rows = [
+                (1004.2, 0x3fb, "000005dd425dc14a3d895bd73d31cd4a000000000000"),
+                (1004.2, 0x42e, "000005dd425dc14a3d31cd4a"),
+                (1004.2, 0x42e, "000013e74263bd2040868c5a"),
+                (1004.2, 0x416, "000005dd423bcd4f3be7a8f8408a3e5a00"),
+                (1004.2, 0x428, "000005dd6caed08840e666660100"),
+                (1004.5, 0x40f, "000019b4b3858017425dc14a3d895bd73d31cd4abf649f133ee6603dbf649f133ee6603d0000000000e21212"),
+                (1004.7, 0x41e, "000014c5000005ddc3ca4ccd000a0100000000000000"),
+                (1004.9, 0x415, "000005dd0000142808"),
+                (1004.9, 0x40d, "000019b9ec4de3f10000000000de1212360000000000"),
+                (1004.9, 0x41e, "00001428000005ddc392aae1000a0100000000000000"),
+                (1005.25, 0x42e, "0000142842406ce1406219f7"),
+                (1005.30, 0x41e, "00001428000005ddc34b000000050100000000000000"),
+            ]
+            for j, (t, op, body) in enumerate(rows):
+                if (change, j) in (("anchor", 0), ("debit", 4), ("tank", 6)):
+                    continue
+                if change == "heading" and j == 5:
+                    body = body.replace("bf64", "3f64")
+                if change == "tank amount" and j == 6:
+                    body = body.replace("c3ca", "c3cb")
+                if change == "damage" and j == 9:
+                    body = body.replace("c392", "c393")
+                if change == "correction" and j == 10:
+                    body = body.replace("4240", "4250")
+                data += frame(t, op, bytes.fromhex(body))
+                if j == 9 and change == "duplicate":
+                    data += frame(t, op, bytes.fromhex(body))
+                if j == 9 and change == "detonation":
+                    data += frame(t, 0x410, struct.pack(">I3fB", 6580, 48., 0., 3.5, 1))
+            result = replay_chunks(data, source="manifest:standard_bots_solo")
+            self.assertEqual(result["checks"]["no_premature_0ms_ranged_bonus"]["pass"], not change, change)
+
     def test_fold_piercing_gust_requires_both_contacts_and_stationary_origin(self):
         # Fold R7, 1219.10. Compare the piercing wave in 8454884c #5468..5660.
         rows = [

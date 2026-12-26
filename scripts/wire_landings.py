@@ -74,6 +74,9 @@ def moving_tendril(evidence, actor, target, time, value, previous):
 
 
 SAMUEL = 276
+SAMUEL_BASIC, SAMUEL_BOLT = 95, 98
+SAMUEL_MUZZLE = 0x3E3270A0
+SAMUEL_SPEED = 30.
 MAGNUS = 418
 ISHTAR = 922
 KARAS = 926
@@ -135,6 +138,32 @@ class Sweep(NamedTuple):
     expected_slow: float | None = None
 
 
+def paired_bolts(first, second, end, aim, slot, hz):
+    """Match both wands and the terminal point of the first Malice & Verdict bolt."""
+    rays = []
+    for body in (first, second):
+        if len(body) < LAUNCH.size or body[LAUNCH.size:] not in (b"", b"\0\0"):
+            return False
+        pid, muzzle, x, _, z, dx, dz, ax, az, speed, definition, owner, source = LAUNCH.unpack_from(body)
+        if (not pid or muzzle != SAMUEL_MUZZLE or definition != SAMUEL_BOLT
+                or speed != SAMUEL_SPEED or (owner, source) != (slot, slot)
+                or (dx, dz) != (ax, az) or not math.isclose(math.hypot(dx, dz), 1., abs_tol=1e-5)):
+            return False
+        rays.append((pid, (x, z), (dx, dz)))
+    (pid, origin, direction), (other, _, heading) = rays
+    distance = math.dist(origin, aim)
+    if (pid == other or not 0 < distance <= 10. or math.dist(direction, heading) > 1e-5
+            or math.dist(direction, [(a-o)/distance for a, o in zip(aim, origin)]) > 1e-5):
+        return False
+    if len(end) < END.size or any(end[END.size:]):
+        return False
+    terminal, x, _, z, flag = END.unpack_from(end)
+    step = SAMUEL_SPEED / hz
+    expected = tuple(o + d * step for o, d in zip(origin, direction))
+    return (terminal == pid and flag == 1 and math.dist(expected, (x, z)) < 1e-5
+            and step < distance <= step + .85 + .7)
+
+
 class LandingEvidence:
     def __init__(self, heroes, tick, hz):
         self.tick = tick
@@ -145,6 +174,7 @@ class LandingEvidence:
         self.casts = set()
         self.gust_casts = {}
         self.gust_contacts = {}
+        self.ground_gusts = defaultdict(list)
         self.ends = defaultdict(list)
         self.basics = defaultdict(list)
         self.riders = set()
@@ -217,6 +247,12 @@ class LandingEvidence:
                 return
             ax, ay, az = cast[1]
             length = math.hypot(ax-x, az-z)
+            # Fold's unpadded 040F uses the ground heading in both vectors
+            # even if the 0416 destination is at a different elevation.
+            if (cast[2] is not None and len(body) == LAUNCH.size and length > 0
+                    and (dx, dz) == (aim_x, aim_z)
+                    and math.dist((dx, dz), ((ax-x)/length, (az-z)/length)) < 1e-5):
+                self.ground_gusts[actor].append(Sweep(pid, tick, (x, z), (dx, dz), cast[2]))
             if (length > 0 and math.dist((aim_x, aim_z), ((ax-x)/length, (az-z)/length)) < 1e-5
                     and math.isclose(math.hypot(dx, dz), 1., abs_tol=1e-5)
                     and math.isclose(dx, (ax-x)/math.hypot(length, ay-y), abs_tol=1e-5)
@@ -320,6 +356,23 @@ class LandingEvidence:
                          math.dist(offset, [(front-step) * d for d in shot.direction]) > GUST_REACH))):
                 return True
         return False
+
+    def kraken_gust(self, actor, tick, contact):
+        """A captured Kraken has no hero slow. Require its own corrected centre
+        inside the fourth sweep, beyond the preceding pulse's reach."""
+        pulse = self.hz // 10
+        shots = [s for s in self.ground_gusts[actor] if 0 <= tick - s.tick <= 5 * pulse]
+        if len(shots) != 1:
+            return False
+        shot = shots[0]
+        if shot.expected_slow != 2.5 or shot.pid in self.ends or tick - shot.tick != 4 * pulse:
+            return False
+        offset = tuple(p - o for p, o in zip(contact, shot.origin))
+        along = sum(v*d for v, d in zip(offset, shot.direction))
+        step = GUST_SPEED * pulse / self.hz
+        return (3 * step < along <= 4 * step
+                and math.dist(offset, [along*d for d in shot.direction]) <= 1.2
+                and math.dist(offset, [3*step*d for d in shot.direction]) > 1.2)
 
     def shard(self, actor, target, tick):
         return any(
