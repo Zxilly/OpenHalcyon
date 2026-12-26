@@ -6,6 +6,29 @@ use std::io;
 
 const EMPTY_ITEM: u32 = 0x0000_ffff;
 
+// 048D body +0x590..+0x5dc. Android 0x81dfc0 copies 19 byte-swapped
+// words to 0x2b09f78. Windows 4.13.0 0x4c4110 calls ntohl per word,
+// unlike the adjacent float columns. Neither reader names the counters.
+// Observed unsigned values in Solo Rise and all seven full ARAL reports:
+//
+// index       Rise       ARAL (min..max)
+//     0       5032       1906..2117
+//     1         87         77..178
+//     2        422        246..394
+//     3        367        172..275
+//     4         32         15..54
+//     5         13          6..41
+//     6          0          0
+//     7         15          6..17
+//  8..=15        0          0
+//    16       1335          0
+//    17        622          0
+//    18        252          0
+//
+// No producer or gameplay mapping has been identified. Keep unavailable
+// values zero, including the observed zeros whose purpose is also unknown.
+const UNAVAILABLE_AUXILIARY_WORDS: [u32; 19] = [0; 19];
+
 #[derive(Clone, Copy)]
 #[repr(u8)]
 enum ItemBuild {
@@ -68,6 +91,10 @@ fn interaction_rate(world: &World, score: &PlayerScore) -> f32 {
 }
 
 pub(crate) fn snapshot(world: &World) -> io::Result<Message> {
+    statistics_report(world)?.encode()
+}
+
+fn statistics_report(world: &World) -> io::Result<StatisticsReport> {
     let mut players = Vec::new();
     // Match the player-info stream: each actual hero in reserved seat order, including bots.
     for hero in world.entities.iter().filter(|e| e.kind == Kind::Hero) {
@@ -121,13 +148,12 @@ pub(crate) fn snapshot(world: &World) -> io::Result<Message> {
     let teams = std::array::from_fn(|i| {
         team_statistics(&world.team_scores()[i], i as u8 + 1, world.is_aral_lane())
     });
-    StatisticsReport {
+    Ok(StatisticsReport {
         players,
         teams,
-        auxiliary_words: [0; 19],
+        auxiliary_words: UNAVAILABLE_AUXILIARY_WORDS,
         minion_damage_ratio_inputs: ratio_inputs.map(f32::to_bits),
-    }
-    .encode()
+    })
 }
 
 fn team_statistics(score: &TeamScore, team: u8, aral: bool) -> TeamStatistics {
@@ -169,6 +195,65 @@ mod tests {
     use super::*;
     use halcyon_protocol::Fields;
     use halcyon_sim::{CombatEvent, Event};
+
+    // Exercise the native subrange independently of the codec's column
+    // layout. Only the auxiliary words come from the original recording.
+    fn check_auxiliary_block(world: &World, captured: [u32; 19]) {
+        const AUXILIARY_START: usize = 0x590;
+        const TEAM_AVERAGES_START: usize = 0x5dc;
+        let mut report = statistics_report(world).unwrap();
+        let original = report.encode().unwrap();
+        for (index, observed) in captured.iter().enumerate() {
+            if *observed == 0 {
+                assert_eq!(report.auxiliary_words[index], 0, "word {index}");
+            }
+        }
+        report.auxiliary_words = captured;
+        let msg = report.encode().unwrap();
+        let mut expected = original.body;
+        expected[AUXILIARY_START..TEAM_AVERAGES_START]
+            .copy_from_slice(captured.map(u32::to_be_bytes).as_flattened());
+        assert_eq!(msg.body, expected);
+        let Fields::MatchStatistics(decoded) = msg.fields().unwrap() else {
+            panic!("expected match statistics");
+        };
+        assert_eq!(decoded.auxiliary_words(), captured);
+    }
+
+    #[test]
+    fn rise_auxiliary_block_preserves_the_three_trailing_integers() {
+        let mut world = World::new(17, 10);
+        world.use_sovereigns_rise_5v5(None).unwrap();
+        // Android Solo, vgr_decoded.jsonl, final 048D.
+        check_auxiliary_block(
+            &world,
+            [
+                5032, 87, 422, 367, 32, 13, 0, 15, 0, 0, 0, 0, 0, 0, 0, 0, 1335, 622, 252,
+            ],
+        );
+    }
+
+    #[test]
+    fn aral_auxiliary_blocks_preserve_the_gap_and_zero_tail() {
+        let mut world = World::new(17, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        // Full packets.bin reports in archive order. The JSONL previews
+        // stop after 46 body bytes, before this block.
+        for prefix in [
+            [2105, 178, 394, 275, 17, 9, 0, 9],   // ff8a37e1 #100612
+            [2103, 88, 312, 211, 33, 10, 0, 14],  // 8033dd36 #45314
+            [1966, 103, 254, 199, 15, 6, 0, 6],   // b98d3255 #29524
+            [1922, 155, 246, 172, 18, 8, 0, 8],   // 8454884c #100983
+            [1906, 77, 276, 206, 36, 14, 0, 12],  // 36d93919 #22627
+            [2102, 112, 356, 234, 33, 10, 0, 12], // 2becf48d #54153
+            [2117, 119, 322, 208, 54, 41, 0, 17], // 2f7085e8 #43425
+        ] {
+            let mut captured = [0; 19];
+            captured[..prefix.len()].copy_from_slice(&prefix);
+            check_auxiliary_block(&world, captured);
+        }
+    }
 
     #[test]
     fn aral_tower_columns_are_independent_of_crystal_damage_and_tier_times() {
