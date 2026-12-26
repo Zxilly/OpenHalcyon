@@ -170,3 +170,70 @@ pub(in crate::abilities::hero_wire) fn split_shield(
         .cloned()
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::{AbilityTickFrames, BuffDefinition, TargetedDelivery, reveal};
+    use super::*;
+
+    /// Offline `easy` Rise: one dash refunded four contacts, three of which had
+    /// already died. Seats and observers both need the energy of every contact.
+    #[test]
+    fn rise_refund_reaches_seats_and_observers_without_a_witnessed_contact() {
+        let mut world = halcyon_sim::World::new(7, 10);
+        world.use_sovereigns_rise_5v5(None).unwrap();
+        let (source, target) = (world.entities[0].id, world.entities[5].id);
+        let energy = 87.5;
+        let contact = Event::HeroAbility(HeroAbilityEvent::VaryaArcHit {
+            source,
+            target,
+            energy,
+            barrier: 0.,
+            charges: 0,
+        });
+        let message = ResourceChange {
+            actor: wire_id(target).into(),
+            value: 0.,
+            index: ActorResource::Hp.raw(),
+            set_mode: 0,
+            flags: [1, 0],
+        }
+        .message();
+        let mut frames = AbilityTickFrames::default();
+        frames.pending_beams.push(reveal::Pending {
+            source,
+            target,
+            marker: BuffDefinition::VaryaBDamageBeam,
+            message,
+            trailing: None,
+            reward: Reward::for_contact(&contact),
+            seats: vec![0],
+        });
+
+        reveal::collect(
+            &world,
+            &mut AbilityWireState::default(),
+            &[],
+            &[],
+            &mut frames,
+        );
+
+        let refunded = |wanted: fn(&TargetedDelivery) -> bool| -> Vec<ResourceChange> {
+            frames
+                .impact_and_cleanup
+                .iter()
+                .filter(|(delivery, _)| wanted(delivery))
+                .flat_map(|(_, batch)| batch.iter().filter_map(ResourceChange::read))
+                .collect()
+        };
+        for refund in [
+            refunded(|d| matches!(d, TargetedDelivery::PrivateSeat(0))),
+            refunded(|d| matches!(d, TargetedDelivery::Observers { target: None, .. })),
+        ] {
+            assert_eq!(refund.len(), 1);
+            assert_eq!(refund[0].actor, u32::from(wire_id(source)));
+            assert_eq!(refund[0].resource(), ActorResource::Energy);
+            assert_eq!(refund[0].value, energy);
+        }
+    }
+}

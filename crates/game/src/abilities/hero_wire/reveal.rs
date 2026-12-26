@@ -391,6 +391,9 @@ impl Pending {
     ) {
         let aral = world.is_aral_lane();
         let arc_reward = aral && !rewards.is_empty();
+        // Rise keeps an unwitnessed contact out of the impact stream, but the
+        // caster still owns its energy.
+        let refund = arc_reward || world.is_5v5_enabled() && !rewards.is_empty();
         let energy_only = || -> Vec<Message> {
             rewards
                 .iter()
@@ -448,7 +451,7 @@ impl Pending {
                         .impact_and_cleanup
                         .push((delivery, vec![beam.clone()]));
                 }
-                if arc_reward {
+                if refund {
                     let energy = energy_only();
                     if !energy.is_empty() {
                         frames.impact_and_cleanup.push((delivery, energy));
@@ -456,7 +459,7 @@ impl Pending {
                 }
             }
         }
-        if arc_reward {
+        if refund {
             let source_index = world.entities.gameplay_index(self.source);
             let mut cached_energy: Option<Vec<Message>> = None;
             for (seat, view) in views.iter().enumerate() {
@@ -467,7 +470,7 @@ impl Pending {
                     continue;
                 };
                 let source_visible = source_index.is_some_and(|idx| seen(world, viewer.team, idx));
-                if source_visible {
+                if arc_reward && source_visible {
                     frames.rise_hits.push(Hit {
                         seat,
                         first: 0,
@@ -855,7 +858,10 @@ pub(super) fn collect(
             true_sight,
         }
         .project(world, state, None, Origin::Live, witnessed);
-        let rewards = if cue.is_some() || world.is_aral_lane() {
+        // The refund belongs to the caster: a contact whose target is already gone
+        // has no cue, but its energy and barrier still have to reach observers.
+        let caster_rewards = world.is_aral_lane() || world.is_5v5_enabled();
+        let rewards = if cue.is_some() || caster_rewards {
             pending
                 .reward
                 .map(|r| r.apply(state, world.tick))
@@ -876,7 +882,7 @@ pub(super) fn collect(
                     .cloned()
                     .collect(),
             ));
-        } else if world.is_aral_lane() && !rewards.is_empty() {
+        } else if caster_rewards && !rewards.is_empty() {
             frames.impact_and_cleanup.push((
                 TargetedDelivery::Observers {
                     source,
