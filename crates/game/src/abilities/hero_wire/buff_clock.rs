@@ -59,6 +59,8 @@ impl Reapply {
         solo_rise: bool,
     ) -> Self {
         match BuffDefinition::from_raw(prefix.definition) {
+            // Native Echo also emits a separate zero-stack visual.
+            Some(BuffDefinition::VoxResonance) if extras.is_none() => Self::Replace,
             // Rise interrupts the latest pulse. ARAL contacts still cancel
             // the first grant of the respawn sequence.
             Some(BuffDefinition::SpawnStageMidMatchSpeedBoost) if solo_rise => Self::Replace,

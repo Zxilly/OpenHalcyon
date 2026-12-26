@@ -5957,6 +5957,10 @@ fn vox_pulse_basic_attack_and_sonic_zoom_launch_resonance_at_impact() {
         )));
         events.clear();
         world.kit_on_basic_attack(0, primary, 60.0, false, &mut events);
+        assert!(events.iter().any(|event| matches!(event,
+            Event::Combat(CombatEvent::BuffApplied { buff, .. })
+                if buff.source == vox && buff.target == marked && buff.kind == SimBuffKind::VoxResonance
+        )));
         let inspect_bounces = |events: &[Event]| {
             events
                 .iter()

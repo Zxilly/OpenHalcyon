@@ -6949,10 +6949,18 @@ fn collect_event_frames(
                 // the two generations in the room's instance table.
                 let recycled = matches!(
                     buff.kind,
-                    SimBuffKind::Slow | SimBuffKind::Stun | SimBuffKind::GraceHolyShield
+                    SimBuffKind::Slow
+                        | SimBuffKind::Stun
+                        | SimBuffKind::GraceHolyShield
+                        | SimBuffKind::MoveSpeedBoost
                 ) && removed_slots.remove(&(buff.target, buff.instance))
                     && !retired_after_impact.contains(&(buff.target, buff.instance));
+                // Resonance keeps the first grant's simulation handle. Each
+                // later contact replaces the live mark rather than extending it.
+                let replaces_mark = def == BuffDefinition::VoxResonance
+                    && state.sim_buffs.contains_key(&(buff.target, buff.instance));
                 let wire_instance = if buff.instance != 0
+                    && !replaces_mark
                     && !recycled
                     && Reapply::for_definition(def) != Reapply::Replace
                 {

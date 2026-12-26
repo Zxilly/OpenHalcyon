@@ -5,6 +5,55 @@ use super::*;
 const INSTANCE: u32 = 4311;
 
 #[tokio::test]
+async fn resonance_contacts_replace_the_mark_and_resume_the_latest_grant() {
+    let (shared, ..) = setup_5v5_room_with_two_peers(EntityTemplate::Vox.as_raw(), 244, 245);
+    let mut room = shared.lock().unwrap();
+    let mut state = AbilityWireState::default();
+    let buff = ActiveSimBuff {
+        target: room.world.entities[5].id,
+        source: room.world.entities[0].id,
+        instance: INSTANCE,
+        kind: SimBuffKind::VoxResonance,
+        remaining_seconds: 6.,
+        stacks: 1,
+    };
+    let mut previous = None;
+    for _ in 0..2 {
+        let messages = tick_messages(
+            &room,
+            &mut state,
+            &[CombatEvent::BuffApplied {
+                buff,
+                projectile: None,
+            }
+            .into()],
+        );
+        let grant = messages
+            .iter()
+            .find_map(|m| match m.fields() {
+                Ok(Fields::BuffApplication(app))
+                    if app.prefix.definition == BuffDefinition::VoxResonance.as_raw() =>
+                {
+                    Some(app.prefix)
+                }
+                _ => None,
+            })
+            .unwrap();
+        if previous.is_none() {
+            assert_eq!(grant.instance, INSTANCE);
+        }
+        assert_ne!(previous, Some(grant.instance));
+        assert_eq!(grant.duration(), buff.remaining_seconds);
+        assert!(!messages.iter().any(|m| m.is(Opcode::ModifyBuffDuration)));
+        let mut snapshot = buff;
+        state.resume_instance(room.world.tick, &mut snapshot, BuffDefinition::VoxResonance);
+        assert_eq!(snapshot.instance, grant.instance);
+        previous = Some(grant.instance);
+        room.world.tick += TICK_HZ;
+    }
+}
+
+#[tokio::test]
 async fn silent_slot_replacement_rebinds_snapshot_and_later_cancel() {
     let (shared, ..) = setup_5v5_room_with_two_peers(
         EntityTemplate::Reim.as_raw(),
@@ -17,6 +66,8 @@ async fn silent_slot_replacement_rebinds_snapshot_and_later_cancel() {
         (SimBuffKind::Stun, 1, 0.3, 6),
         (SimBuffKind::Slow, 1, 1.95, 39),
         (SimBuffKind::GraceHolyShield, 2, 1.8, 35),
+        // Three ticks on the server, but 0.1500244 s on the client.
+        (SimBuffKind::MoveSpeedBoost, 1, 0.15, 3),
     ] {
         let mut state = AbilityWireState::default();
         let mut buff = ActiveSimBuff {

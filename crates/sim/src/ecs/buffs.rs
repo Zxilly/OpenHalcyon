@@ -36,6 +36,9 @@ impl Policy {
         use SimBuffKind as Kind;
         let (identity, application) = match kind {
             Kind::Stun if aral => (Instance, Diff),
+            // Each Resonance contact reapplies the mark, as in native Vox.
+            // The snapshot still owns just one mark per victim.
+            Kind::VoxResonance => (Slot, Regrant),
             // #20418..21 and #20763..65 in ARAL 08 are less than two
             // seconds apart. Each direct application has a compact grant.
             Kind::SawSpinUp
