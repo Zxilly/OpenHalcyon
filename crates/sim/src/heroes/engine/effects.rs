@@ -3499,10 +3499,16 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 stun_target,
                 global_all_heroes,
                 shield_pierce,
-                structure_mult,
+                structure_damage,
                 minion_mult,
             } => {
                 let dur = self.eval_var(ability_id, rank, duration).max(0.2);
+                let structure_mult = match structure_damage {
+                    super::BeamStructureDamage::Multiplier(scale) => scale,
+                    super::BeamStructureDamage::Reduction(reduction) => {
+                        1. - self.eval_var(ability_id, rank, reduction)
+                    }
+                };
                 let r = self.eval_var(ability_id, rank, range).max(1.0);
                 let aim = self.resolve_target_pos(target, r);
                 let target_id = if let CastTarget::Entity(id) = target {

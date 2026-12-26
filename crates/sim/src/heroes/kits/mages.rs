@@ -1699,7 +1699,13 @@ fn skaarf_c_cast(
         DamageKind::Crystal,
     )
     .with_slow(ValueSpec::var3("SLOW", [0.35; 3]), ValueSpec::zero())
-    .with_beam_opts(false, false, false, ValueSpec::constant(0.25), 0.2)
+    .with_beam_opts(
+        false,
+        false,
+        false,
+        ValueSpec::constant(0.25),
+        crate::heroes::engine::BeamStructureDamage::Multiplier(0.2),
+    )
     .with_minion_mult(0.5);
     ctx.exec_primitives("Ability__Skaarf__C", slot, rank, target, &[eff]);
     Ok(true)

@@ -1188,7 +1188,16 @@ static JOULE_C_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::channel_beam(
     ValueSpec::var3_scaled("DAMAGE_PER_SEC", [600.0, 900.0, 1200.0], 2.2),
     DamageKind::Crystal,
 )
-.with_beam_opts(true, false, false, ValueSpec::zero(), 0.5)];
+.with_beam_opts(
+    true,
+    false,
+    false,
+    ValueSpec::zero(),
+    crate::heroes::engine::BeamStructureDamage::Reduction(ValueSpec::var3(
+        "STRUCTURE_DAMAGE_REDUCTION",
+        [0.5; 3],
+    )),
+)];
 
 pub(super) static JOULE: HeroKitSpec = HeroKitSpec::new(
     T::Joule,

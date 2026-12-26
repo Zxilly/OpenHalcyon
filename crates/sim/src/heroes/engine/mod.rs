@@ -375,6 +375,13 @@ pub(crate) enum BuffStatKind {
     AttackRecoverySpeed,
 }
 
+/// Beam kits specify either a direct multiplier or a native reduction.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum BeamStructureDamage {
+    Multiplier(f32),
+    Reduction(ValueSpec),
+}
+
 /// Reusable composable effect primitives powering all 61 heroes' kits (shared with Batch B).
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
@@ -519,7 +526,7 @@ pub(crate) enum PrimitiveEffect {
         stun_target: bool,
         global_all_heroes: bool,
         shield_pierce: ValueSpec,
-        structure_mult: f32,
+        structure_damage: BeamStructureDamage,
         minion_mult: f32,
     },
     SummonPet(summon::Spec),
@@ -819,7 +826,7 @@ impl PrimitiveEffect {
             stun_target: false,
             global_all_heroes: false,
             shield_pierce: ValueSpec::zero(),
-            structure_mult: 1.0,
+            structure_damage: BeamStructureDamage::Multiplier(1.),
             minion_mult: 1.0,
         }
     }
@@ -1477,14 +1484,14 @@ impl PrimitiveEffect {
         stun: bool,
         global: bool,
         pierce: ValueSpec,
-        struct_mult: f32,
+        structures: BeamStructureDamage,
     ) -> Self {
         if let Self::ChannelBeam {
             lock_caster,
             stun_target,
             global_all_heroes,
             shield_pierce,
-            structure_mult,
+            structure_damage,
             ..
         } = &mut self
         {
@@ -1492,7 +1499,7 @@ impl PrimitiveEffect {
             *stun_target = stun;
             *global_all_heroes = global;
             *shield_pierce = pierce;
-            *structure_mult = struct_mult;
+            *structure_damage = structures;
         }
         self
     }

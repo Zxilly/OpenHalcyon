@@ -2304,7 +2304,13 @@ const SAW_B_EFFECTS: &[PrimitiveEffect] = &[
         ValueSpec::var("SlowStrength", [0.25, 0.3, 0.35, 0.4, 0.6]),
         ValueSpec::zero(),
     )
-    .with_beam_opts(true, false, false, ValueSpec::zero(), 0.25)
+    .with_beam_opts(
+        true,
+        false,
+        false,
+        ValueSpec::zero(),
+        crate::heroes::engine::BeamStructureDamage::Multiplier(0.25),
+    )
     .with_minion_mult(0.5),
     PrimitiveEffect::mark(MarkKind::Custom(marks::SPIN_UP), true, 12, 12, 4.5),
 ];

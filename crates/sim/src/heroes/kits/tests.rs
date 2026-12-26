@@ -6350,6 +6350,74 @@ fn anka_dagger_only_opens_blink_after_impact_and_consumes_the_target_mark() {
 }
 
 #[test]
+fn joule_beam_applies_the_ranked_structure_reduction_only_to_the_tower() {
+    use crate::heroes::engine::KitEffect;
+    use crate::{ARAL_FIRST_STATIC_ACTOR, ARAL_SIDE_SLOTS};
+
+    const OUTER: u32 = ARAL_FIRST_STATIC_ACTOR + ARAL_SIDE_SLOTS as u32 + 7;
+    let data = GameData::builtin();
+    // Native TickDamage is 100/150/200 and STRUCTURE_DAMAGE_REDUCTION
+    // is 50% at every rank. Also exercise a non-symmetric reduction so
+    // that a hardcoded half or a direct multiplier cannot pass.
+    for (rank, reduction, hero_hit, tower_hit) in [
+        (1, None, 100., 50.),
+        (2, None, 150., 75.),
+        (3, None, 200., 100.),
+        (2, Some(0.25), 150., 112.5),
+    ] {
+        let mut world = World::from_data(915, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        world.select_hero(0, "Joule", data).unwrap();
+        let mut book = HeroKitBook::load(data).unwrap().unwrap();
+        let joule = book.heroes.get_mut("Joule").unwrap();
+        let beam = joule.abilities.get_mut("Ability__Joule__C").unwrap();
+        let rule = beam.vars.get_mut("STRUCTURE_DAMAGE_REDUCTION").unwrap();
+        assert_eq!(rule.ranks, [0.5; 3]);
+        if let Some(value) = reduction {
+            rule.ranks[usize::from(rank - 1)] = value;
+        }
+        std::sync::Arc::make_mut(&mut world.abilities).hero_kits = Some(book);
+        let tower = world.index(OUTER).unwrap();
+        let enemy = world
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Hero && e.team == 1)
+            .unwrap();
+        for (i, x) in [(0, 0.), (tower, 4.), (enemy, 8.)] {
+            world.entities.set_position(i, Position { x, y: 30. });
+            world.entities[i].stats.shield = 0.;
+        }
+        let mut events = Vec::new();
+        world
+            .kit_execute_release(
+                0,
+                AbilitySlot::C,
+                rank,
+                CastTarget::Point(Position { x: 12., y: 30. }),
+                &mut events,
+            )
+            .unwrap();
+        world.tick += 1;
+        world.advance_spell_family::<KitEffect>(&mut events);
+        for (i, expected) in [(tower, tower_hit), (enemy, hero_hit)] {
+            let damage = events.iter().find_map(|event| match *event {
+                Event::Combat(CombatEvent::Damage {
+                    source,
+                    target,
+                    amount,
+                    ..
+                }) if source == world.entities[0].id && target == world.entities[i].id => {
+                    Some(amount)
+                }
+                _ => None,
+            });
+            assert_eq!(damage, Some(expected), "rank {rank}, actor {i}");
+        }
+    }
+}
+
+#[test]
 fn kestrel_one_shot_stops_at_exposed_structures_and_halves_damage() {
     use crate::heroes::engine::KitEffect;
     use crate::{ARAL_FIRST_STATIC_ACTOR, ARAL_SIDE_SLOTS};
