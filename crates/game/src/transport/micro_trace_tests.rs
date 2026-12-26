@@ -255,6 +255,8 @@ struct MicroPreState {
     target_items: Vec<u32>,
     target_consumed_infusion: Option<u32>,
     #[serde(default)]
+    target_shroud_spent: bool,
+    #[serde(default)]
     target2_items: Vec<u32>,
     #[serde(default)]
     target_last_hits: u8,
@@ -270,6 +272,11 @@ struct MicroPreState {
     #[serde(default)]
     target2_position: Option<[f32; 2]>,
     target2_hp: Option<f32>,
+    /// XP recipients in ascending seat order. Damage contributors have a separate order.
+    #[serde(default)]
+    lane_allies: Vec<String>,
+    #[serde(default)]
+    lane_contributors: Vec<LaneAlly>,
     lane_pair: Option<[[f32; 2]; 2]>,
     /// The match's first hero kill, which pays extra, already happened.
     #[serde(default)]
@@ -285,6 +292,13 @@ struct MicroPreState {
     /// Optional seat index when descending-seat iteration places subject above its ally (e.g. War Treads).
     #[serde(default)]
     subject_seat: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LaneAlly {
+    Ally,
+    Ally2,
 }
 
 /// The next victim already owns a kill, so their streak must reset on death.
@@ -429,6 +443,7 @@ enum MicroAction {
     /// The subject lands the last hit on a minion of the first enemy wave.
     KillLaneMinion,
     KillLeadMinion,
+    KillTankMinion,
     KillRangedMinion,
     KillSiegeMinion,
     /// The subject learns or upgrades an ability slot (`0x043A`).
@@ -694,6 +709,7 @@ struct ExpectedPacket {
     resource_mode: Option<u8>,
     duration_bits: Option<u16>,
     grant_stacks: Option<u16>,
+    grant_words: Option<[u32; 4]>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -809,6 +825,7 @@ struct ActualPacket {
     resource_mode: Option<u8>,
     duration_bits: Option<u16>,
     grant_stacks: Option<u16>,
+    grant_words: Option<[u32; 4]>,
     instance: Option<u32>,
 }
 
@@ -1017,6 +1034,9 @@ impl ExpectedPacket {
                 .item_instance
                 .is_none_or(|id| packet.item_instance == Some(id))
             && self
+                .grant_words
+                .is_none_or(|words| packet.grant_words == Some(words))
+            && self
                 .grant_stacks
                 .is_none_or(|stacks| packet.grant_stacks == Some(stacks))
             && self
@@ -1224,6 +1244,12 @@ impl Replay {
             MicroMode::Aral => {
                 let mut heroes = ["Ardan", "Gwen", "Ardan", "Alpha", "Lyra", "Malene"];
                 heroes[subject_seat] = subject;
+                for (&seat, hero) in [TEAMMATE_SEAT, TEAMMATE2_SEAT]
+                    .iter()
+                    .zip(&fixture.pre_state.lane_allies)
+                {
+                    heroes[seat] = hero;
+                }
                 if let Some(target) = &fixture.pre_state.target_hero {
                     heroes[TARGET_SEAT] = target;
                 }
@@ -1234,7 +1260,9 @@ impl Replay {
                 Client::from_room(KnownQueue::CasualAral, rooms, room)
             }
             MicroMode::Rise5v5Solo => {
-                let picks: Vec<&str> = if subject_seat == TEAMMATE_SEAT {
+                let picks: Vec<&str> = if let Some(ally) = fixture.pre_state.lane_allies.first() {
+                    vec![subject, "Ringo", ally]
+                } else if subject_seat == TEAMMATE_SEAT {
                     vec!["Tony", "Ringo", subject]
                 } else {
                     vec![subject]
@@ -1669,6 +1697,9 @@ impl Replay {
                     > 0
             );
         }
+        if state.target_shroud_spent {
+            self.trigger_shroud();
+        }
         let subject_seat = self.subject_seat;
         let target_seat = self.target_index();
         if matches!(
@@ -1782,6 +1813,7 @@ impl Replay {
                     } | MicroAction::ChargersThenFountain { .. }
                         | MicroAction::CastStunOnAttackingTarget { .. }
                         | MicroAction::KillLaneMinion
+                        | MicroAction::KillTankMinion
                         | MicroAction::KillLeadMinion
                         | MicroAction::KillRangedMinion
                         | MicroAction::KillSiegeMinion
@@ -2286,14 +2318,19 @@ impl Replay {
             MicroAction::KillLaneMinion | MicroAction::TurretKillMinion => {
                 self.await_enemy_minion(fixture.mode)
             }
+            MicroAction::KillTankMinion => self.await_enemy_wave(Some(EntityTemplate::TankMinion)),
             MicroAction::KillLeadMinion => self.await_enemy_wave(Some(EntityTemplate::LeadMinion)),
-            MicroAction::KillRangedMinion => {
-                self.await_enemy_wave(Some(EntityTemplate::MinionRange5v5))
-            }
+            MicroAction::KillRangedMinion => self.await_enemy_wave(Some(match fixture.mode {
+                MicroMode::Rise5v5Solo => EntityTemplate::MinionRange5v5,
+                MicroMode::Aral => EntityTemplate::RangedMinion,
+            })),
             MicroAction::KillSiegeMinion => {
                 self.await_enemy_wave(Some(EntityTemplate::MinionSiege5v5))
             }
             _ => {}
+        }
+        if !state.lane_allies.is_empty() {
+            self.prepare_lane_assists(state);
         }
         if matches!(
             fixture.action,
@@ -3323,7 +3360,106 @@ impl Replay {
         panic!("missing lane wave");
     }
 
-    fn kill_lane_minion(&mut self) {
+    // ff8a37e1 #53685..86, #65734..35 and #74759..60 precede
+    // Varya's interrupts. Use a real allied spell to spend the block.
+    fn trigger_shroud(&mut self) {
+        let old = {
+            let mut room = self.client.room.lock().unwrap();
+            let entities = &mut room.world.entities;
+            let old = entities.position(TEAMMATE2_SEAT);
+            entities.set_position(TEAMMATE2_SEAT, Position { x: -2., y: 0. });
+            entities.set_position(TARGET_SEAT, Position::default());
+            entities.set_ability_ranks(TEAMMATE2_SEAT, [1, 1, 1]);
+            old
+        };
+        let start = self.client.history.len();
+        self.client.step(&[(
+            self.ally2,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(Position::default()),
+            },
+        )]);
+        for _ in 0..4 * TICK_HZ {
+            self.client.step(&[]);
+        }
+        let grants: Vec<_> = self.client.history[start..]
+            .iter()
+            .flat_map(|(_, b)| b)
+            .filter_map(|m| match m.fields().ok()? {
+                Fields::BuffApplication(g)
+                    if g.prefix.target == u32::from(wire_id(self.target))
+                        && g.prefix.definition
+                            == halcyon_protocol::BuffDefinition::ItemSeraphicShellIsActive
+                                .as_raw() =>
+                {
+                    Some((m.known_opcode(), g.prefix.duration_bits))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(grants, [(Some(Opcode::ApplyBuffCompact), 0x3800)]);
+        self.client
+            .room
+            .lock()
+            .unwrap()
+            .world
+            .entities
+            .set_position(TEAMMATE2_SEAT, old);
+    }
+
+    fn prepare_lane_assists(&mut self, state: &MicroPreState) {
+        let target = self.target_index();
+        {
+            let mut room = self.client.room.lock().unwrap();
+            let entities = &mut room.world.entities;
+            entities.set_position(target, Position::default());
+
+            for seat in [TEAMMATE_SEAT, TEAMMATE2_SEAT]
+                .into_iter()
+                .take(state.lane_allies.len())
+            {
+                assert_eq!(entities[seat].team, entities[SUBJECT_SEAT].team);
+                entities.set_position(
+                    seat,
+                    Position {
+                        x: -1.,
+                        y: if seat == TEAMMATE_SEAT { 0.5 } else { -0.5 },
+                    },
+                );
+            }
+        }
+        // Stop each helper after first contact. Merely being in XP range must
+        // not earn assisted CS, and the richest damage dealer need not get gold.
+        for &role in &state.lane_contributors {
+            let (actor, seat) = match role {
+                LaneAlly::Ally => (self.ally, TEAMMATE_SEAT),
+                LaneAlly::Ally2 => (self.ally2, TEAMMATE2_SEAT),
+            };
+            {
+                let mut room = self.client.room.lock().unwrap();
+                let entities = &mut room.world.entities;
+                entities.set_hp(target, entities.max_hp(target));
+            }
+            let before = self.target_hp();
+            self.client.step(&[(actor, Command::Attack(self.target))]);
+            if self.target_hp() == before {
+                self.step_until_hurt();
+            }
+            assert!(self.target_hp() < before && self.target_hp() > 0.);
+            let stop = self
+                .client
+                .room
+                .lock()
+                .unwrap()
+                .world
+                .entities
+                .position(seat);
+            self.client.step(&[(actor, Command::MoveTo(stop))]);
+        }
+    }
+
+    fn kill_lane_minion(&mut self, hp: f32) {
         // The rest of the wave is still at its base, so nobody else can
         // take the last hit in the middle of the lane.
         self.place_target(Position { x: 0., y: 0. });
@@ -3331,7 +3467,7 @@ impl Replay {
         {
             let mut room = self.client.room.lock().unwrap();
             let entities = &mut room.world.entities;
-            entities.set_hp(target, 1.);
+            entities.set_hp(target, hp);
             let side = Position {
                 x: CLOSE_RANGE,
                 y: 0.,
@@ -3827,9 +3963,12 @@ impl Replay {
             MicroAction::CrossFog => self.cross_fog(false),
             MicroAction::ReenterSight => self.cross_fog(true),
             MicroAction::KillLaneMinion
+            | MicroAction::KillTankMinion
             | MicroAction::KillLeadMinion
             | MicroAction::KillRangedMinion
-            | MicroAction::KillSiegeMinion => self.kill_lane_minion(),
+            | MicroAction::KillSiegeMinion => {
+                self.kill_lane_minion(fixture.pre_state.target_hp.unwrap_or(1.))
+            }
             MicroAction::LearnAbility { slot } => self.command(Command::Learn(ability_slot(slot))),
             MicroAction::FlaskAbsorbHits { hits } => self.flask_absorb_hits(hits),
             MicroAction::CastStunOnAttackingTarget { slot, x, z } => {
@@ -4229,6 +4368,7 @@ impl Replay {
                         },
                         _ => None,
                     },
+                    grant_words: grant.and_then(|g| g.extras.map(|x| x.words)),
                     grant_stacks: grant.and_then(|g| g.extras.map(|x| x.stacks)),
                     duration_bits: grant.map(|g| g.prefix.duration_bits),
                     instance: if buff_source.is_some() {
@@ -8439,6 +8579,7 @@ async fn micro_trace_rejects_a_forbidden_cancel() {
         resource_mode: None,
         duration_bits: None,
         grant_stacks: None,
+        grant_words: None,
         instance: None,
     });
     let diff = check(&fixture, &actual).unwrap_err();
@@ -10891,4 +11032,297 @@ async fn micro_trace_aral_skye_lead_credit() {
 #[tokio::test]
 async fn micro_trace_aral_lance_lyra_varya_first_alpha() {
     assert_micro_trace("aral_lance_lyra_varya_first_alpha");
+}
+
+fn assert_shared_wave(id: &str) {
+    let fixture = load(id);
+    let packets = replay(&fixture);
+    check(&fixture, &packets).unwrap();
+    let start = packets
+        .iter()
+        .position(|p| p.actor == ActorRoleOnWire::Target && p.opcode == Opcode::ActorDeath)
+        .unwrap();
+    let payout = &packets[start..];
+    let mut handles = Vec::new();
+    for (index, expected) in fixture.expected_sequence.iter().enumerate() {
+        let actual = payout[index];
+        assert!(
+            expected.accepts(actual),
+            "{id} payout step {index}: {actual:?}"
+        );
+        if actual.opcode == Opcode::ApplyBuffExtended {
+            let seat = if fixture.pre_state.lane_allies.len() == 2 {
+                TEAMMATE2_SEAT
+            } else {
+                TEAMMATE_SEAT
+            };
+            assert_eq!(
+                actual.buff_source,
+                Some(u32::from(wire_id(seat as u32 + 1)))
+            );
+            handles.push(actual.instance.unwrap());
+        }
+    }
+    assert_eq!(handles.len(), 2);
+    assert_ne!(handles[0], handles[1]);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_lance_shared_tank() {
+    assert_shared_wave("aral_varya_lance_shared_tank");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_idris_shared_lead() {
+    assert_shared_wave("aral_alpha_idris_shared_lead");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_lance_shared_lead() {
+    assert_shared_wave("aral_varya_lance_shared_lead");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_lorelai_shared_ranged() {
+    assert_shared_wave("aral_idris_lorelai_shared_ranged");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_reim_shared_tank() {
+    assert_shared_wave("aral_ylva_reim_shared_tank");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_amael_shared_lead() {
+    assert_shared_wave("aral_celeste_amael_shared_lead");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_amael_shared_lead() {
+    assert_shared_wave("aral_caine_amael_shared_lead");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_amael_shared_tank() {
+    assert_shared_wave("aral_celeste_amael_shared_tank");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_inara_ringo_shared_ranged() {
+    assert_shared_wave("aral_inara_ringo_shared_ranged");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_inara_shared_lead() {
+    assert_shared_wave("aral_ringo_inara_shared_lead");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_inara_lance_shared_lead() {
+    assert_shared_wave("aral_inara_lance_shared_lead");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_ringo_shared_tank() {
+    assert_shared_wave("aral_rona_ringo_shared_tank");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_blackfeather_shared_tank() {
+    assert_shared_wave("aral_karas_blackfeather_shared_tank");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_lorelai_shared_lead() {
+    assert_shared_wave("aral_ringo_lorelai_shared_lead");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_blackfeather_shared_ranged() {
+    assert_shared_wave("aral_ardan_blackfeather_shared_ranged");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_vox_magnus_shared_tank() {
+    assert_shared_wave("aral_vox_magnus_shared_tank");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_magnus_vox_shared_lead() {
+    assert_shared_wave("aral_magnus_vox_shared_lead");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_vox_baptiste_assisted_shared_tank() {
+    assert_shared_wave("aral_vox_baptiste_assisted_shared_tank");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_vox_magnus_shared_ranged() {
+    assert_shared_wave("aral_vox_magnus_shared_ranged");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_ylva_shared_lead() {
+    assert_shared_wave("aral_skaarf_ylva_shared_lead");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_ylva_shared_ranged() {
+    assert_shared_wave("aral_varya_ylva_shared_ranged");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_yates_shared_tank() {
+    assert_shared_wave("aral_caine_yates_shared_tank");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_ylva_shared_lead() {
+    assert_shared_wave("aral_varya_ylva_shared_lead");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_ylva_shared_tank() {
+    assert_shared_wave("aral_blackfeather_ylva_shared_tank");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_ylva_shared_lead() {
+    assert_shared_wave("aral_gwen_ylva_shared_lead");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_ylva_shared_ranged() {
+    assert_shared_wave("aral_blackfeather_ylva_shared_ranged");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_skye_shared_tank() {
+    assert_shared_wave("aral_idris_skye_shared_tank");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_alpha_skye_shared_lane() {
+    assert_shared_wave("rise_solo_alpha_skye_shared_lane");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_alpha_skye_shared_ranged() {
+    assert_shared_wave("rise_solo_alpha_skye_shared_ranged");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_skye_alpha_shared_siege() {
+    assert_shared_wave("rise_solo_skye_alpha_shared_siege");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_interrupts_idris_flask() {
+    assert_stun_interrupts("aral_varya_interrupts_idris_flask", 21);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_interrupts_idris_spent_infusion() {
+    assert_stun_interrupts("aral_varya_interrupts_idris_spent_infusion", 20);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_interrupts_alpha_shroud() {
+    assert_stun_interrupts("aral_varya_interrupts_alpha_shroud", 14);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_interrupts_alpha_after_harvest() {
+    assert_stun_interrupts("aral_varya_interrupts_alpha_after_harvest", 14);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_interrupts_alpha_lifesteal() {
+    assert_stun_interrupts("aral_varya_interrupts_alpha_lifesteal", 14);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_level_9_return() {
+    assert_respawn_pulses("aral_idris_level_9_return");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_level_11_return() {
+    assert_public_shop("aral_lyra_level_11_return", 14370);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_level_12_return() {
+    assert_respawn_pulses_from("aral_alpha_level_12_return", 3);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_level_7_return() {
+    assert_respawn_pulses_from("aral_ylva_level_7_return", 4);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_level_11_return() {
+    assert_public_shop("aral_ardan_level_11_return", 9633);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_level_12_return() {
+    assert_public_shop("aral_karas_level_12_return", 11036);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_level_12_return() {
+    assert_respawn_pulses_from("aral_ringo_level_12_return", 6);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_level_12_return() {
+    assert_public_shop("aral_ardan_level_12_return", 12191);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_level_7_return() {
+    assert_public_shop("aral_varya_level_7_return", 9796);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_level_7_return() {
+    assert_respawn_pulses_from("aral_idris_level_7_return", 5);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_glaive_level_twisted_stroke() {
+    assert_micro_trace("aral_glaive_level_twisted_stroke");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_level_rose_8454() {
+    assert_micro_trace("aral_blackfeather_level_rose_8454");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_level_fang() {
+    assert_micro_trace("aral_ylva_level_fang");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_pierce_blade() {
+    assert_micro_trace("aral_lance_pierce_blade");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_book_shooter() {
+    assert_micro_trace("aral_amael_book_shooter");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_twin_bit_shatterglass() {
+    assert_micro_trace("aral_ringo_twin_bit_shatterglass");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_first_salvo_bonesaw() {
+    assert_micro_trace("aral_caine_first_salvo_bonesaw");
 }
