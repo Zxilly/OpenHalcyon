@@ -9,6 +9,8 @@ exact shot and its landing. Everything else stays with the caller's check.
   `0410`. Their landing is the `0005` hit immediately before the bonus.
 * Ishtar: a Living Blade sweep ordered by A. The blade must first touch the
   recorded target position on the tick of the hit, before the sweep ends.
+* Karas: Gust has no detonation. Its first swept contact must carry the
+  victim's slow and reciprocal spell reveals.
 """
 
 from collections import defaultdict
@@ -19,6 +21,14 @@ from typing import NamedTuple
 SAMUEL = 276
 MAGNUS = 418
 ISHTAR = 922
+KARAS = 926
+GUST = 226
+GUST_MUZZLE = 0xB3858017
+GUST_SELECTOR = 0
+GUST_SPEED = 22.0
+GUST_REACH = 1.2 + 0.7  # Blade radius plus ordinary hero collision radius.
+GUST_RANGES = {1.5: 7., 1.75: 7.5, 2.: 8., 2.25: 8.5, 2.5: 10.}
+KARAS_BASICS = (222, 223)
 MAGNUS_SHARD = 139
 LIVING_BLADE = 205
 BLADE_SPEED = 24.0
@@ -53,6 +63,8 @@ class LandingEvidence:
         self.shots = defaultdict(list)
         self.sweeps = defaultdict(list)
         self.casts = set()
+        self.gust_casts = {}
+        self.gust_contacts = {}
         self.ends = defaultdict(list)
         self.basics = defaultdict(list)
         self.riders = set()
@@ -67,12 +79,36 @@ class LandingEvidence:
         if (tick := self.tick(time)) is not None:
             self.shots[actor, target].append(Shot(pid, tick, definition))
 
+    def gust_cast(self, actor, time, selector, origin, aim):
+        tick = self.tick(time)
+        if self.templates.get(actor) == KARAS and selector == GUST_SELECTOR and tick is not None:
+            self.gust_casts[actor, tick] = origin, aim
+
     def sweep(self, actor, time, body):
-        if self.templates.get(actor) != ISHTAR or len(body) < LAUNCH.size:
+        template = self.templates.get(actor)
+        if template not in (ISHTAR, KARAS) or len(body) < LAUNCH.size:
             return
-        pid, _, x, _, z, dx, dz, aim_x, aim_z, speed, definition, owner, source = (
+        pid, muzzle, x, y, z, dx, dz, aim_x, aim_z, speed, definition, owner, source = (
             LAUNCH.unpack_from(body))
         tick = self.tick(time)
+        if template == KARAS:
+            # ARAL 04 #5470..5521. The first vector is the elevated facing,
+            # the second the ground trajectory. Speed comes from A_BladeSpeed.
+            if (tick is None or not pid or owner != source or speed != 0.
+                    or definition != GUST or muzzle != GUST_MUZZLE
+                    or body[LAUNCH.size:] not in (b"", b"\0\0")):
+                return
+            cast = self.gust_casts.get((actor, tick - 3 * (self.hz // 10)))
+            if not cast or cast[0] != (x, z):
+                return
+            ax, ay, az = cast[1]
+            length = math.hypot(ax-x, az-z)
+            if (length > 0 and math.dist((aim_x, aim_z), ((ax-x)/length, (az-z)/length)) < 1e-5
+                    and math.isclose(math.hypot(dx, dz), 1., abs_tol=1e-5)
+                    and math.isclose(dx, (ax-x)/math.hypot(length, ay-y), abs_tol=1e-5)
+                    and dz * aim_z >= 0):
+                self.sweeps[actor].append(Sweep(pid, tick, (x, z), (aim_x, aim_z)))
+            return
         if (tick is not None and (actor, tick) in self.casts and owner == source
                 and definition == LIVING_BLADE and speed == BLADE_SPEED
                 and (dx, dz) == (aim_x, aim_z)
@@ -83,7 +119,7 @@ class LandingEvidence:
         _, x, _, z, flag = END.unpack_from(body)
         self.ends[pid].append((self.tick(time), (x, z), flag))
 
-    def hit(self, actor, target, time, word, school, position=None):
+    def hit(self, actor, target, time, word, school, position=None, gust_slow=None):
         """Record damage in stream order. Heals must not be passed in."""
         tick = self.tick(time)
         contact = (actor, target, tick)
@@ -93,6 +129,10 @@ class LandingEvidence:
             if self.previous == (*contact, BASIC_WORD):
                 self.riders.add(contact)
             self.positions[target, tick] = position
+            if self.templates.get(actor) == KARAS:
+                # A second impact cannot borrow the first impact's slow.
+                self.gust_contacts[contact] = (
+                    (position, gust_slow) if contact not in self.gust_contacts else None)
         self.previous = (*contact, word)
 
     def confirms(self, actor, target, time, definition, school):
@@ -105,7 +145,32 @@ class LandingEvidence:
             return self.shard(actor, target, tick)
         if template == SAMUEL:
             return self.rides_basic(actor, target, tick, definition)
+        if template == KARAS and definition in KARAS_BASICS:
+            return self.gust(actor, target, tick)
         return template == ISHTAR and self.blade(actor, target, tick)
+
+    def gust(self, actor, target, tick):
+        contact = self.gust_contacts.get((actor, target, tick))
+        if not contact or contact[0] is None or contact[1] not in GUST_RANGES:
+            return False
+        position, slow = contact
+        pulse = self.hz // 10
+        step = GUST_SPEED * pulse / self.hz
+        for shot in self.sweeps[actor]:
+            age = tick - shot.tick
+            if age <= 0 or age % pulse or shot.pid in self.ends:
+                continue
+            front = step * (age // pulse)
+            if front - step >= GUST_RANGES[slow]:
+                continue
+            offset = tuple(p - o for p, o in zip(position, shot.origin))
+            along = sum(v * d for v, d in zip(offset, shot.direction))
+            closest = min(max(0., along), front, GUST_RANGES[slow])
+            if (math.dist(offset, [closest * d for d in shot.direction]) <= GUST_REACH
+                    and (age == pulse or (along > front - step and
+                         math.dist(offset, [(front-step) * d for d in shot.direction]) > GUST_REACH))):
+                return True
+        return False
 
     def shard(self, actor, target, tick):
         return any(

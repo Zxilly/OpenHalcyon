@@ -9,6 +9,35 @@ if __package__:
 from wire_landings import BLADE_REACH, ISHTAR, LandingEvidence
 
 
+class GustTests(unittest.TestCase):
+    def confirms(self, hero=926, selector=0, muzzle=0xB3858017, shot=226, basic=222,
+                 speed=0., source=19, launch=6, hit=12, along=7.7, aside=.4,
+                 slow=2.5, school=1, stop=False, duplicate=False, aim=1.):
+        e = LandingEvidence({1503: {"template": hero}}, lambda t: t, 20)
+        e.gust_cast(1503, 0, selector, (0., 0.), (10., 0., 0.))
+        e.sweep(1503, launch, struct.pack(
+            ">II8fHBB", 3754, muzzle, 0., 0., 0., 1., 0., aim, 0., speed, shot, 19, source))
+        e.hit(1503, 1505, hit, 10, school, (along, aside), slow)
+        if duplicate:
+            e.hit(1503, 1505, hit, 10, school, (along, aside))
+        if stop:
+            e.detonate(3754, hit, struct.pack(">I3fB", 3754, 6.6, 0., 0., 1))
+        return e.confirms(1503, 1505, hit, basic, school)
+
+    def test_requires_first_pulse_contact_and_no_detonation(self):
+        self.assertTrue(self.confirms())
+        self.assertTrue(self.confirms(hit=14, along=10.46, basic=223))
+        for change in [
+            dict(hero=922), dict(selector=2), dict(muzzle=0), dict(shot=227), dict(basic=226),
+            dict(speed=22.), dict(source=18), dict(launch=5), dict(hit=6), dict(hit=13),
+            dict(along=6.), dict(along=9.), dict(aside=2.), dict(slow=None), dict(school=0),
+            dict(stop=True), dict(duplicate=True), dict(aim=-1.),
+            dict(hit=14, along=10.46, slow=1.5),
+        ]:
+            with self.subTest(change=change):
+                self.assertFalse(self.confirms(**change))
+
+
 class LivingBladeTests(unittest.TestCase):
     """Late releases Rise, 747.75 s: a blade ordered by A lands five ticks later."""
 

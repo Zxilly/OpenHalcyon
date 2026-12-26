@@ -107,7 +107,7 @@ from rise_entities import (
     NEUTRAL_DRAGON_SPAWN_S,
     RISE_BASE_SHOPS, RISE_RIVER_OPEN_S, RISE_RIVER_SHOPS, RISE_STATIC_ACTORS, spawn_problem,
 )
-from wire_landings import LandingEvidence
+from wire_landings import GUST, KARAS, LandingEvidence
 from wire_piercing import PiercingEvidence
 
 
@@ -2312,6 +2312,9 @@ OP_BOUNCE = 0x0402
 ARAL_LANCE, ARAL_YLVA, ARAL_LYRA, ARAL_RONA, ARAL_VOX = 275, 436, 269, 260, 258
 ARAL_KESTREL, ARAL_INARA = 267, 440
 GLIMMERSHOT_PROJECTILE = 52
+GUST_SLOW = 1352
+SPELL_REVEAL = 62
+SPELL_REVEAL_DURATION = 0x3E00
 ARAL_RED_MIST, ARAL_RED_MIST_TAIL = 579, 580
 ARAL_RALLY_SPEED = 1164
 ARAL_FLAT_SPEED_REWARD, ARAL_BARRIER_REWARD = 21, 347
@@ -2618,6 +2621,31 @@ class AralEvidence:
                 and first < last and (dx, dz) == (x, z)
                 and speed * (last-first-1) / REPLAY_TICK_HZ < distance
                 <= speed * (last-first) / REPLAY_TICK_HZ)
+
+    def gust_slow(self, records, i):
+        # ARAL 04 #5552, #5554..5556. The simulation delivers all three
+        # compact grants immediately before this specific HealthImpact.
+        ci, t, _, body = records[i]
+        if not self.enabled or i < 3 or not zero_padded(body, ARAL_IMPACT.size):
+            return None
+        target, source, value, word, school, flag = ARAL_IMPACT.unpack_from(body)
+        if ((word, school, flag) != (CRYSTAL_IMPACT_WORD, 1, 0)
+                or not math.isfinite(value) or value >= 0 or source == target):
+            return None
+        grants = []
+        for row in records[i-3:i]:
+            if row[:3] != (ci, t, OP_APPLY_BUFF_COMPACT) or not (grant := aral_grant(row[3])):
+                return None
+            grants.append(grant)
+        slow, caster, victim = grants
+        instances = {g[3] for g in grants}
+        if (len(instances) == 3 and 0 not in instances
+                and slow[:2] == (target, source) and slow[4] == GUST_SLOW
+                and caster[:3] == (source, target, SPELL_REVEAL_DURATION)
+                and victim[:3] == (target, source, SPELL_REVEAL_DURATION)
+                and caster[4] == victim[4] == SPELL_REVEAL):
+            return struct.unpack_from(">e", records[i-3][3], 8)[0]
+        return None
 
     def short_shot(self, records, i):
         # 8454884c #18376..18460 and 36d93919 #8157..8204 show ID-matched
@@ -3345,6 +3373,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
     hero_child_or_zone_t: Dict[int, List[float]] = defaultdict(list)
     summon_debuff_windows: Dict[Tuple[int, int], List[Tuple[float, float]]] = defaultdict(list)
     proj_owner_fire_t: Dict[int, Tuple[int, float]] = {}
+    gust_ids = set()
     det_prior_proj_ticks: set = set()
     barrage = BarrageEvidence()
     piercing = PiercingEvidence(hero_meta, simulation_tick, REPLAY_TICK_HZ)
@@ -3946,6 +3975,12 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                         volleys.cast(a, t)
                 piercing.cast(a, t, sel)
                 landings.cast(a, t, sel)
+                if (aral.enabled and entity_tpl.get(a) == KARAS
+                        and record_index + 1 < len(records)
+                        and records[record_index+1][2] == OP_MOVE_CORR
+                        and aral.cast_anchor(records, record_index+1)):
+                    origin = struct.unpack_from(">ff", records[record_index+1][3], 4)
+                    landings.gust_cast(a, t, sel, origin, struct.unpack_from(">3f", body, 4))
                 ability_casts[a].append(t)
                 if sel <= 5:
                     hero_last_slot_cast_t[(a, sel)] = t
@@ -4621,6 +4656,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     aral.arrows[pid] = shooter, t, x, z, dx, dz
             piercing.fire(shooter, t, body)
             landings.sweep(shooter, t, body)
+            if aral.enabled and entity_tpl.get(shooter) == KARAS and opd == GUST:
+                gust_ids.add(pid)
             if opd == FORWARD_BARRAGE_PROJECTILE:
                 barrage.fire(shooter, pid, t)
             mark_src_visual(shooter, t)
@@ -4648,7 +4685,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 det_same_tick_0ms += 1
             if pid in proj_owner_fire_t:
                 sh_det, ft_det = proj_owner_fire_t[pid]
-                if is_prior_projectile(ft_det, t):
+                if pid not in gust_ids and is_prior_projectile(ft_det, t):
                     det_prior_proj_ticks.add((ci, round(t, 4), sh_det))
         elif op == OP_HEALTH_IMPACT and len(body) >= 16:
             tgt, src, val = struct.unpack_from(">IIf", body, 0)
@@ -4667,6 +4704,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 landings.hit(
                     src, tgt, t, word, ty,
                     walking_position(tgt, t) if word == CRYSTAL_IMPACT_WORD and src in hero_set else None,
+                    aral.gust_slow(records, record_index) if entity_tpl.get(src) == KARAS else None,
                 )
                 if tgt in barrier_balance:
                     # 041E already consumes a barrier. Keep the balance for
@@ -5302,7 +5340,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         # spawned child/zone) and periodic summon/DoT ticks hitting on non-AA ticks within +-2.0s.
         if any(w0 <= tp <= w1 for w0, w1 in summon_debuff_windows.get((sh, tg), ())):
             continue
-        if len(bonuses) >= 2:
+        if len(bonuses) >= 2 and not (aral.enabled and hero_meta[sh]["template"] == KARAS):
             continue
         if (
             any(0.30 <= tp - ct <= 4.0 for ct in hero_pt_ab_casts.get(sh, ()))
@@ -5328,7 +5366,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             tp + 0.01 < t2 <= tf_first for t2 in hero_040d_times.get((sh, tg), ())
         )
         if (not has_intervening_fire and not piercing.confirms(sh, tg, tp, *bonuses[0])
-                and not landings.confirms(sh, tg, tp, cur_opd, bonuses[0][1])):
+                and not (len(bonuses) == 1 and landings.confirms(sh, tg, tp, cur_opd, bonuses[0][1]))):
             seen_premature_keys.add(key)
             premature_0ms_ranged_bonus.append({
                 "t": round(tp, 3),

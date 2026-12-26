@@ -2426,6 +2426,48 @@ class RangedBonusTests(unittest.TestCase):
         self.check_bonus(ranged_bonus_replay(), 1)
         self.check_bonus(ranged_bonus_replay(150, detonation_id=9999), 1)
 
+    def test_aral_karas_gust_cannot_excuse_an_extra_basic_bonus(self):
+        # 1107a107, 713.35..714.45. Actual directed flight and target fix.
+        def replay(skip=None, mutate=None, extra=None):
+            rows = [
+                AralWireTests.scene[1:],
+                (0., 0x03F3, hero(926, 1503, 1, 19)),
+                (0., 0x03F3, hero(927, 1504, 2, 20)),
+                (713.35, 0x0416, bytes.fromhex("000005dfc1e3991c3d192e1f40b11bc0000000000000")),
+                (713.35, 0x042E, bytes.fromhex("000005dfc218379340b273170000")),
+                (713.35, 0x043E, bytes.fromhex("000005df000005df406600006caa003d000000000000")),
+                (713.65, 0x040F, bytes.fromhex(
+                    "000010afb3858017c21837933d192e1f40b273173f7fff60bb8f1bbd3f7fff60bb8efd330000000000e213130000")),
+                (714., 0x042E, bytes.fromhex("000005e0c1e3991c40b11bc00000")),
+                (714.05, 0x0415, bytes.fromhex("000005df000005e0090000000000")),
+                (714.05, 0x040D, bytes.fromhex("000010b233a4ce950000000000df1313140000000000")),
+                (714.05, 0x043E, bytes.fromhex("000005e0000005df410000006cc20548000000000000")),
+                (714.05, 0x043E, bytes.fromhex("000005df000005e03e0000006cc3003e000000000000")),
+                (714.05, 0x043E, bytes.fromhex("000005e0000005df3e0000006cc4003e000000000000")),
+                (714.05, 0x041E, bytes.fromhex("000005e0000005dfc3fe9e44000a0100000000000000")),
+                (714.45, 0x041E, bytes.fromhex("000005e0000005dfc352a54500050100000000000000")),
+            ]
+            if mutate:
+                index, offset = mutate
+                t, op, body = rows[index]
+                corrupt = bytearray(body)
+                corrupt[offset] ^= 1
+                rows[index] = t, op, corrupt
+            if extra:
+                rows.insert(-1, (714.05, *extra))
+            return b"".join(frame(*row) for i, row in enumerate(rows) if i != skip)
+
+        self.check_bonus(replay(), 0)
+        for index in (0, 3, 4, 5, 6, 7, 10, 11, 12):
+            with self.subTest(skip=index):
+                self.check_bonus(replay(skip=index), 1)
+        for change in ((3, 16), (6, 41), (6, 43), (10, 3), (10, 7), (10, 15),
+                       (11, 15), (12, 7), (12, 21), (13, 14), (13, 15)):
+            with self.subTest(mutate=change):
+                self.check_bonus(replay(mutate=change), 1)
+        self.check_bonus(replay(extra=(0x041E, AralWireTests.hit(1504, 1503, -70.))), 1)
+        self.check_bonus(replay(extra=(0x0410, struct.pack(">I3fB", 4271, -28., 0., 5., 1))), 1)
+
     def landing_replay(self, template, records):
         return b"".join(
             frame(t, op, body)
