@@ -59,6 +59,7 @@ struct Visit {
     stage_due: u64,
     keeper_due: u64,
     opening_pad: Option<Position>,
+    public_respawn: bool,
 }
 
 #[derive(Default)]
@@ -220,6 +221,7 @@ fn begin(
         stage_due: tick + STAGE_INTERVAL - tick % STAGE_INTERVAL,
         keeper_due: tick + KEEPER_INTERVAL,
         opening_pad,
+        public_respawn: false,
     };
     (visit, [permission, notification])
 }
@@ -524,9 +526,8 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
                 );
             }
             let impacts = &mut frame.phase4_impacts_health;
-            // The public respawn itself proves the visit. Its grants may be
-            // sent even without sight, but subsequent hidden movement cannot
-            // refresh them. All 63 respawns have this sequence (e.g. #12282).
+            // The public respawn itself proves the visit, even without sight.
+            // All 63 respawns have this sequence (e.g. #12282).
             if let Some(i) = impacts.iter().position(|m| m.is(Opcode::ActorRespawn)
                 && matches!(m.fields(), Ok(Fields::Respawn { actor: a, position: [x, _, y], .. })
                     if a == actor && room.world.in_spawn_stage(team, Position { x, y })))
@@ -545,7 +546,8 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
                     }
                 }
                 let first = recharge(room, actor, ARAL_RECHARGE_TICKS);
-                let (visit, [access, icon]) = begin(room, actor, actor, None);
+                let (mut visit, [access, icon]) = begin(room, actor, actor, None);
+                visit.public_respawn = true;
                 // 8033dd36 #39767..69 resets the persistent Amael
                 // meter between the respawn and the recharge grant.
                 let after = i + 1;
@@ -586,7 +588,15 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
             let state = &room.scene_views[seat].aral_shop;
             let active = state.visits[index];
             let pad = active.and_then(|v| v.opening_pad).filter(|_| countdown);
-            let at = pad.or_else(|| {
+            // ff8a37e1 #19063..19411 and 2becf48d #30857..31428:
+            // the enemy receives 121/254/174 and keeper grants throughout
+            // the respawn visit. Leaving ends this exception to fog, even
+            // if the hero walks back before the last permission expires.
+            let respawn_pad = active
+                .filter(|v| v.public_respawn && room.world.entities.hp(index) > 0.)
+                .map(|_| room.world.entities.position(index))
+                .filter(|&p| room.world.in_spawn_stage(team, p));
+            let at = pad.or(respawn_pad).or_else(|| {
                 (room.visible[usize::from(side)].contains(&id)
                     && room.world.visible_index(side, index)
                     && room.world.entities.hp(index) > 0.)
@@ -654,6 +664,8 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
                     .expect("cancel the declared ARAL shop icon"),
                 );
                 room.scene_views[seat].aral_shop.visits[index] = None;
+            } else if let Some(visit) = &mut room.scene_views[seat].aral_shop.visits[index] {
+                visit.public_respawn = false;
             }
         }
     }
@@ -1088,6 +1100,52 @@ mod tests {
                 assert!(tick(room, expiry + 1, actor, None).is_empty());
             });
         }
+    }
+
+    #[tokio::test]
+    async fn enemy_respawn_refreshes_one_icon_through_all_seven_speed_pulses() {
+        fixture(|room, _| {
+            let index = 2;
+            let actor = u32::from(wire_id(room.world.entities[index].id));
+            let pad = room.world.entities.position(index);
+            let start = 45 * TICK_HZ;
+            room.world.entities.set_respawn(index, start);
+            assert!(!room.world.visible_index(0, index));
+            let birth = tick(room, start, actor, Some(pad));
+            let icon = application(birth.last().unwrap()).prefix;
+            assert_eq!((icon.definition, icon.duration_bits), (173, 0xbc00));
+            let mut pulses = Vec::new();
+            let mut grants = Vec::new();
+            for age in 1..=ARAL_RECHARGE_TICKS {
+                for message in tick(room, start + age, actor, None) {
+                    let prefix = application(&message).prefix;
+                    match Buff::from_raw(prefix.definition) {
+                        Some(Buff::SpawnStageMidMatchSpeedBoost) => pulses.push(age),
+                        Some(Buff::ShopAllowStorePurchase) if prefix.source == actor => {
+                            assert_eq!(prefix.duration_bits, 0x3e00);
+                            grants.push(age);
+                        }
+                        Some(Buff::ShopCanShopIcon) => panic!("duplicate shop icon"),
+                        _ => {}
+                    }
+                }
+            }
+            assert_eq!(pulses, ARAL_RESPAWN_PULSES);
+            assert_eq!(grants, [10, 20, 30, 40]);
+            // Leaving ends the public visit. A hidden return during the
+            // 1.5 s grace period must not renew it or start another visit.
+            let last = start + ARAL_RECHARGE_TICKS;
+            room.world.entities.set_position(index, Position::default());
+            assert!(tick(room, last + 1, actor, None).is_empty());
+            room.world.entities.set_position(index, pad);
+            for age in 2..GRANT_TICKS {
+                assert!(tick(room, last + age, actor, None).is_empty());
+            }
+            let cancel = tick(room, last + GRANT_TICKS, actor, None);
+            assert_eq!(cancel.len(), 1);
+            assert_eq!(cancel[0].buff_mutation().unwrap().instance, icon.instance);
+            assert!(tick(room, last + GRANT_TICKS + 1, actor, None).is_empty());
+        });
     }
 
     #[tokio::test]
