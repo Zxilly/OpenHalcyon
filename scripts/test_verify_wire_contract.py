@@ -138,6 +138,193 @@ class AralWireTests(unittest.TestCase):
             evidence.observe(records, i)
         return evidence, records
 
+    def sigil_rows(self, change, *, rise):
+        lyra = bytearray(hero(269, 1500, 1, 16))
+        struct.pack_into(">I", lyra, 566, 2)
+        owner = 1501 if change == "owner" else 1500
+        slot = 17 if change == "slot" else 16
+        cast = struct.pack(">IfffB", 1500, float(change == "aim"), 0., 0., int(change == "cast"))
+        shot = struct.pack(">IIffffHBB", 2211, 0x3e3270a0, 0., 0., 0., 0., 67, slot, slot)
+        rows = [(0, 0., 0x3f3, lyra), (0, 0., 0x3f3, hero(245, 1501, 2, 17)),
+                (0, self.at_tick(12 if rise else 9), 0x416, cast), (0, self.at_tick(14), 0x40e, shot),
+                (0, 1., 0x3f2, self.spawn(271, owner)),
+                (0, 1., 0x43e, self.grant(4000, 1500, 61, -1., 41)),
+                (0, 1., 0x43e, self.grant(4000, 1500, 712, -1., 42)),
+                (0, 1., 0x43e, self.grant(1500, 1500, 716, -1., 43))]
+        cd = struct.pack(">IIfB", 1500, 0x589c2e36, 7., 1)
+        close = struct.pack(">II", 4000, 42 + (change == "handle"))
+        # Rise f277ef7f. Thirteen contacts, then 53 idle samples and
+        # four more contacts. The last four land 4.4..4.7 s after death.
+        final_sample = 70 if rise else 31
+        for n in range(1, final_sample+1):
+            t = self.at_tick(20+2*n)
+            if n == 23 and rise:
+                rows.extend([(0, t, 0x430, struct.pack(">II", 1500, 1501)),
+                             (0, t, 0x428, cd if change != "cooldown" else cd[:-1]+b"\0")])
+            if n == 5 and change == "early":
+                rows.append((0, t, 0x445, close))
+            if n == 8 and change == "destroy":
+                rows.append((0, t, 0x40b, struct.pack(">I", 4000)))
+            active = not rise or n <= 13 or n >= 67
+            if rise and active:
+                target = 1500 if change == "victim" and n <= 13 else 1501
+                rows.append((0, t, 0x41e, self.hit(target, 1500, -11.)))
+            if n == final_sample:
+                if rise:
+                    rows.extend([(0, t, 0x41e, self.hit(1501, 1500, -129. if change == "burst" else -130.)),
+                                 (0, t, 0x41e, self.hit(3000, 1500, -65.)),
+                                 (0, t, 0x445, close)])
+                else:
+                    # lyra_pulses.tsv #77815..22, positive f32 residue after 30 payments.
+                    marker = self.grant(1500, 1500, 715, .2, 44)
+                    marker += struct.pack(">HIIII", 1, 0, 0, 4000 + (change == "marker"), 0)
+                    tiny = bytes.fromhex("000005dc000005dc37f5851f00050000")
+                    rows.extend([(0, t, 0x41e, self.hit(1500, 1500, 13.75, 5, 0)),
+                                 (0, t, 0x43f, marker), (0, t, 0x445, close),
+                                 (0, t, 0x445, struct.pack(">II", 1500, 43)), (0, t, 0x428, cd),
+                                 (0, t, 0x41e, self.hit(1500, 1500, .01, 5, 0) if change == "amount" else tiny),
+                                 (0, t, 0x43e, self.grant(1500, 1500, 713, 2., 45))])
+            if n != 9 or change != "missing":
+                rows.append((0, t, 0x41d, struct.pack(">If4B", 4000, -100/3 if active else -25/3, 0, 0, 1, 0)))
+        rows.append((0, t, 0x40b, struct.pack(">I", 4000)))
+        return rows
+
+    def test_sigil_damage_requires_living_placement_prior_pulse_and_unbroken_meter(self):
+        from verify_wire_contract import sigil_payments
+        for change in ("", "owner", "slot", "cast", "aim", "early", "destroy", "victim",
+                       "missing", "handle", "burst", "owned", "cooldown"):
+            rows = self.sigil_rows(change, rise=True)
+            hits, heals = sigil_payments(rows, {1500: 269}, lambda a: a == 3000 and change != "owned", {0})
+            expected = [i for i, (_, t, op, _) in enumerate(rows)
+                        if op == 0x41e and t > 7. and (not change or t < 8. and change in ("handle", "burst", "owned"))]
+            self.assertEqual(sorted(hits), expected, change)
+            self.assertFalse(heals)
+
+    def test_sigil_residue_requires_exact_child_formatter_and_both_closures(self):
+        from verify_wire_contract import sigil_payments
+        for change in ("", "owner", "slot", "cast", "aim", "early", "destroy", "marker",
+                       "missing", "handle", "amount"):
+            rows = self.sigil_rows(change, rise=False)
+            hits, heals = sigil_payments(rows, {1500: 269}, lambda _: False, set())
+            self.assertFalse(hits)
+            self.assertEqual(heals, set() if change else {len(rows)-4}, change)
+
+    def test_bloodsong_requires_two_stat_layers_and_exact_adjacent_payment(self):
+        from verify_wire_contract import AralEvidence
+        # b98d3255 #12606..10, damage followed by the actual rounded HP change.
+        for change in ("", "grant", "stat", "debit", "credit", "flags", "time", "spent", "hero"):
+            rows = [self.scene] + [(0, 107.05, op, bytes.fromhex(raw)) for op, raw in (
+                (0x43e, "000005e0000005e0bc00000032ce019b"),
+                (0x41c, "000005e0ffffffff3c449ba617010000"),
+                (0x41c, "000005e0ffffffff3c449ba618010000"),
+                (0x41e, "000005dd000005e0c12a752400030100"),
+                (0x41e, "000005e0ffffffff3e02f00000050000"))]
+            if change in ("grant", "stat"):
+                del rows[1 if change == "grant" else 3]
+            if change in ("debit", "credit", "flags"):
+                j = -1 if change == "credit" else -2
+                data = bytearray(rows[j][3])
+                data[{"debit": 9, "credit": 11, "flags": 15}[change]] ^= 1
+                rows[j] = (*rows[j][:3], bytes(data))
+            if change == "time":
+                rows[-1] = (0, 107.1, *rows[-1][2:])
+            if change == "spent":
+                rows.insert(-2, (0, 107.05, 0x443, struct.pack(">III", 1504, 0x32ce, 0)))
+            e = AralEvidence(rows, {1504: 245 if change == "hero" else 249})
+            for i in range(len(rows)):
+                e.observe(rows, i)
+            self.assertEqual(e.paired_heal(rows, i), not change, change)
+
+    def test_crystal_book_share_requires_unspent_inventory(self):
+        for change in ("", "consumed", "missing", "school"):
+            rows = [(1., 0x43d, struct.pack(">III", 1500, 499, 22))]
+            if change == "consumed":
+                rows.append((1., 0x44b, struct.pack(">II", 1500, 22)))
+            if change == "missing":
+                rows.clear()
+            rows.extend([(2., 0x41e, self.hit(1501, 1500, -10., 10, int(change != "school"))),
+                         (2., 0x41e, self.hit(1500, 0xffffffff, .5, 5, 0))])
+            e, records = self.evidence(432, rows)
+            self.assertEqual(e.paired_heal(records, len(records)-1), not change, change)
+
+    def test_fog_distance_only_credits_confirmed_action_time_at_sight_gain(self):
+        from verify_wire_contract import AralEvidence
+        for change in ("", "item", "consumed", "source", "team", "duration", "visible", "sight", "rally"):
+            rows = [self.scene, (0, 1., 0x43d, struct.pack(">III", 1500, 496 if change == "item" else 497, 77))]
+            if change == "consumed":
+                rows.append((0, 1., 0x44b, struct.pack(">II", 1500, 77)))
+            if change != "visible":
+                rows.append((0, 2., 0x42b, struct.pack(">I4B", 1500, 1, 1, 0, 0)))
+            if change == "rally":
+                rows.append((0, 3., 0x43e, self.grant(1500, 1500, 1164, 9.)))
+            else:
+                for handle in (40, 41):
+                    sprint = self.grant(1501, 1501 if change == "source" else 1500, 282,
+                                        2. if change == "duration" else 3., handle)
+                    rows.append((0, 3., 0x43e, sprint))
+            rows.extend([(0, 7., 0x42e, struct.pack(">Iff", 1500, 1., 1.)),
+                         (0, 7., 0x42b, struct.pack(">I4B", 1500, 1, 1, int(change != "sight"), 0))])
+            e = AralEvidence(rows, {1500: 440 if change == "rally" else 245, 1501: 249})
+            e.viewer_team = 1
+            e.sides.update({1500: 2, 1501: 1 if change == "team" else 2})
+            for i in range(len(rows)-2):
+                e.observe(rows, i)
+            self.assertAlmostEqual(e.hidden_distance(rows, len(rows)-2, 4.),
+                                   2.5 * 3 * 6.5/9 if change == "rally" else 0. if change else 6., msg=change)
+
+    def test_capped_turret_refresh_needs_two_witnessed_layers(self):
+        from verify_wire_contract import TurretRamp, aral_turret_amp
+        for change in ("", "source", "stat", "school", "expired", "reused", "one_layer"):
+            ramp = TurretRamp()
+            for n, t in enumerate((1., 3., 8. if change == "expired" else 6.)):
+                instance = 51 if change == "reused" and n == 2 else 50+n
+                rows = [(0, t, 0x41e, self.hit(1500, 2007, -210., 0, 2 if change == "school" else 3)),
+                        (0, t, 0x43e, self.grant(2007, 2006 if change == "source" else 2007, 193, 4., instance))]
+                delta = .5 if change == "stat" or change == "one_layer" and n == 1 else .625
+                for stat in (13, 14):
+                    rows.append((0, t, 0x41c, struct.pack(">IIfBBH", 2007, 0xffffffff, delta if n < 2 else 0., stat, 1, 0)))
+                if aral_turret_amp(rows, 1, {1500}, ramp if ramp.instance else None):
+                    ramp.apply(t, instance, 4.)
+            self.assertEqual(ramp.expiries == [10.], not change, change)
+
+    def test_chase_brake_requires_face_swing_reveals_and_skye_lock(self):
+        from verify_wire_contract import AralEvidence
+        for skye in (False, True):
+            for change in ("", "point", "victim", "selector", "reveal", "mode", "tick", "lock"):
+                stop = (0, 2., 0x3fb, struct.pack(">IfffB", 1500, 0., 0., 0., 0))
+                face = (0, 2., 0x3fa, struct.pack(">IIfff", 1500, 1501, float(change == "point"), 0., 0.))
+                rows = [stop, face] if skye else [face, stop]
+                play = struct.pack(">IIB", 1500, 1502 if change == "victim" else 1501,
+                                   1 if change == "selector" else 13 if skye else 7)
+                rows.extend([(0, 2.1 if change == "tick" else 2., 0x415, play),
+                             (0, 2., 0x43e, self.grant(1500, 1500, 61, 2.2)),
+                             (0, 2., 0x43e, self.grant(1500, 1500, 65 if change == "reveal" else 66, 2.2, 43))])
+                if skye and change != "lock":
+                    rows.append((0, 2., 0x43e, self.grant(1500, 1500, 605, 1.69921875, 44)))
+                e = AralEvidence(rows, {1500: 265 if skye else 259, 1501: 245})
+                self.assertEqual(e.attack_stop(rows, 0 if skye else 1, blitz=skye and change != "mode",
+                                               rise=not skye and change != "mode"),
+                                 not change or change == "lock" and not skye, (skye, change))
+
+    def test_lorelai_pool_payment_requires_arming_and_exact_expiry(self):
+        from verify_wire_contract import FieldContacts
+        for change in ("", "cast", "owner", "arm", "destroy", "expiry", "payment", "type"):
+            cast = struct.pack(">IfffB", 1500, float(change == "cast"), 0., 0., 0)
+            rows = [(0, 1., 0x416, cast), (0, 1., 0x3f2, self.spawn(410, 1501 if change == "owner" else 1500)),
+                    (0, 1., 0x43e, self.grant(4000, 4000, 61, 2.2)),
+                    (0, 1., 0x43e, self.grant(4000, 1500, 949, .8, 43)),
+                    (0, self.at_tick(37 if change == "arm" else 36), 0x43e, self.grant(4000, 1500, 950, 8., 44))]
+            if change == "destroy":
+                rows.append((0, 7., 0x40b, struct.pack(">I", 4000)))
+            t = self.at_tick(195 if change == "expiry" else 196)
+            rows.extend([(0, t, 0x43e, self.grant(4000, 1500, 38, .2998046875, 45)),
+                         (0, t, 0x41e, self.hit(1501, 1502 if change == "payment" else 1500,
+                                                -67., 5 if change == "type" else 10))])
+            fields = FieldContacts({1500: 409})
+            for i in range(len(rows)):
+                fields.observe(rows, i)
+            self.assertEqual(fields.pool_hits, set() if change else {(1500, 1501, t)}, change)
+
     def test_owned_fields_require_exact_cast_child_and_contact(self):
         from verify_wire_contract import FieldContacts
         for flicker in (True, False):
