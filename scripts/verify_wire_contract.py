@@ -110,7 +110,7 @@ from rise_entities import (
 )
 from wire_landings import (
     GUST, ISHTAR, KARAS, KARAS_BASICS, MAGNUS, SAMUEL, SAMUEL_BASIC, SAMUEL_BOLT,
-    LandingEvidence, moving_tendril, paired_bolts,
+    LandingEvidence, first_gust_contact, ground_gust, moving_tendril, paired_bolts,
 )
 from wire_piercing import PiercingEvidence
 
@@ -3163,7 +3163,8 @@ def caine_reload(rows, i, actor):
 # 226 and applies 1.75 s of slow. Fold uses the same A_Slow_Duration
 # with generic slow 35 and publishes the cast cooldown on the caster.
 GUST_COOLDOWN_KEY = 0x6CAED088
-FOLD_GUST_SLOW_BY_COOLDOWN_BITS = {0x41300000: 1.75, 0x40E66666: 2.5}
+GUST_OVERDRIVE_COOLDOWN_BITS = 0x40E66666
+FOLD_GUST_SLOW_BY_COOLDOWN_BITS = {0x41300000: 1.75, GUST_OVERDRIVE_COOLDOWN_BITS: 2.5}
 HF_CAPTURED_KRAKEN, TANK_MINION = 364, 289
 BROKEN_MYTH = 496
 HERO_CRYSTAL_OFFSET = 158
@@ -3314,6 +3315,120 @@ def kraken_gust_hit(rows, i, actor, target, damage, templates, landings, followu
     return (len(hits) == 2 and hits[0] == (t, damage, CRYSTAL_IMPACT_WORD, 1, 0)
             and hits[1][0] == followup and hits[1][2:] == (BASIC_ATTACK_IMPACT_WORD, 1, 0)
             and len(fixes) == 1 and landings.kraken_gust(actor, tick, fixes[0]))
+
+
+def fold_hero_gust_hit(rows, i, actor, target, damage, landings, followup):
+    """Resolve interleaved Fold releases by reconstructing both payments.
+
+    Retail 8454884c #5470..5521, #5552..56 and #5618..22 link the
+    directional blade to a slow and a crystal impact per hero. Fold can
+    interleave other actors' attacks between the stop and cast, or between
+    the slow and hit. Require the exact rank-five damage from Karas A
+    +1504 and Broken Myth +912 as well as the first reachable pulse.
+    """
+    ci, t, _, basic = rows[i]
+    tick = simulation_tick(t)
+    caster = recent_declaration(rows, i, actor)
+    victim = recent_declaration(rows, i, target)
+    contact = landings.gust_contacts.get((actor, target, tick))
+    if (tick is None or not caster or not victim or not contact or contact[0] is None
+            or not zero_padded(basic, 17) or not aral_actor(basic)
+            or basic[14:17] != bytes([caster[HERO_SLOT_OFFSET]] * 2 + [victim[HERO_SLOT_OFFSET]])
+            or aral_actor(caster[HERO_RANKS_OFFSET:]) != 5):
+        return False
+    count, *items = HERO_ITEM_TABLE.unpack_from(caster, HERO_ITEM_COUNT_OFFSET)
+    power, flat, pct = struct.unpack_from(">3f", caster, HERO_CRYSTAL_OFFSET)
+    base, bonus, amp = struct.unpack_from(">3f", victim, HERO_SHIELD_OFFSET)
+    if not (count <= len(items) and BROKEN_MYTH in items[:count] and power > 0
+            and base > 0 and bonus >= 0 and flat == pct == amp == 0):
+        return False
+    shield = base + bonus
+    expected = (290 + 1.2 * power) * (100 + .45 * shield) / (100 + shield)
+    if not math.isfinite(expected) or not math.isclose(-damage, expected, abs_tol=.001):
+        return False
+
+    # Three 100 ms steps to launch, then at most five through rank-five range.
+    pulse = REPLAY_TICK_HZ // 10
+    left = i
+    while left and rows[left-1][0] == ci:
+        previous = simulation_tick(rows[left-1][1])
+        if previous is None or previous < tick - 8 * pulse:
+            break
+        left -= 1
+    casts, shots, slows, hits = [], [], [], []
+    for j in range(left, len(rows)):
+        chunk, when, op, b = rows[j]
+        if chunk != ci or when > followup:
+            break
+        if op == OP_PLAY_PT_ABILITY and aral_actor(b) == actor and when < t:
+            casts.append(j)
+        elif (op == OP_FIRE_DIR_PROJ and len(b) >= 44 and b[42] == caster[HERO_SLOT_OFFSET]
+              and struct.unpack_from(">H", b, 40)[0] == GUST):
+            shots.append(j)
+        elif op == OP_APPLY_BUFF_COMPACT and when == t and (grant := aral_grant(b)):
+            if grant[:2] == (target, actor) and grant[4] == GENERIC_SLOW:
+                slows.append((j, grant))
+        elif (op == OP_HEALTH_IMPACT and aral_actor(b) == target and aral_actor(b[4:]) == actor):
+            if not zero_padded(b, ARAL_IMPACT.size):
+                return False
+            hits.append((j, when, *ARAL_IMPACT.unpack_from(b)[2:]))
+    if len(casts) != 1 or len(shots) != 1 or len(slows) != 1:
+        return False
+    cast, launch = casts[0], shots[0]
+    slow_at, grant = slows[0]
+    hits = [h for h in hits if h[0] > launch and h[2] < 0]
+    if (not cast < launch < i < slow_at or not grant[3] or len(hits) != 2
+            or hits[0][0] <= slow_at or hits[0][1:] != (t, damage, CRYSTAL_IMPACT_WORD, 1, 0)
+            or hits[1][1] != followup or hits[1][3:] != (BASIC_ATTACK_IMPACT_WORD, 1, 0)):
+        return False
+    _, at, _, play = rows[cast]
+    debit = rows[cast+1]
+    start = simulation_tick(rows[launch][1])
+    slow = FOLD_GUST_SLOW_BY_COOLDOWN_BITS[GUST_OVERDRIVE_COOLDOWN_BITS]
+    if (start is None or simulation_tick(at) != start - 3 * pulse
+            or not zero_padded(play, 17) or play[16] != 0
+            or debit[:3] != (ci, at, OP_MOD_COOLDOWN) or not zero_padded(debit[3], 13)
+            or NOTE_COOLDOWN.unpack_from(debit[3]) != (actor, GUST_COOLDOWN_KEY, GUST_OVERDRIVE_COOLDOWN_BITS, 1)
+            or struct.unpack_from(">e", rows[slow_at][3], 8)[0] != slow):
+        return False
+    origin = fold_gust_origin(rows, cast, actor, target, basic)
+    if origin is None:
+        return False
+    shot = ground_gust(rows[launch][3], start, origin, struct.unpack_from(">f4xf", play, 4), slow)
+    return (shot is not None and shot.pid not in landings.ends and shot.pid != aral_actor(basic)
+            and first_gust_contact(shot, tick, contact[0], slow, REPLAY_TICK_HZ))
+
+
+def fold_gust_origin(rows, cast, actor, target, basic):
+    ci, at = rows[cast][:2]
+    for j in range(cast-1, -1, -1):
+        chunk, when, op, b = rows[j]
+        if chunk != ci or at - when > .25:
+            break
+        if op in (OP_MOVE_TO, OP_SRV_MOVE) and b and b[0] == basic[14]:
+            return None
+        if aral_actor(b) != actor or op == OP_MOD_ATTR:
+            continue
+        if op == OP_STOP_ACTOR and when == at and zero_padded(b, 17) and b[16] == 0:
+            return struct.unpack_from(">f4xf", b, 4)
+        if op == OP_MOVE_CORR and when == at and zero_padded(b, 12):
+            return struct.unpack_from(">ff", b, 4)
+        if op == OP_APPLY_BUFF_COMPACT and j >= 2:
+            # A stationary weapon release can supply the preceding fix.
+            # Bind it to the same shooter, target and witnessed reveal.
+            play_target, fix, _, fire = rows[j-2:j+2]
+            prior = aral_grant(b)
+            if (not prior or prior[:2] != (actor, actor) or prior[4] not in ATTACK_REVEAL_DEFS
+                    or play_target[:3] != (ci, when, OP_PLAY_TGT_ABILITY)
+                    or not zero_padded(play_target[3], 9) or play_target[3][8] < 3
+                    or play_target[3][:8] != struct.pack(">II", actor, target)
+                    or fix[:3] != (ci, when, OP_MOVE_CORR) or not zero_padded(fix[3], 12)
+                    or aral_actor(fix[3]) != actor or fire[:3] != (ci, when, OP_FIRE_PROJ)
+                    or not zero_padded(fire[3], 17) or fire[3][12:17] != basic[12:17]):
+                return None
+            return struct.unpack_from(">ff", fix[3], 4)
+        break
+    return None
 
 
 def fold_gust_cast(rows, i, actor, stationary=None):
@@ -7913,6 +8028,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                         and samuel_first_bolt(records, fire_index, sh, tg, hero_meta[sh]["slot"],
                                               bonuses[0][0], entity_tpl[tg],
                                               landings.positions.get((tg, simulation_tick(tp))))):
+                    continue
+                if (fold and entity_tpl[sh] == KARAS and tg in hero_set and cur_opd in KARAS_BASICS
+                        and fold_hero_gust_hit(records, fire_index, sh, tg, bonuses[0][0], landings, tf_first)):
                     continue
                 if (fold and entity_tpl[sh] == KARAS and entity_tpl.get(tg) == HF_CAPTURED_KRAKEN
                         and cur_opd in KARAS_BASICS and kraken_gust_hit(

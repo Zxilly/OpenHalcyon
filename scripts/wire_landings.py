@@ -138,6 +138,37 @@ class Sweep(NamedTuple):
     expected_slow: float | None = None
 
 
+def ground_gust(body, tick, origin, aim, slow):
+    """Fold sends an unpadded 040F with the XZ heading in both vectors."""
+    if len(body) != LAUNCH.size:
+        return None
+    pid, muzzle, x, _, z, dx, dz, ax, az, speed, definition, owner, source = LAUNCH.unpack(body)
+    length = math.dist(origin, aim)
+    if (not pid or muzzle != GUST_MUZZLE or speed != 0. or definition != GUST
+            or owner != source or (x, z) != origin or (dx, dz) != (ax, az)
+            or not length > 0 or not math.dist((dx, dz), ((aim[0]-x)/length, (aim[1]-z)/length)) < 1e-5):
+        return None
+    return Sweep(pid, tick, origin, (dx, dz), slow)
+
+
+def first_gust_contact(shot, tick, position, slow, hz):
+    """The current pulse reaches the victim, but the preceding one could not."""
+    pulse = hz // 10
+    age = tick - shot.tick
+    if age <= 0 or age % pulse or slow not in GUST_RANGES:
+        return False
+    step = GUST_SPEED * pulse / hz
+    front = step * (age // pulse)
+    if front - step >= GUST_RANGES[slow]:
+        return False
+    offset = tuple(p - o for p, o in zip(position, shot.origin))
+    along = sum(v * d for v, d in zip(offset, shot.direction))
+    closest = min(max(0., along), front, GUST_RANGES[slow])
+    return (math.dist(offset, [closest * d for d in shot.direction]) <= GUST_REACH
+            and (age == pulse or (along > front - step and
+                 math.dist(offset, [(front-step) * d for d in shot.direction]) > GUST_REACH)))
+
+
 def paired_bolts(first, second, end, aim, slot, hz):
     """Match both wands and the terminal point of the first Malice & Verdict bolt."""
     rays = []
@@ -247,12 +278,10 @@ class LandingEvidence:
                 return
             ax, ay, az = cast[1]
             length = math.hypot(ax-x, az-z)
-            # Fold's unpadded 040F uses the ground heading in both vectors
-            # even if the 0416 destination is at a different elevation.
-            if (cast[2] is not None and len(body) == LAUNCH.size and length > 0
-                    and (dx, dz) == (aim_x, aim_z)
-                    and math.dist((dx, dz), ((ax-x)/length, (az-z)/length)) < 1e-5):
-                self.ground_gusts[actor].append(Sweep(pid, tick, (x, z), (dx, dz), cast[2]))
+            if cast[2] is not None:
+                ground = ground_gust(body, tick, cast[0], (ax, az), cast[2])
+                if ground:
+                    self.ground_gusts[actor].append(ground)
             if (length > 0 and math.dist((aim_x, aim_z), ((ax-x)/length, (az-z)/length)) < 1e-5
                     and math.isclose(math.hypot(dx, dz), 1., abs_tol=1e-5)
                     and math.isclose(dx, (ax-x)/math.hypot(length, ay-y), abs_tol=1e-5)
@@ -337,23 +366,10 @@ class LandingEvidence:
         if not contact or contact[0] is None or contact[1] not in GUST_RANGES:
             return False
         position, slow = contact
-        pulse = self.hz // 10
-        step = GUST_SPEED * pulse / self.hz
         for shot in self.sweeps[actor]:
             if shot.expected_slow is not None and slow != shot.expected_slow:
                 continue
-            age = tick - shot.tick
-            if age <= 0 or age % pulse or shot.pid in self.ends:
-                continue
-            front = step * (age // pulse)
-            if front - step >= GUST_RANGES[slow]:
-                continue
-            offset = tuple(p - o for p, o in zip(position, shot.origin))
-            along = sum(v * d for v, d in zip(offset, shot.direction))
-            closest = min(max(0., along), front, GUST_RANGES[slow])
-            if (math.dist(offset, [closest * d for d in shot.direction]) <= GUST_REACH
-                    and (age == pulse or (along > front - step and
-                         math.dist(offset, [(front-step) * d for d in shot.direction]) > GUST_REACH))):
+            if shot.pid not in self.ends and first_gust_contact(shot, tick, position, slow, self.hz):
                 return True
         return False
 

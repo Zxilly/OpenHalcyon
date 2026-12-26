@@ -3892,6 +3892,73 @@ class RangedBonusTests(unittest.TestCase):
         self.check_bonus(ranged_bonus_replay(), 1)
         self.check_bonus(ranged_bonus_replay(150, detonation_id=9999), 1)
 
+    def test_fold_interleaved_gust_requires_exact_rank_damage_and_two_distinct_hits(self):
+        # Fold R7 +569 at 1042.20. Compare the cast, blade, slow and
+        # crystal payment in 8454884c #5470, #5521, #5552 and #5556.
+        rows = [
+            (1041.55, 0x415, "000005dd000005dc08"),
+            (1041.55, 0x42e, "000005ddc20e2f3740813a0d"),
+            (1041.55, 0x43e, "000005dd000005dd406600004faa003d000000000000"),
+            (1041.55, 0x40d, "00001986ec4de3f10000000000de1212110000000000"),
+            (1041.70, 0x416, "000005ddc22378ec3be7a8f8408148e600"),
+            (1041.70, 0x428, "000005dd6caed08840e666660100"),
+            (1041.75, 0x42e, "000005dcc22378ec408148e6"),
+            (1042.00, 0x40f, "00001987b3858017c20e2f373be7a8f840813a0d"
+                             "bf7ffffe39b28cccbf7ffffe39b28ccc0000000000e21212"),
+            (1042.20, 0x415, "000005dd000005dc09"),
+            (1042.20, 0x40d, "0000198833a4ce950000000000de1212110000000000"),
+            (1042.20, 0x43e, "000005dc000005dd410000004fb20023"),
+            (1042.20, 0x41e, "000005dc000005ddc3bcd1fc000a0100000000000000"),
+            (1042.50, 0x41e, "000005dc000005ddc336f0a600050100000000000000"),
+        ]
+        stop = (1041.7, 0x3fb, "000005ddc20e2f373be7a8f840813a0d000000000000")
+        other = (1041.7, 0x415, "000005df000005dc08")
+        creep = (1042.2, 0x41e, "00001779000005dec35200e300050000000000000000")
+        for change in (None, "stop", "other hit", "missing fix", "wrong shooter", "missing cast",
+                       "wrong debit", "missing shot", "extra shot", "late", "wrong slow", "extra hit",
+                       "wrong damage", "wrong rank", "wrong shield", "wrong item", "wrong basic",
+                       "missing stop", "wrong stop", "moved", "detonation", "mode"):
+            caster = bytearray(hero(926, 1501, 2, 18))
+            victim = bytearray(hero(279, 1500, 1, 17))
+            struct.pack_into(">f", caster, 158, 240.)
+            struct.pack_into(">II", caster, 350, 1, 495 if change == "wrong item" else 496)
+            struct.pack_into(">I", caster, 566, 4 if change == "wrong rank" else 5)
+            struct.pack_into(">ff", victim, 202, 70.45999145507812, 99. if change == "wrong shield" else 100.)
+            data = frame(1040., 0x3f3, caster) + frame(1040., 0x3f3, victim)
+            events = rows.copy()
+            if change in ("stop", "missing stop", "wrong stop"):
+                events[:4] = [stop, other]
+                if change == "missing stop":
+                    del events[0]
+                if change == "wrong stop":
+                    events[0] = (*stop[:2], stop[2].replace("05dd", "05df"))
+            elif change == "other hit":
+                events.insert(11, creep)
+            elif change == "moved":
+                events.insert(4, (1041.65, 0x3f8, "12c09fc19440ab2afa"))
+            elif change == "detonation":
+                events.append((1042.55, 0x410, "00001987c22378ec3be7a8f8408148e601"))
+            for j, (t, op, body) in enumerate(events):
+                if (change, j) in (("missing fix", 1), ("missing cast", 4), ("missing shot", 7)):
+                    continue
+                if j == 7 and change == "late":
+                    t += .05
+                for mutation, index, old, new in [
+                    ("wrong shooter", 2, "05dd", "05de"), ("wrong debit", 5, "d088", "d089"),
+                    ("wrong slow", 10, "4100", "4000"), ("wrong damage", 11, "bcd1", "bdd1"),
+                    ("wrong basic", 12, "000501", "000500"),
+                ]:
+                    if (change, j) == (mutation, index):
+                        body = body.replace(old, new)
+                packet = frame(t, op, bytes.fromhex(body))
+                data += packet
+                if (change, j) in (("extra shot", 7), ("extra hit", 11)):
+                    data += packet
+            mode = "5v5_bots_solo" if change == "mode" else "standard_bots_solo"
+            result = replay_chunks(data, source="manifest:" + mode)
+            self.assertEqual(result["checks"]["no_premature_0ms_ranged_bonus"]["pass"],
+                             change in (None, "stop", "other hit"), change)
+
     def test_fold_gust_needs_the_cast_debit_first_contact_and_matching_slow(self):
         # Fold 7ffb6f76. Gust is already airborne when the basic launches.
         rows = [

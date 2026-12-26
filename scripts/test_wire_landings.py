@@ -117,6 +117,28 @@ class SamuelBoltTests(unittest.TestCase):
 
 
 class GustTests(unittest.TestCase):
+    def test_fold_uses_the_ground_heading_and_only_the_first_reachable_pulse(self):
+        from wire_landings import first_gust_contact, ground_gust
+
+        # Fold R7 +569, 1061.00. Both vectors use XZ even on a slope.
+        # Compare 8454884c #5521 (second vector), A_BladeSpeed +1808.
+        body = bytes.fromhex("000019cab3858017c28c2ce93be7a8f83ef40a6d"
+                             "bf7fe24e3cf69313bf7fe24e3cf693130000000000e21212")
+        origin = struct.unpack(">ff", bytes.fromhex("c28c2ce93ef40a6d"))
+        aim = struct.unpack(">ff", bytes.fromhex("c296487f3f20fafe"))
+        shot = ground_gust(body, 0, origin, aim, 2.5)
+        self.assertIsNotNone(shot)
+        self.assertTrue(first_gust_contact(shot, 4, aim, 2.5, 20))
+        for tick in (0, 2, 3, 5, 6):
+            self.assertFalse(first_gust_contact(shot, tick, aim, 2.5, 20))
+        for offset in (4, 8, 16, 20, 24, 28, 32, 36, 41, 43):
+            changed = bytearray(body)
+            changed[offset] ^= 1
+            self.assertIsNone(ground_gust(changed, 0, origin, aim, 2.5), offset)
+        for bad in (bytes(4) + body[4:], body[:-1], body + bytes(2)):
+            self.assertIsNone(ground_gust(bad, 0, origin, aim, 2.5))
+        self.assertIsNone(ground_gust(body, 0, origin, origin, 2.5))
+
     def test_kraken_requires_a_single_ground_ray_and_the_fourth_sweep(self):
         evidence = LandingEvidence({1501: {"template": 926}}, lambda t: t, 20)
         evidence.gust_cast(1501, 0, 0, (0., 0.), (10., 0., 0.), expected_slow=2.5)
