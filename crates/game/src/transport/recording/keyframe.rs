@@ -2,6 +2,8 @@ mod ability_timers;
 pub(super) mod blitz;
 mod children;
 #[cfg(test)]
+mod continuity;
+#[cfg(test)]
 mod mines;
 mod scouts;
 
