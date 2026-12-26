@@ -2562,21 +2562,21 @@ class RiseRecallWalkTests(unittest.TestCase):
 class VanguardWalkTests(unittest.TestCase):
     def test_empty_clip_needs_all_overrides_and_ends_with_the_speed_grant(self):
         for change in ("", "actor", "override", "late", "duration", "cancel", "speed"):
-            actor = bytearray(hero(915 if change != "actor" else 397, 1505, 2, 16))
+            actor = bytearray(hero(915 if change != "actor" else 397, 1500, 2, 16))
             struct.pack_into(">f", actor, 74, 4.8)
             data = frame(0, 0x03f3, actor)
-            data += frame(42., 0x43e, bytes.fromhex("000005e1000005e140000000bd6c04b8000000000000"))
+            data += frame(42., 0x43e, bytes.fromhex("000005dc000005dc400000000e8904b8000000000000"))
             for slot in (8, 9, 10):
-                data += frame(42., 0x41a, struct.pack(">IIIB", 1505, slot, 3, int(change == "override")))
-            data += frame(42., 0x43e, AralWireTests.grant(1505, 1505, 1209, 1. if change == "duration" else 2., 48493))
-            data += frame(42.05 if change == "late" else 42., 0x43e, AralWireTests.grant(1505, 1505, 1205, 2., 48494))
+                data += frame(42., 0x41a, struct.pack(">IIIB", 1500, slot, 3, int(change == "override")))
+            data += frame(42., 0x43e, AralWireTests.grant(1500, 1500, 1209, 1. if change == "duration" else 2., 3722))
+            data += frame(42.05 if change == "late" else 42., 0x43e, AralWireTests.grant(1500, 1500, 1205, 2., 3720))
             if change == "cancel":
-                data += frame(42.1, 0x445, struct.pack(">II", 1505, 48493))
-            data += frame(42.5, 0x42e, struct.pack(">Iff", 1505, 10., 10.))
-            data += frame(43.5, 0x3fb, struct.pack(">IfffB", 1505, 16. if change == "speed" else 15.3, 0., 10., 0))
-            # The Fold and Rise empty clips use the same controller sequence
-            # as the final round in 8033dd36 #11434..40.
-            for mode in ("5v5_bots_solo", "standard_bots_solo"):
+                data += frame(42.1, 0x445, struct.pack(">II", 1500, 3722))
+            data += frame(42.5, 0x42e, struct.pack(">Iff", 1500, 10., 10.))
+            data += frame(43.5, 0x3fb, struct.pack(">IfffB", 1500, 16. if change == "speed" else 15.3, 0., 10., 0))
+            # Fold, Rise and Standard Blitz use the same controller sequence
+            # as the final round in 8033dd36 #1941..1946.
+            for mode in ("5v5_bots_solo", "standard_bots_solo", "blitz_bots_solo", "blitz_pvp_pure"):
                 with self.subTest(mode=mode, change=change):
                     metrics = replay_chunks(data, source="manifest:" + mode)["metrics"]["movement"]
                     self.assertEqual(metrics["walk_segments_over_10pct_fast"], int(bool(change)))
@@ -3106,6 +3106,42 @@ class BlitzBoostTests(unittest.TestCase):
 
 
 class TurretBarrierTests(unittest.TestCase):
+    def test_fold_switch_requires_both_shield_losses_and_each_capped_impact(self):
+        # Fold R7. The first two turret shots land on different shields.
+        # ff8a37e1 #83706/84116/86328 give 1, 1.625, 2.25 before armor.
+        for change in ("", "first", "second", "armor", "expired", "pid", "windup", "target",
+                       "early", "reset", "damage", "extra"):
+            tower = bytearray(120)
+            struct.pack_into(">III", tower, 0, 372, 0, 2102)
+            tower[116] = 32
+            data = frame(110., 0x3f2, tower)
+            for actor, slot, defense in [(1505, 16, 100.), (1506, 17, 200.)]:
+                victim = bytearray(hero(245, actor, 1, slot))
+                struct.pack_into(">f", victim, 294, 9.)
+                struct.pack_into(">f", victim, 190, defense + int(change == "armor" and slot == 16))
+                data += frame(110., 0x3f3, victim)
+            rows = [(110.9, *self.shield(300., 1505)), (111.9, *self.shield(300.)),
+                    (112.8, *self.shield(0.)),
+                    (111.5, *self.shield(150. + int(change == "first"), 1505)),
+                    (112. if change == "early" else 112.5,
+                     *self.shield(0. if change == "expired" else 137.5 + int(change == "second")))]
+            for j in range(5):
+                t = 111. + j
+                if j != 1 or change != "windup":
+                    rows.append((t-.3, 0x415, struct.pack(">IIB", 2102, 1506 if j else 1505, 0)))
+                rows.append((t, *self.shot(100 if change == "pid" else 100+j,
+                                           17 if j or change == "target" else 16)))
+                if j >= 2:
+                    rows.append((t+.5, *self.hit(225. + int(j == 4 and change == "damage"))))
+            if change == "extra":
+                rows.extend([(111.6, *self.shield(300., 1505)), (111.7, *self.shield(150., 1505))])
+            if change == "reset":
+                rows.append((111.8, 0x415, struct.pack(">IIB", 2102, 3100, 0)))
+            data += b"".join(frame(*row) for row in sorted(rows, key=lambda r: r[0]))
+            result = replay_chunks(data, source="manifest:standard_bots_solo")
+            self.assertEqual(result["checks"]["turret_damage_ramps_on_heroes"]["pass"],
+                             not change, change)
+
     def test_rise_stormguard_cap_needs_both_native_amp_layers(self):
         # 2011 -> Catherine in the snipers roster. 1486.2 base HP,
         # excluding 200 item HP, sets a 111.465 Stormguard threshold.

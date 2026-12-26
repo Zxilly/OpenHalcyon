@@ -108,7 +108,7 @@ from rise_entities import (
     NEUTRAL_DRAGON_SPAWN_S,
     RISE_BASE_SHOPS, RISE_RIVER_OPEN_S, RISE_RIVER_SHOPS, RISE_STATIC_ACTORS, spawn_problem,
 )
-from wire_landings import GUST, ISHTAR, KARAS, MAGNUS, LandingEvidence
+from wire_landings import GUST, ISHTAR, KARAS, MAGNUS, LandingEvidence, moving_tendril
 from wire_piercing import PiercingEvidence
 
 
@@ -1050,6 +1050,38 @@ class TurretEvidence:
                 or any(not 0 < b[0] - a[0] <= 5.0 for a, b in zip(chain, chain[1:]))
                 or any(chain[0][0] <= t <= end for t in resets)):
             return None
+        raw = first * (100 + armor) / (100 * (1 - opening))
+        return self.ramp_peak(tower, hero, burst, chain, hits, barriers, raw, opening)
+
+    def shielded_switch(self, tower, hero, burst, shots, hits, resets, barriers):
+        """Verify two fully absorbed releases on different heroes before the HP burst."""
+        # ff8a37e1 #83706/84116/86328: the first three contacts scale
+        # 1, 1.625, 2.25. Normalize each shield loss by its own victim's
+        # armor. Both must independently predict the visible capped hits.
+        start, first = burst[0]
+        end = burst[-1][0]
+        before = [s for s in shots if s[0] < start]
+        if len(before) < 3:
+            return None
+        chain = before[-3:] + [s for s in shots if start <= s[0] < end]
+        fired, _, other = chain[0]
+        armor = self.armor_at(hero, start)
+        if (len(chain) != len(burst) + 2 or other == hero or armor is None
+                or any(target != hero for _, _, target in chain[1:])
+                or any(self.reduction(hero, t) for t, _ in burst)
+                or any(fired <= t < start for t, _, _ in hits)
+                or any(fired <= t <= end for t in resets)
+                or len({pid for _, pid, _ in chain if pid}) != len(chain)
+                or any(not 0 < b[0] - a[0] <= 5. for a, b in zip(chain, chain[1:]))):
+            return None
+        raw = first * (100 + armor) / 225
+        if self.ramp_peak(tower, hero, burst, chain, hits, barriers, raw, 0.) is None:
+            return None
+        return first / 2.25
+
+    def ramp_peak(self, tower, hero, burst, chain, hits, barriers, raw, opening):
+        """Require one windup and exactly one measured contact for every launch."""
+        end = burst[-1][0]
         windups = {}
         for fired, _, target in chain:
             tick = simulation_tick(fired)
@@ -1060,11 +1092,10 @@ class TurretEvidence:
         if (windups != {t: a for t, a in self.windups[tower].items() if left <= t <= right}
                 or any(left <= t <= right for t, _ in self.weapon_changes[tower])):
             return None
-        raw = first * (100 + armor) / (100 * (1 - opening))
         impacts = [(t, target, value) for t, target, value in hits if chain[0][0] <= t <= end]
         if [(t, d) for t, a, d in impacts if a == hero] != burst:
             return None
-        peak = first
+        peak = burst[0][1]
         for i, (fired, _, target) in enumerate(chain):
             following = chain[i + 1][0] if i + 1 < len(chain) else math.inf
             incoming = raw * (1.0, 1.625, 2.25)[min(i, 2)]
@@ -3067,7 +3098,7 @@ def spire_resume(rows, i, actor, stop_index):
 
 
 def caine_reload(rows, i, actor):
-    """8033dd36 #11434..40: empty clip, three overrides and the reload speed grant."""
+    """8033dd36 #1941..1946: empty clip, three overrides and the reload speed grant."""
     if i < 4 or i + 1 >= len(rows):
         return False
     ci, t, _, _ = rows[i]
@@ -5471,6 +5502,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
     joule = JouleBeam()
     impact_000a_by_tick: Dict[Tuple[int, float, int, int], List[Tuple[float, int]]] = defaultdict(list)
     ribbon_landings = set()
+    travel_steps = {}
     impact_000a_tgts_by_tick: Dict[Tuple[int, float, int], set] = defaultdict(set)
     impact_000a_all_hits: Dict[Tuple[int, int], List[Tuple[int, float, float]]] = defaultdict(list)
     impact_0005_times: Dict[Tuple[int, int], List[float]] = defaultdict(list)
@@ -6023,6 +6055,13 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     # stat update. The landing check uses whole ticks from the
                     # checkpoint. Subtracting rounded f32 timestamps loses them.
                     if a not in forced:
+                        # A Travel debit advances the walk clock before the
+                        # crystal hit. Retain the previous step for a moving
+                        # victim of Malene's piercing fan.
+                        if (fold and val == -.5 and (lyr, sm) == (1, 0) and a in hero_sim
+                                and body[4:8] == b"\xff"*4 and zero_padded(body, 16)
+                                and hero_sim[a][2] <= tick_start(t)):
+                            travel_steps[ci, a, t] = walking_position(a, tick_start(t))
                         # Item Travel is debited immediately before a hit.
                         # Sample both pre-walk positions while the prior
                         # velocity is still available to the predictor.
@@ -6485,7 +6524,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     barrier = [t, t + duration]
                     turret_evidence.vanguard_barriers[tgt].append(barrier)
                     turret_evidence.guard_instances[tgt, inst] = barrier
-            if (df == CAINE_SPEED and source_kind in {"manifest:5v5_bots_solo", "manifest:standard_bots_solo"}
+            if (df == CAINE_SPEED and (standard_blitz or source_kind in {
+                    "manifest:5v5_bots_solo", "manifest:standard_bots_solo"})
                     and entity_tpl.get(tgt) == CAINE_TEMPLATE and not is_chunk_kf_buff
                     and caine_reload(records, record_index, tgt)):
                 window = [t, t + 2., .5]
@@ -7526,6 +7566,14 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             if absorbed:
                 entry.update(shielded_target=absorbed.target, shielded_damage=round(absorbed.damage, 3))
             elif ratio_b < 1.4:
+                if source_kind == "manifest:standard_bots_solo":
+                    opener = turret_evidence.shielded_switch(
+                        turret_a, hero_a, b, shots, all_t_hits, resets, hero_barriers
+                    )
+                    if opener is not None:
+                        entry.update(shielded_opener=round(opener, 3))
+                        turret_shielded_bursts.append(entry)
+                        return
                 peak = turret_evidence.guarded_peak(
                     turret_a, hero_a, b, shots, all_t_hits, resets, hero_barriers
                 )
@@ -7583,6 +7631,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         if (sh, tg, tp) in aral.resonance:
             continue
         if len(bonuses) == 1 and cur_opd == MALENE_LIGHT_BASIC and key in ribbon_landings:
+            continue
+        if (len(bonuses) == 1 and cur_opd == MALENE_LIGHT_BASIC and bonuses[0][1] == 1
+                and moving_tendril(piercing, sh, tg, tp, bonuses[0][0], travel_steps.get((ci_p, tg, tp)))):
             continue
         if len(bonuses) == 1 and ((sh, tg, tp) in aral.ion_hits or (sh, tg, tp) in aral.arrow_hits
                                   or (sh, tg, tp) in aral.shock_hits

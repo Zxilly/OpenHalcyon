@@ -24,6 +24,55 @@ from pathlib import Path
 import struct
 from typing import NamedTuple
 
+from wire_piercing import TENDRILS, TENDRIL_REACH
+
+
+def moving_tendril(evidence, actor, target, time, value, previous):
+    """One ray meets a walking victim who was outside the previous sweep.
+
+    ARM64 Ability__Malene__A2 (0xCD6D28) builds three independent shots
+    of definition 77. Each has its own damage action (0xC8BBF0). Require
+    the entire fan, all three ends and exactly one possible contact.
+    """
+    tick = evidence.tick(time)
+    if (tick is None or previous is None or evidence.profiles.get(actor) != TENDRILS
+            or not -math.inf < value < 0):
+        return False
+    step = TENDRILS.speed / evidence.hz
+    duration = math.ceil(TENDRILS.distance / step)
+    for start in range(tick - duration + 1, tick - 1):
+        rays = evidence.flights.get((actor, start))
+        end = start + duration
+        if not rays or not evidence.complete(TENDRILS, rays, end):
+            continue
+        hits = [h for h in evidence.hits[actor, target] if start <= h[0] <= end]
+        if (len(hits) != 1 or hits[0][:2] != (tick, value) or hits[0][2] is None
+                or any(start < t * evidence.hz < end for t in evidence.off_tick_hits[actor, target])):
+            return False
+        current = hits[0][2]
+        # Ordinary walking only. A position correction or a forced move
+        # cannot establish a one-step crossing.
+        if not 0 < math.dist(previous, current) <= 7.5 / evidence.hz:
+            return False
+
+        def touches(ray, point, length):
+            offset = tuple(p - o for p, o in zip(point, ray.origin))
+            along = sum(d * v for d, v in zip(ray.direction, offset))
+            front = min(length, max(0., along))
+            return math.dist(offset, [front * d for d in ray.direction]) <= TENDRIL_REACH
+
+        front = step * (tick - start)
+        crossed = [r for r in rays if touches(r, current, TENDRILS.distance)]
+        # The old front is inside the victim now, but was outside it on
+        # the previous tick. Reject a victim behind the current segment.
+        if len(crossed) != 1 or any(touches(r, previous, front - step) for r in rays):
+            return False
+        ray = crossed[0]
+        tip = tuple(o + d * (front - step) for o, d in zip(ray.origin, ray.direction))
+        return math.dist(current, tip) <= TENDRIL_REACH
+    return False
+
+
 SAMUEL = 276
 MAGNUS = 418
 ISHTAR = 922

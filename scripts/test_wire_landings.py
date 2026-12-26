@@ -1,3 +1,4 @@
+import math
 from pathlib import Path
 import struct
 import sys
@@ -6,7 +7,43 @@ import unittest
 if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from wire_landings import BLADE_REACH, ISHTAR, LandingEvidence
+from wire_landings import BLADE_REACH, ISHTAR, LandingEvidence, moving_tendril
+from wire_piercing import PiercingEvidence
+
+
+class MovingTendrilTests(unittest.TestCase):
+    def test_only_one_complete_ray_can_enter_the_moving_victim_on_the_hit_tick(self):
+        # Fold R9: one flank reaches the victim five ticks after launch.
+        # Projecting today's position onto yesterday's sweep gives a false hit.
+        for change in ("", "template", "selector", "speed", "pid", "flag", "end", "angle",
+                       "prior", "jump", "early", "two rays", "duplicate", "value", "target", "missing"):
+            with self.subTest(change=change):
+                evidence = PiercingEvidence({1505: {"template": 276 if change == "template" else 281}},
+                                            lambda t: t, 20)
+                evidence.cast(1505, 0, 0 if change == "selector" else 1)
+                for pid, angle in enumerate((0., -.22, .21 if change == "angle" else .22), 3728):
+                    dx, dz = math.cos(angle), math.sin(angle)
+                    shot = struct.pack(">II8fHBB", 1 if change == "pid" else pid, 0x3E3270A0,
+                                       0., 0., 0., dx, dz, dx, dz, 19. if change == "speed" else 20.,
+                                       77, 22, 22)
+                    evidence.fire(1505, 7, shot)
+                    end = struct.pack(">I3fB", pid, 8.5*dx, .5, 8.5*dz, int(change != "flag"))
+                    evidence.detonate(pid, 17 if change == "end" else 16, end)
+                point = (5., 1. if change == "two rays" else 1.35)
+                previous = (5.25, 1.35)
+                if change == "prior":
+                    previous = point
+                if change == "jump":
+                    previous = (5.5, 1.35)
+                if change == "missing":
+                    previous = None
+                when = 11 if change == "early" else 12
+                evidence.hit(1505, 1500, when, -104., point)
+                if change == "duplicate":
+                    evidence.hit(1505, 1500, when, -104., point)
+                self.assertEqual(moving_tendril(
+                    evidence, 1505, 1501 if change == "target" else 1500, when,
+                    -105. if change == "value" else -104., previous), not change)
 
 
 class GlimmershotTests(unittest.TestCase):
