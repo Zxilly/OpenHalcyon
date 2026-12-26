@@ -957,10 +957,12 @@ async fn posthumous_goop_refreshes_the_timer_without_restarting_the_pulse() {
         (30013, Some(t + 76))
     );
     assert_eq!(refresh, [(4, 30017), (8, 30019), (12, 30021)]);
+    let seek = c.keyframe_models().1;
     let live = c.model.clone();
     reconnect(&mut c);
     for (client, m) in [
         ("live", &live),
+        ("seek", &seek),
         ("observer", &observer.model),
         ("rejoin", &c.model),
     ] {

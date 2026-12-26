@@ -963,3 +963,6 @@ mod combat_continuity;
 
 #[path = "delivery_edges.rs"]
 mod delivery_edges;
+
+#[path = "interruptions.rs"]
+mod interruptions;
