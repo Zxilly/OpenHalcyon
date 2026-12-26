@@ -156,6 +156,34 @@ fn fold_kestrel_and_ishtar_reserve_a_basic_before_its_projectile_launches() {
 }
 
 #[test]
+fn rise_ishtar_reserves_the_weapon_until_after_attack_play() {
+    let data = GameData::builtin();
+    let mut w = World::from_data(77, 10, data).unwrap();
+    w.select_hero(0, "Ishtar", data).unwrap();
+    w.use_sovereigns_rise_5v5(None).unwrap();
+    w.enable_builtin_hero_kits();
+    w.set_external_bot_driver(true);
+    w.tick = 60 * crate::TICK_HZ;
+    w.entities.set_position(0, Position { x: 0., y: 0. });
+    w.entities.set_position(1, Position { x: 4., y: 0. });
+    w.command(1, Command::Attack(2)).unwrap();
+    assert_eq!(w.basic_launch(0), Some(crate::BasicLaunch::Reserved));
+    let id = play(&mut w);
+    let played = w.tick;
+    let hp = w.entities.hp(1);
+    let fire = (0..8)
+        .map(|_| step(&mut w, 1))
+        .find(|events| !launches(events).is_empty())
+        .expect("Ishtar must launch her reserved projectile");
+    assert_eq!(launches(&fire), [id]);
+    assert!(w.tick > played);
+    assert_eq!(w.entities.hp(1), hp);
+    let impact = step(&mut w, 20);
+    assert_eq!(ended(&impact), [(id, ProjectileEnd::Arrived)]);
+    assert!(w.entities.hp(1) < hp);
+}
+
+#[test]
 fn a_terminated_order_before_fire_cannot_be_resumed_by_retargeting() {
     for order in [Command::Stop, Command::Attack(4)] {
         let mut w = duel("Ringo", 0.);

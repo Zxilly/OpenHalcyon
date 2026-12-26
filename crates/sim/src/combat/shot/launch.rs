@@ -83,12 +83,15 @@ impl Room<'_> {
             // ARAL 00/01/02/04/06/07/08. The measured Karas cadence
             // is different. Lyra has two interruptible releases above.
             HeroWindup::Weapon(Payload::Single)
-        } else if self.halcyon_fold_state().is_some()
-            && self.entities[source].kind == Kind::Hero
-            && matches!(Hero::from_raw(hero), Some(Hero::Kestrel | Hero::Ishtar))
+        } else if self.entities[source].kind == Kind::Hero
+            && match Hero::from_raw(hero) {
+                Some(Hero::Ishtar) => self.halcyon_fold_state().is_some() || self.is_5v5_enabled(),
+                Some(Hero::Kestrel) => self.halcyon_fold_state().is_some(),
+                _ => false,
+            }
         {
-            // Their A can land on the tick its cast releases the next basic.
-            // Without a windup that damage reads as the unlaunched shot's own.
+            // Shadow Razor can hit as the next basic starts (Rise 77f2eff5,
+            // 908.50s). Keep that sweep independent of the weapon's flight.
             HeroWindup::Weapon(Payload::Single)
         } else {
             return Launch::OnPlay;
