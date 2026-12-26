@@ -1,0 +1,92 @@
+{
+  "id": "aral_inara_outer_turret",
+  "source_capture": "20260403_213752_b98d3255.jsonl",
+  "source_lines": [
+    11322,
+    11600
+  ],
+  "mode": "aral",
+  "subject_hero": "Inara",
+  "viewer": "enemy",
+  "level": 5,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "subject_seat": 2
+  },
+  "action": {
+    "kind": "destroy_outer_turret"
+  },
+  "step_ticks": 24,
+  "expected_sequence": [
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5
+      }
+    },
+    {
+      "opcode": "ActionActorDie",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "ally2",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 300.0
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 300.0
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "ally",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 300.0
+      }
+    },
+    {
+      "opcode": "ActionDecrementBuffStack",
+      "actor": "next_target",
+      "matcher": {
+        "kind": "buff_stack",
+        "count": 1
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

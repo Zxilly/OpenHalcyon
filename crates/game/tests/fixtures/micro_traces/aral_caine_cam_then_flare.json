@@ -1,0 +1,111 @@
+{
+  "id": "aral_caine_cam_then_flare",
+  "source_capture": "20260404_195459_2becf48d/packets.bin",
+  "source_lines": [
+    4174,
+    4400
+  ],
+  "mode": "aral",
+  "subject_hero": "Caine",
+  "viewer": "teammate",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      481
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "child_template": 392,
+    "second_child_template": 389
+  },
+  "action": {
+    "kind": "deploy_then_flare",
+    "first": 2001,
+    "second": 481,
+    "y_bits": 3034945720,
+    "delay_ticks": 24
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionEntitySpawn",
+      "actor": "child",
+      "matcher": {
+        "kind": "entity_spawn",
+        "template": 392
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "child",
+      "matcher": {
+        "kind": "buff",
+        "definition": 287
+      }
+    },
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_Point",
+      "actor": "any",
+      "matcher": {
+        "kind": "point_launch",
+        "operand": 37,
+        "y_bits": 3034945720
+      }
+    },
+    {
+      "opcode": "ActionConsumeItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionEntitySpawn",
+      "actor": "child",
+      "matcher": {
+        "kind": "entity_spawn",
+        "template": 389
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "child",
+      "matcher": {
+        "kind": "buff",
+        "definition": 301
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "child",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

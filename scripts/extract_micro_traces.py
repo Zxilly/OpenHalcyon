@@ -91,6 +91,7 @@ IMPACT_PRESENTATION_OFFSET = 12
 # 8454884c #7300..06. The middle impact is On Point. The other
 # two use the same basic and perk presentations as the next swing.
 ON_POINT_IMPACT = 0x004A
+CRYSTAL_ABILITY_IMPACT = 10
 VISIBILITY_STATE_OFFSET = 6
 OVERRIDE_SELECTOR_OFFSET = 4
 COOLDOWN_KEY_OFFSET = 4
@@ -107,6 +108,7 @@ DIRECTED_PROJECTILE_OPERAND_OFFSET = 40
 POINT_PROJECTILE_Y_OFFSET = 12
 POINT_PLAY_Y_OFFSET = 8
 POINT_PLAY_SELECTOR_OFFSET = 16
+TARGET_PLAY_SELECTOR_OFFSET = 8
 OPCODE_WIDTH = 2
 REVEALED = 61
 
@@ -189,6 +191,8 @@ class Slice(NamedTuple):
     attribute_grant: int | None = None
     impact_presentation: int | None = None
     check_grant_durations: bool = False
+    check_impact_words: bool = False
+    check_cast_fields: bool = False
     stack_definition: int | None = None
 
 
@@ -1658,6 +1662,130 @@ SLICES = (
           (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, ITEM_GRANT, CONSUME_ITEM, APPLY_BUFF_COMPACT),
           "aral", "Gwen", 7, state(gold=2500), {"kind": "buy_pair", "first": 475, "second": 476},
           11, viewer="enemy", buffs=frozenset({338}), resources=frozenset({(GOLD, -1)})),
+    # First blood pays Lance 375 gold and both assists 93.75 in seat order.
+    Slice("aral_lance_first_blood_split", ARAL, (9700, 9940), 1505,
+          (ACTOR_DEATH, APPLY_BUFF_COMPACT, RESPAWN_TIMER, MODIFY_ATTRIBUTE, MODIFY_RESOURCE),
+          "aral", "Lance", 4, state(position=[0., 0.], target_hero="Idris", target_position=[2., 0.],
+                                    target_hp=50., subject_seat=4),
+          {"kind": "kill_hero_with_two_assists"}, 24, viewer="enemy", target=1500, buffs=frozenset({61}),
+          target_opcodes=(ACTOR_DEATH, APPLY_BUFF_COMPACT, RESPAWN_TIMER,
+                          MODIFY_ATTRIBUTE, MODIFY_RESOURCE),
+          ally=1504, second_ally=1502, ally_opcodes=(MODIFY_RESOURCE,), attributes=frozenset({41, 42}),
+          resources=frozenset({(GOLD, 1), (KILLS, 1), (DEATHS, 1), (ASSISTS, 1), (ASSIST_STREAK, 1)}),
+          exact_resources=(KILLS, DEATHS, ASSISTS, ASSIST_STREAK), gold_values=frozenset({375, 93.75})),
+    Slice("rise_solo_tony_second_big_bear", RISE, (17355, 17700), 1517,
+          (HEALTH_IMPACT, ACTOR_DEATH, APPLY_BUFF_COMPACT, MODIFY_RESOURCE),
+          "rise5v5_solo", "Tony", 1, state(items=[513]), {"kind": "kill_big_bear"}, 24,
+          target=9202, target_opcodes=(ACTOR_DEATH, APPLY_BUFF_COMPACT), buffs=frozenset({61}),
+          reveal_after=ACTOR_DEATH, resources=frozenset({(GOLD, 1), (JUNGLE_CS, 1), (TOTAL_CS, 1), (XP, 1)}),
+          gold_values=frozenset({90}), exact_resources=(JUNGLE_CS, TOTAL_CS, XP),
+          check_impact_words=True),
+    Slice("aral_inara_outer_turret", ARAL_B98D, (11322, 11600), 1503,
+          (HEALTH_IMPACT, ACTOR_DEATH, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, DECREMENT_BUFF_STACK),
+          "aral", "Inara", 5, state(subject_seat=2), {"kind": "destroy_outer_turret"}, 24,
+          viewer="enemy", target=2007, target_opcodes=(ACTOR_DEATH, APPLY_BUFF_COMPACT), next_target=2006,
+          next_target_opcodes=(DECREMENT_BUFF_STACK,), check_decrements=True, ally=1501, second_ally=1505,
+          buffs=frozenset({61}), reveal_after=ACTOR_DEATH, ally_opcodes=(MODIFY_RESOURCE,),
+          resources=frozenset({(GOLD, 1)}), gold_values=frozenset({300}),
+          check_impact_words=True),
+    # Only the first device is consumed. The second activation launches a Flaregun projectile.
+    Slice("aral_amael_trap_then_flaregun", ARAL_8033, (4680, 5010), 1504,
+          (ITEM_ACTIVATED, ENTITY_SPAWN, APPLY_BUFF_COMPACT, CONSUME_ITEM, FIRE_POINT_PROJECTILE),
+          "aral", "Amael", 4, state(position=[0., 0.], items=[518, 495], child_template=388, second_child_template=389),
+          {"kind": "deploy_then_flare", "first": 495, "second": 518, "y_bits": 0x3D192E1F, "delay_ticks": 28}, 20,
+          viewer="enemy", buffs=frozenset({285, 301, 61}), projectile_operands=frozenset({37})),
+    # Rotate the #59706 aim onto +X, preserving range and Rona's lateral offset.
+    # The first Dragon's Eye stack follows Gust, loss of Travel and the hit.
+    Slice("aral_karas_gust_dragons_eye", ARAL_8454, (59704, 59890), 1504,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT,
+           FIRE_DIRECTED_PROJECTILE, HEALTH_IMPACT, MODIFY_BUFF_STACK, MODIFY_ATTRIBUTE),
+          "aral", "Karas", 11, state(position=[0., 0.], items=[523],
+                                      target_hero="Hero016", target_position=[8.9062004, -0.1327456]),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 4, "x": 7.8275524, "z": 0., "y_bits": 0xB3268480}, 32,
+          viewer="enemy", target=1501, target_opcodes=(*BUFF_GRANTS, MODIFY_ATTRIBUTE), point_cast_anchor=True,
+          buffs=frozenset({61, 1346, 1352}), projectile_operands=frozenset({226}), attributes=frozenset({5, 18}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), check_grant_durations=True,
+          check_impact_words=True, check_cast_fields=True),
+    # The basic at #6399 precedes the dash. The dash lands with word 10 at #6485.
+    Slice("aral_karas_dash", ARAL_8454, (6360, 6558), 1504,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT,
+           APPLY_BUFF_EXTENDED, FIRE_PROJECTILE, AUTO_MOVE_TO, HEALTH_IMPACT),
+          "aral", "Karas", 4, state(position=[0., 0.], target_hero="Hero016", target_position=[3., 0.]),
+          {"kind": "cast_point_ability", "slot": 1, "rank": 2, "x": 4., "z": 0., "y_bits": 0xB340A000}, 24,
+          viewer="enemy", target=1501, point_cast_anchor=True, buffs=frozenset({61, 1346, 52}),
+          impact_presentation=CRYSTAL_ABILITY_IMPACT, projectile_operands=frozenset({229}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,),
+          check_impact_words=True, check_cast_fields=True),
+    # Typhoon makes all ten releases bursts. The eighth extends the channel by half a second.
+    Slice("aral_karas_typhoon_extension", ARAL_8454, (44832, 45100), 1504,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT,
+           FIRE_DIRECTED_PROJECTILE), "aral", "Karas", 9, state(position=[0., 0.], talent_slot=2),
+          {"kind": "cast_point_ability", "slot": 2, "rank": 2, "x": 9., "z": 0., "y_bits": 0x354528A0}, 54,
+          viewer="enemy", point_cast_anchor=True, buffs=frozenset({61, 1351, 1346}), check_grant_durations=True,
+          projectile_operands=frozenset({228}), resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,),
+          check_cast_fields=True),
+    Slice("aral_lorelai_splashdown", ARAL_8454, (10340, 10540), 1502,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT,
+           FIRE_POINT_PROJECTILE, ENTITY_SPAWN), "aral", "Lorelai", 4, state(position=[0., 0.], child_template=411),
+          {"kind": "cast_point_ability", "slot": 1, "rank": 2, "x": 6., "z": 0., "y_bits": 0xB4776F98}, 32,
+          viewer="teammate", point_cast_anchor=True, buffs=frozenset({61, 951}), projectile_operands=frozenset({130}),
+          resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,),
+          check_cast_fields=True),
+    Slice("aral_lorelai_fish_food", ARAL_8454, (12270, 12600), 1502,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT, ENTITY_SPAWN),
+          "aral", "Lorelai", 5, state(position=[0., 0.], child_template=410),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 2, "x": 6., "z": 0., "y_bits": 0xB2D5F300}, 40, viewer="teammate",
+          point_cast_anchor=True, buffs=frozenset({61, 949, 950}), resources=frozenset({(ENERGY, -1)}),
+          exact_resources=(ENERGY,), check_grant_durations=True,
+          check_cast_fields=True),
+    Slice("aral_lorelai_water_shield", ARAL_8454, (22189, 22400), 1502,
+          (MODIFY_RESOURCE, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT), "aral", "Lorelai", 6,
+          state(position=[0., 0.]), {"kind": "cast_ally_ability", "slot": 2}, 26, viewer="subject",
+          ally=1501, ally_opcodes=(APPLY_BUFF_COMPACT, MODIFY_RESOURCE), buffs=frozenset({61, 954}),
+          reveal_after=MOVE_TO_CORRECTION, resources=frozenset({(ENERGY, -1), (BARRIER, 1)}),
+          exact_resources=(ENERGY, BARRIER), check_grant_durations=True,
+          check_cast_fields=True),
+    Slice("aral_baptiste_ordained", ARAL_36D9, (9103, 9373), 1500,
+          (MODIFY_RESOURCE, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, APPLY_BUFF_EXTENDED,
+           HEALTH_IMPACT, FIRE_PROJECTILE), "aral", "Baptiste", 5,
+          state(position=[0., 0.], target_hero="SAW", target_position=[4., 0.]),
+          {"kind": "cast_target_ability", "slot": 1, "rank": 2}, 26, viewer="enemy", target=1505,
+          target_opcodes=(APPLY_BUFF_EXTENDED,), buffs=frozenset({61, 66, 939}),
+          projectile_operands=frozenset({5}), resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,),
+          check_impact_words=True, check_cast_fields=True),
+    # Collect a soul while empowered. The empowerment expires before the persistent controller resets.
+    Slice("aral_baptiste_reap_expiry", ARAL_36D9, (6818, 6970), 1500,
+          (PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, HEALTH_IMPACT, TIMEOUT_BUFF, MODIFY_BUFF_STACK),
+          "aral", "Baptiste", 4, state(position=[0., 0.], hp=500., talent_slot=1,
+                                        target_hero="SAW", target_position=[1., 0.], items=[505, 499, 460, 477]),
+          {"kind": "reap_until_expiry"}, 30, viewer="enemy", target=2015, self_impact_sources=frozenset({1500}),
+          buffs=frozenset({61, 66, 935, 936}), stack_definition=935, bind_instances=frozenset({936}),
+          check_impact_words=True),
+    Slice("aral_caine_cam_then_flare", ARAL_2BEC, (4174, 4400), 1503,
+          (ITEM_ACTIVATED, ENTITY_SPAWN, APPLY_BUFF_COMPACT, FIRE_POINT_PROJECTILE, CONSUME_ITEM),
+          "aral", "Caine", 4, state(position=[0., 0.], items=[481], child_template=392, second_child_template=389),
+          {"kind": "deploy_then_flare", "first": 2001, "second": 481, "y_bits": 0xB4E598B8, "delay_ticks": 24}, 20,
+          viewer="teammate", buffs=frozenset({287, 301, 61}), projectile_operands=frozenset({37})),
+    Slice("aral_skaarf_exposes_twins", ARAL_2BEC, (44665, 44950), 1501,
+          (HEALTH_IMPACT, ACTOR_DEATH, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, DECREMENT_BUFF_STACK),
+          "aral", "Hero010", 9, state(), {"kind": "destroy_last_lane_turret"}, 26,
+          viewer="enemy", target=2005, target_opcodes=(ACTOR_DEATH, APPLY_BUFF_COMPACT, DECREMENT_BUFF_STACK),
+          next_target=2003, second_target=2004, next_target_opcodes=(DECREMENT_BUFF_STACK,), check_decrements=True,
+          ally=1502, second_ally=1505, ally_opcodes=(MODIFY_RESOURCE,), buffs=frozenset({61}),
+          resources=frozenset({(GOLD, 1)}), gold_values=frozenset({300}),
+          check_impact_words=True),
+    # Ylva releases a charged shot, then dashes into stunned Skye and drops both mines.
+    Slice("aral_ylva_tether_then_fang", ARAL_2F70, (8050, 8374), 1504,
+          (PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, FIRE_PROJECTILE, CANCEL_BUFF, HEALTH_IMPACT,
+           MODIFY_RESOURCE, AUTO_MOVE_TO, ENTITY_SPAWN, MODIFY_ATTRIBUTE, MODIFY_COOLDOWN),
+          "aral", "Ylva", 4, state(position=[0., 0.], target_hero="Skye", target_position=[4., 0.],
+                                   items=[461, 458, 518, 469], talent_slot=2, child_template=438),
+          {"kind": "ylva_tether_then_fang", "delay_ticks": 16}, 20,
+          viewer="teammate", target=1502, target_opcodes=(APPLY_BUFF_COMPACT,),
+          buffs=frozenset({61, 66, 22, 1047, 1049, 1050, 1051, 1052}), attributes=frozenset({15}),
+          projectile_operands=frozenset({192}), resources=frozenset({(ENERGY, -1)}),
+          exact_resources=(ENERGY,), exclude_target_reveals=True, check_grant_durations=True,
+          check_impact_words=True, check_cast_fields=True),
 )
 
 
@@ -1781,7 +1909,7 @@ def actor_role(
 ) -> Optional[str]:
     """Role of a packet in the slice, or `None` when it belongs to something else."""
     if opcode == ENTITY_SPAWN and (template := spec.pre_state.get("child_template")) is not None:
-        if actor != template:
+        if actor not in (template, spec.pre_state.get("second_child_template")):
             return None
         children.add(struct.unpack_from(">I", body, SPAWN_ACTOR_OFFSET)[0])
         return "child"
@@ -1872,8 +2000,14 @@ def constraint(
     *,
     check_decrements: bool = False,
     check_point_play: bool = False,
+    check_target_play: bool = False,
+    check_impact_words: bool = False,
     exact_resources: tuple[int, ...] = (),
 ) -> dict:
+    if opcode == HEALTH_IMPACT and check_impact_words:
+        return {"kind": "impact", "presentation": struct.unpack_from(">H", body, IMPACT_PRESENTATION_OFFSET)[0]}
+    if opcode == PLAY_TARGET_ABILITY and check_target_play:
+        return {"kind": "target_play", "selector": body[TARGET_PLAY_SELECTOR_OFFSET]}
     if opcode == PLAY_POINT_ABILITY and check_point_play:
         return {"kind": "point_play", "selector": body[POINT_PLAY_SELECTOR_OFFSET],
                 "y_bits": struct.unpack_from(">I", body, POINT_PLAY_Y_OFFSET)[0]}
@@ -1973,7 +2107,9 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
         matcher = constraint(
             opcode, actor, body, granted, spec.projectile_operands, check_decrements=spec.check_decrements,
             exact_resources=spec.exact_resources,
-            check_point_play=spec.capture == RISE and FIRE_POINT_PROJECTILE in spec.opcodes,
+            check_point_play=spec.check_cast_fields or (spec.capture == RISE and FIRE_POINT_PROJECTILE in spec.opcodes),
+            check_target_play=spec.check_cast_fields,
+            check_impact_words=spec.check_impact_words,
         )
         if matcher["kind"] == "projectile" and matcher["operand"] not in spec.projectile_operands:
             continue

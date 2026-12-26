@@ -1,0 +1,181 @@
+{
+  "id": "aral_karas_typhoon_extension",
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    44832,
+    45100
+  ],
+  "mode": "aral",
+  "subject_hero": "Karas",
+  "viewer": "enemy",
+  "level": 9,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "talent_slot": 2
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 2,
+    "rank": 2,
+    "x": 9.0,
+    "z": 0.0,
+    "y_bits": 893724832
+  },
+  "step_ticks": 54,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -140.0
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 2,
+        "y_bits": 893724832
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1351
+      },
+      "duration_bits": 16179
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1346
+      },
+      "duration_bits": 17664
+    },
+    {
+      "opcode": "ActionFireProjectile_FullVector",
+      "actor": "any",
+      "matcher": {
+        "kind": "projectile",
+        "operand": 228
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_FullVector",
+      "actor": "any",
+      "matcher": {
+        "kind": "projectile",
+        "operand": 228
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_FullVector",
+      "actor": "any",
+      "matcher": {
+        "kind": "projectile",
+        "operand": 228
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_FullVector",
+      "actor": "any",
+      "matcher": {
+        "kind": "projectile",
+        "operand": 228
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_FullVector",
+      "actor": "any",
+      "matcher": {
+        "kind": "projectile",
+        "operand": 228
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_FullVector",
+      "actor": "any",
+      "matcher": {
+        "kind": "projectile",
+        "operand": 228
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_FullVector",
+      "actor": "any",
+      "matcher": {
+        "kind": "projectile",
+        "operand": 228
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_FullVector",
+      "actor": "any",
+      "matcher": {
+        "kind": "projectile",
+        "operand": 228
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1351
+      },
+      "duration_bits": 14336
+    },
+    {
+      "opcode": "ActionFireProjectile_FullVector",
+      "actor": "any",
+      "matcher": {
+        "kind": "projectile",
+        "operand": 228
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_FullVector",
+      "actor": "any",
+      "matcher": {
+        "kind": "projectile",
+        "operand": 228
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

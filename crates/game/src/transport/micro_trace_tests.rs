@@ -15,8 +15,8 @@ use halcyon_protocol::{
     ActorBounceBody, ActorResource, AttributeChange, BuyItemBody, ConfirmSceneOwnerBody,
     DecrementBuffStackBody, EntitySpawnBody, Fields, GrantAbilityBody, ImpactBody, ItemAction,
     ItemGrantBody, LevelUpBody, ModifyCooldownBody, NativeBuffFlags, OverrideAbilityBody,
-    PlayPointAbilityBody, ProjectileAction, RequestPointAbilityBody, RequestTargetAbilityBody,
-    ResourceChange, TalentSelection, VisibilityBody, ZoneAction,
+    PlayPointAbilityBody, PlayTargetAbilityBody, ProjectileAction, RequestPointAbilityBody,
+    RequestTargetAbilityBody, ResourceChange, TalentSelection, VisibilityBody, ZoneAction,
 };
 use halcyon_sim::{AbilitySlot, BasicItem, CastTarget, Command, Event, Kind, Position, TICK_HZ};
 use serde::{Deserialize, Deserializer, de::Error as _};
@@ -214,6 +214,7 @@ struct MicroPreState {
     /// Follow the spawned ability entity and the buffs addressed to its allocated actor.
     #[serde(default)]
     child_template: Option<u32>,
+    second_child_template: Option<u32>,
     /// Start an attack before the cast so its perk recharge remains in flight.
     #[serde(default)]
     attack_lead_ticks: Option<u64>,
@@ -278,6 +279,13 @@ enum MicroAction {
     ChargersThenFountain {
         delay_ticks: u64,
     },
+    ReapUntilExpiry,
+    DeployThenFlare {
+        first: u32,
+        second: u32,
+        y_bits: u32,
+        delay_ticks: u64,
+    },
     ActivatePair {
         first: u32,
         second: u32,
@@ -324,6 +332,7 @@ enum MicroAction {
     },
     CastTargetAbility {
         slot: u8,
+        rank: Option<u8>,
     },
     /// Cast an ally-targeted ability onto the subject's teammate.
     CastAllyAbility {
@@ -443,6 +452,9 @@ enum MicroAction {
     },
     /// Ylva B (Crimson Fang) rank 2 with Legendary Shattered Fang talent onto a nearby hero.
     CastYlvaShatteredFang,
+    YlvaTetherThenFang {
+        delay_ticks: u64,
+    },
     /// Glaive A (Afterburn) empowered knockback punt after dashing to arm Afterburn (408).
     CastGlaiveAfterburnPunt,
     /// Ringo basic attack empowered by Double Down (379) after securing a kill.
@@ -519,6 +531,9 @@ enum ActorRole {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum PacketConstraint {
     Any,
+    Impact {
+        presentation: u16,
+    },
     Resource {
         resource: u8,
         sign: i8,
@@ -552,6 +567,9 @@ enum PacketConstraint {
         key: u32,
         value: f32,
         mode: u8,
+    },
+    TargetPlay {
+        selector: u8,
     },
     PointPlay {
         selector: u8,
@@ -648,11 +666,15 @@ enum PacketDetail {
     },
     HealthImpact {
         amount: f32,
+        presentation: u16,
     },
     Cooldown {
         key: u32,
         value: f32,
         mode: u8,
+    },
+    TargetPlay {
+        selector: u8,
     },
     PointPlay {
         selector: u8,
@@ -725,6 +747,16 @@ impl PacketConstraint {
         };
         match (self, detail) {
             (Self::Any, _) => true,
+            (
+                Self::Impact { presentation },
+                PacketDetail::HealthImpact {
+                    presentation: actual,
+                    ..
+                },
+            ) => presentation == actual,
+            (Self::TargetPlay { selector }, PacketDetail::TargetPlay { selector: actual }) => {
+                selector == actual
+            }
             (
                 Self::Resource {
                     resource,
@@ -1007,6 +1039,7 @@ impl Observer {
 
 struct Replay {
     child_template: Option<u32>,
+    second_child_template: Option<u32>,
     client: Client,
     /// Present when someone other than the subject recorded the capture.
     observer: Option<Observer>,
@@ -1107,6 +1140,7 @@ impl Replay {
             client,
             observer,
             child_template: fixture.pre_state.child_template,
+            second_child_template: fixture.pre_state.second_child_template,
             subject_seat,
             subject,
             ally,
@@ -1202,10 +1236,10 @@ impl Replay {
                 Some((1, 2))
             }
             MicroAction::ActivateThenCast { slot, .. }
-            | MicroAction::CastTargetAbility { slot }
             | MicroAction::CastAllyAbility { slot }
             | MicroAction::CastStunOnAttackingTarget { slot, .. } => Some((slot, 1)),
-            MicroAction::CastSelfAbility { slot, rank }
+            MicroAction::CastTargetAbility { slot, rank }
+            | MicroAction::CastSelfAbility { slot, rank }
             | MicroAction::CastPointAbility { slot, rank, .. } => Some((slot, rank.unwrap_or(1))),
             MicroAction::CastIdrisShimmerOnAllyAndLeap { .. }
             | MicroAction::CastGlaiveBloodsongWithStack
@@ -1230,6 +1264,10 @@ impl Replay {
             | MicroAction::CastVaryaQuickSpear { .. }
             | MicroAction::CastGlaiveAfterburnPunt => Some((0, 1)),
             MicroAction::CastYlvaShatteredFang => Some((1, 2)),
+            MicroAction::YlvaTetherThenFang { .. } => {
+                self.command(Command::Learn(AbilitySlot::A));
+                Some((1, 3))
+            }
             MicroAction::CastAmaelSuperPunchRelease { rank, .. }
             | MicroAction::CastYlvaTetherRelease { rank } => Some((0, rank)),
             MicroAction::CastCaineLockAndLoad { .. } => Some((2, 1)),
@@ -1604,7 +1642,10 @@ impl Replay {
                     .set_hp(target_seat, 1.);
             }
         }
-        if matches!(fixture.action, MicroAction::CastYlvaTetherRelease { .. }) {
+        if matches!(
+            fixture.action,
+            MicroAction::CastYlvaTetherRelease { .. } | MicroAction::YlvaTetherThenFang { .. }
+        ) {
             // Start charging Tether Mine and wait until YlvaCharged (1049) is active.
             self.command(Command::Cast {
                 slot: AbilitySlot::A,
@@ -2216,6 +2257,32 @@ impl Replay {
                     >= 60.
             );
         }
+        if matches!(fixture.action, MicroAction::ReapUntilExpiry) {
+            self.command(Command::Attack(self.target));
+            for _ in 0..ATTACK_LIMIT_TICKS {
+                self.client.step(&[]);
+                let mut room = self.client.room.lock().unwrap();
+                room.world.entities.set_hp(target_seat, 5000.);
+                if room.world.reap_empowerment(self.subject).is_some() {
+                    break;
+                }
+            }
+            self.command(Command::Stop);
+            let until = self
+                .client
+                .room
+                .lock()
+                .unwrap()
+                .world
+                .reap_empowerment(self.subject)
+                .unwrap()
+                .1;
+            while self.client.room.lock().unwrap().world.tick + TICK_HZ < until {
+                self.client.step(&[]);
+            }
+            self.place_at_outer_turret();
+            self.client.step(&[]);
+        }
         if state.spin_up {
             self.command(Command::Attack(self.target));
             for _ in 0..10 * TICK_HZ {
@@ -2799,7 +2866,7 @@ impl Replay {
         panic!("camp target did not die");
     }
 
-    fn destroy_outer_turret(&mut self) {
+    fn place_at_outer_turret(&mut self) {
         let (outer, inner, outer_pos) = {
             let room = self.client.room.lock().unwrap();
             let entities = &room.world.entities;
@@ -2827,11 +2894,9 @@ impl Replay {
         };
         self.target = outer;
         self.next_target = Some(inner);
-        let target = self.target_index();
         {
             let mut room = self.client.room.lock().unwrap();
             let entities = &mut room.world.entities;
-            entities.set_hp(target, 1.);
             entities.set_position(
                 self.subject_seat,
                 Position {
@@ -2840,6 +2905,18 @@ impl Replay {
                 },
             );
         }
+    }
+
+    fn destroy_outer_turret(&mut self) {
+        self.place_at_outer_turret();
+        let target = self.target_index();
+        self.client
+            .room
+            .lock()
+            .unwrap()
+            .world
+            .entities
+            .set_hp(target, 1.);
         self.client
             .step(&[(self.subject, Command::Attack(self.target))]);
         if self.target_hp() > 0. {
@@ -2920,6 +2997,35 @@ impl Replay {
                     FOUNTAIN_ITEM_TEMPLATE,
                     delay_ticks,
                 );
+            }
+            MicroAction::ReapUntilExpiry => self.command(Command::Attack(self.target)),
+            MicroAction::DeployThenFlare {
+                first,
+                second,
+                y_bits,
+                delay_ticks,
+            } => {
+                let origin = self.subject_position();
+                if first == STARTER_SCOUT_CAM_INSTANCE {
+                    self.activate_point(
+                        first,
+                        Position {
+                            x: origin.x + 2.,
+                            ..origin
+                        },
+                    );
+                } else {
+                    self.activate(first);
+                }
+                for _ in 1..delay_ticks {
+                    self.client.step(&[]);
+                }
+                let request = ItemAction::VectorRequest {
+                    vector_bits: [(origin.x + 6.).to_bits(), y_bits, origin.y.to_bits()],
+                    argument: self.held_instance(second),
+                    suffix: &[],
+                };
+                self.request_item(request.to_message().unwrap());
             }
             MicroAction::ActivatePair {
                 first,
@@ -3017,7 +3123,7 @@ impl Replay {
                     }),
                 }
             }
-            MicroAction::CastTargetAbility { slot } => {
+            MicroAction::CastTargetAbility { slot, .. } => {
                 let slot = ability_slot(slot);
                 match mode {
                     MicroMode::Aral => self.request_target_cast(slot, self.target),
@@ -3293,6 +3399,13 @@ impl Replay {
                 slot: AbilitySlot::A,
                 target: CastTarget::SelfCast,
             }),
+            MicroAction::YlvaTetherThenFang { delay_ticks } => {
+                self.command(Command::Attack(self.target));
+                for _ in 1..delay_ticks {
+                    self.client.step(&[]);
+                }
+                self.request_target_cast(AbilitySlot::B, self.target);
+            }
             MicroAction::CastYlvaShatteredFang => {
                 self.request_target_cast(AbilitySlot::B, self.target);
             }
@@ -3382,7 +3495,8 @@ impl Replay {
             let detail = decode(message, &mut self.definitions);
             let actor = if let Some(template) = self.child_template
                 && message.is(Opcode::EntitySpawn)
-                && word(&message.body, 0) == Some(template)
+                && word(&message.body, 0)
+                    .is_some_and(|id| id == template || self.second_child_template == Some(id))
             {
                 let (spawn, _) =
                     halcyon_protocol::EntitySpawnBody::read_padded(&message.body).unwrap();
@@ -3524,6 +3638,7 @@ fn decode(message: &Message, definitions: &mut BTreeMap<u32, u16>) -> PacketDeta
                     .ok()
                     .map(|impact| PacketDetail::HealthImpact {
                         amount: impact.operand,
+                        presentation: impact.word,
                     })
             }
             Some(Opcode::ModifyCooldown) => ModifyCooldownBody::read_exact_or_padded(body)
@@ -3545,6 +3660,11 @@ fn decode(message: &Message, definitions: &mut BTreeMap<u32, u16>) -> PacketDeta
             Some(Opcode::DecrementBuffStack) => DecrementBuffStackBody::read_exact_or_padded(body)
                 .ok()
                 .map(|stack| PacketDetail::BuffStack { count: stack.count }),
+            Some(Opcode::PlayTargetAbility) => PlayTargetAbilityBody::read_exact_or_padded(body)
+                .ok()
+                .map(|play| PacketDetail::TargetPlay {
+                    selector: play.selector,
+                }),
             Some(Opcode::PlayPointAbility) => PlayPointAbilityBody::read_exact_or_padded(body)
                 .ok()
                 .map(|play| PacketDetail::PointPlay {
@@ -3902,7 +4022,7 @@ async fn micro_trace_aral_item_activate_fountain() {
             .iter()
             .filter(|packet| {
                 packet.actor == role
-                    && matches!(packet.detail, PacketDetail::HealthImpact { amount } if amount > 0.)
+                    && matches!(packet.detail, PacketDetail::HealthImpact { amount, .. } if amount > 0.)
             })
             .count();
         assert!(
@@ -3965,7 +4085,7 @@ async fn micro_trace_aral_flask_barrier_absorb_and_expire() {
             (packet.actor == ActorRoleOnWire::Subject)
                 .then_some(packet.detail)
                 .and_then(|detail| match detail {
-                    PacketDetail::HealthImpact { amount } if amount < 0. => Some(amount),
+                    PacketDetail::HealthImpact { amount, .. } if amount < 0. => Some(amount),
                     _ => None,
                 })
         })
@@ -4048,7 +4168,7 @@ async fn micro_trace_rise_solo_healing_treant_kill_orb() {
     assert!(has_bounty_gold, "Healing Treant kill must award +50 gold");
     let has_heal = actual.iter().any(|packet| {
         packet.actor == ActorRoleOnWire::Subject
-            && matches!(packet.detail, PacketDetail::HealthImpact { amount } if amount > 0.)
+            && matches!(packet.detail, PacketDetail::HealthImpact { amount, .. } if amount > 0.)
     });
     assert!(
         has_heal,
@@ -4074,7 +4194,7 @@ async fn micro_trace_aral_aoe_reim_a_winter_spire_double_hit() {
             (packet.actor == ActorRoleOnWire::Target)
                 .then_some(packet.detail)
                 .and_then(|detail| match detail {
-                    PacketDetail::HealthImpact { amount } if amount < 0. => Some(amount),
+                    PacketDetail::HealthImpact { amount, .. } if amount < 0. => Some(amount),
                     _ => None,
                 })
         })
@@ -4460,7 +4580,7 @@ async fn micro_trace_aral_celeste_c_solar_storm_directed() {
             (packet.actor == ActorRoleOnWire::Target)
                 .then_some(packet.detail)
                 .and_then(|detail| match detail {
-                    PacketDetail::HealthImpact { amount } if amount < 0. => Some(amount),
+                    PacketDetail::HealthImpact { amount, .. } if amount < 0. => Some(amount),
                     _ => None,
                 })
         })
@@ -4515,7 +4635,7 @@ async fn micro_trace_aral_reim_fortified_health_gain_and_hit() {
             (packet.actor == ActorRoleOnWire::Subject)
                 .then_some(packet.detail)
                 .and_then(|detail| match detail {
-                    PacketDetail::HealthImpact { amount } if amount < 0. => Some(-amount),
+                    PacketDetail::HealthImpact { amount, .. } if amount < 0. => Some(-amount),
                     _ => None,
                 })
         })
@@ -4618,7 +4738,7 @@ async fn micro_trace_aral_lyra_a_imperial_sigil_heal() {
             .iter()
             .filter(|packet| {
                 packet.actor == role
-                    && matches!(packet.detail, PacketDetail::HealthImpact { amount } if amount > 0.)
+                    && matches!(packet.detail, PacketDetail::HealthImpact { amount, .. } if amount > 0.)
             })
             .count();
         assert!(heals >= 1, "{role:?} must receive positive Sigil healing");
@@ -4741,7 +4861,7 @@ async fn micro_trace_aral_cast_glaive_b_twisted_stroke() {
             (packet.actor == ActorRoleOnWire::Target)
                 .then_some(packet.detail)
                 .and_then(|detail| match detail {
-                    PacketDetail::HealthImpact { amount } if amount < 0. => Some(amount),
+                    PacketDetail::HealthImpact { amount, .. } if amount < 0. => Some(amount),
                     _ => None,
                 })
         })
@@ -4827,7 +4947,7 @@ async fn micro_trace_rise_solo_inara_a_dance_of_leaves() {
             (packet.actor == ActorRoleOnWire::Target)
                 .then_some(packet.detail)
                 .and_then(|detail| match detail {
-                    PacketDetail::HealthImpact { amount } if amount < 0. => Some(amount),
+                    PacketDetail::HealthImpact { amount, .. } if amount < 0. => Some(amount),
                     _ => None,
                 })
         })
@@ -5125,7 +5245,7 @@ async fn micro_trace_aral_cast_ylva_b_crimson_fang() {
         .iter()
         .filter(|packet| {
             packet.actor == ActorRoleOnWire::Target
-                && matches!(packet.detail, PacketDetail::HealthImpact { amount } if amount < 0.)
+                && matches!(packet.detail, PacketDetail::HealthImpact { amount, .. } if amount < 0.)
         })
         .count();
     assert_eq!(lunges, 1, "Crimson Fang must emit one AutoMoveTo lunge");
@@ -5264,7 +5384,7 @@ async fn micro_trace_aral_cast_glaive_c_bloodsong() {
             .iter()
             .filter(|packet| {
                 packet.actor == role
-                    && matches!(packet.detail, PacketDetail::HealthImpact { amount } if amount < 0.)
+                    && matches!(packet.detail, PacketDetail::HealthImpact { amount, .. } if amount < 0.)
             })
             .count();
         assert_eq!(
@@ -5635,7 +5755,7 @@ async fn micro_trace_aral_cast_lyra_a_sigil_detonate() {
         .iter()
         .filter(|packet| {
             packet.actor == ActorRoleOnWire::Target
-                && matches!(packet.detail, PacketDetail::HealthImpact { amount } if amount < 0.)
+                && matches!(packet.detail, PacketDetail::HealthImpact { amount, .. } if amount < 0.)
         })
         .count();
     assert_eq!(
@@ -6541,7 +6661,7 @@ async fn micro_trace_aral_perk_ringo_twirling_silver_attack() {
         .iter()
         .filter(|packet| {
             packet.actor == ActorRoleOnWire::Target
-                && matches!(packet.detail, PacketDetail::HealthImpact { amount } if amount < 0.)
+                && matches!(packet.detail, PacketDetail::HealthImpact { amount, .. } if amount < 0.)
         })
         .count();
     assert!(
@@ -7628,4 +7748,100 @@ async fn micro_trace_aral_blackfeather_rose_offensive() {
 #[tokio::test]
 async fn micro_trace_aral_gwen_double_buy() {
     assert_micro_trace("aral_gwen_double_buy");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_first_blood_split() {
+    assert_micro_trace("aral_lance_first_blood_split");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_tony_second_big_bear() {
+    assert_micro_trace("rise_solo_tony_second_big_bear");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_inara_outer_turret() {
+    assert_micro_trace("aral_inara_outer_turret");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_trap_then_flaregun() {
+    assert_micro_trace("aral_amael_trap_then_flaregun");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_gust_dragons_eye() {
+    assert_micro_trace("aral_karas_gust_dragons_eye");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_dash() {
+    assert_micro_trace("aral_karas_dash");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_typhoon_extension() {
+    let actual = checked_replay("aral_karas_typhoon_extension");
+    const TYPHOON_BURST: u16 = 228;
+    let bursts = actual
+        .iter()
+        .filter(|p| {
+            p.detail
+                == PacketDetail::Projectile {
+                    operand: TYPHOON_BURST,
+                }
+        })
+        .count();
+    assert_eq!(bursts, 10);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_splashdown() {
+    assert_micro_trace("aral_lorelai_splashdown");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_fish_food() {
+    assert_micro_trace("aral_lorelai_fish_food");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_water_shield() {
+    assert_micro_trace("aral_lorelai_water_shield");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_ordained() {
+    assert_micro_trace("aral_baptiste_ordained");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_reap_expiry() {
+    assert_micro_trace("aral_baptiste_reap_expiry");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_cam_then_flare() {
+    assert_micro_trace("aral_caine_cam_then_flare");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_exposes_twins() {
+    assert_micro_trace("aral_skaarf_exposes_twins");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_tether_then_fang() {
+    let actual = checked_replay("aral_ylva_tether_then_fang");
+    let mines = actual
+        .iter()
+        .filter(|p| {
+            p.detail
+                == PacketDetail::EntitySpawn {
+                    template: YLVA_SHATTERED_FANG_TRAP_TEMPLATE,
+                }
+        })
+        .count();
+    assert_eq!(mines, 2);
 }

@@ -1,0 +1,80 @@
+{
+  "id": "aral_lorelai_water_shield",
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    22189,
+    22400
+  ],
+  "mode": "aral",
+  "subject_hero": "Lorelai",
+  "viewer": "subject",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_ally_ability",
+    "slot": 2
+  },
+  "step_ticks": 26,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -100.0
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 2
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "ally",
+      "matcher": {
+        "kind": "buff",
+        "definition": 954
+      },
+      "duration_bits": 17408
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "ally",
+      "matcher": {
+        "kind": "resource",
+        "resource": 4,
+        "sign": 1,
+        "exact_delta": 500.0
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}
