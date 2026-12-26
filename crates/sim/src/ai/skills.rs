@@ -702,9 +702,11 @@ impl Room<'_> {
             {
                 continue;
             }
-            if classified.primary_role == AbilityRole::Engage
-                && let Some(ei) = enemy
-            {
+            // Benediction grants a guard, but it also moves Grace all the
+            // way to her victim. Apply dive safety before scoring the guard.
+            let closes_gap = classified.primary_role == AbilityRole::Engage
+                || (template == Some(EntityTemplate::Grace) && slot == A);
+            if closes_gap && let Some(ei) = enemy {
                 let target_pos = self.entities.position(ei);
                 let in_undefended =
                     self.point_inside_undefended_enemy_turret(hero.team, target_pos);
@@ -2543,6 +2545,28 @@ mod tests {
                 0
             );
         }
+    }
+
+    #[test]
+    fn grace_does_not_dash_back_under_a_tower_for_benedictions_guard() {
+        let mut w = ready_hero("Grace", AbilitySlot::A);
+        // Make the defensive score high enough to choose the cast in open ground.
+        w.entities.set_hp(0, 0.4 * w.entities.max_hp(0));
+        w.entities.set_position(0, Position { x: 36., y: 0. });
+        w.entities.set_position(1, Position { x: 42., y: 0. });
+        let target = CastTarget::Entity(w.entities[1].id);
+        assert!(w.point_inside_undefended_enemy_turret(0, w.entities.position(1)));
+        assert!(w.can_cast(0, AbilitySlot::A, target));
+        assert_eq!(choose(&w, Some(1)), None);
+
+        w.entities.set_position(1, Position { x: 30., y: 0. });
+        assert_eq!(
+            choose(&w, Some(1)),
+            Some(Command::Cast {
+                slot: AbilitySlot::A,
+                target,
+            })
+        );
     }
 
     #[test]
