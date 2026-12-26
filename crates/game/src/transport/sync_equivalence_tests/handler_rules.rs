@@ -2075,3 +2075,587 @@ fn ranked_draft_roster_045b_matches_native_offsets_and_roundtrips_all_phases() {
         assert_eq!(decoded, packet);
     }
 }
+
+#[test]
+fn session_handshake_and_player_status_flags_0006_03ea_03eb_03ec_03ee_0471() {
+    use halcyon_protocol::{
+        ActorFlagChange, ActorFlags, ConfirmSceneOwnerBody, PlayerInfoBody, PlayerInfoPrefix,
+    };
+
+    let mut model = declared_hero();
+    let hello_ack = Message::known(Opcode::ServerHelloAck, []);
+    let afk = ActorFlags::new(HERO, ActorFlagChange::Afk).to_message();
+    let deserter = ActorFlags::new(HERO, ActorFlagChange::Deserter).to_message();
+    let reconnected = ActorFlags::new(HERO, ActorFlagChange::Reconnected).to_message();
+    let owner_on = ConfirmSceneOwnerBody {
+        actor: HERO,
+        flag: 1,
+    }
+    .encode_padded();
+    let info_prefix = PlayerInfoPrefix::compact(
+        "OracleHero",
+        HERO,
+        u32::from(EntityTemplate::Idris.as_raw()),
+        0,
+        1,
+        false,
+    );
+    let info_msg = PlayerInfoBody::compact(info_prefix).encode();
+
+    model.ingest(&[hello_ack, afk, deserter, owner_on, info_msg], 1);
+    assert_eq!(model.server_hello_acks, 1);
+    assert!(model.afk_actors.contains(&HERO));
+    assert!(model.deserter_actors.contains(&HERO));
+    assert!(model.scene_owners.contains(&HERO));
+    assert_eq!(model.player_infos[&HERO].actor_id, HERO);
+
+    // `0x03EC PlayerReconnected` (`0x82b05c`) clears both AFK and Deserter bits inline.
+    model.ingest(&[reconnected], 2);
+    assert!(!model.afk_actors.contains(&HERO));
+    assert!(!model.deserter_actors.contains(&HERO));
+}
+
+#[test]
+fn scene_loading_prep_clock_and_dismiss_03f0_0451_046c_0470() {
+    use halcyon_protocol::{ClockSyncBody, WorldClockBody};
+
+    let mut model = declared_hero();
+    let clock_sync = ClockSyncBody { seconds: 12.5 }.encode();
+    let world_clock = WorldClockBody { seconds: 95.25 }.encode_padded();
+    let prep = Message::known(Opcode::ShowMatchPrepSequence, [0u8; 6]);
+    let to_loading = Message::known(Opcode::DraftTransitionToLoading, [0u8; 6]);
+    let dismiss = Message::known(Opcode::SceneLoadedDismiss, [0u8; 6]);
+
+    model.ingest(&[clock_sync, world_clock, prep, to_loading, dismiss], 1);
+    assert_eq!(model.clock_sync, Some(12.5));
+    assert_eq!(model.world_clock, Some(95.25));
+    assert!(model.match_prep_shown);
+    assert!(model.draft_loading);
+    assert!(model.scene_dismissed);
+}
+
+#[test]
+fn predictive_authoritative_movement_and_navigation_03fc_03fd_03fe_03ff_0400() {
+    let mut model = declared_hero();
+    let slot: u8 = 16;
+
+    // `0x03FD MoveToPredictive` (14B padded: slot + 2 floats) and `0x03FE MoveToAuthoritative` (22B padded: slot + 4 floats).
+    let mut pred_body = [0u8; 14];
+    pred_body[0] = slot;
+    pred_body[1..5].copy_from_slice(&4.0f32.to_be_bytes());
+    pred_body[5..9].copy_from_slice(&5.0f32.to_be_bytes());
+    let pred = Message::known(Opcode::MoveToPredictive, pred_body);
+    assert!(
+        StaticActionLayout::for_opcode(Opcode::MoveToPredictive.raw())
+            .unwrap()
+            .read(&pred.body)
+            .is_some()
+    );
+    model.ingest(&[pred], 1);
+    assert!(!hero(&mut model).settled);
+
+    // `0x03FF StopAuthoritative` (14B padded: slot + 2 floats + bool byte at 9).
+    let mut stop_auth = [0u8; 14];
+    stop_auth[0] = slot;
+    stop_auth[9] = 1;
+    let stop_auth_msg = Message::known(Opcode::StopAuthoritative, stop_auth);
+    assert!(
+        StaticActionLayout::for_opcode(Opcode::StopAuthoritative.raw())
+            .unwrap()
+            .read(&stop_auth_msg.body)
+            .is_some()
+    );
+    model.ingest(&[stop_auth_msg], 2);
+    assert!(hero(&mut model).settled);
+
+    let mut auth_move = [0u8; 22];
+    auth_move[0] = slot;
+    let auth_move_msg = Message::known(Opcode::MoveToAuthoritative, auth_move);
+    assert!(
+        StaticActionLayout::for_opcode(Opcode::MoveToAuthoritative.raw())
+            .unwrap()
+            .read(&auth_move_msg.body)
+            .is_some()
+    );
+    model.ingest(&[auth_move_msg], 3);
+    assert!(!hero(&mut model).settled);
+
+    // `0x0400 StopNavigating` and `0x03FC ResetMovement` both clear active motion.
+    let mut stop_nav = [0u8; 14];
+    stop_nav[0] = slot;
+    model.ingest(&[Message::known(Opcode::StopNavigating, stop_nav)], 4);
+    assert!(hero(&mut model).settled);
+
+    hero(&mut model).settled = false;
+    hero(&mut model).dashing = true;
+    let mut reset = [0u8; 22];
+    reset[0] = slot;
+    let reset_msg = Message::known(Opcode::ResetMovement, reset);
+    assert!(
+        StaticActionLayout::for_opcode(Opcode::ResetMovement.raw())
+            .unwrap()
+            .read(&reset_msg.body)
+            .is_some()
+    );
+    model.ingest(&[reset_msg], 5);
+    assert!(hero(&mut model).settled);
+    assert!(!hero(&mut model).dashing);
+}
+
+#[test]
+fn auto_move_attach_and_teleport_0404_0405_0408_040a() {
+    let mut model = declared_hero();
+    model.owner = Some(HERO);
+    let slot: u8 = 16;
+
+    // `0x0404 AutoMoveToActorResponse` and `0x0405 AutoMoveToLocation` enter dashing motion.
+    let mut auto_actor = [0u8; 22];
+    auto_actor[0] = slot;
+    let auto_actor_msg = Message::known(Opcode::AutoMoveToActorResponse, auto_actor);
+    assert!(
+        StaticActionLayout::for_opcode(Opcode::AutoMoveToActorResponse.raw())
+            .unwrap()
+            .read(&auto_actor_msg.body)
+            .is_some()
+    );
+    model.ingest(&[auto_actor_msg], 1);
+    assert!(hero(&mut model).dashing);
+
+    // `0x040A Teleport` snaps `[x, y, z]` and settles motion.
+    let mut tp = [0u8; 22];
+    tp[0] = slot;
+    tp[1..5].copy_from_slice(&11.0f32.to_be_bytes());
+    tp[5..9].copy_from_slice(&1.5f32.to_be_bytes());
+    tp[9..13].copy_from_slice(&(-7.0f32).to_be_bytes());
+    let tp_msg = Message::known(Opcode::Teleport, tp);
+    assert!(
+        StaticActionLayout::for_opcode(Opcode::Teleport.raw())
+            .unwrap()
+            .read(&tp_msg.body)
+            .is_some()
+    );
+    model.ingest(&[tp_msg], 2);
+    assert_eq!(hero(&mut model).position, [11.0, 1.5, -7.0]);
+    assert!(hero(&mut model).settled && !hero(&mut model).dashing);
+
+    let mut auto_loc = [0u8; 22];
+    auto_loc[0] = slot;
+    let auto_loc_msg = Message::known(Opcode::AutoMoveToLocation, auto_loc);
+    assert!(
+        StaticActionLayout::for_opcode(Opcode::AutoMoveToLocation.raw())
+            .unwrap()
+            .read(&auto_loc_msg.body)
+            .is_some()
+    );
+    model.ingest(&[auto_loc_msg], 3);
+    assert!(hero(&mut model).dashing);
+
+    // `0x0408 AttachToActor` attaches owner to target and `u32::MAX` detaches.
+    let mut attach = [0u8; 6];
+    attach[0..4].copy_from_slice(&(HERO + 1).to_be_bytes());
+    let mut detach = [0u8; 6];
+    detach[0..4].copy_from_slice(&u32::MAX.to_be_bytes());
+    model.ingest(&[Message::known(Opcode::AttachToActor, attach)], 4);
+    assert_eq!(hero(&mut model).attached_to, Some(HERO + 1));
+    model.ingest(&[Message::known(Opcode::AttachToActor, detach)], 5);
+    assert_eq!(hero(&mut model).attached_to, None);
+}
+
+#[test]
+fn play_ability_voice_over_and_pfx_0417_0418_0419() {
+    use halcyon_protocol::PlayPfxAtLocation;
+
+    let mut model = declared_hero();
+    let mut play_body = [0u8; 22];
+    play_body[0..4].copy_from_slice(&HERO.to_be_bytes());
+    play_body[4..8].copy_from_slice(&(HERO + 1).to_be_bytes());
+    play_body[20] = 2;
+    let play_msg = Message::known(Opcode::PlayAbility, play_body);
+    assert!(
+        StaticActionLayout::for_opcode(Opcode::PlayAbility.raw())
+            .unwrap()
+            .read(&play_msg.body)
+            .is_some()
+    );
+
+    let mut vo_body = [0u8; 14];
+    vo_body[0..4].copy_from_slice(&HERO.to_be_bytes());
+    vo_body[4..8].copy_from_slice(&77u32.to_be_bytes());
+    let vo_msg = Message::known(Opcode::PlayVoiceOver, vo_body);
+
+    let mut unknown_vo_body = [0u8; 14];
+    unknown_vo_body[0..4].copy_from_slice(&(HERO + 99).to_be_bytes());
+    unknown_vo_body[4..8].copy_from_slice(&88u32.to_be_bytes());
+    let unknown_vo_msg = Message::known(Opcode::PlayVoiceOver, unknown_vo_body);
+
+    let pfx_msg = PlayPfxAtLocation {
+        effect_key: 0x1234_5678,
+        actor: HERO,
+        position: [3.0, 0.0, 4.0],
+        unknown_word: 0,
+        padding: None,
+    }
+    .to_message();
+
+    model.ingest(&[play_msg, vo_msg, unknown_vo_msg, pfx_msg], 2);
+    assert_eq!(
+        hero(&mut model).active_cast,
+        Some(WireActiveCast {
+            selector: 2,
+            target: Some(HERO + 1),
+            started_at: 2,
+        })
+    );
+    // `0x0418` skips undeclared actors per `docs/client-request-audit.md`.
+    assert_eq!(model.voice_overs, vec![(HERO, 77)]);
+    assert_eq!(model.pfx_events, vec![(HERO, 0x1234_5678)]);
+}
+
+#[test]
+fn unseen_zone_pause_cooldown_and_buff_var_0420_0427_048b() {
+    let mut model = declared_hero();
+
+    // `0x0420 CreateZoneOfControlUnseen`: 29B body (30B padded).
+    let mut unseen_zone = [0u8; 30];
+    unseen_zone[0..4].copy_from_slice(&601u32.to_be_bytes());
+    unseen_zone[4..8].copy_from_slice(&HERO.to_be_bytes());
+    unseen_zone[28] = 1;
+    let unseen_layout = StaticActionLayout::for_opcode(Opcode::CreateZoneOfControlUnseen.raw())
+        .unwrap()
+        .read(&unseen_zone)
+        .expect("0x0420 static layout must decode padded body");
+    assert_eq!(
+        unseen_layout.primitives().next(),
+        Some((0, StaticValue::Be32(601)))
+    );
+
+    // `0x0427 PauseCooldown`: actor (+0), key (+4), paused byte (+8).
+    let mut pause_cd = [0u8; 14];
+    pause_cd[0..4].copy_from_slice(&HERO.to_be_bytes());
+    pause_cd[4..8].copy_from_slice(&55u32.to_be_bytes());
+    pause_cd[8] = 1;
+    let mut resume_cd = pause_cd;
+    resume_cd[8] = 0;
+    model.ingest(&[Message::known(Opcode::PauseCooldown, pause_cd)], 1);
+    assert!(hero(&mut model).paused_cooldowns.contains(&55));
+    model.ingest(&[Message::known(Opcode::PauseCooldown, resume_cd)], 2);
+    assert!(!hero(&mut model).paused_cooldowns.contains(&55));
+
+    // `0x048B ModifyBuffVar`: verify 12-byte wire frame roundtrip.
+    let mut bv_body = [0u8; 14];
+    bv_body[0..4].copy_from_slice(&HERO.to_be_bytes());
+    bv_body[4..8].copy_from_slice(&2000u32.to_be_bytes());
+    bv_body[8..12].copy_from_slice(&1.5f32.to_be_bytes());
+    let bv = Message::known(Opcode::ModifyBuffVar, bv_body);
+    assert_eq!(bv.opcode, Opcode::ModifyBuffVar.raw());
+    assert_eq!(&bv.body[0..4], &HERO.to_be_bytes());
+}
+
+#[test]
+fn announcements_and_flyout_text_0435_0440_decode_and_record_in_client_model() {
+    use halcyon_protocol::{AnnouncementBody, AnnouncementKey, Flyout, FlyoutText};
+
+    let mut model = declared_hero();
+    let ann = AnnouncementBody {
+        recipient: AnnouncementBody::NONE,
+        subject: HERO,
+        key: AnnouncementKey::FirstBlood,
+        arg: AnnouncementBody::NONE,
+        param1: AnnouncementBody::NONE,
+        param2: AnnouncementBody::NONE,
+    };
+    let fly = Flyout::status(HERO, FlyoutText::Slowed);
+    model.ingest(&[ann.encode(), fly.to_message()], 1);
+    assert_eq!(model.announcements, vec![ann]);
+    assert_eq!(model.flyouts, vec![fly]);
+}
+
+#[test]
+fn shop_quick_buy_item_stack_and_sell_0437_0444_044d_update_client_inventory() {
+    let mut model = declared_hero();
+    let grant_item = ItemGrantBody {
+        actor: HERO,
+        item: 40,
+        instance: 950,
+    }
+    .encode_padded();
+    model.ingest(&[grant_item], 1);
+    assert_eq!(hero(&mut model).items[&950].count, 1);
+
+    // `0x0437 QuickBuyItem`: 4B BE target/slot (6B padded).
+    let mut quick_buy = [0u8; 6];
+    quick_buy[0..4].copy_from_slice(&40u32.to_be_bytes());
+    let qb_action = StaticActionLayout::for_opcode(Opcode::QuickBuyItem.raw())
+        .unwrap()
+        .read(&quick_buy)
+        .expect("0x0437 static layout");
+    assert_eq!(
+        qb_action.primitives().next(),
+        Some((0, StaticValue::Be32(40)))
+    );
+
+    // `0x0444 ModifyItemStack`: actor (+0), instance (+4), count byte (+8).
+    let mut stack_body = [0u8; 14];
+    stack_body[0..4].copy_from_slice(&HERO.to_be_bytes());
+    stack_body[4..8].copy_from_slice(&950u32.to_be_bytes());
+    stack_body[8] = 3;
+    model.ingest(&[Message::known(Opcode::ModifyItemStack, stack_body)], 2);
+    assert_eq!(hero(&mut model).items[&950].count, 3);
+
+    // `0x044D SellItem` + `0x044B ConsumeItem(flags=1)` matches server `encode_sale`.
+    let sell = ItemAction::Sell {
+        actor: HERO,
+        instance: 950,
+        suffix: &[],
+    }
+    .to_message()
+    .unwrap();
+    let consume = ConsumeItemBody {
+        actor: HERO,
+        instance: 950,
+        flags: 1,
+    }
+    .encode_padded();
+    model.ingest(&[sell, consume], 3);
+    assert_eq!(hero(&mut model).last_sold_item, Some(950));
+    assert_eq!(hero(&mut model).items[&950].count, 2);
+}
+
+#[test]
+fn tutorial_state_change_and_unresolved_scene_controls_047c_047d_047e_047f() {
+    // Verify static layouts for `0x047C`, `0x047D`, `0x047E`, `0x047F`.
+    let body_47c = [1u8, 0, 0, 0, 0, 0];
+    assert_eq!(
+        StaticActionLayout::for_opcode(Opcode::Unresolved047C.raw())
+            .unwrap()
+            .read(&body_47c)
+            .unwrap()
+            .primitives()
+            .next(),
+        Some((0, StaticValue::Byte(1)))
+    );
+
+    let body_47d = [0u8; 6];
+    assert!(
+        StaticActionLayout::for_opcode(Opcode::TutorialStateChangedResponse.raw())
+            .unwrap()
+            .read(&body_47d)
+            .is_some()
+    );
+
+    let mut body_47e = [0u8; 8];
+    body_47e[0..4].copy_from_slice(&HERO.to_be_bytes());
+    assert_eq!(
+        StaticActionLayout::for_opcode(Opcode::StateChange.raw())
+            .unwrap()
+            .read(&body_47e)
+            .unwrap()
+            .primitives()
+            .next(),
+        Some((0, StaticValue::Be32(HERO)))
+    );
+
+    let mut body_47f = [0u8; 6];
+    body_47f[0..4].copy_from_slice(&HERO.to_be_bytes());
+    assert_eq!(
+        StaticActionLayout::for_opcode(Opcode::Unresolved047F.raw())
+            .unwrap()
+            .read(&body_47f)
+            .unwrap()
+            .primitives()
+            .next(),
+        Some((0, StaticValue::Be32(HERO)))
+    );
+}
+
+#[test]
+fn build_path_sync_ability_behavior_and_swap_target_0487_0489_0490() {
+    // `0x0487 SetBuildPath`: 97B body (102B padded); item count at byte 96 (capped at 20 per `0x8294ac`).
+    let mut bp = [0u8; 102];
+    bp[0..4].copy_from_slice(&HERO.to_be_bytes());
+    bp[4..8].copy_from_slice(&130u32.to_be_bytes());
+    bp[8..12].copy_from_slice(&131u32.to_be_bytes());
+    bp[96] = 2;
+    let bp_prims: Vec<_> = StaticActionLayout::for_opcode(Opcode::SetBuildPath.raw())
+        .unwrap()
+        .read(&bp)
+        .unwrap()
+        .primitives()
+        .collect();
+    assert_eq!(
+        bp_prims,
+        vec![
+            (0, StaticValue::Be32(HERO)),
+            (96, StaticValue::Byte(2)),
+            (4, StaticValue::Be32(130)),
+            (8, StaticValue::Be32(131)),
+        ]
+    );
+    // Count > 20 leaves the operand words opaque instead of over-reading tags at offset 84.
+    bp[96] = 21;
+    let opaque_prims: Vec<_> = StaticActionLayout::for_opcode(Opcode::SetBuildPath.raw())
+        .unwrap()
+        .read(&bp)
+        .unwrap()
+        .primitives()
+        .collect();
+    assert_eq!(
+        opaque_prims,
+        vec![(0, StaticValue::Be32(HERO)), (96, StaticValue::Byte(21))]
+    );
+
+    // `0x0489 SyncAbilityBehavior` (frame 14B -> 10B body) and `0x0490 BroadcastSwapTarget` (frame 12B -> 8B body).
+    let sync_body = [0u8; 10];
+    assert!(
+        StaticActionLayout::for_opcode(Opcode::SyncAbilityBehavior.raw())
+            .unwrap()
+            .read(&sync_body)
+            .is_some()
+    );
+    let swap_body = [0u8; 8];
+    assert!(
+        StaticActionLayout::for_opcode(Opcode::BroadcastSwapTarget.raw())
+            .unwrap()
+            .read(&swap_body)
+            .is_some()
+    );
+}
+
+#[test]
+fn basic_attack_target_0425_surrender_0473_and_spectator_speed_0476_0477_update_client_model() {
+    use halcyon_protocol::{
+        EndMatchBody, EndMatchReason, ModifyBasicAttackTargetBody, RecommendedBuildPath,
+        SetPlayerAsSpectatorBody, SetRecommendedBuildPathBody, SetSimulationSpeedBody,
+        StartMatchBody, SurrenderPhase, SurrenderVote,
+    };
+
+    let mut model = declared_hero();
+    let board = Message::aral_surrender_board(
+        1,
+        SurrenderPhase::Open.raw(),
+        25.0,
+        [HERO, HERO + 1, HERO + 2],
+        [
+            SurrenderVote::Yes.raw(),
+            SurrenderVote::None.raw(),
+            SurrenderVote::No.raw(),
+        ],
+        [0.0, 0.0, 0.0],
+    )
+    .unwrap();
+    model.ingest(
+        &[
+            StartMatchBody.encode(),
+            ModifyBasicAttackTargetBody {
+                target: Some(HERO + 1),
+            }
+            .encode(),
+            board,
+            SetSimulationSpeedBody { speed: 2.0 }.encode(),
+            SetPlayerAsSpectatorBody {
+                target: HERO,
+                mode: 1,
+            }
+            .encode(),
+            SetRecommendedBuildPathBody {
+                actor: HERO,
+                path: RecommendedBuildPath::Slot2,
+            }
+            .encode(),
+            Message::known(Opcode::CrystalShattered, []),
+            EndMatchBody {
+                team_word: 1,
+                reason: EndMatchReason::CrystalShattered,
+            }
+            .encode(),
+        ],
+        1,
+    );
+    assert!(model.match_started);
+    assert_eq!(model.basic_attack_target, Some(HERO + 1));
+    assert_eq!(model.surrender_board, Some((1, SurrenderPhase::Open)));
+    assert_eq!(model.simulation_speed, Some(2.0));
+    assert_eq!(model.spectator_target, Some((HERO, 1)));
+    assert_eq!(
+        hero(&mut model).recommended_build_path,
+        Some(RecommendedBuildPath::Slot2)
+    );
+    assert!(model.crystal_shattered);
+    assert_eq!(
+        model.match_ended,
+        Some(EndMatchBody {
+            team_word: 1,
+            reason: EndMatchReason::CrystalShattered,
+        })
+    );
+
+    model.ingest(&[ModifyBasicAttackTargetBody { target: None }.encode()], 2);
+    assert_eq!(model.basic_attack_target, None);
+}
+
+#[test]
+fn native_buff_flags_f24_f2c_compact_vs_extended_death_clear_and_timeout_rules() {
+    // Raw native ID `825` (`Buff_Idris_PostAbilityBonuses`): `f24=1, f2c=0` -> expires on timeout and clears on death.
+    const RAW_IDRIS_POST_ABILITY_BONUSES: u16 = 825;
+    let flags_825 = NativeBuffFlags::from_raw(RAW_IDRIS_POST_ABILITY_BONUSES).unwrap();
+    assert!(flags_825.client_expires_on_timeout());
+    assert!(flags_825.cleared_by_death());
+
+    let make_raw = |def: u16, instance: u32, duration: f32, extras: Option<BuffExtras>| {
+        let mut prefix = BuffPrefix {
+            target: HERO,
+            source: HERO,
+            duration_bits: 0,
+            instance,
+            definition: def,
+        };
+        prefix.set_duration(duration);
+        BuffApplication {
+            prefix,
+            extras,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap()
+    };
+
+    let mut model = declared_hero();
+    model.ingest(
+        &[
+            make_raw(RAW_IDRIS_POST_ABILITY_BONUSES, 700, 4.0, None),
+            make_raw(BuffDefinition::ViolaHarmonyNotes.as_raw(), 701, -1.0, None),
+            make_raw(BuffDefinition::AmaelACharged.as_raw(), 702, -1.0, None),
+            make_raw(
+                BuffDefinition::ViolaMusicNotePlacement1.as_raw(),
+                703,
+                -1.0,
+                Some(BuffExtras {
+                    stacks: 1,
+                    words: [0; 4],
+                }),
+            ),
+        ],
+        1,
+    );
+    // Timeout drops `825` (`f24=1`) cleanly.
+    let timeout_825 = BuffMutation {
+        target: HERO,
+        instance: 700,
+        change: BuffChange::Timeout,
+        padding: &[],
+    }
+    .to_message()
+    .unwrap();
+    model.ingest(&[timeout_825], 2);
+    assert!(!hero(&mut model).buffs.contains_key(&700));
+
+    // Re-apply 825 and trigger death: compact stances (701, 702) and 825 clear, extended passive (703) survives.
+    model.ingest(
+        &[
+            make_raw(RAW_IDRIS_POST_ABILITY_BONUSES, 704, 4.0, None),
+            death(),
+        ],
+        3,
+    );
+    assert!(hero(&mut model).buffs.keys().eq(&[703]));
+}

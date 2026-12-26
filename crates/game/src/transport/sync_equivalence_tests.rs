@@ -12,18 +12,22 @@ use crate::{Message, Opcode, Room, RoomPhase};
 use halcyon_data::{EntityTemplate, GameData};
 use halcyon_protocol::ce::KnownQueue;
 use halcyon_protocol::{
-    ActorBounceBody, ActorDeadBody, ActorResource, ActorRespawnBody, AttributeChange,
-    BuffApplication, BuffChange, BuffDefinition, BuffExtras, BuffPrefix, CampVisibilityBody,
-    CampVisibilityState, CancelAbilityBody, ClearAbilityOverrideBody, ConsumeItemBody, DeathBody,
-    DecrementBuffStackBody, DestroyEntityBody, DowngradeAbilityBody, EntitySpawnBody,
-    EquippedTalent, FaceDirBody, Fields, ForcedMove, GrantAbilityBody, HeroDeathState,
-    HeroSpawnBody, ImpactBody, InitCooldownBody, InvalidateTalentBody, ItemGrantBody, ItemStack,
-    ItemStacks, LevelUpBody, MatchSettingsBody, MinimapSpawnPhase, ModifyAbilityChargesBody,
-    ModifyBuffMaxStacksBody, ModifyCooldownBody, ModifyGameModeVarBody, ModifyVisibilityBody,
-    MoveAndFaceBody, MoveToBody, NativeBuffFlags, OrbitAction, OverrideAbilityBody,
-    PauseTutorialBody, PlayPointAbilityBody, PlayTargetAbilityBody, PositionBody, ProjectileAction,
-    ResourceChange, RespawnTimerBody, SendAggroStateBody, ServerMoveBody, SetMinimapSpawnPhaseBody,
-    StopActorBody, TalentSelection, TeleportToBody, UnequipTalentBody, ZoneAction,
+    ActorBounceBody, ActorDeadBody, ActorFlagChange, ActorResource, ActorRespawnBody,
+    AnnouncementBody, AttributeChange, BuffApplication, BuffChange, BuffDefinition, BuffExtras,
+    BuffPrefix, CampVisibilityBody, CampVisibilityState, CancelAbilityBody,
+    ClearAbilityOverrideBody, ClockSyncBody, ConfirmSceneOwnerBody, ConsumeItemBody, DeathBody,
+    DecrementBuffStackBody, DestroyEntityBody, DowngradeAbilityBody, EndMatchBody, EntitySpawnBody,
+    EquippedTalent, FaceDirBody, Fields, Flyout, ForcedMove, GrantAbilityBody, HeroDeathState,
+    HeroSpawnBody, ImpactBody, InitCooldownBody, InvalidateTalentBody, ItemAction, ItemGrantBody,
+    ItemStack, ItemStacks, LevelUpBody, MatchSettingsBody, MinimapSpawnPhase,
+    ModifyAbilityChargesBody, ModifyBasicAttackTargetBody, ModifyBuffMaxStacksBody,
+    ModifyCooldownBody, ModifyGameModeVarBody, ModifyVisibilityBody, MoveAndFaceBody, MoveToBody,
+    NativeBuffFlags, OrbitAction, OverrideAbilityBody, PauseTutorialBody, PlayPointAbilityBody,
+    PlayTargetAbilityBody, PlayerInfoBody, PlayerInfoPrefix, PositionBody, ProjectileAction,
+    RecommendedBuildPath, ResourceChange, RespawnTimerBody, SendAggroStateBody, ServerMoveBody,
+    SetMinimapSpawnPhaseBody, SetPlayerAsSpectatorBody, SetRecommendedBuildPathBody,
+    SetSimulationSpeedBody, StaticActionLayout, StaticValue, StopActorBody, SurrenderPhase,
+    TalentSelection, TeleportToBody, UnequipTalentBody, WorldClockBody, ZoneAction,
 };
 use halcyon_sim::{
     AbilitySlot, CainePerk, CastTarget, CombatEvent, Command, Kind, NativeItemStat, Position,
@@ -149,16 +153,15 @@ impl ActiveWireBuff {
                 .is_some_and(|at| at > tick + EXPIRY_SLACK_TICKS);
         // Recall sets bit 9 of the runtime flags and waits for its `0x0445`.
         refreshed
-            || BuffDefinition::from_raw(self.prefix.definition).is_some_and(|definition| {
-                definition == BuffDefinition::Withdraw
-                    || !definition.native_flags().client_expires_on_timeout()
-            })
+            || BuffDefinition::from_raw(self.prefix.definition) == Some(BuffDefinition::Withdraw)
+            || NativeBuffFlags::from_raw(self.prefix.definition)
+                .is_some_and(|flags| !flags.client_expires_on_timeout())
     }
 
     fn survives_death(&self) -> bool {
         let prefix = self.prefix;
-        let Some(definition) = BuffDefinition::from_raw(prefix.definition) else {
-            // An unknown extension needs an explicit end.
+        let Some(flags) = NativeBuffFlags::from_raw(prefix.definition) else {
+            // An unknown extension outside the native table needs an explicit end.
             return true;
         };
         // Controllers and timers observed across deaths in recording::keyframe
@@ -167,15 +170,15 @@ impl ActiveWireBuff {
             || crate::abilities::hero_wire::idris::permanent_paths(prefix).is_some()
             || crate::replication::rise_map::survives_death(prefix)
             || (prefix.target == prefix.source
-                && match definition {
-                    BuffDefinition::RebootCooldown => self.expires.is_some(),
-                    BuffDefinition::GlaiveAbilityPerkBloodsong => {
+                && match BuffDefinition::from_raw(prefix.definition) {
+                    Some(BuffDefinition::RebootCooldown) => self.expires.is_some(),
+                    Some(BuffDefinition::GlaiveAbilityPerkBloodsong) => {
                         self.expires.is_none()
                             && prefix.duration_bits == BuffApplication::INFINITE_DURATION_BITS
                     }
                     _ => false,
                 })
-            || definition.native_flags().survives_death()
+            || flags.survives_death()
     }
 }
 
@@ -375,6 +378,14 @@ struct WireActorView {
     facing: Option<[f32; 3]>,
     /// Current target actor from `0x048C SendAggroState`.
     aggro_target: Option<u32>,
+    /// Attached parent actor from `0x0408 AttachToActor`.
+    attached_to: Option<u32>,
+    /// Cooldown keys paused by `0x0427 PauseCooldown`.
+    paused_cooldowns: BTreeSet<u32>,
+    /// Recommended build path from `0x0488 SetRecommendedBuildPath`.
+    recommended_build_path: Option<RecommendedBuildPath>,
+    /// Last sold item instance echoed by `0x044D SellItem`.
+    last_sold_item: Option<u32>,
     /// Regeneration stops at these maxima. Only a hero declaration has them.
     pools: Option<PoolLayers>,
     /// Last positive pulse. A snapshot is current, but regeneration is sent
@@ -672,6 +683,41 @@ struct WireClientModel {
     paused: bool,
     /// Last `0x045B DraftRosterRanked` snapshot received by the client.
     ranked_draft: Option<halcyon_protocol::draft::RankedDraftStatePacket>,
+    /// Last `0x0000 ClockSync` offset seconds (`0x842840`).
+    clock_sync: Option<f32>,
+    /// Number of `0x0006 ServerHelloAck` frames accepted (`0x84273c`).
+    server_hello_acks: u32,
+    /// Last `0x0451 SyncWorldClock` elapsed seconds (`0x82b300`).
+    world_clock: Option<f32>,
+    /// Actors marked AFK (`0x03EA` `0xbec410`, cleared by `0x03EC` `0x82b05c`).
+    afk_actors: BTreeSet<u32>,
+    /// Actors marked deserter (`0x03EB` `0xbec4f0`, cleared by `0x03EC` `0x82b05c`).
+    deserter_actors: BTreeSet<u32>,
+    /// Actors confirmed as scene owners (`0x0471` `0xbec5d0`).
+    scene_owners: BTreeSet<u32>,
+    /// Decoded `0x03EE PlayerInfo` headers keyed by wire actor (`0x8298c8`).
+    player_infos: BTreeMap<u32, PlayerInfoPrefix>,
+    /// `0x03EF StartMatch`, `0x03F0 ShowMatchPrepSequence`, `0x03F1 EndMatch`,
+    /// `0x0452 CrystalShattered`, `0x046C DraftTransitionToLoading`, `0x0470 SceneLoadedDismiss`.
+    match_started: bool,
+    match_prep_shown: bool,
+    match_ended: Option<EndMatchBody>,
+    crystal_shattered: bool,
+    draft_loading: bool,
+    scene_dismissed: bool,
+    /// `0x0476 SetSimulationSpeed` (`0xc06e00`) and `0x0477 SetPlayerAsSpectator` (`0xc06eb8`).
+    simulation_speed: Option<f32>,
+    spectator_target: Option<(u32, u8)>,
+    /// `0x0425 ModifyBasicAttackTarget` (`0x8843d0`).
+    basic_attack_target: Option<u32>,
+    /// Latest `(team, phase)` from `0x0473 TeamSurrenderStateChanged` (`0xc07a14`).
+    surrender_board: Option<(u8, SurrenderPhase)>,
+    /// `0x0435 MakeAnnouncement` (`0xc04674`), `0x0440 ShowFlyoutText` (`0xc071a8`),
+    /// `0x0418 PlayVoiceOver`, and `0x0419 PlayPfxAtLocation` records received by this client.
+    announcements: Vec<AnnouncementBody>,
+    flyouts: Vec<Flyout>,
+    voice_overs: Vec<(u32, u32)>,
+    pfx_events: Vec<(u32, u32)>,
     /// Only this team is always visible. Each side can hold older facts about
     /// an enemy that the fog hides.
     fog: Option<u32>,
@@ -844,6 +890,10 @@ impl WireClientModel {
                     talent_disabled: false,
                     facing: None,
                     aggro_target: None,
+                    attached_to: None,
+                    paused_cooldowns: BTreeSet::new(),
+                    recommended_build_path: None,
+                    last_sold_item: None,
                     pools: Some(PoolLayers {
                         health: StatLayers([
                             spawn.max_hp,
@@ -912,6 +962,10 @@ impl WireClientModel {
                     talent_disabled: false,
                     facing: None,
                     aggro_target: None,
+                    attached_to: None,
+                    paused_cooldowns: BTreeSet::new(),
+                    recommended_build_path: None,
+                    last_sold_item: None,
                     pools: None,
                     pulse: Resources::default(),
                     barrier: 0.,
@@ -1057,10 +1111,142 @@ impl WireClientModel {
         } else if message.is(Opcode::DraftRosterRanked) {
             let state = halcyon_protocol::draft::RankedDraftStatePacket::decode(body).unwrap();
             self.ranked_draft = Some(state);
+        } else if message.is(Opcode::ClockSync) {
+            if let Ok(sync) = ClockSyncBody::read_exact_or_padded(body) {
+                self.clock_sync = Some(sync.seconds);
+            }
+        } else if message.is(Opcode::ServerHelloAck) {
+            self.server_hello_acks += 1;
+        } else if message.is(Opcode::SyncWorldClock) {
+            if let Ok(clock) = WorldClockBody::read_exact_or_padded(body) {
+                self.world_clock = Some(clock.seconds);
+            }
+        } else if let Some(flags) = message.actor_flags() {
+            match flags.change {
+                ActorFlagChange::Afk => {
+                    self.afk_actors.insert(flags.actor);
+                }
+                ActorFlagChange::Deserter => {
+                    self.deserter_actors.insert(flags.actor);
+                }
+                ActorFlagChange::Reconnected => {
+                    self.afk_actors.remove(&flags.actor);
+                    self.deserter_actors.remove(&flags.actor);
+                }
+            }
+        } else if message.is(Opcode::ConfirmSceneOwner) {
+            if let Ok(owner) = ConfirmSceneOwnerBody::read_prefix(body)
+                && owner.flag != 0
+            {
+                self.scene_owners.insert(owner.actor);
+            }
+        } else if message.is(Opcode::PlayerInfo) {
+            if let Ok(info) = PlayerInfoBody::read_body(body) {
+                let prefix = match info {
+                    PlayerInfoBody::Compact(p) | PlayerInfoBody::Full { info: p, .. } => p,
+                };
+                self.player_infos.insert(prefix.actor_id, prefix);
+            }
+        } else if message.is(Opcode::StartMatch) {
+            self.match_started = true;
+        } else if message.is(Opcode::ShowMatchPrepSequence) {
+            self.match_prep_shown = true;
+        } else if message.is(Opcode::EndMatch) {
+            if let Ok(end) = EndMatchBody::read_exact_or_padded(body) {
+                self.match_ended = Some(end);
+            }
+        } else if message.is(Opcode::CrystalShattered) {
+            self.crystal_shattered = true;
+        } else if message.is(Opcode::DraftTransitionToLoading) {
+            self.draft_loading = true;
+        } else if message.is(Opcode::SceneLoadedDismiss) {
+            self.scene_dismissed = true;
+        } else if message.is(Opcode::SetSimulationSpeed) {
+            if let Ok(speed) = SetSimulationSpeedBody::read_exact_or_padded(body) {
+                self.simulation_speed = Some(speed.speed);
+            }
+        } else if message.is(Opcode::SetPlayerAsSpectator) {
+            if let Ok(spec) = SetPlayerAsSpectatorBody::read_exact_or_padded(body) {
+                self.spectator_target = Some((spec.target, spec.mode));
+            }
+        } else if message.is(Opcode::ModifyBasicAttackTarget) {
+            if let Ok(target) = ModifyBasicAttackTargetBody::read_exact_or_padded(body) {
+                self.basic_attack_target = target.target;
+            }
+        } else if message.is(Opcode::TeamSurrenderStateChanged) {
+            if body.len() >= 150 {
+                self.surrender_board = Some((body[148], SurrenderPhase::from_wire(body[149])));
+            }
+        } else if message.is(Opcode::MakeAnnouncement) {
+            if let Ok(announcement) = AnnouncementBody::read_exact_or_padded(body) {
+                self.announcements.push(announcement);
+            }
+        } else if let Some(flyout) = message.flyout() {
+            self.flyouts.push(flyout);
+        } else if message.is(Opcode::PlayVoiceOver) {
+            if let Some(action) = StaticActionLayout::for_opcode(Opcode::PlayVoiceOver.raw())
+                .and_then(|layout| layout.read(body))
+            {
+                let mut words = action.primitives().filter_map(|(_, v)| match v {
+                    StaticValue::Be32(w) => Some(w),
+                    _ => None,
+                });
+                if let (Some(actor), Some(line)) = (words.next(), words.next())
+                    && self.actors.contains_key(&actor)
+                {
+                    self.voice_overs.push((actor, line));
+                }
+            }
+        } else if let Some(pfx) = message.play_pfx_at_location() {
+            self.pfx_events.push((pfx.actor, pfx.effect_key));
         } else if message.is(Opcode::MoveTo) {
             self.unsettle(MoveToBody::read_body(body).unwrap().selector);
         } else if message.is(Opcode::MoveToServerAuthoritative) {
             self.unsettle(ServerMoveBody::read_body(body).unwrap().selector);
+        } else if matches!(
+            message.known_opcode(),
+            Some(Opcode::MoveToPredictive | Opcode::MoveToAuthoritative)
+        ) {
+            if let Some(&slot) = body.first() {
+                self.unsettle(slot);
+            }
+        } else if matches!(
+            message.known_opcode(),
+            Some(Opcode::ResetMovement | Opcode::StopAuthoritative | Opcode::StopNavigating)
+        ) {
+            if let Some(&slot) = body.first()
+                && let Some(actor) = self.slots.get(&slot).and_then(|id| self.actors.get_mut(id))
+            {
+                actor.settled = true;
+                actor.dashing = false;
+            }
+        } else if matches!(
+            message.known_opcode(),
+            Some(Opcode::AutoMoveToActorResponse | Opcode::AutoMoveToLocation)
+        ) {
+            if let Some(&slot) = body.first()
+                && let Some(actor) = self.slots.get(&slot).and_then(|id| self.actors.get_mut(id))
+            {
+                actor.settled = false;
+                actor.dashing = true;
+            }
+        } else if message.is(Opcode::Teleport) {
+            if let Some(&slot) = body.first()
+                && let Some(action) = StaticActionLayout::for_opcode(Opcode::Teleport.raw())
+                    .and_then(|layout| layout.read(body))
+                && let Some(actor) = self.slots.get(&slot).and_then(|id| self.actors.get_mut(id))
+            {
+                let coords: Vec<f32> = action
+                    .primitives()
+                    .filter_map(|(_, v)| match v {
+                        StaticValue::BeFloatBits(bits) => Some(f32::from_bits(bits)),
+                        _ => None,
+                    })
+                    .collect();
+                if coords.len() >= 3 {
+                    actor.place([coords[0], coords[1], coords[2]], tick);
+                }
+            }
         } else {
             self.apply_actor(message, tick);
         }
@@ -1433,6 +1619,85 @@ impl WireClientModel {
             let change = ClearAbilityOverrideBody::read_body(body).unwrap();
             if let Some(actor) = self.actors.get_mut(&change.actor) {
                 actor.ability_overrides.remove(&change.key);
+            }
+        } else if message.is(Opcode::AttachToActor) {
+            if let Some(action) = StaticActionLayout::for_opcode(Opcode::AttachToActor.raw())
+                .and_then(|layout| layout.read(body))
+                && let Some((_, StaticValue::Be32(target))) = action.primitives().next()
+                && let Some(owner) = self.owner
+                && let Some(actor) = self.actors.get_mut(&owner)
+            {
+                actor.attached_to = (target != u32::MAX).then_some(target);
+            }
+        } else if message.is(Opcode::PauseCooldown) {
+            if let Some(action) = StaticActionLayout::for_opcode(Opcode::PauseCooldown.raw())
+                .and_then(|layout| layout.read(body))
+            {
+                let mut words = action.primitives().filter_map(|(_, v)| match v {
+                    StaticValue::Be32(w) => Some(w),
+                    _ => None,
+                });
+                if let (Some(actor_id), Some(key)) = (words.next(), words.next())
+                    && let Some(actor) = self.actors.get_mut(&actor_id)
+                {
+                    let paused = body.get(8).copied().unwrap_or(1) != 0;
+                    if paused {
+                        actor.paused_cooldowns.insert(key);
+                    } else {
+                        actor.paused_cooldowns.remove(&key);
+                    }
+                }
+            }
+        } else if message.is(Opcode::PlayAbility) {
+            if let Some(action) = StaticActionLayout::for_opcode(Opcode::PlayAbility.raw())
+                .and_then(|layout| layout.read(body))
+            {
+                let mut words = action.primitives().filter_map(|(_, v)| match v {
+                    StaticValue::Be32(w) => Some(w),
+                    _ => None,
+                });
+                if let (Some(actor_id), Some(target)) = (words.next(), words.next())
+                    && let Some(actor) = self.actors.get_mut(&actor_id)
+                    && actor.life.is_alive()
+                {
+                    let selector = body.get(20).copied().unwrap_or(0);
+                    actor.active_cast = Some(WireActiveCast {
+                        selector,
+                        target: (target != u32::MAX).then_some(target),
+                        started_at: tick,
+                    });
+                }
+            }
+        } else if message.is(Opcode::ModifyItemStack) {
+            if let Some(action) = StaticActionLayout::for_opcode(Opcode::ModifyItemStack.raw())
+                .and_then(|layout| layout.read(body))
+            {
+                let mut words = action.primitives().filter_map(|(_, v)| match v {
+                    StaticValue::Be32(w) => Some(w),
+                    _ => None,
+                });
+                if let (Some(actor_id), Some(instance)) = (words.next(), words.next())
+                    && let Some(actor) = self.actors.get_mut(&actor_id)
+                    && let Some(stack) = actor.items.get_mut(&instance)
+                    && let Some(&count) = body.get(8)
+                {
+                    stack.count = u32::from(count);
+                }
+            }
+        } else if let Ok(Fields::Live(halcyon_protocol::LiveFields::Item(ItemAction::Sell {
+            actor: actor_id,
+            instance,
+            ..
+        }))) = message.fields()
+        {
+            if let Some(actor) = self.actors.get_mut(&actor_id) {
+                actor.last_sold_item = Some(instance);
+            }
+        } else if message.is(Opcode::SetRecommendedBuildPath) {
+            if let Ok(path) = SetRecommendedBuildPathBody::read_exact_or_padded(body)
+                && let Some(actor) = self.actors.get_mut(&path.actor)
+            {
+                actor.recommended_build_path = Some(path.path);
             }
         } else {
             self.buff(message, tick);
@@ -5195,6 +5460,1183 @@ async fn ranked_draft_045b_reconnect_preserves_actor_wire_id_hero_template_phase
     assert_eq!(rejoined_state.bans, live_state.bans);
     assert_eq!(rejoined_state.ban_locked, live_state.ban_locked);
     assert_eq!(rejoined_state.seats, live_state.seats);
+}
+
+#[test]
+fn native_buff_flags_death_clear_distinguishes_compact_stances_from_persistent_passives_and_unknown_ids()
+ {
+    const IDRIS_POST_ABILITY_BONUSES_RAW: u16 = 825;
+    const UNKNOWN_EXTENSION_RAW: u16 = u16::MAX;
+
+    let compact_self = |def: u16, instance: u32, duration: f32| {
+        let mut prefix = BuffPrefix {
+            target: FIRST_HERO_ACTOR,
+            source: FIRST_HERO_ACTOR,
+            duration_bits: 0,
+            instance,
+            definition: def,
+        };
+        prefix.set_duration(duration);
+        BuffApplication {
+            prefix,
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap()
+    };
+    let extended_self = |def: BuffDefinition, instance: u32| {
+        grant_with_extras(
+            def,
+            instance,
+            -1.,
+            Some(BuffExtras {
+                stacks: 1,
+                words: [0; 4],
+            }),
+        )
+    };
+
+    // Compact self-applied combat stances with native f24=1 && f2c=0 clear on death.
+    let cleared_stances = [
+        BuffDefinition::ViolaHarmonyNotes,
+        BuffDefinition::ViolaDiscordNotes,
+        BuffDefinition::ViolaGrantTempesta,
+        BuffDefinition::ViolaGrantBallata,
+        BuffDefinition::ViolaGrantDissonanza,
+        BuffDefinition::ViolaGrantLullaby,
+        BuffDefinition::AmaelACharged,
+        BuffDefinition::AmaelPowerReady,
+        BuffDefinition::YlvaACharged,
+        BuffDefinition::LanceGuardOverdrive,
+    ];
+    for def in cleared_stances {
+        let flags = def.native_flags();
+        assert!(
+            flags.client_expires_on_timeout() && flags.cleared_by_death(),
+            "{def:?} must have native f24=1 && f2c=0"
+        );
+    }
+    let idris_flags = NativeBuffFlags::from_raw(IDRIS_POST_ABILITY_BONUSES_RAW)
+        .expect("raw native buff 825 must exist in NATIVE_BUFF_FLAGS");
+    assert!(idris_flags.client_expires_on_timeout() && idris_flags.cleared_by_death());
+    assert!(NativeBuffFlags::from_raw(UNKNOWN_EXTENSION_RAW).is_none());
+
+    let mut model = declared_hero();
+    let mut batch = Vec::new();
+    for (idx, def) in cleared_stances.into_iter().enumerate() {
+        batch.push(compact_self(def.as_raw(), 100 + idx as u32, -1.));
+    }
+    // Raw native ID 825 (absent from BuffDefinition enum) must consult NATIVE_BUFF_FLAGS and clear.
+    batch.push(compact_self(IDRIS_POST_ABILITY_BONUSES_RAW, 200, 4.));
+    // Persistent passives (`0x043F` hero passives / `f24=0` controllers) and unknown extensions survive.
+    batch.push(extended_self(BuffDefinition::ViolaMusicNotePlacement1, 300));
+    batch.push(extended_self(BuffDefinition::IshtarOnDeath, 301));
+    batch.push(extended_self(BuffDefinition::BlitzRegeneration, 302));
+    batch.push(extended_self(
+        BuffDefinition::GlaiveAbilityPerkBloodsong,
+        303,
+    ));
+    batch.push(compact_self(UNKNOWN_EXTENSION_RAW, 304, -1.));
+
+    model.ingest(&batch, 1);
+    assert_eq!(model.actors[&FIRST_HERO_ACTOR].buffs.len(), 16);
+
+    model.ingest(
+        &[Message::actor_death(FIRST_HERO_ACTOR, FIRST_HERO_ACTOR + 1)],
+        2,
+    );
+    let remaining: Vec<u32> = model.actors[&FIRST_HERO_ACTOR]
+        .buffs
+        .keys()
+        .copied()
+        .collect();
+    assert_eq!(
+        remaining,
+        vec![300, 301, 302, 303, 304],
+        "only persistent passives/controllers and unknown extensions must survive death"
+    );
+}
+
+#[tokio::test]
+async fn modify_buff_max_stacks_0442_and_decrement_0447_enforce_native_f2e_across_blitz_reconnect_and_seek()
+ {
+    let mut client = Client::open(KnownQueue::BlitzBotsSolo, FIRST_SEED);
+    client.step(&[]);
+    let tick = client.room.lock().unwrap().world.tick;
+    let extras = |stacks: u16| {
+        Some(BuffExtras {
+            stacks,
+            words: [0; 4],
+        })
+    };
+
+    let f2e_zero = [
+        (41_000, BuffDefinition::AmaelEmpowerMeter),
+        (41_001, BuffDefinition::BaptistePerkSoulStacks),
+        (41_002, BuffDefinition::SawHeroicPerkSpinUp),
+    ];
+    let f2e_one = [
+        (41_010, BuffDefinition::CaineAmmoPerk),
+        (41_011, BuffDefinition::SkyeLockedOnTarget),
+        (41_012, BuffDefinition::Stunned),
+    ];
+    for (_, def) in f2e_zero {
+        assert!(!def.native_flags().ends_on_zero_stacks());
+    }
+    for (_, def) in f2e_one {
+        assert!(def.native_flags().ends_on_zero_stacks());
+    }
+
+    let mut batch = Vec::new();
+    for (inst, def) in f2e_zero {
+        batch.push(grant_with_extras(def, inst, -1., extras(5)));
+    }
+    for (inst, def) in f2e_one {
+        batch.push(grant_with_extras(def, inst, -1., extras(4)));
+    }
+    // High-word truncation (`0x0007_0002` -> cap 2), zero cap (`0x0442`), and decrement (`0x0447`).
+    batch.push(
+        ModifyBuffMaxStacksBody {
+            target: FIRST_HERO_ACTOR,
+            instance: 41_000,
+            max_stacks: 0x0007_0002,
+        }
+        .encode(),
+    );
+    batch.push(
+        DecrementBuffStackBody {
+            target: FIRST_HERO_ACTOR,
+            instance: 41_000,
+            count: 5,
+        }
+        .encode(),
+    );
+    batch.push(
+        ModifyBuffMaxStacksBody {
+            target: FIRST_HERO_ACTOR,
+            instance: 41_001,
+            max_stacks: 0,
+        }
+        .encode(),
+    );
+    batch.push(
+        DecrementBuffStackBody {
+            target: FIRST_HERO_ACTOR,
+            instance: 41_002,
+            count: 5,
+        }
+        .encode(),
+    );
+    // `f2e=1`: 41_010 ends via `0x0442(0)`, 41_011 ends via exact `0x0447(4)`, 41_012 ends via over-decrement `0x0447(9)`.
+    batch.push(
+        ModifyBuffMaxStacksBody {
+            target: FIRST_HERO_ACTOR,
+            instance: 41_010,
+            max_stacks: 0,
+        }
+        .encode(),
+    );
+    batch.push(
+        DecrementBuffStackBody {
+            target: FIRST_HERO_ACTOR,
+            instance: 41_011,
+            count: 4,
+        }
+        .encode(),
+    );
+    batch.push(
+        DecrementBuffStackBody {
+            target: FIRST_HERO_ACTOR,
+            instance: 41_012,
+            count: 9,
+        }
+        .encode(),
+    );
+
+    client.model.ingest(&batch, tick);
+    client.history.push((tick, batch));
+
+    let (expected, seek) = client.keyframe_models();
+    for (label, model) in [("live", &expected), ("seek", &seek)] {
+        let buffs = &model.actors[&FIRST_HERO_ACTOR].buffs;
+        assert_eq!(
+            (buffs[&41_000].stacks, buffs[&41_000].max_stacks),
+            (0, Some(2)),
+            "{label}"
+        );
+        assert_eq!(
+            (buffs[&41_001].stacks, buffs[&41_001].max_stacks),
+            (0, Some(0)),
+            "{label}"
+        );
+        assert_eq!(
+            (buffs[&41_002].stacks, buffs[&41_002].max_stacks),
+            (0, None),
+            "{label}"
+        );
+        for (inst, _) in f2e_one {
+            assert!(
+                !buffs.contains_key(&inst),
+                "{label}: f2e=1 buff {inst} must end at 0 stacks"
+            );
+        }
+    }
+    let mismatches: Vec<_> = compare(&expected, &seek, tick)
+        .into_iter()
+        .filter(|m| Phase::KeyframeSeek.carries(m.field))
+        .collect();
+    assert!(
+        mismatches.is_empty(),
+        "Blitz 0x0442/0x0447 keyframe seek mismatches: {mismatches:?}"
+    );
+}
+
+#[test]
+fn aral_same_tick_reim_c_slow_precedes_stunned_while_celeste_core_hit_trails_in_client_oracle() {
+    use crate::replication::SeatTickFrame;
+
+    const CAINE: u32 = FIRST_HERO_ACTOR;
+    const REIM: u32 = FIRST_HERO_ACTOR + 1;
+    const CELESTE: u32 = FIRST_HERO_ACTOR + 2;
+    const TARGET_TWO: u32 = FIRST_HERO_ACTOR + 3;
+
+    let buff = |target: u32, source: u32, instance: u32, def: BuffDefinition| {
+        BuffApplication {
+            prefix: BuffPrefix {
+                target,
+                source,
+                duration_bits: BuffPrefix::truncated_duration_bits(1.5),
+                instance,
+                definition: def.as_raw(),
+            },
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap()
+    };
+    let cancel = |actor: u32| {
+        CancelAbilityBody {
+            actor,
+            reference: 0,
+            cancel_shared: 1,
+            is_item: 0,
+        }
+        .encode()
+    };
+
+    let mut frame = SeatTickFrame::default();
+    frame.phase4_impacts_health.push(Message::health_impact(
+        CAINE,
+        REIM,
+        -40.0,
+        0x0005,
+        halcyon_protocol::HealthImpactType::Crystal.raw(),
+        0,
+    ));
+    frame
+        .phase4_impacts_health
+        .push(buff(CAINE, REIM, 8380, BuffDefinition::Stunned));
+    frame
+        .phase4_impacts_health
+        .push(Message::position(CAINE as u16, 4.0, 2.0));
+    frame.phase4_impacts_health.push(cancel(CAINE));
+    frame
+        .phase4_impacts_health
+        .push(buff(CAINE, REIM, 8379, BuffDefinition::ReimCSlow));
+
+    frame
+        .phase4_impacts_health
+        .push(buff(TARGET_TWO, CELESTE, 4823, BuffDefinition::Stunned));
+    frame
+        .phase4_impacts_health
+        .push(Message::position(TARGET_TWO as u16, 6.0, 1.0));
+    frame.phase4_impacts_health.push(cancel(TARGET_TWO));
+    frame.phase4_impacts_health.push(buff(
+        TARGET_TWO,
+        CELESTE,
+        4824,
+        BuffDefinition::CelesteCoreHit,
+    ));
+
+    let delivered = frame.into_combined();
+    let buff_pos = |target: u32, def: BuffDefinition| {
+        delivered
+            .iter()
+            .position(|m| {
+                matches!(
+                    m.fields(),
+                    Ok(Fields::BuffApplication(b))
+                        if b.prefix.target == target && b.prefix.definition == def.as_raw()
+                )
+            })
+            .expect("expected buff in flattened frame")
+    };
+    assert!(
+        buff_pos(CAINE, BuffDefinition::ReimCSlow) < buff_pos(CAINE, BuffDefinition::Stunned),
+        "ReimCSlow (658) must precede same-tick Stunned (22)"
+    );
+    assert!(
+        buff_pos(TARGET_TWO, BuffDefinition::Stunned)
+            < buff_pos(TARGET_TWO, BuffDefinition::CelesteCoreHit),
+        "CelesteCoreHit (535) must trail same-tick Stunned (22)"
+    );
+
+    // Feed through WireClientModel and verify active casts cancel, positions snap, and both buffs register.
+    let mut model = declared_hero();
+    let mut second =
+        HeroSpawnBody::new(EntityTemplate::Ringo.as_raw().into(), 0, TARGET_TWO, 2, 18);
+    second.hp = 200.;
+    second.max_hp = 200.;
+    model.ingest(
+        &[
+            second.encode(),
+            Message::ability_target_used(CAINE, REIM, 1),
+            Message::ability_target_used(TARGET_TWO, CELESTE, 0),
+        ],
+        1,
+    );
+    assert!(model.actors[&CAINE].active_cast.is_some());
+    assert!(model.actors[&TARGET_TWO].active_cast.is_some());
+
+    model.ingest(&delivered, 2);
+    let caine = &model.actors[&CAINE];
+    assert_eq!(caine.active_cast, None);
+    assert_eq!((caine.position[0], caine.position[2]), (4.0, 2.0));
+    assert!((caine.hp - 60.0).abs() < 0.01);
+    assert!(caine.buffs.contains_key(&8379) && caine.buffs.contains_key(&8380));
+
+    let other = &model.actors[&TARGET_TWO];
+    assert_eq!(other.active_cast, None);
+    assert_eq!((other.position[0], other.position[2]), (6.0, 1.0));
+    assert!(other.buffs.contains_key(&4823) && other.buffs.contains_key(&4824));
+}
+
+#[tokio::test]
+async fn same_tick_flask_pulse_energy_ordering_matches_pre_cast_and_post_payment_in_room_and_client()
+ {
+    use halcyon_sim::{Event, ItemEvent};
+
+    const COST: f32 = 45.0;
+    const PULSE: f32 = 7.5;
+
+    let (rooms, room) = aral_room_with_heroes(
+        FIRST_SEED + 31,
+        ["Phinn", "Ringo", "Gwen", "Baron", "Idris", "Lance"],
+    );
+    let mut client = Client::from_room(KnownQueue::CasualAral, rooms, room);
+    let (phinn_id, max_energy) = {
+        let mut room = client.room.lock().unwrap();
+        for seat in 0..6 {
+            room.world.entities[seat].bot = false;
+        }
+        room.world.entities.set_max_energy(0, 400.0);
+        room.world.entities.set_energy(0, 400.0);
+        (room.world.entities[0].id, room.world.entities.max_energy(0))
+    };
+    client.disconnect();
+    client.connect();
+    assert!((observed_bars(&client)[1] - max_energy).abs() < 0.01);
+
+    // Case 1: FlaskPulse precedes CastStarted payment while full -> clamps at max_energy, then debits COST.
+    {
+        let mut room = client.room.lock().unwrap();
+        room.world.entities.set_energy(0, max_energy - COST);
+        room.tick_with_command_events(vec![
+            Event::Item(ItemEvent::FlaskPulse {
+                actor: phinn_id,
+                energy: PULSE,
+                heal: 0.0,
+                shields: None,
+            }),
+            Event::Combat(CombatEvent::CastStarted {
+                source: phinn_id,
+                slot: AbilitySlot::B,
+                target: CastTarget::SelfCast,
+                windup_ticks: 0,
+                energy_spent: Some(COST),
+                selector_override: None,
+                aim_height: None,
+            }),
+        ]);
+    }
+    let tick1 = client.room.lock().unwrap().world.tick;
+    client.drain(tick1);
+    assert!(
+        (observed_bars(&client)[1] - (max_energy - COST)).abs() < 0.1,
+        "pre-cast flask at full energy must clamp before cast debit: observed={} expected={}",
+        observed_bars(&client)[1],
+        max_energy - COST
+    );
+
+    // Case 2: CastStarted paid before FlaskPulse while full -> debit precedes pulse, so client keeps PULSE.
+    {
+        let mut room = client.room.lock().unwrap();
+        room.world.entities.set_energy(0, max_energy);
+    }
+    client.disconnect();
+    client.connect();
+    {
+        let mut room = client.room.lock().unwrap();
+        room.world.entities.set_energy(0, max_energy - COST + PULSE);
+        room.tick_with_command_events(vec![
+            Event::Combat(CombatEvent::CastStarted {
+                source: phinn_id,
+                slot: AbilitySlot::B,
+                target: CastTarget::SelfCast,
+                windup_ticks: 0,
+                energy_spent: Some(COST),
+                selector_override: None,
+                aim_height: None,
+            }),
+            Event::Item(ItemEvent::FlaskPulse {
+                actor: phinn_id,
+                energy: PULSE,
+                heal: 0.0,
+                shields: None,
+            }),
+        ]);
+    }
+    let tick2 = client.room.lock().unwrap().world.tick;
+    client.drain(tick2);
+    let expected_post_paid = max_energy - COST + PULSE;
+    assert!(
+        (observed_bars(&client)[1] - expected_post_paid).abs() < 0.1,
+        "post-payment flask must remain after cast debit: observed={} expected={}",
+        observed_bars(&client)[1],
+        expected_post_paid
+    );
+
+    // Reconnect must agree with live client energy after post-payment flask.
+    let live = client.model.clone();
+    client.disconnect();
+    client.connect();
+    let mismatches = compare(&live, &client.model, tick2);
+    assert!(
+        mismatches.is_empty(),
+        "post-payment flask reconnect mismatches: {mismatches:?}"
+    );
+}
+
+#[tokio::test]
+async fn rise_varya_unwitnessed_arc_energy_refund_reaches_seat_and_observer_equivalently() {
+    use halcyon_sim::{Event, HeroAbilityEvent};
+
+    const REFUND: f32 = 87.5;
+
+    let queue = KnownQueue::SoloBots;
+    let (rooms, _, room, _, _) =
+        confirm_seeded_solo_room(queue.as_str(), None, None, Some(FIRST_SEED));
+    let mut client = Client::from_room(queue, rooms, room);
+    let (varya_id, enemy_id, start_energy, mut observer) = {
+        let mut room = client.room.lock().unwrap();
+        let data = GameData::builtin();
+        room.world.select_hero(0, "Varya", data).unwrap();
+        room.picks[0].name = "Varya".into();
+        room.world.tick = 30 * TICK_HZ;
+        for seat in 0..10 {
+            room.world.entities[seat].bot = false;
+        }
+        // Place seat 0 away from fountain and place enemy 5 far in fog so contact is unwitnessed.
+        room.world
+            .entities
+            .set_position(0, Position { x: 0.0, y: 0.0 });
+        room.world
+            .entities
+            .set_position(5, Position { x: 80.0, y: 80.0 });
+        room.world.entities.set_energy(0, 100.0);
+        let max_energy = room.world.entities.max_energy(0);
+        let actors: Vec<_> = heroes(&room).collect();
+        let mut obs = Spectator::open(&mut room, &actors, false);
+        // `test_spectator_with` seeds HP only; restore Varya's energy pool on the observer oracle.
+        if let Some(view) = obs.model.actors.get_mut(&FIRST_HERO_ACTOR) {
+            view.energy = 100.0;
+            if let Some(pools) = view.pools.as_mut() {
+                pools.energy = StatLayers([max_energy, 0.0, 0.0, 0.0]);
+            }
+        }
+        (
+            room.world.entities[0].id,
+            room.world.entities[5].id,
+            100.0f32,
+            obs,
+        )
+    };
+    client.disconnect();
+    client.connect();
+    assert!((observed_bars(&client)[1] - start_energy).abs() < 0.01);
+
+    {
+        let mut room = client.room.lock().unwrap();
+        room.world.entities.set_energy(0, start_energy + REFUND);
+        room.tick_with_command_events(vec![Event::HeroAbility(HeroAbilityEvent::VaryaArcHit {
+            source: varya_id,
+            target: enemy_id,
+            energy: REFUND,
+            barrier: 0.0,
+            charges: 0,
+        })]);
+    }
+    let tick = client.room.lock().unwrap().world.tick;
+    client.drain(tick);
+    let obs_batch = observer.drain(tick);
+    assert!(
+        obs_batch.iter().any(|m| {
+            ResourceChange::read(m).is_some_and(|r| {
+                r.actor == FIRST_HERO_ACTOR
+                    && r.resource() == ActorResource::Energy
+                    && (r.value - REFUND).abs() < 0.05
+            })
+        }),
+        "Rise observer stream must carry 0x041D Varya arc energy refund: {obs_batch:?}"
+    );
+
+    let seat_energy = client.model.actors[&FIRST_HERO_ACTOR].energy;
+    let obs_energy = observer.model.actors[&FIRST_HERO_ACTOR].energy;
+    assert!(
+        (seat_energy - (start_energy + REFUND)).abs() < 1.0,
+        "Rise seat must receive unwitnessed Varya arc refund: seat={seat_energy}"
+    );
+    assert!(
+        (obs_energy - (start_energy + REFUND)).abs() < 1.0,
+        "Rise observer must receive unwitnessed Varya arc refund: obs={obs_energy}"
+    );
+
+    let live_energy = client.model.actors[&FIRST_HERO_ACTOR].energy;
+    client.disconnect();
+    client.connect();
+    let rejoined_energy = client.model.actors[&FIRST_HERO_ACTOR].energy;
+    assert!(
+        (rejoined_energy - live_energy).abs() < 1.0,
+        "Rise Varya reconnect energy must match live refund: live={live_energy} rejoined={rejoined_energy}"
+    );
+}
+
+#[tokio::test]
+async fn halcyon_fold_mid_leap_basic_attack_defers_042e_and_lands_without_client_snap() {
+    use halcyon_sim::{Event, ForcedMoveKind};
+
+    let queue = KnownQueue::SoloBotsFold;
+    let roster = ["Baron", "Idris", "Ardan", "Ringo", "Gwen", "Lance"];
+    let (rooms, _, room, _, _) =
+        confirm_seeded_solo_room(queue.as_str(), Some(roster), None, Some(FIRST_SEED));
+    let mut client = Client::from_room(queue, rooms, room);
+    let (baron_id, enemy_id, origin, airborne, landing) = {
+        let mut room = client.room.lock().unwrap();
+        for seat in 0..6 {
+            room.world.entities[seat].bot = false;
+        }
+        let origin = Position { x: 0.0, y: 0.0 };
+        let airborne = Position { x: 2.6, y: 0.0 };
+        let landing = Position { x: 6.5, y: 0.0 };
+        room.world.entities.set_position(0, origin);
+        room.world
+            .entities
+            .set_position(1, Position { x: 3.0, y: 0.0 });
+        (
+            room.world.entities[0].id,
+            room.world.entities[1].id,
+            origin,
+            airborne,
+            landing,
+        )
+    };
+    client.disconnect();
+    client.connect();
+
+    // 1. Announce a 0.5s Jump Jets leap (`ForcedMoveKind::Bounce` -> `0x0403 ForcedMove`) to `landing`.
+    {
+        let mut room = client.room.lock().unwrap();
+        room.world.entities.set_position(0, landing);
+        room.tick_with_command_events(vec![Event::Combat(CombatEvent::ForcedMove {
+            actor: baron_id,
+            source: baron_id,
+            kind: ForcedMoveKind::Bounce,
+            origin,
+            destination: landing,
+            speed: 13.0,
+            height: 2.0,
+            duration_seconds: 0.5,
+            lock: None,
+        })]);
+    }
+    let leap_tick = client.room.lock().unwrap().world.tick;
+    client.drain(leap_tick);
+    assert!(
+        client.model.actors[&FIRST_HERO_ACTOR].dashing,
+        "client model must mark Baron dashing after 0x0403 leap"
+    );
+
+    // 2. At `leap_tick + 4` (0.2s at 20 Hz, `13.0 * 0.2 = 2.6u`), release a mid-leap basic
+    // attack at `airborne` along the flight path: Fold must defer the airborne `0x042E` until landing.
+    for _ in 0..3 {
+        client.step(&[]);
+    }
+    let before_history_len = client.history.len();
+    {
+        let mut room = client.room.lock().unwrap();
+        room.world.entities.set_position(0, airborne);
+        room.tick_with_command_events(vec![Event::Combat(CombatEvent::Attack {
+            projectile: None,
+            source: baron_id,
+            target: enemy_id,
+        })]);
+    }
+    let mid_tick = client.room.lock().unwrap().world.tick;
+    client.drain(mid_tick);
+    let mid_batch: Vec<&Message> = client.history[before_history_len..]
+        .iter()
+        .flat_map(|(_, b)| b.iter())
+        .collect();
+    assert!(
+        !mid_batch.iter().any(|m| {
+            m.is(Opcode::MoveToCorrection)
+                && PositionBody::read_body(&m.body)
+                    .is_ok_and(|p| p.actor == FIRST_HERO_ACTOR && (p.x - airborne.x).abs() < 0.25)
+        }),
+        "mid-leap basic attack on Fold must defer airborne 0x042E"
+    );
+    assert!(client.model.actors[&FIRST_HERO_ACTOR].dashing);
+
+    // 3. Complete flight at `landing` and verify reconnect equivalence matches the landing coordinate.
+    {
+        let mut room = client.room.lock().unwrap();
+        room.world.entities.set_position(0, landing);
+    }
+    for _ in 0..8 {
+        client.step(&[]);
+    }
+    let land_tick = client.room.lock().unwrap().world.tick;
+    client.disconnect();
+    client.connect();
+    let landed_pos = client.model.actors[&FIRST_HERO_ACTOR].position;
+    assert!(
+        (landed_pos[0] - landing.x).abs() < 0.5,
+        "landed Fold hero must rest at landing x={}, got {landed_pos:?}",
+        landing.x
+    );
+    let (expected, seek) = client.keyframe_models();
+    let seek_mismatches: Vec<_> = compare(&expected, &seek, land_tick)
+        .into_iter()
+        .filter(|m| Phase::KeyframeSeek.carries(m.field))
+        .collect();
+    assert!(
+        seek_mismatches.is_empty(),
+        "Fold mid-leap keyframe seek mismatches: {seek_mismatches:?}"
+    );
+}
+
+#[tokio::test]
+async fn halcyon_fold_knockback_holds_walk_clock_until_announced_landing_across_reconnect() {
+    let queue = KnownQueue::SoloBotsFold;
+    let roster = ["Fortress", "Lance", "Ardan", "Ringo", "Gwen", "Baron"];
+    let (rooms, _, room, _, _) =
+        confirm_seeded_solo_room(queue.as_str(), Some(roster), None, Some(FIRST_SEED));
+    let mut client = Client::from_room(queue, rooms, room);
+    let (fortress_id, lance_id, origin) = {
+        let mut room = client.room.lock().unwrap();
+        for seat in 0..6 {
+            room.world.entities[seat].bot = false;
+        }
+        let mut prog = room.world.entities.progression(1);
+        prog.level = 4;
+        prog.ability_ranks = [1, 1, 0];
+        room.world.entities.set_progression(1, prog);
+        room.world.entities.set_energy(1, 500.0);
+        let origin = Position { x: -4.0, y: 0.0 };
+        let from = Position { x: -5.5, y: 0.0 };
+        room.world.entities.set_position(0, origin);
+        room.world.entities.set_position(1, from);
+        (room.world.entities[0].id, room.world.entities[1].id, origin)
+    };
+    client.disconnect();
+    client.connect();
+
+    // Lance B (`Gythian Wall`) knocks Fortress away on Halcyon Fold (`0x0403 ForcedMove`).
+    let before_len = client.history.len();
+    client.step(&[(
+        lance_id,
+        Command::Cast {
+            slot: AbilitySlot::B,
+            target: CastTarget::Point(origin),
+        },
+    )]);
+    let mut landing = None;
+    for _ in 0..10 {
+        let saw_kb = client.history[before_len..].iter().any(|(_, b)| {
+            b.iter().any(|m| {
+                m.is(Opcode::AutoMoveTo)
+                    && ForcedMove::read_body(&m.body).is_ok_and(|f| f.actor == FIRST_HERO_ACTOR)
+            })
+        });
+        if saw_kb {
+            landing = Some(client.room.lock().unwrap().world.entities.position(0));
+            break;
+        }
+        client.step(&[]);
+    }
+    let landing = landing.expect("Lance B on Fold must emit 0x0403 knockback on Fortress");
+    assert!(
+        landing.x > origin.x + 1.0,
+        "knockback must displace Fortress away from Lance: {landing:?} vs {origin:?}"
+    );
+
+    // Issue a walk-back order during knockback flight: Fold must hold the hero at `landing`
+    // while the slide runs, then allow walking back once the slide finishes.
+    client.step(&[(fortress_id, Command::MoveTo(origin))]);
+    let held_pos = client.room.lock().unwrap().world.entities.position(0);
+    assert!(
+        (held_pos.x - landing.x).abs() < 0.05,
+        "Fold hero must stay held at landing during knockback flight: {held_pos:?} vs {landing:?}"
+    );
+
+    // After flight ends, the hero resumes walking back toward `origin`, and reconnect stays equivalent.
+    for _ in 0..12 {
+        client.step(&[]);
+    }
+    let after_pos = client.room.lock().unwrap().world.entities.position(0);
+    assert!(
+        after_pos.x < landing.x - 0.1,
+        "hero must resume walking after knockback flight ends: {after_pos:?} vs {landing:?}"
+    );
+    let live = client.model.clone();
+    let tick = client.room.lock().unwrap().world.tick;
+    client.disconnect();
+    client.connect();
+    let mismatches = compare(&live, &client.model, tick);
+    assert!(
+        mismatches.is_empty(),
+        "Fold knockback walk-hold reconnect mismatches: {mismatches:?}"
+    );
+}
+
+#[tokio::test]
+async fn aral_yates_flail_pull_and_overwatch_blink_emit_forced_moves_and_survive_reconnect() {
+    let (rooms, room) = aral_room_with_heroes(
+        FIRST_SEED + 41,
+        ["Yates", "Ringo", "Gwen", "Baron", "Idris", "Lance"],
+    );
+    let mut client = Client::from_room(KnownQueue::CasualAral, rooms, room);
+    let (yates_id, enemy_id, enemy_wire) = {
+        let mut room = client.room.lock().unwrap();
+        for seat in 0..6 {
+            room.world.entities[seat].bot = false;
+        }
+        let mut prog = room.world.entities.progression(0);
+        prog.level = 6;
+        prog.ability_ranks = [2, 2, 1];
+        room.world.entities.set_progression(0, prog);
+        let max_energy = room.world.entities.max_energy(0);
+        room.world.entities.set_energy(0, max_energy);
+        room.world
+            .entities
+            .set_position(0, Position { x: 0.0, y: 0.0 });
+        room.world
+            .entities
+            .set_position(1, Position { x: 5.0, y: 0.0 });
+        room.world
+            .entities
+            .set_position(2, Position { x: 8.0, y: 0.0 });
+        let enemy_id = room.world.entities[1].id;
+        (
+            room.world.entities[0].id,
+            enemy_id,
+            u32::from(wire_id(enemy_id)),
+        )
+    };
+    client.disconnect();
+    client.connect();
+
+    // 1. Cast Yates A (`Wolf's Maw`) toward enemy 1 -> flail pull emits `0x0403 ForcedMove` on enemy.
+    let before_moments = client.model.moments;
+    let before_len = client.history.len();
+    client.step(&[(
+        yates_id,
+        Command::Cast {
+            slot: AbilitySlot::A,
+            target: CastTarget::Point(Position { x: 5.0, y: 0.0 }),
+        },
+    )]);
+    for _ in 0..25 {
+        client.step(&[]);
+    }
+    let saw_pull = client.history[before_len..].iter().any(|(_, b)| {
+        b.iter().any(|m| {
+            m.is(Opcode::AutoMoveTo)
+                && ForcedMove::read_body(&m.body).is_ok_and(|f| f.actor == enemy_wire)
+        })
+    });
+    assert!(
+        saw_pull && client.model.moments > before_moments,
+        "Yates A flail pull must deliver 0x0403 ForcedMove on hooked enemy {enemy_wire} (sim {enemy_id})"
+    );
+
+    // 2. Cast Yates C (`Iron Mandate`) targeting ally 2's point at x=8 ->
+    // `ForcedMoveKind::Blink` emits `0x0409 TeleportTo` relocating Yates to x=8.
+    let before_c = client.history.len();
+    client.step(&[(
+        yates_id,
+        Command::Cast {
+            slot: AbilitySlot::C,
+            target: CastTarget::Point(Position { x: 8.0, y: 0.0 }),
+        },
+    )]);
+    for _ in 0..45 {
+        client.step(&[]);
+    }
+    let saw_blink = client.history[before_c..].iter().any(|(_, b)| {
+        b.iter().any(|m| {
+            (m.is(Opcode::TeleportTo)
+                && TeleportToBody::read_body(&m.body).is_ok_and(|t| t.actor == FIRST_HERO_ACTOR))
+                || (m.is(Opcode::AutoMoveTo)
+                    && ForcedMove::read_body(&m.body).is_ok_and(|f| f.actor == FIRST_HERO_ACTOR))
+        })
+    });
+    assert!(
+        saw_blink,
+        "Yates C Overwatch leap must deliver 0x0409 TeleportTo (Blink) or 0x0403 ForcedMove on Yates"
+    );
+    assert!(
+        (client.model.actors[&FIRST_HERO_ACTOR].position[0] - 8.0).abs() < 1.5,
+        "Yates client position must relocate to ally x=8.0, got {:?}",
+        client.model.actors[&FIRST_HERO_ACTOR].position
+    );
+
+    let live = client.model.clone();
+    let tick = client.room.lock().unwrap().world.tick;
+    client.disconnect();
+    client.connect();
+    let mismatches = compare(&live, &client.model, tick);
+    assert!(
+        mismatches.is_empty(),
+        "Yates pull/blink reconnect mismatches: {mismatches:?}"
+    );
+}
+
+#[tokio::test]
+async fn aral_friendly_team_fogged_hero_damage_streams_041e_while_enemy_fog_damage_stays_hidden() {
+    use halcyon_sim::{Event, ImpactEffect};
+
+    let (rooms, room) = aral_room_with_heroes(
+        FIRST_SEED + 51,
+        ["Reim", "Ringo", "Gwen", "Baron", "Idris", "Lance"],
+    );
+    let mut client = Client::from_room(KnownQueue::CasualAral, rooms, room);
+    let (ally_id, enemy_id, other_enemy_id, enemy_wire, initial_hp) = {
+        let mut room = client.room.lock().unwrap();
+        for seat in 0..6 {
+            room.world.entities[seat].bot = false;
+        }
+        // Seat 0 (team 0) and Seat 1 (team 1): start visible so reconnect restores exact HP=500,
+        // then move enemy team into fog before injecting fogged damage.
+        room.world
+            .entities
+            .set_position(0, Position { x: -20.0, y: 0.0 });
+        room.world
+            .entities
+            .set_position(2, Position { x: -20.0, y: 0.0 });
+        room.world
+            .entities
+            .set_position(4, Position { x: -20.0, y: 0.0 });
+        room.world
+            .entities
+            .set_position(1, Position { x: -18.0, y: 0.0 });
+        room.world
+            .entities
+            .set_position(3, Position { x: 40.0, y: 0.0 });
+        room.world
+            .entities
+            .set_position(5, Position { x: 40.0, y: 0.0 });
+        room.world.entities.set_hp(1, 500.0);
+        let enemy_id = room.world.entities[1].id;
+        (
+            room.world.entities[0].id,
+            enemy_id,
+            room.world.entities[3].id,
+            u32::from(wire_id(enemy_id)),
+            500.0f32,
+        )
+    };
+    client.disconnect();
+    client.connect();
+    let start_client_hp = client.model.actors[&enemy_wire].hp;
+    assert!((start_client_hp - initial_hp).abs() < 1.0);
+
+    // Move enemy 1 deep into fog before the damage tick.
+    client
+        .room
+        .lock()
+        .unwrap()
+        .world
+        .entities
+        .set_position(1, Position { x: 40.0, y: 0.0 });
+
+    let before_len = client.history.len();
+    {
+        let mut room = client.room.lock().unwrap();
+        room.world.entities.set_hp(1, initial_hp - 50.0 - 77.0);
+        room.tick_with_command_events(vec![
+            Event::Combat(CombatEvent::Damage {
+                source: ally_id,
+                target: enemy_id,
+                amount: 50.0,
+                hp: initial_hp - 50.0,
+                effect: ImpactEffect::Standard,
+                projectile: None,
+                presentation: None,
+            }),
+            Event::Combat(CombatEvent::Damage {
+                source: other_enemy_id,
+                target: enemy_id,
+                amount: 77.0,
+                hp: initial_hp - 127.0,
+                effect: ImpactEffect::Standard,
+                projectile: None,
+                presentation: None,
+            }),
+        ]);
+    }
+    let tick = client.room.lock().unwrap().world.tick;
+    client.drain(tick);
+
+    let impacts: Vec<(u32, f32)> = client.history[before_len..]
+        .iter()
+        .flat_map(|(_, b)| b.iter())
+        .filter(|m| m.is(Opcode::HealthImpact))
+        .filter_map(|m| ImpactBody::read_body(&m.body).ok())
+        .filter(|i| i.target == enemy_wire)
+        .map(|i| (i.source, i.operand))
+        .collect();
+    assert!(
+        impacts
+            .iter()
+            .any(|&(src, amt)| src == FIRST_HERO_ACTOR && (amt + 50.0).abs() < 0.05),
+        "ARAL must stream friendly-team 0x041E through fog: {impacts:?}"
+    );
+    assert!(
+        !impacts.iter().any(|&(_, amt)| (amt + 77.0).abs() < 0.05),
+        "ARAL must keep enemy-vs-enemy fog 0x041E hidden: {impacts:?}"
+    );
+    assert!(
+        (client.model.actors[&enemy_wire].hp - (start_client_hp - 50.0)).abs() < 1.0,
+        "client model must apply only the friendly-team fogged damage"
+    );
+}
+
+#[tokio::test]
+async fn aral_quick_buy_and_sell_item_0437_044d_roundtrip_inventory_and_gold_across_reconnect() {
+    let weapon_blade_template = halcyon_sim::BasicItem::WeaponBlade.template();
+
+    let (rooms, room) = aral_room_with_heroes(
+        FIRST_SEED + 61,
+        ["Ringo", "Gwen", "Baron", "Idris", "Lance", "Ardan"],
+    );
+    let mut client = Client::from_room(KnownQueue::CasualAral, rooms, room);
+    {
+        let mut room = client.room.lock().unwrap();
+        for seat in 0..6 {
+            room.world.entities[seat].bot = false;
+        }
+        let mut prog = room.world.entities.progression(0);
+        prog.gold = 2000;
+        room.world.entities.set_progression(0, prog);
+    }
+    client.disconnect();
+    client.connect();
+
+    // 1. Send C->S `0x0437 QuickBuyItem` for Weapon Blade.
+    let quick_buy = Message::known(Opcode::QuickBuyItem, weapon_blade_template.to_be_bytes());
+    let (buy_out, tick1) = {
+        let mut room = client.room.lock().unwrap();
+        let out = room.receive(0, 0, quick_buy).unwrap();
+        (out, room.world.tick)
+    };
+    client.model.ingest(&buy_out, tick1);
+    client.history.push((tick1, buy_out));
+    client.step(&[]);
+
+    let (&instance, _) = client.model.actors[&FIRST_HERO_ACTOR]
+        .items
+        .iter()
+        .find(|(_, stack)| stack.template == weapon_blade_template)
+        .expect("QuickBuyItem must grant Weapon Blade into WireClientModel inventory");
+    let gold_after_buy = client.model.actors[&FIRST_HERO_ACTOR].gold;
+
+    // 2. Send C->S `0x044D SellItem` for that instance and verify `0x044D` + `0x044B` + gold refund.
+    let sell = ItemAction::Sell {
+        actor: FIRST_HERO_ACTOR,
+        instance,
+        suffix: &[],
+    }
+    .to_message()
+    .unwrap();
+    let (sell_out, tick2) = {
+        let mut room = client.room.lock().unwrap();
+        let out = room.receive(0, 0, sell).unwrap();
+        (out, room.world.tick)
+    };
+    client.model.ingest(&sell_out, tick2);
+    client.history.push((tick2, sell_out));
+    client.step(&[]);
+
+    let actor = &client.model.actors[&FIRST_HERO_ACTOR];
+    assert_eq!(actor.last_sold_item, Some(instance));
+    assert!(!actor.items.contains_key(&instance));
+    assert!(actor.gold > gold_after_buy);
+
+    let live = client.model.clone();
+    let tick3 = client.room.lock().unwrap().world.tick;
+    client.disconnect();
+    client.connect();
+    let mismatches = compare(&live, &client.model, tick3);
+    assert!(
+        mismatches.is_empty(),
+        "QuickBuy + SellItem reconnect mismatches: {mismatches:?}"
+    );
+}
+
+#[tokio::test]
+async fn aral_play_voice_over_0418_enforces_rate_limit_and_delivers_to_visible_allies_and_observers()
+ {
+    const VOICE_LINE_ID: u32 = 42;
+
+    let (rooms, room) = aral_room_with_heroes(
+        FIRST_SEED + 71,
+        ["Ringo", "Gwen", "Baron", "Idris", "Lance", "Ardan"],
+    );
+    let mut client = Client::from_room(KnownQueue::CasualAral, rooms, room);
+    let mut observer = {
+        let mut room = client.room.lock().unwrap();
+        let actors: Vec<_> = heroes(&room).collect();
+        Spectator::open(&mut room, &actors, false)
+    };
+
+    let mut body = [0u8; 8];
+    body[0..4].copy_from_slice(&FIRST_HERO_ACTOR.to_be_bytes());
+    body[4..8].copy_from_slice(&VOICE_LINE_ID.to_be_bytes());
+    let vo_req = Message::known(Opcode::PlayVoiceOver, body);
+
+    // Wrong actor ID is dropped.
+    let mut wrong_body = [0u8; 8];
+    wrong_body[0..4].copy_from_slice(&(FIRST_HERO_ACTOR + 1).to_be_bytes());
+    wrong_body[4..8].copy_from_slice(&VOICE_LINE_ID.to_be_bytes());
+    let wrong_reply = client
+        .room
+        .lock()
+        .unwrap()
+        .receive(0, 0, Message::known(Opcode::PlayVoiceOver, wrong_body))
+        .unwrap();
+    assert!(wrong_reply.is_empty());
+
+    // First valid request is echoed to sender and published to observers.
+    let (first_reply, tick) = {
+        let mut room = client.room.lock().unwrap();
+        let out = room.receive(0, 0, vo_req.clone()).unwrap();
+        (out, room.world.tick)
+    };
+    assert_eq!(first_reply.len(), 1);
+    assert!(first_reply[0].is(Opcode::PlayVoiceOver));
+    client.model.ingest(&first_reply, tick);
+    observer.drain(tick);
+    assert_eq!(
+        client.model.voice_overs,
+        vec![(FIRST_HERO_ACTOR, VOICE_LINE_ID)]
+    );
+    assert_eq!(
+        observer.model.voice_overs,
+        vec![(FIRST_HERO_ACTOR, VOICE_LINE_ID)]
+    );
+
+    // Immediate back-to-back request within 300ms is rate-limited.
+    let second_reply = client.room.lock().unwrap().receive(0, 0, vo_req).unwrap();
+    assert!(
+        second_reply.is_empty(),
+        "0x0418 PlayVoiceOver must enforce the 300ms per-seat rate limit"
+    );
+}
+
+#[tokio::test]
+async fn ranked_draft_skip_ban_0466_uses_little_endian_payload_and_advances_turn_across_reconnect()
+{
+    use halcyon_protocol::draft::{DraftAction, RankedDraftPhase};
+
+    let skip = DraftAction::SkipBan { flags: 0x0102_0304 }.encode();
+    assert_eq!(skip.opcode, Opcode::DraftSkipBan.raw());
+    // Binary-verified LE u32 payload (Android `0x82648c`, Windows `0x4d6360`).
+    assert_eq!(&skip.body[0..4], &0x0102_0304u32.to_le_bytes());
+    assert_eq!(
+        DraftAction::decode(&skip),
+        Some(DraftAction::SkipBan { flags: 0x0102_0304 })
+    );
+
+    let data = GameData::builtin();
+    let rooms = Rooms::new(
+        "127.0.0.1".parse().unwrap(),
+        "127.0.0.1".into(),
+        8,
+        Some(Arc::clone(data)),
+    );
+    let match_id = Uuid::new_v4();
+    let players: Vec<Uuid> = (0..10).map(|_| Uuid::new_v4()).collect();
+    rooms
+        .reserve(Reservation {
+            match_id,
+            players: players.clone(),
+            teams: vec![0, 0, 0, 0, 0, 1, 1, 1, 1, 1],
+            mode: KnownQueue::PvpRankedFive.as_str().into(),
+            difficulty: None,
+            talent_levels: Vec::new(),
+        })
+        .unwrap();
+    let shared = rooms.room(match_id).unwrap();
+
+    let mut live_seat0 = WireClientModel::default();
+    let mut seat0_gen = 0u64;
+    for (seat, &pid) in players.iter().enumerate() {
+        let mut room = shared.lock().unwrap();
+        let (tx, _rx) = mpsc::channel(256);
+        let (_, _, generation, initial) = room.attach(pid, tx, watch::channel(false).0).unwrap();
+        if seat == 0 {
+            seat0_gen = generation;
+            live_seat0.ingest(&initial, 0);
+        }
+    }
+    assert_eq!(
+        live_seat0.ranked_draft.as_ref().unwrap().phase,
+        RankedDraftPhase::Ban
+    );
+    assert_eq!(live_seat0.ranked_draft.as_ref().unwrap().active_turn, 1);
+
+    // Captain 0 skips ban 1 via LE `0x0466 DraftSkipBan`; slot 0 stays empty (`0`) and `active_turn` advances to 2.
+    let out = shared.lock().unwrap().receive(0, 0, skip).unwrap();
+    live_seat0.ingest(&out, 1);
+    let after_skip = live_seat0.ranked_draft.clone().unwrap();
+    assert_eq!(after_skip.phase, RankedDraftPhase::Ban);
+    assert_eq!(after_skip.active_turn, 2);
+    assert_eq!(after_skip.bans[0], 0);
+    assert!(!after_skip.ban_locked[0]);
+
+    // Reconnect seat 0 and verify exact `0x045B` parity.
+    let reconnect_batch = {
+        let mut room = shared.lock().unwrap();
+        room.detach(0, 0, seat0_gen);
+        let (tx, _rx) = mpsc::channel(256);
+        room.attach(players[0], tx, watch::channel(false).0)
+            .unwrap()
+            .3
+    };
+    let mut rejoined = WireClientModel::default();
+    rejoined.ingest(&reconnect_batch, 2);
+    let rejoined_state = rejoined
+        .ranked_draft
+        .expect("reconnected seat 0 must receive 0x045B after SkipBan");
+    assert_eq!(rejoined_state.phase, after_skip.phase);
+    assert_eq!(rejoined_state.active_turn, after_skip.active_turn);
+    assert_eq!(rejoined_state.ban_teams, after_skip.ban_teams);
+    assert_eq!(rejoined_state.bans, after_skip.bans);
+    assert_eq!(rejoined_state.ban_locked, after_skip.ban_locked);
+    assert_eq!(rejoined_state.seats, after_skip.seats);
 }
 
 mod handler_rules;
