@@ -1,7 +1,7 @@
 //! Complete 3v3 Halcyon Fold bot matches for the client memory oracle.
 //! Set `HALCYON_ORACLE_STATE_JSONL` or `HALCYON_ORACLE_STATE_DIR` to export the
 //! authoritative snapshots beside each VGR. Set `HALCYON_FOLD_SEED_OFFSET`
-//! for a different world seed on the default and all six audit rosters.
+//! for a different world seed on the default and all eleven audit rosters.
 use super::*;
 use halcyon_data::EntityTemplate;
 use halcyon_protocol::{ActorRespawnBody, DeathBody, EntitySpawnBody, ReplayRecord};
@@ -128,4 +128,91 @@ async fn offline_ai_fold_rosters_generate_native_owner_replays() {
     for (heroes, difficulty) in audit::ROSTERS {
         fold_match(&root, Some(&heroes), difficulty).await;
     }
+}
+
+type Roster = ([&'static str; PLAYERS], BotDifficulty);
+
+const SUPPLEMENTAL: [Roster; 5] = [
+    (
+        ["Phinn", "Karas", "Kensei", "Ardan", "SAW", "Koshka"],
+        BotDifficulty::Medium,
+    ),
+    (
+        ["Hero009", "Flicker", "Anka", "Tony", "Celeste", "Alpha"],
+        BotDifficulty::Hard,
+    ),
+    (
+        ["Hero010", "Caine", "Baptiste", "Ylva", "Leo", "Malene"],
+        BotDifficulty::VeryHard,
+    ),
+    (
+        ["Silvernail", "Miho", "Samuel", "Warhawk", "Shin", "Reza"],
+        BotDifficulty::Easy,
+    ),
+    (
+        ["Magnus", "Sayoc", "Skye", "Lance", "Vox", "Grace"],
+        BotDifficulty::Medium,
+    ),
+];
+
+#[tokio::test]
+async fn fold_rosters_field_every_playable_hero() {
+    use crate::protocol_invariants_tests::confirm_solo_roster;
+    use halcyon_data::{hero_ability_profile, playable_hero_ability_profiles};
+
+    let (_, _, shared, _, _) =
+        confirm_solo_roster(MODE, None, Some(BotDifficulty::Medium), fold_seed(0));
+    let room = shared.lock().unwrap();
+    let mut fielded = (0..PLAYERS)
+        .map(|seat| {
+            hero_ability_profile(room.world.entities[seat].type_id)
+                .unwrap()
+                .hero_id
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(1 + audit::ROSTERS.len() + SUPPLEMENTAL.len(), 12);
+    for (heroes, _) in audit::ROSTERS.into_iter().chain(SUPPLEMENTAL) {
+        assert_eq!(heroes.into_iter().collect::<BTreeSet<_>>().len(), PLAYERS);
+        fielded.extend(heroes);
+    }
+    let playable = playable_hero_ability_profiles()
+        .map(|profile| profile.hero_id)
+        .collect::<BTreeSet<_>>();
+    assert_eq!(fielded, playable);
+    assert_eq!(fielded.len(), 57);
+}
+
+#[tokio::test]
+#[ignore = "explicit offline QA artifact; set HALCYON_QA_AI_REPLAY_DIR to a separate output directory"]
+async fn offline_ai_fold_r7() {
+    let (heroes, difficulty) = SUPPLEMENTAL[0];
+    fold_match(&output_root(), Some(&heroes), difficulty).await;
+}
+
+#[tokio::test]
+#[ignore = "explicit offline QA artifact; set HALCYON_QA_AI_REPLAY_DIR to a separate output directory"]
+async fn offline_ai_fold_r8() {
+    let (heroes, difficulty) = SUPPLEMENTAL[1];
+    fold_match(&output_root(), Some(&heroes), difficulty).await;
+}
+
+#[tokio::test]
+#[ignore = "explicit offline QA artifact; set HALCYON_QA_AI_REPLAY_DIR to a separate output directory"]
+async fn offline_ai_fold_r9() {
+    let (heroes, difficulty) = SUPPLEMENTAL[2];
+    fold_match(&output_root(), Some(&heroes), difficulty).await;
+}
+
+#[tokio::test]
+#[ignore = "explicit offline QA artifact; set HALCYON_QA_AI_REPLAY_DIR to a separate output directory"]
+async fn offline_ai_fold_r10() {
+    let (heroes, difficulty) = SUPPLEMENTAL[3];
+    fold_match(&output_root(), Some(&heroes), difficulty).await;
+}
+
+#[tokio::test]
+#[ignore = "explicit offline QA artifact; set HALCYON_QA_AI_REPLAY_DIR to a separate output directory"]
+async fn offline_ai_fold_r11() {
+    let (heroes, difficulty) = SUPPLEMENTAL[4];
+    fold_match(&output_root(), Some(&heroes), difficulty).await;
 }
