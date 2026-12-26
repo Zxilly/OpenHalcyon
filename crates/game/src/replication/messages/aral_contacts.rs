@@ -242,8 +242,17 @@ fn saw(room: &Room, seat: usize, index: usize, batch: &mut Batch, grants: &mut G
     } else {
         first
     };
-    let strafe = BuffApplication {
-        prefix: BuffPrefix::timed_self(actor, instance, Def::SawStrafe, 1.5),
+    let strafe = strafe_message(id, target, instance, STRAFE_SECONDS);
+    batch.insert(end, strafe);
+    order_spin_up(batch, play, end, actor);
+}
+
+const STRAFE_SECONDS: f32 = 1.5;
+
+fn strafe_message(id: u32, target: u32, instance: u32, seconds: f32) -> Message {
+    let actor = u32::from(wire_id(id));
+    BuffApplication {
+        prefix: BuffPrefix::timed_self(actor, instance, Def::SawStrafe, seconds),
         extras: Some(BuffExtras {
             stacks: 1,
             words: [0, 0, u32::from(wire_id(target)), 0],
@@ -251,8 +260,10 @@ fn saw(room: &Room, seat: usize, index: usize, batch: &mut Batch, grants: &mut G
         suffix: &[0; 4],
     }
     .to_message()
-    .expect("SAW target marker");
-    batch.insert(end, strafe);
+    .expect("SAW target marker")
+}
+
+fn order_spin_up(batch: &mut [Message], play: usize, end: usize, actor: u32) {
     // Spin Up was collected with the stat changes in phase one. It is
     // part of this release, between the target marker and the muzzle.
     if let Some(i) = batch[..play]
@@ -432,6 +443,17 @@ fn skye(
     batch.insert(i + 2, batch[i].clone());
 }
 
+fn timeout(target: u32, instance: u32) -> Message {
+    BuffMutation {
+        target,
+        instance,
+        change: BuffChange::Timeout,
+        padding: &[0; 6],
+    }
+    .to_message()
+    .expect("Boomstick timer expiry")
+}
+
 fn gwen(room: &Room, seat: usize, index: usize, batch: &mut Batch) {
     let id = room.world.entities[index].id;
     let actor = u32::from(wire_id(id));
@@ -455,17 +477,7 @@ fn gwen(room: &Room, seat: usize, index: usize, batch: &mut Batch) {
                 .get(id)
                 .is_some_and(|a| a.active_buffs.contains_key(&timer))
         {
-            batch.insert(
-                ready,
-                BuffMutation {
-                    target: actor,
-                    instance: timer,
-                    change: BuffChange::Timeout,
-                    padding: &[0; 6],
-                }
-                .to_message()
-                .expect("Boomstick timer expiry"),
-            );
+            batch.insert(ready, timeout(actor, timer));
         }
     }
     // Every ordinary shot restarts 808 at the muzzle, including the
@@ -524,20 +536,162 @@ fn gwen(room: &Room, seat: usize, index: usize, batch: &mut Batch) {
     }
 }
 
-pub(super) fn boomstick_timer(world: &halcyon_sim::World, id: u32) -> Message {
+pub(super) fn resume_boomstick(world: &halcyon_sim::World, id: u32) -> Message {
+    // The attack reveal and recharge start on the same attack. A reveal
+    // can be renewed by another action, so the ready override also closes
+    // a timer that would otherwise run past the authoritative deadline.
+    let elapsed = world
+        .active_actor_buffs(id)
+        .into_iter()
+        .find(|b| b.kind == halcyon_sim::SimBuffKind::Revealed)
+        .map_or(0., |b| {
+            (halcyon_sim::ATTACK_REVEAL_TICKS as f32 / halcyon_sim::TICK_HZ as f32
+                - b.remaining_seconds)
+                .max(0.)
+        });
+    // Standard Blitz renews reveal on impact. The play cooldown,
+    // unlike that reveal, is measured from the beginning of the shot.
+    let elapsed = if world.uses_deferred_gwen_projectile()
+        && let Some(left) = world
+            .basic_attack_recovery_ticks(id)
+            .filter(|&ticks| ticks > 0)
+        && let Some(index) = world.entities.gameplay_index(id)
+    {
+        const ATTACK_INTERVAL_TICKS: f32 = 17.;
+        const CHARGED_MUZZLE_TICKS: u64 = 2;
+        let speed = world.entities.view(index).replicated_stats().attack_speed;
+        let period = (ATTACK_INTERVAL_TICKS / speed.max(0.05)).ceil() as u64;
+        period.saturating_sub(left + CHARGED_MUZZLE_TICKS) as f32 / halcyon_sim::TICK_HZ as f32
+    } else {
+        elapsed
+    };
+    recharge(world, id, elapsed)
+}
+
+fn boomstick_timer(world: &halcyon_sim::World, id: u32) -> Message {
+    recharge(world, id, 0.)
+}
+
+fn recharge(world: &halcyon_sim::World, id: u32, elapsed: f32) -> Message {
     let index = world.entities.gameplay_index(id).expect("Gwen actor");
-    let speed = world.entities.view(index).replicated_stats().attack_speed;
+    let seconds = if world.is_aral_lane() || world.uses_standard_blitz_basic_attack_phases() {
+        1.4 / world
+            .entities
+            .view(index)
+            .replicated_stats()
+            .attack_speed
+            .max(0.05)
+    } else {
+        1.6 / (1. + world.entities[index].item_stats.attack_speed.max(0.))
+    };
     let instance = crate::modes::scene::spawn_stage::periodic_instance(Def::GwenPerkTimer, id);
     BuffApplication {
         prefix: BuffPrefix::timed_self(
             u32::from(wire_id(id)),
             instance,
             Def::GwenPerkTimer,
-            1.4 / speed.max(0.05),
+            (seconds - elapsed).max(1. / halcyon_sim::TICK_HZ as f32),
         ),
         extras: None,
         suffix: &[0; 6],
     }
     .to_message()
     .expect("Boomstick timer")
+}
+
+pub(crate) fn attack_markers(
+    room: &Room,
+    seat: usize,
+    batch: &mut Batch,
+    cleanup: &mut Batch,
+    grants: &mut Grants,
+) {
+    for (index, hero) in room
+        .world
+        .entities
+        .iter()
+        .take(room.seats.len())
+        .enumerate()
+    {
+        if hero.type_id == EntityTemplate::Saw.as_raw() {
+            saw(room, seat, index, batch, grants);
+        }
+        if hero.type_id == EntityTemplate::Gwen.as_raw() {
+            let actor = u32::from(wire_id(hero.id));
+            let timer =
+                crate::modes::scene::spawn_stage::periodic_instance(Def::GwenPerkTimer, hero.id);
+            let Some(sent) = room.scene_views[seat].mirror.get(hero.id) else {
+                continue;
+            };
+            let charged = room.world.gwen_boomstick_ready(hero.id);
+            let mut published = false;
+            // Blitz and Fold separate removals from the impact group.
+            // A native projectile can already carry the recharge at launch.
+            for group in [&mut *batch, &mut *cleanup] {
+                if let Some(i) = group
+                    .iter()
+                    .position(|m| grant(m, actor, Def::GwenPerkTimer))
+                    && let Ok(Fields::BuffApplication(mut app)) = group[i].fields()
+                {
+                    app.prefix.instance = timer;
+                    group[i] = app.to_message().expect("Boomstick recharge");
+                    published = true;
+                }
+                if !published
+                    && !charged
+                    && room.world.entities.hp(index) > 0.
+                    && let Some(ready) = sent.gwen_boomstick
+                    && let Some(i) = group.iter().position(|m| {
+                        m.buff_mutation().is_some_and(|change| {
+                            change.target == actor
+                                && change.instance == ready
+                                && matches!(change.change, BuffChange::Cancel)
+                        })
+                    })
+                {
+                    group.insert(i + 1, boomstick_timer(&room.world, hero.id));
+                    published = true;
+                }
+                if charged
+                    && sent.active_buffs.contains_key(&timer)
+                    && let Some(i) = group
+                        .iter()
+                        .position(|m| grant(m, actor, Def::GwenPerkReady))
+                {
+                    group.insert(i, timeout(actor, timer));
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn resume_strafe(world: &halcyon_sim::World, id: u32, out: &mut Batch) {
+    let Some(index) = world.entities.gameplay_index(id) else {
+        return;
+    };
+    let Some(target) = world.entities.attack_target(index) else {
+        return;
+    };
+    let Some(victim) = world.entities.gameplay_index(target) else {
+        return;
+    };
+    let hero = world.entities.view(index);
+    if !world.visible(hero.team, &world.entities.view(victim))
+        || !world.visible(world.entities[victim].team, &hero)
+    {
+        return;
+    }
+    // Both clocks start at the release. Spin Up outlasts the stance by two seconds.
+    const SPIN_UP_SECONDS: f32 = 3.5;
+    if let Some(spin) = world
+        .active_actor_buffs(id)
+        .into_iter()
+        .find(|b| b.kind == halcyon_sim::SimBuffKind::SawSpinUp)
+    {
+        let remaining = spin.remaining_seconds - (SPIN_UP_SECONDS - STRAFE_SECONDS);
+        if remaining > 0. {
+            let first = crate::modes::scene::spawn_stage::periodic_instance(Def::SawStrafe, id);
+            out.push(strafe_message(id, target, first, remaining));
+        }
+    }
 }

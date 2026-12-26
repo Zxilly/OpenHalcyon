@@ -2675,7 +2675,7 @@ struct Run {
     continuous: Client,
     rejoining: Client,
     failures: Vec<Failure>,
-    /// ARAL does not refresh bars on ordinary re-entry. Keep a separate
+    /// ARAL can withhold impacts in fog. Keep a separate
     /// projection for reconnects so the live seat and replay stay wire-only.
     aral_bars: WireClientModel,
     /// First combat tick, after the walk to the middle.
@@ -6647,4 +6647,5 @@ async fn ranked_draft_skip_ban_0466_uses_little_endian_payload_and_advances_turn
     assert_eq!(rejoined_state.seats, after_skip.seats);
 }
 
+mod continuity;
 mod handler_rules;

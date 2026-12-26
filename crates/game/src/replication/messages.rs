@@ -659,12 +659,18 @@ pub(crate) fn append_hero_snapshot_for(
         super::baptiste::snapshot(out, world, entity.id);
         super::caine::append_snapshot(out, world, entity.id, &target);
         hero_progress::append_counter_snapshot(out, world, entity.id);
-        if world.is_aral_lane()
+        if entity.type_id == halcyon_data::EntityTemplate::Saw.as_raw()
+            && entity.hp() > 0.
+            && matches!(target, HeroSnapshot::Client(_))
+        {
+            aral_contacts::resume_strafe(world, entity.id, out);
+        }
+        if matches!(target, HeroSnapshot::Client(_))
             && entity.type_id == halcyon_data::EntityTemplate::Gwen.as_raw()
             && entity.hp() > 0.
             && !world.gwen_boomstick_ready(entity.id)
         {
-            out.push(aral_contacts::boomstick_timer(world, entity.id));
+            out.push(aral_contacts::resume_boomstick(world, entity.id));
         }
         if world.tick > 0
             && matches!(

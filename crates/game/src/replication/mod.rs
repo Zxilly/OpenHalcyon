@@ -69,6 +69,26 @@ fn order_ruptured_ground(batch: &mut [Message]) {
             continue;
         }
         let source = warning.prefix.source;
+        // Fold, Rise and Blitz publish the secondary delta with the cast.
+        // Place it immediately after the final landing contact.
+        let landing = batch.iter().rposition(|m| {
+            m.is(Opcode::HealthImpact)
+                && ImpactBody::read_body(&m.body)
+                    .is_ok_and(|h| h.source == source && h.operand < 0.)
+        });
+        if let Some(hit) = landing
+            && let Some(gain) = batch[..hit].iter().rposition(|m| {
+                ResourceChange::read(m).is_some_and(|c| {
+                    c.actor == source
+                        && c.resource() == ActorResource::SecondaryResource
+                        && c.value > 0.
+                        && c.set_mode == 0
+                })
+            })
+            && (hit < start || gain > start + 1)
+        {
+            batch[gain..=hit].rotate_left(1);
+        }
         let mut end = start + 2;
         while batch.get(end).is_some_and(|m| {
             m.is(Opcode::ModifyVisibility)
@@ -375,6 +395,8 @@ fn jawbreaker_teardown(batch: &[Message], source: u32) -> Option<std::ops::Range
 #[derive(Clone, Default)]
 pub(crate) struct SeatTickFrame {
     pub(crate) rona_landing: bool,
+    /// Previously visible opponents whose HP may have changed out of sight.
+    pub(crate) aral_returns: Vec<usize>,
     /// Lock holders and live Jump Jets before this tick's ability updates.
     pub(crate) skye_before: Option<std::sync::Arc<[halcyon_protocol::BuffPrefix]>>,
     /// Actors who died this tick and were actually in sight immediately
@@ -1456,17 +1478,15 @@ impl Room {
         if profile.uses_legacy_aral() {
             messages::aral_contacts::remember_skye(self, events, &mut seat_frames);
         }
-        if profile.uses_legacy_aral()
-            && events.iter().any(|event| {
-                matches!(
-                    event,
-                    Event::Combat(CombatEvent::Damage {
-                        effect: halcyon_sim::ImpactEffect::RonaIntoTheFray,
-                        ..
-                    })
-                )
-            })
-        {
+        if events.iter().any(|event| {
+            matches!(
+                event,
+                Event::Combat(CombatEvent::Damage {
+                    effect: halcyon_sim::ImpactEffect::RonaIntoTheFray,
+                    ..
+                })
+            )
+        }) {
             self.hold_observers();
             for frame in &mut seat_frames {
                 frame.rona_landing = true;
@@ -1547,7 +1567,7 @@ impl Room {
         for (seat_idx, mut frame) in seat_frames.into_iter().enumerate() {
             // Leave room for HP reconciliation after observed impacts and
             // before the final cleanup/clock phase.
-            let cleanup = if reconciles_hp {
+            let mut cleanup = if reconciles_hp {
                 std::mem::take(&mut frame.phase5_cleanup_clock)
             } else {
                 Vec::new()
@@ -1566,6 +1586,7 @@ impl Room {
                     )
                 })
                 .count();
+            let returns = std::mem::take(&mut frame.aral_returns);
             let finishes = frame.camp_finishers.take();
             let skye_before = frame.skye_before.take();
             let mut combined = frame.into_combined_for_mode(self.world.is_aral_lane());
@@ -1587,6 +1608,15 @@ impl Room {
                 }
                 crate::abilities::hero_wire::order_treant_orbs(&mut combined);
             }
+            if !self.legacy_aral() && (!combined.is_empty() || !cleanup.is_empty()) {
+                messages::aral_contacts::attack_markers(
+                    self,
+                    seat_idx,
+                    &mut combined,
+                    &mut cleanup,
+                    &mut grants,
+                );
+            }
             if self.legacy_aral() {
                 messages::aral_contacts::finish(
                     self,
@@ -1601,12 +1631,57 @@ impl Room {
                     .observe_frame(&combined, tick, applied_items, hp_cap_world);
                 if self.known_queue == Some(KnownQueue::SoloBots) && self.world.is_5v5_enabled() {
                     view.mirror.observe_rise_frame(&self.world, &combined);
+                    // The pad boost decays between route updates. Only a
+                    // viewer with the pulse can predict the boosted walk.
+                    for (index, hero) in self
+                        .world
+                        .entities
+                        .iter()
+                        .take_while(|h| h.kind == Kind::Hero)
+                        .enumerate()
+                    {
+                        if view.mirror.get(hero.id).is_some_and(|a| {
+                            a.active_move.is_some()
+                                && a.rise_homeguard
+                                    .and_then(|handle| a.active_buffs.get(&handle))
+                                    .is_some_and(|&end| end > tick)
+                        }) {
+                            view.mirror.update_active_move_speed(
+                                hero.id,
+                                self.world.actor_move_speed_snapshot(index).effective,
+                            );
+                        }
+                    }
                 }
                 if reconciles_hp && self.seats[seat_idx].gameplay_peer().is_some() {
                     if standard_blitz {
                         view.mirror.observe_published_walks(&self.world);
                     }
                     hero_progress::reconcile_hp(&self.world, &mut view.mirror, &mut combined);
+                }
+                // Recover hidden healing after this tick's hits and public
+                // regen. An ordinary reveal never resets bars or discloses
+                // damage taken in fog (see aral_tests).
+                for index in returns {
+                    let hero = self.world.entities.view(index);
+                    if let Some(sent) = view.mirror.get_mut(hero.id)
+                        && !sent.dead
+                        && hero.hp() > 0.
+                        && sent.last_known_hp > 0.
+                        && hero.hp() - sent.last_known_hp >= messages::MIN_HP_RESOURCE_DELTA
+                    {
+                        combined.push(
+                            halcyon_protocol::ResourceChange {
+                                actor: wire_id(hero.id).into(),
+                                value: hero.hp() - sent.last_known_hp,
+                                index: halcyon_protocol::ActorResource::Hp.raw(),
+                                set_mode: 0,
+                                flags: [1, 0],
+                            }
+                            .message(),
+                        );
+                        sent.last_known_hp = hero.hp();
+                    }
                 }
                 view.mirror.observe_flush(&cleanup, tick);
                 view.mirror.reconcile_pace(&self.world, &mut combined);
@@ -2801,6 +2876,8 @@ impl Room {
                             &mut seat_frames[seat].phase5_cleanup_clock,
                             hero,
                         );
+                    } else if aral_enemy {
+                        seat_frames[seat].aral_returns.push(idx);
                     }
                 }
             }
