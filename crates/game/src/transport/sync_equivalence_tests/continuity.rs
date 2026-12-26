@@ -744,3 +744,6 @@ async fn rise_homeguard_departure_bounds_the_published_walk_speed() {
         assert!(active(model, FIRST_HERO_ACTOR, boost).is_some());
     }
 }
+
+#[path = "retail.rs"]
+mod retail;

@@ -3930,7 +3930,7 @@ fn load(id: &str) -> MicroTraceFixture {
     fixture
 }
 
-fn replay(fixture: &MicroTraceFixture) -> Vec<ActualPacket> {
+fn run_action(fixture: &MicroTraceFixture) -> (Replay, usize) {
     let mut replay = Replay::open(fixture);
     replay.prepare(fixture);
     let start = replay.act(fixture);
@@ -3966,7 +3966,18 @@ fn replay(fixture: &MicroTraceFixture) -> Vec<ActualPacket> {
             .expect("subject deployed Scout Cam")
             .id;
     }
+    (replay, start)
+}
+
+fn replay(fixture: &MicroTraceFixture) -> Vec<ActualPacket> {
+    let (mut replay, start) = run_action(fixture);
     replay.packets_since(start)
+}
+
+/// Keep the real seat alive so the client oracle can seek or rejoin after a captured action.
+pub(super) fn replay_client(id: &str) -> (Client, usize) {
+    let (replay, start) = run_action(&load(id));
+    (replay.client, start)
 }
 
 fn assert_micro_trace(id: &str) {

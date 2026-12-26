@@ -391,6 +391,8 @@ struct WireActorView {
     recommended_build_path: Option<RecommendedBuildPath>,
     /// Last sold item instance echoed by `0x044D SellItem`.
     last_sold_item: Option<u32>,
+    /// Base, flat and percentage layers from 03F3 and subsequent 041C deltas.
+    move_speed: [f32; 3],
     /// Regeneration stops at these maxima. Only a hero declaration has them.
     pools: Option<PoolLayers>,
     /// Last positive pulse. A snapshot is current, but regeneration is sent
@@ -616,6 +618,16 @@ impl WireActorView {
 
     /// The client receives no separate `0x041D` for a changed maximum.
     fn attribute(&mut self, change: AttributeChange) {
+        if self.hero
+            && change.index == NativeItemStat::MoveSpeedFlat.wire_index()
+            && let Some(layer) = self.move_speed.get_mut(usize::from(change.layer))
+        {
+            if change.set_mode == 0 {
+                *layer += change.value;
+            } else {
+                *layer = change.value;
+            }
+        }
         let Some(pools) = &mut self.pools else {
             return;
         };
@@ -866,6 +878,11 @@ impl WireClientModel {
                 WireActorView {
                     template: spawn.template,
                     team: spawn.team,
+                    move_speed: [
+                        spawn.move_speed,
+                        spawn.move_speed_bonus,
+                        spawn.move_speed_pct,
+                    ],
                     hero: true,
                     declared_at: tick,
                     position: spawn.position,
@@ -945,6 +962,7 @@ impl WireClientModel {
                     template: spawn.template,
                     team: 0,
                     hero: false,
+                    move_speed: [0.; 3],
                     declared_at: tick,
                     position: spawn.position,
                     fixed_at: tick,
