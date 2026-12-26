@@ -117,7 +117,10 @@ impl Cast {
             // All 50 Foesplitter plays in ARAL 04 have an anchor and 61.
             // Only the 35 hero or structure targets add global sight (66).
             (Some(Hero::Rona), B, _) => Play(Position, targeted_sight(recipient)),
-            (Some(Hero::Rona), A, _) | (Some(Hero::Skaarf), B, _) => Play(Position, Reveal),
+            (Some(Hero::Rona), A, _) => Play(Position, Reveal),
+            // 2becf48d #9542..46 stops a walk after paying for Goop.
+            // Stationary casts (#21190) still anchor and reveal.
+            (Some(Hero::Skaarf), B, _) => Play(StopAndPosition, Reveal),
             // ARAL 00 #9953..9955 (Lyra A) and #38577..38580 (Lyra C): a moving Lyra stops
             // between the energy debit and PlayPointAbility.
             (Some(Hero::Lyra), A | C, CastTarget::Point(_)) => Play(StopAndPosition, Sight::None),
@@ -211,7 +214,9 @@ impl Cast {
                 }
                 batch.push(play);
                 if matches!(motion, Motion::Position | Motion::StopAndPosition) {
-                    if matches!(motion, Motion::Position) || hero == Some(Hero::Lyra) {
+                    if matches!(motion, Motion::Position)
+                        || matches!(hero, Some(Hero::Lyra | Hero::Skaarf))
+                    {
                         anchor = Some(batch.len());
                     }
                     batch.push(Message::position(wire_id(source), origin.x, origin.y));
@@ -278,6 +283,15 @@ impl Cast {
         }
         let tick = room.world.tick;
         let fold = !room.world.is_aral_lane() && !room.world.is_5v5_enabled();
+        // Movement may already have stopped during the three-tick windup.
+        // Immediate delivery bypasses the deferred ARAL frame's stop repair.
+        const GOOP_WINDUP_TICKS: u64 = 3;
+        let goop_stop = (hero == Some(Hero::Skaarf)
+            && slot == AbilitySlot::B
+            && cost.is_some()
+            && room.ability_wire.defer_legacy_event.is_none()
+            && !batch.iter().any(|m| m.is(Opcode::StopActor)))
+        .then(|| crate::replication::slots::point_move::stop(&room.world, source, origin));
         publish_projected(room, visible, &batch, |view| {
             let offset = anchor?;
             let caster = view.mirror.get(source)?;
@@ -286,10 +300,21 @@ impl Cast {
                 airborne.remove(offset);
                 return Some(airborne);
             }
-            let p = caster.knockback_position(tick, origin)?;
-            let mut projected = batch.clone();
-            projected[offset] = Message::position(wire_id(source), p.x, p.y);
-            Some(projected)
+            let mut projected = caster.knockback_position(tick, origin).map(|p| {
+                let mut frames = batch.clone();
+                frames[offset] = Message::position(wire_id(source), p.x, p.y);
+                frames
+            });
+            if let Some(stop) = &goop_stop
+                && caster
+                    .last_stop_tick
+                    .is_some_and(|at| tick.saturating_sub(at) < GOOP_WINDUP_TICKS)
+            {
+                projected
+                    .get_or_insert_with(|| batch.clone())
+                    .insert(offset - 1, stop.clone());
+            }
+            projected
         });
     }
 }
@@ -299,5 +324,110 @@ fn targeted_sight(recipient: Option<Kind>) -> Sight {
         Sight::Global
     } else {
         Sight::Reveal
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::abilities::tests::aral_streams;
+    use halcyon_protocol::{BuffDefinition, Fields};
+    use halcyon_sim::{CombatEvent, Command, Position};
+
+    #[tokio::test]
+    async fn immediate_goop_pays_before_stopping_a_walk_and_anchors_after_play() {
+        for walking in [false, true] {
+            let (_rooms, shared, caster, mut streams) = aral_streams(Hero::Skaarf);
+            let mut room = shared.lock().unwrap();
+            room.world.use_aral_lane().unwrap();
+            room.world.set_external_bot_driver(true);
+            room.world.tick = 30 * halcyon_sim::TICK_HZ;
+            room.world
+                .entities
+                .set_position(0, Position { x: 0., y: 4. });
+            let aim = Position { x: 7., y: 4. };
+            if walking {
+                room.world.command(1, Command::MoveTo(aim)).unwrap();
+                room.world.step();
+                assert!(
+                    room.world
+                        .entities
+                        .movement_step(0, room.world.tick)
+                        .is_some()
+                );
+                // The immediate release interrupts movement on the next step.
+                room.world.command(1, Command::Stop).unwrap();
+            }
+            room.world.step();
+            assert_eq!(
+                room.world
+                    .entities
+                    .movement_step(0, room.world.tick - 1)
+                    .is_some(),
+                walking
+            );
+            room.scene_views[0].declarations(&[caster]);
+            room.visible[0].insert(1);
+            energy::publish(
+                &mut room,
+                &CombatEvent::CastReleased {
+                    source: 1,
+                    slot: AbilitySlot::B,
+                    target: CastTarget::Point(aim),
+                    energy_spent: Some(50.),
+                }
+                .into(),
+            );
+            let batch = streams[0].try_recv().unwrap().into_records();
+            assert_eq!(batch[0], energy::payment(1, 50.));
+            let play = 1 + usize::from(walking);
+            if walking {
+                assert!(batch[1].is(Opcode::StopActor));
+            }
+            assert!(batch[play].is(Opcode::PlayPointAbility));
+            assert!(batch[play + 1].is(Opcode::MoveToCorrection));
+            assert!(
+                matches!(batch[play + 2].fields(), Ok(Fields::BuffApplication(b))
+                if b.prefix.definition == BuffDefinition::Revealed.as_raw())
+            );
+            assert_eq!(batch.len(), play + 3);
+        }
+    }
+
+    #[tokio::test]
+    async fn goop_release_after_windup_repeats_the_witnessed_walk_stop_after_payment() {
+        crate::abilities::aral_input_tests::aral(Hero::Skaarf, |room, rx| {
+            room.world.entities.set_ability_ranks(0, [3, 2, 0]);
+            room.world
+                .command(1, Command::MoveTo(Position { x: 10., y: 4. }))
+                .unwrap();
+            for _ in 0..2 {
+                room.tick();
+            }
+            assert!(room.world.entities.position(0).x > 0.);
+            let request = halcyon_protocol::RequestPointAbilityBody {
+                coordinates: [7., 0., 4.],
+                selector: 1,
+            }
+            .encode_padded();
+            room.receive(0, 0, request).unwrap();
+            for _ in 0..5 {
+                room.tick();
+            }
+            let packets = std::iter::from_fn(|| rx.try_recv().ok())
+                .flat_map(crate::transport::Delivery::into_records)
+                .collect::<Vec<_>>();
+            let play = packets
+                .iter()
+                .position(|m| m.is(Opcode::PlayPointAbility))
+                .unwrap();
+            assert_eq!(packets[play - 2], energy::payment(1, 50.), "{packets:?}");
+            assert!(packets[play - 1].is(Opcode::StopActor));
+            assert!(packets[play + 1].is(Opcode::MoveToCorrection));
+            assert!(
+                matches!(packets[play + 2].fields(), Ok(Fields::BuffApplication(b))
+                if b.prefix.definition == BuffDefinition::Revealed.as_raw())
+            );
+        });
     }
 }
