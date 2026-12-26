@@ -156,10 +156,43 @@ fn fold_kestrel_and_ishtar_reserve_a_basic_before_its_projectile_launches() {
 }
 
 #[test]
+fn blitz_silvernail_fires_after_the_attack_play() {
+    let mut w = duel_on("Silvernail", 0., |w| {
+        w.use_blitz().unwrap();
+        w.tick += w.blitz_prep_remaining_ticks();
+    });
+    assert_eq!(w.basic_launch(0), Some(crate::BasicLaunch::Reserved));
+    let hp = w.entities.hp(1);
+    let id = play(&mut w);
+    let fire = (0..8)
+        .map(|_| step(&mut w, 1))
+        .find(|events| !launches(events).is_empty())
+        .unwrap();
+    assert_eq!(launches(&fire), [id]);
+    assert_eq!(w.entities.hp(1), hp);
+    assert_eq!(ended(&step(&mut w, 20)), [(id, ProjectileEnd::Arrived)]);
+    assert!(w.entities.hp(1) < hp);
+}
+
+#[test]
 fn rise_ishtar_reserves_the_weapon_until_after_attack_play() {
+    check_rise_weapon_release("Ishtar");
+}
+
+#[test]
+fn rise_vox_reserves_the_weapon_until_after_attack_play() {
+    check_rise_weapon_release("Vox");
+}
+
+#[test]
+fn rise_magnus_reserves_the_weapon_until_after_attack_play() {
+    check_rise_weapon_release("Magnus");
+}
+
+fn check_rise_weapon_release(hero: &str) {
     let data = GameData::builtin();
     let mut w = World::from_data(77, 10, data).unwrap();
-    w.select_hero(0, "Ishtar", data).unwrap();
+    w.select_hero(0, hero, data).unwrap();
     w.use_sovereigns_rise_5v5(None).unwrap();
     w.enable_builtin_hero_kits();
     w.set_external_bot_driver(true);
@@ -174,7 +207,7 @@ fn rise_ishtar_reserves_the_weapon_until_after_attack_play() {
     let fire = (0..8)
         .map(|_| step(&mut w, 1))
         .find(|events| !launches(events).is_empty())
-        .expect("Ishtar must launch her reserved projectile");
+        .unwrap_or_else(|| panic!("{hero} must launch the reserved projectile"));
     assert_eq!(launches(&fire), [id]);
     assert!(w.tick > played);
     assert_eq!(w.entities.hp(1), hp);

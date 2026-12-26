@@ -4588,6 +4588,17 @@ impl Room<'_> {
                     if e_clock.holds_target(id) {
                         continue;
                     }
+                    // Rise d8f6ff75: Fortress stopped to swing at 47.25,
+                    // restarted pursuit at 47.40 and hit at 47.45. Finish
+                    // the committed swing before chasing a retreating hero.
+                    // A new order or control effect can still interrupt it.
+                    if e_clock.swinging()
+                        && self.tick < e_clock.next_attack
+                        && t.kind == Kind::Hero
+                        && self.is_5v5_enabled()
+                    {
+                        continue;
+                    }
                     use crate::maps::blitz::LaneContact;
                     let contact_goal = match self.blitz_lane_contact_goal(i, j) {
                         LaneContact::Cell(goal) => Some(goal),
@@ -6741,6 +6752,36 @@ mod tests {
         world.command(1, attack).unwrap();
         assert!(released(world.step()));
         assert_eq!(world.tick, recovery + 1);
+    }
+
+    #[test]
+    fn rise_pursuit_resumes_only_after_the_melee_hit() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 10, data).unwrap();
+        world.select_hero(0, "Fortress", data).unwrap();
+        world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        world.set_external_bot_driver(true);
+        world.tick = 60 * TICK_HZ;
+        let origin = Position { x: 0., y: 0. };
+        world.entities.set_position(0, origin);
+        world.entities.set_position(5, Position { x: 0.5, y: 0. });
+        world
+            .command(1, Command::Attack(world.entities[5].id))
+            .unwrap();
+        world.step();
+        assert!(world.entities.combat_clock(0).swinging());
+        world.entities.set_position(5, Position { x: 4., y: 0. });
+        let hp = world.entities.hp(5);
+        for _ in 0..8 {
+            world.step();
+            if world.entities.hp(5) < hp {
+                break;
+            }
+            assert_eq!(world.entities.position(0), origin);
+        }
+        assert!(world.entities.hp(5) < hp);
+        world.step();
+        assert!(world.entities.position(0).x > 0.);
     }
 
     #[test]
