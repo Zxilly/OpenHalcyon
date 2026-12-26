@@ -1,5 +1,5 @@
-//! Effects attached to a live actor. Capture the amount at application, follow
-//! the actor by ID and select any surrounding victims again on each pulse.
+//! Effects attached to a live actor. Follow the actor by ID and select
+//! any surrounding victims again on each pulse.
 use super::{HeroKitContext, KitEffect, KitEffectKind, seconds_to_ticks};
 use crate::periodic::Periodic;
 use crate::{AbilitySlot, DamageSchool, ImpactEffect, Kind, TICK_HZ};
@@ -17,10 +17,24 @@ pub(crate) struct OverTime {
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) struct Repeating {
     slot: AbilitySlot,
-    amount: f32,
+    amount: Amount,
     action: Action,
     interval: u64,
     tail: Tail,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(crate) enum Amount {
+    FanTheFlames,
+    // Preserve the numeric state digest of existing fixed-amount effects.
+    #[serde(untagged)]
+    Fixed(f32),
+}
+
+impl From<f32> for Amount {
+    fn from(value: f32) -> Self {
+        Self::Fixed(value)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -127,10 +141,15 @@ impl Damage {
 }
 
 impl Repeating {
-    pub fn damage(slot: AbilitySlot, amount: f32, damage: Damage, tail: Tail) -> Self {
+    pub fn damage(
+        slot: AbilitySlot,
+        amount: impl Into<Amount>,
+        damage: Damage,
+        tail: Tail,
+    ) -> Self {
         Self {
             slot,
-            amount,
+            amount: amount.into(),
             action: Action::Damage(damage),
             interval: TICK_HZ,
             tail,
@@ -140,7 +159,7 @@ impl Repeating {
     pub fn heal(slot: AbilitySlot, amount: f32, tail: Tail) -> Self {
         Self {
             slot,
-            amount,
+            amount: Amount::Fixed(amount),
             action: Action::Heal,
             interval: TICK_HZ,
             tail,
@@ -159,7 +178,7 @@ impl Repeating {
     ) -> Self {
         Self {
             slot,
-            amount,
+            amount: Amount::Fixed(amount),
             action: Action::SpeedAura {
                 controller,
                 mark,
@@ -188,7 +207,10 @@ impl Repeating {
         first: u64,
     ) {
         let ticks = seconds_to_ticks(duration);
-        if target >= ctx.room.entities.len() || self.amount <= 0. || ticks == 0 {
+        if target >= ctx.room.entities.len()
+            || matches!(self.amount, Amount::Fixed(value) if value <= 0.)
+            || ticks == 0
+        {
             return;
         }
         if let Action::SpeedAura { controller, .. } = self.action
@@ -273,7 +295,13 @@ impl OverTime {
             else {
                 return false;
             };
-            let amount = self.rule.amount * pulse.scale();
+            let amount = match self.rule.amount {
+                Amount::Fixed(value) => value * pulse.scale(),
+                Amount::FanTheFlames => {
+                    let seconds = self.rule.interval as f32 / TICK_HZ as f32 * pulse.scale();
+                    crate::heroes::kits::skaarf::burn_damage(ctx, seconds)
+                }
+            };
             match self.rule.action {
                 Action::Heal => {
                     ctx.heal_unit(target, amount);

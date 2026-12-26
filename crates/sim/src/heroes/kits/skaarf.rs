@@ -1,7 +1,7 @@
 //! Goop and Fan the Flames. ARAL 07 #5510..5890 has one impact,
 //! a Flaming Sludge pool, then an ordinary cast caught in its fire.
 use crate::ecs::score::DamageSchool;
-use crate::heroes::engine::over_time::{Damage, Repeating, Tail};
+use crate::heroes::engine::over_time::{Amount, Damage, Repeating, Tail};
 use crate::heroes::engine::{
     HeroKitContext, KitEffect, KitEffectKind, SkaarfPool, marks, point_to_segment_dist,
     seconds_to_ticks,
@@ -26,19 +26,27 @@ fn structure(kind: Kind) -> bool {
     matches!(kind, Kind::Tower | Kind::Crystal | Kind::Armory)
 }
 
+// 2becf48d #25259: Skaarf levels up after the last refresh on 6644
+// and 6619. Their very next pulses (#25287, #25319) gain one damage.
+pub(crate) fn burn_damage(ctx: &HeroKitContext<'_, '_>, seconds: f32) -> f32 {
+    let level = f32::from(ctx.room.entities.level(ctx.caster).max(1));
+    let dps = 12. + 2. * (level - 1.) + 0.15 * ctx.eval_inputs().cp;
+    dps * seconds
+}
+
 pub(crate) fn burn(ctx: &mut HeroKitContext<'_, '_>, target: usize) {
     if ctx.room.entities.hp(target) <= 0. {
         return;
     }
-    // ARAL 07 #5637..5951 keeps the original snapshotted half-second
-    // phase, and #50790, #51838 include the eighth pulse at expiry.
-    let level = f32::from(ctx.room.entities.level(ctx.caster).max(1));
-    let dps = 12. + 2. * (level - 1.) + 0.15 * ctx.eval_inputs().cp;
+    // libGameKindred.so D3A0BC installs a 0.5 s timer. C48BF0 pays a
+    // full period and C48A94 pays period minus time left on removal.
+    // A refresh keeps each victim's phase (#5637..5951). The fixed
+    // room clock can represent partial periods in whole ticks only.
     let mut burn = Damage::new(DamageSchool::Crystal).impact(crate::ImpactEffect::SkaarfBurn, 0.);
     if structure(ctx.room.entities[target].kind) {
         burn = burn.non_hero(1. - BURN_STRUCTURE_REDUCTION);
     }
-    Repeating::damage(AbilitySlot::A, dps * 0.5, burn, Tail::FullOnly)
+    Repeating::damage(AbilitySlot::A, Amount::FanTheFlames, burn, Tail::Prorate)
         .every(BURN_PERIOD)
         .refresh_or_attach(ctx, target, BURN_DURATION);
     ctx.add_mark(target, marks::GOOP, 1, 1, BURN_DURATION);

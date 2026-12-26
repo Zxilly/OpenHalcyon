@@ -7245,6 +7245,82 @@ mod mage_mechanics {
     }
 
     #[test]
+    fn skaarf_burn_damage_matches_retail_fractional_intervals() {
+        let (mut world, _, _) = matchup("Hero010");
+        world.entities.set_level(0, 6);
+        world.entities[0].item_stats.crystal = 75.;
+        let mut events = Vec::new();
+        let ctx = HeroKitContext::new(&mut world, &mut events, 0);
+        // 2becf48d #24019..20, #24813 and #24861. The last two elapsed
+        // times are inferred from the operands at 33.25 DPS, not clock
+        // samples. Adjacent binary32 intervals can round to the same hit.
+        for (elapsed, bits) in [
+            (0.5, 0xc1850000),
+            (0.4960735, 0xc183f49f),
+            (0.49612018, 0xc183f7cd),
+        ] {
+            let raw = super::super::skaarf::burn_damage(&ctx, elapsed);
+            assert_eq!((-raw).to_bits(), bits);
+        }
+    }
+
+    #[test]
+    fn skaarf_refresh_keeps_independent_phases_and_pays_only_the_unpaid_tail() {
+        let (mut world, _, first) = matchup("Hero010");
+        let second = (first + 1..world.entities.len())
+            .find(|&i| {
+                world.entities[i].kind == Kind::Hero
+                    && world.entities[i].team == world.entities[first].team
+            })
+            .unwrap();
+        world.entities.set_level(0, 6);
+        world.entities[0].item_stats.crystal = 75.;
+        for target in [first, second] {
+            world.entities[target].stats.shield = 0.;
+            sample(&mut world, target, 28., 0.);
+        }
+        let mut hits = Vec::new();
+        for step in 0..=95 {
+            if step == 0 || step == 2 || step == 4 {
+                let target = if step == 2 { second } else { first };
+                super::super::skaarf::burn(
+                    &mut HeroKitContext::new(&mut world, &mut vec![], 0),
+                    target,
+                );
+            }
+            if step == 70 {
+                world.entities.set_level(0, 7);
+            }
+            for event in world.step() {
+                if let Event::Combat(CombatEvent::Damage {
+                    target,
+                    amount,
+                    effect: crate::ImpactEffect::SkaarfBurn,
+                    ..
+                }) = event
+                {
+                    hits.push((step + 1, target, amount));
+                }
+            }
+        }
+        let mut expected = Vec::new();
+        for tick in (10..=80).step_by(10) {
+            expected.push((
+                tick,
+                world.entities[first].id,
+                if tick > 70 { 17.625 } else { 16.625 },
+            ));
+            expected.push((
+                tick + 2,
+                world.entities[second].id,
+                if tick + 2 > 70 { 17.625 } else { 16.625 },
+            ));
+        }
+        expected.push((84, world.entities[first].id, 7.05));
+        assert_eq!(hits, expected);
+    }
+
+    #[test]
     fn skaarf_isolated_burn_includes_the_four_second_pulse() {
         let (mut world, _, enemy) = matchup("Hero010");
         let point = CastTarget::Point(world.entities.position(enemy));
