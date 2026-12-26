@@ -81,6 +81,236 @@ def frame(t, op, body):
     return struct.pack(">fIH", t, len(body) + 2, op) + body
 
 
+class AralWireTests(unittest.TestCase):
+    scene = (0, 0., 0x046F, b"*GameMode_Aral_Casual*".ljust(69, b"\0"))
+
+    @staticmethod
+    def grant(target, source, definition, duration, instance=42):
+        return struct.pack(">IIeIH", target, source, duration, instance, definition)
+
+    @staticmethod
+    def spawn(template, owner):
+        return struct.pack(">I4xI100xIB", template, 4000, owner, 35)
+
+    @staticmethod
+    def hit(target, source, amount, word=10, kind=1):
+        return struct.pack(">IIfHBB", target, source, amount, word, kind, 0)
+
+    def audit(self, template, rows):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "aral.vgr"
+            path.write_bytes(frame(*self.scene[1:]) + frame(0, 0x03F3, hero(template, 1500, 1, 16))
+                             + frame(0, 0x03F3, hero(245, 1501, 2, 17))
+                             + b"".join(frame(*row) for row in rows))
+            return verify_replay(path)
+
+    def evidence(self, template, rows):
+        from verify_wire_contract import AralEvidence
+        records = [self.scene] + [(0, *row) for row in rows]
+        evidence = AralEvidence(records, {1500: template, 1501: 245, 2001: 287})
+        for i in range(len(records)):
+            evidence.observe(records, i)
+        return evidence, records
+
+    def test_cast_and_face_anchors_require_immediate_exact_witnesses(self):
+        from verify_wire_contract import AralEvidence
+        anchor = (1., 0x042E, struct.pack(">Iff", 1500, 1., 2.))
+        face = (1., 0x03FA, struct.pack(">IIfff", 1500, 1501, 1., 0., 2.))
+        play = (1., 0x0416, struct.pack(">IfffB", 1500, 7., 0., 1., 1))
+        reveal = (1., 0x043E, bytes.fromhex("000005dc000005dc406600000033003d"))
+        for order, after, expected in [
+            (face, reveal, True), ((.95, *face[1:]), reveal, False),
+            ((1., 0x03FA, struct.pack(">IIfff", 1500, 1501, 1., 0., 2.1)), reveal, False),
+            (play, reveal, True), (play, (1., 0x043E, self.grant(1500, 1501, 61, 2.2)), False),
+            (play, (1., 0x043E, self.grant(1500, 1500, 62, 2.2)), False),
+        ]:
+            with self.subTest(order=order, after=after):
+                e, r = self.evidence(418, [order, anchor, after])
+                self.assertEqual(e.face_anchor(r, 2) or e.cast_anchor(r, 2), expected)
+                other = AralEvidence(r[1:], e.templates)
+                self.assertFalse(other.face_anchor(r, 2) or other.cast_anchor(r, 2))
+
+    def test_platform_tail_is_local_decaying_and_does_not_stack(self):
+        for source, duration, distance in [(1500, 20., 2.5), (1501, 20., 0.), (1500, 21., 0.)]:
+            grant = self.grant(1500, source, 254, duration)
+            e, _ = self.evidence(420, [(0., 0x043E, grant), (1., 0x043E, grant)])
+            self.assertAlmostEqual(e.action_distance(1500, 16., 21.), distance)
+            self.assertEqual(e.action_distance(1500, 21., 30.), 0.)
+
+    def test_attack_anchor_requires_both_self_reveals(self):
+        for actor, selector, df, allowed in [(1500, 10, 66, True), (1501, 10, 66, False),
+                                              (1500, 5, 66, False), (1500, 10, 61, False)]:
+            e, r = self.evidence(243, [
+                (1., 0x0415, struct.pack(">IIB", 1500, 1501, selector)),
+                (1., 0x042E, struct.pack(">Iff", 1500, 1., 2.)),
+                (1., 0x043E, self.grant(1500, 1500, 61, 2.2)),
+                (1., 0x043E, self.grant(1500, actor, df, 2.2, 43)),
+            ])
+            self.assertEqual(e.attack_anchor(r, 2), allowed)
+
+    def test_slide_landing_requires_endpoint_speed_and_first_step(self):
+        move = struct.pack(">IffffB", 1500, 13., 6., 0., 2., 1)
+        e, _ = self.evidence(273, [(1., 0x0403, move)])
+        step = struct.unpack(">f", struct.pack(">f", 1.05))[0]
+        self.assertTrue(e.landing(1500, step, 1.5, 6., 2., 5.53))
+        for a, t, x, d in [(1501, step, 6., 5.53), (1500, step, 6.1, 5.53),
+                           (1500, step, 6., 5.86), (1500, 1., 6., 5.53)]:
+            self.assertFalse(e.landing(a, t, 1.5, x, 2., d))
+
+    def test_only_independent_minion_actions_share_a_fix(self):
+        anchor = (2., 0x042E, struct.pack(">Iff", 2001, 1., 2.))
+        slide = (2., 0x0403, struct.pack(">IffffB", 2001, 15., 6., 0., 2., 1))
+        bounce = (2., 0x0402, struct.pack(">IffI", 2001, 10., 1., 1))
+        stun = (2., 0x043E, self.grant(2001, 1500, 22, .5))
+        attack = (2., 0x0415, struct.pack(">IIB", 2001, 1500, 1))
+        tether = (2., 0x043E, self.grant(2001, 1500, 1055, .1))
+        for first, second, allowed in [(slide, bounce, True), (stun, slide, True),
+                                       (slide, stun, True), (attack, tether, True),
+                                       (slide, slide, False), (stun, bounce, False),
+                                       (attack, stun, False)]:
+            for x in (1., 1.1):
+                last = (2., 0x042E, struct.pack(">Iff", 2001, x, 2.))
+                e, r = self.evidence(436, [first, anchor, second, last])
+                self.assertFalse(e.paired_minion(r, 2))
+                self.assertEqual(e.paired_minion(r, 4), allowed and x == 1.)
+        e, r = self.evidence(436, [stun, anchor, slide, anchor, bounce, anchor])
+        self.assertFalse(e.paired_minion(r, 2))
+        self.assertTrue(e.paired_minion(r, 4))
+        self.assertFalse(e.paired_minion(r, 6))
+
+    def test_weapon_components_are_per_victim_and_require_the_play(self):
+        lance = [(1., 0x0416, struct.pack(">IfffB", 1500, 1., 0., 2., 1)),
+                 (1.15, 0x043E, self.grant(1500, 1500, 741, 2.))]
+        ylva = [(1.15, 0x0415, struct.pack(">IIB", 1500, 0xffffffff, 4)),
+                (1.15, 0x03F2, self.spawn(438, 1500)),
+                (1.15, 0x043E, self.grant(4000, 1500, 1051, -1.)),
+                (1.15, 0x043E, self.grant(4000, 1500, 1052, 2., 43))]
+        hit = self.hit(1501, 1500, -90., 10, 0)
+        for template, rows in [(275, lance), (436, ylva)]:
+            for source, events, valid in [(template, rows, True), (template, rows[1:], False),
+                                          (245, rows, False), (template, rows[:-1], False)]:
+                e, _ = self.evidence(source, events)
+                self.assertFalse(e.weapon_hit(0, 1.2, 1500, 1501, hit))
+                self.assertFalse(e.weapon_hit(0, 1.15, 1500, 1501, self.hit(1501, 1500, -90.)))
+                self.assertEqual(e.weapon_hit(0, 1.15, 1500, 1501, hit), valid)
+                self.assertFalse(e.weapon_hit(0, 1.15, 1500, 1501, hit))
+
+    def test_lingering_damage_requires_a_live_predeath_owned_child(self):
+        for template, child, definition, duration, word in [
+            (269, 272, 711, 2.5, 10), (436, 438, 1056, .1, 0x040A),
+        ]:
+            for owner, born, destroy, marker, accepted in [
+                (1500, 1., False, definition, True), (1501, 1., False, definition, False),
+                (1500, 3., False, definition, False), (1500, 1., True, definition, False),
+                (1500, 1., False, 61, False),
+            ]:
+                rows = [(born, 0x03F2, self.spawn(child, owner))]
+                if destroy:
+                    rows.append((4., 0x040B, struct.pack(">I", 4000)))
+                rows += [(7., 0x043E, self.grant(1501, 1500, marker, duration)),
+                         (7., 0x041E, self.hit(1501, 1500, -60., word))]
+                e, r = self.evidence(template, rows)
+                self.assertEqual(e.marked_hit(r, len(r)-1, 2.), accepted)
+
+    def test_microheal_pairs_preserve_isolated_flood_detection(self):
+        for amount, expected in [(.55, True), (.825, True), (.56, False)]:
+            e, r = self.evidence(439, [(1., 0x041E, self.hit(1501, 1500, -5.5)),
+                                       (1., 0x041E, self.hit(1500, 0xffffffff, amount, 5, 0))])
+            self.assertEqual(e.paired_heal(r, 2), expected)
+        for key, value, expected in [(0x589C2E36, .5, True), (0, .5, False),
+                                     (0x589C2E36, .4, False)]:
+            rows = [(1., 0x0428, struct.pack(">IIfB", 1500, key, 12., 1)),
+                    (1., 0x041E, self.hit(1501, 1500, value, 5, 0)),
+                    (1., 0x041E, self.hit(1500, 1500, .5, 5, 0)),
+                    (1., 0x043E, self.grant(1501, 1500, 713, 2.)), (60., 0xffff, b"")]
+            result = self.audit(269, rows)
+            self.assertEqual(result["checks"]["impact_041e_no_microheal_flood"]["pass"], expected)
+
+    def test_rally_integrates_only_the_latest_active_pulse(self):
+        for template, df, seconds, distance in [(440, 1164, 7., 8.75), (440, 1165, 7., 0.),
+                                                 (439, 1164, 7., 0.), (440, 1164, 20., 0.)]:
+            rows = [(t, 0x043E, self.grant(1501, 1500, df, seconds)) for t in (1., 1.2)]
+            e, _ = self.evidence(template, rows)
+            self.assertAlmostEqual(e.action_distance(1501, 1.2, 30.), distance)
+            self.assertEqual(e.action_distance(1501, 0., 1.), 0.)
+            self.assertEqual(e.action_distance(1500, 1.2, 30.), 0.)
+
+    def test_red_mist_tail_needs_cancel_cooldown_and_exact_instance(self):
+        for cancel, key, duration, ok in [(41, 0xF3AD2EDC, 1., True), (40, 0xF3AD2EDC, 1., False),
+                                          (41, 0, 1., False), (41, 0xF3AD2EDC, 2., False)]:
+            e, _ = self.evidence(260, [
+                (1., 0x043E, self.grant(1500, 1500, 579, -1., 41)),
+                (1., 0x043E, self.grant(1500, 1500, 580, -1.)),
+                (3., 0x0445, struct.pack(">II", 1500, cancel)),
+                (3., 0x0428, struct.pack(">IIfB", 1500, key, 12., 1)),
+                (3., 0x0441, struct.pack(">IIf", 1500, 42, duration)),
+            ])
+            self.assertEqual(5 in e.tails, ok)
+
+    def test_retail_hit_renews_a_timed_self_grant(self):
+        # ff8a37e1 #5709, #5812..5815, including original record padding.
+        rows = [
+            (87.706, 0x043E, bytes.fromhex("000005dd000005dd48000000127b02b1000000000000")),
+            (88.312, 0x041E, bytes.fromhex("000005e1000005ddc2a2363800050000000000000000")),
+            (88.312, 0x0428, bytes.fromhex("000005ddb4dc2957bf8000000000")),
+            (88.312, 0x041E, bytes.fromhex("000005dd000005dd412a666600050000000000000000")),
+            (88.312, 0x0441, bytes.fromhex("000005dd0000127b410000000000")),
+        ]
+        e, _ = self.evidence(268, rows)
+        self.assertEqual(e.refreshes[689], 1)
+        for missing in (0, 1, 3):
+            e, _ = self.evidence(268, rows[:missing] + rows[missing+1:])
+            self.assertFalse(e.refreshes)
+
+    def test_earned_duration_requires_a_live_instance_and_new_award(self):
+        for df, duration, cause in [
+            (347, 4., (0x041D, struct.pack(">IfBBBx", 1500, 10., 4, 0, 1))),
+            (21, 2., (0x041E, self.hit(1501, 1500, -60.))),
+        ]:
+            for ts, owner, earned, ok in [(2., 1500, True, True), (1., 1500, True, False),
+                                          (6., 1500, True, False), (2., 1501, True, False),
+                                          (2., 1500, False, False)]:
+                change = (ts, 0x0441, struct.pack(">IIf", 1500, 42, duration))
+                e, _ = self.evidence(258, [
+                    (1., 0x043E, self.grant(1500, owner, df, duration)),
+                    (ts, 0x041E, self.hit(1501, 1500, -40.)),
+                    (ts, *cause) if earned else (ts, 0xffff, b""),
+                    change, change,
+                ])
+                self.assertEqual(e.refreshes[df], int(ok))
+
+    def test_vox_resonance_needs_the_live_wave_and_exact_target(self):
+        for owner, target, definition, ok in [(1500, 1501, 545, True), (1501, 1501, 545, False),
+                                               (1500, 1500, 545, False), (1500, 1501, 546, False)]:
+            e, r = self.evidence(258, [
+                (1., 0x0416, struct.pack(">IfffB", 1500, 10., 0., 1., 2)),
+                (1.1, 0x03F2, self.spawn(343, owner)),
+                (1.1, 0x043F, self.grant(4000, 1500, 547, -1.) + struct.pack(">H16x", 1)),
+                (1.3, 0x043E, self.grant(target, 1500, definition, 3.)),
+                (1.3, 0x041E, self.hit(1501, 1500, -100.)),
+            ])
+            e.marked_hit(r, 5, None)
+            self.assertEqual((1500, 1501, 1.3) in e.resonance, ok)
+
+    def test_short_directional_pair_requires_an_earlier_matching_arrow(self):
+        for start, pid, word, expected in [(1., 3000, 5, True), (1.05, 3000, 5, False),
+                                           (1., 3001, 5, False), (1., 3000, 1, False)]:
+            rows = [
+                (start, 0x0416, struct.pack(">IfffB", 1500, 8., 0., 0., 0)),
+                (start, 0x040F, struct.pack(">II8fHBB", 3000, 0x3E3270A0, 0., 0., 0., 1., 0.,
+                                           1., 0., 0., 52, 16, 16)),
+                (1.05, 0x0415, struct.pack(">IIB", 1500, 1501, 8)),
+                (1.05, 0x040D, struct.pack(">I8xH3B5x", 3300, 50, 16, 16, 17)),
+                (1.05, 0x041E, self.hit(1501, 1500, -130., word, 0)),
+                (1.05, 0x041E, self.hit(1501, 1500, -90.)),
+                (1.05, 0x0410, struct.pack(">I3fB", pid, 1.3, .5, .1, 1)),
+                (1.35, 0x041E, self.hit(1501, 1500, -70., 5, 0)),
+            ]
+            result = self.audit(267, rows)
+            self.assertEqual(result["checks"]["no_premature_0ms_ranged_bonus"]["pass"], expected)
+
+
+
 class TimeoutCallbackTests(unittest.TestCase):
     def test_baptiste_empowered_expiration_matches_instance(self):
         # Original ARAL 06 records 6419 and 6929, 3.93 seconds apart.
