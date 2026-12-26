@@ -403,6 +403,7 @@ impl Room {
         aral::announcements::collect_into_frames(self, &announcements, &mut seat_frames);
         stage_pre_cast_flask_energy(&events, &mut seat_frames);
         if self.world.is_5v5_enabled() {
+            stage_pre_cast_flask_barrier(&events, &mut seat_frames);
             stage_pre_level_cast_energy(&events, &mut seat_frames);
             stage_pre_level_damage(&events, &mut seat_frames);
         }
@@ -1036,7 +1037,9 @@ impl Room {
                         prior_hits,
                     )
                 {
-                    if self.world.blitz_state().is_some() {
+                    if self.world.blitz_state().is_some()
+                        || self.world.halcyon_fold_state().is_some()
+                    {
                         order_reboot_capacity(
                             &mut frame.phase4_impacts_health,
                             undead.actor,
@@ -1578,6 +1581,68 @@ fn stop_merciless_pursuit_on_arrival(
                     world.entities.position(index),
                 ),
             );
+        }
+    }
+}
+
+/// A cast can pull an impact out of phase four (e.g. Shimmer Strike's
+/// last pulse). Keep a preceding Flask grant ahead of that impact on
+/// seats that received both. The activation pulse records the balance,
+/// while the seat receives just the signed change.
+fn stage_pre_cast_flask_barrier(
+    events: &[Event],
+    frames: &mut [crate::replication::SeatTickFrame],
+) {
+    use crate::replication::messages::wire_id;
+    use halcyon_protocol::{ActorResource, ImpactBody, Opcode, ResourceChange};
+    use halcyon_sim::ItemEvent;
+
+    for (index, event) in events.iter().enumerate() {
+        let Event::Item(ItemEvent::FlaskPulse {
+            actor,
+            shields: Some(balance),
+            ..
+        }) = *event
+        else {
+            continue;
+        };
+        if balance.barrier <= 0. || !events[..index].iter().any(|e| {
+            matches!(e, Event::Item(ItemEvent::FlaskActivated { actor: id, .. }) if *id == actor)
+        }) {
+            continue;
+        }
+        let target = u32::from(wire_id(actor));
+        for frame in &mut *frames {
+            let Some(hit) = frame
+                .phase3_cast_launch
+                .iter()
+                .filter(|m| m.is(Opcode::HealthImpact))
+                .filter_map(|m| ImpactBody::read_body(&m.body).ok())
+                .find(|b| b.target == target && b.operand < 0.)
+            else {
+                continue;
+            };
+            if !events[index + 1..].iter().any(|e| {
+                matches!(e, Event::Combat(CombatEvent::Damage {
+                    source, target: victim, presentation: Some(p), ..
+                }) if *victim == actor && u32::from(wire_id(*source)) == hit.source
+                    && p.shield_before == balance && p.absorbed > 0.
+                    && p.unclamped_hp_damage + p.absorbed == -hit.operand)
+            }) {
+                continue;
+            }
+            let impacts = &mut frame.phase4_impacts_health;
+            if let Some(at) = impacts.iter().position(|m| {
+                ResourceChange::read(m).is_some_and(|c| {
+                    c.actor == target
+                        && c.resource() == ActorResource::Barrier
+                        && c.set_mode == 0
+                        && c.value > 0.
+                        && c.value <= balance.barrier
+                })
+            }) {
+                frame.phase2b_pre_cast_progress.push(impacts.remove(at));
+            }
         }
     }
 }
@@ -2394,6 +2459,44 @@ mod surrender_tail_tests {
     }
 
     #[test]
+    fn fold_reboot_keeps_the_death_and_level_award_before_the_new_health_pool() {
+        use halcyon_protocol::{ActorResource, ActorUndeadBody, LevelUpBody, ResourceChange};
+        // Fold R8, 842.20 s. The explosion kills Anka and raises the
+        // alternate pool by 181.818 HP before Alpha enters reboot.
+        let actor = 1505;
+        let lethal = Message::health_impact(actor, 1504, -622.356, 10, 1, 0);
+        let start = ActorUndeadBody { actor }.encode();
+        use halcyon_protocol::{BuffApplication, BuffDefinition, BuffPrefix};
+        let marker = BuffApplication {
+            prefix: BuffPrefix::timed_self(actor, 4823, BuffDefinition::Rebooting, 3.5),
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap();
+        let explosion = Message::health_impact(1502, actor, -425.159, 10, 1, 0);
+        let level = LevelUpBody { actor, operand: 1 }.encode_padded();
+        let pool = ResourceChange {
+            actor,
+            value: 2236.3635,
+            index: ActorResource::AlternateHp.raw(),
+            set_mode: 1,
+            flags: [1, 0],
+        }
+        .message();
+        let mut rows = [
+            lethal.clone(),
+            start.clone(),
+            marker.clone(),
+            explosion.clone(),
+            level.clone(),
+            pool.clone(),
+        ];
+        order_reboot_capacity(&mut rows, actor, 2);
+        assert_eq!(rows, [lethal, explosion, level, pool, start, marker]);
+    }
+
+    #[test]
     fn reboot_uses_the_level_earned_by_the_explosion_before_taking_damage() {
         use halcyon_protocol::{ActorResource, ActorUndeadBody, LevelUpBody, ResourceChange};
         let actor = 1503;
@@ -2963,6 +3066,88 @@ mod surrender_tail_tests {
         let actor = room.scene_views[0].mirror.get(enemy).unwrap();
         assert_eq!(actor.predicted_tick, tick + TICK_HZ);
         assert!((start.x - actor.predicted_pos.x - speed).abs() < 1e-4);
+    }
+
+    #[test]
+    fn rise_flask_precedes_only_a_later_cast_hit_that_spent_it() {
+        use halcyon_protocol::{ActorResource, ResourceChange};
+        use halcyon_sim::{
+            ActorShieldState, DamageOrigin, DamagePresentation, DamageSchool, ItemEvent, Kind,
+        };
+
+        // Rise Medium +401, tick 30658. Idris's final pulse is attached
+        // to his recast. Inara has just activated her Flask.
+        let balance = ActorShieldState {
+            barrier: 500.,
+            fortified_health: 0.,
+        };
+        let activate = Event::Item(ItemEvent::FlaskActivated {
+            actor: 3,
+            instance: 2000,
+        });
+        let pulse = Event::Item(ItemEvent::FlaskPulse {
+            actor: 3,
+            energy: 0.,
+            heal: 0.,
+            shields: Some(balance),
+        });
+        let damage = Event::Combat(CombatEvent::Damage {
+            source: 8,
+            target: 3,
+            amount: 0.,
+            hp: 1028.1321,
+            projectile: None,
+            effect: halcyon_sim::ImpactEffect::IdrisPulse,
+            presentation: Some(DamagePresentation {
+                origin: DamageOrigin::Ability,
+                school: DamageSchool::Crystal,
+                source_kind: Some(Kind::Hero),
+                basic_projectile_release_tick: None,
+                critical: false,
+                unclamped_hp_damage: 0.,
+                absorbed: 99.99466,
+                shield_before: balance,
+                shield_after: ActorShieldState {
+                    barrier: 400.00534,
+                    ..balance
+                },
+            }),
+        });
+        let grant = ResourceChange {
+            actor: 1502,
+            value: 500.,
+            index: ActorResource::Barrier.raw(),
+            set_mode: 0,
+            flags: [1, 0],
+        }
+        .message();
+        let hit = Message::health_impact(1502, 1507, -99.99466, 10, 1, 0);
+        let other = Message::health_impact(1502, 1501, -99.99466, 10, 1, 0);
+        let mut frames = [vec![hit], vec![other], vec![]].map(|phase3_cast_launch| {
+            crate::replication::SeatTickFrame {
+                phase3_cast_launch,
+                phase4_impacts_health: vec![grant.clone()],
+                ..Default::default()
+            }
+        });
+        let mut events = [activate, pulse, damage];
+        events.rotate_right(1);
+        stage_pre_cast_flask_barrier(&events, &mut frames);
+        assert!(
+            frames
+                .iter()
+                .all(|f| f.phase2b_pre_cast_progress.is_empty())
+        );
+        events.rotate_left(1);
+        stage_pre_cast_flask_barrier(&events, &mut frames);
+        assert_eq!(
+            frames[0].phase2b_pre_cast_progress,
+            std::slice::from_ref(&grant)
+        );
+        assert!(frames[0].phase4_impacts_health.is_empty());
+        for frame in &frames[1..] {
+            assert_eq!(frame.phase4_impacts_health, std::slice::from_ref(&grant));
+        }
     }
 
     #[test]
