@@ -288,6 +288,7 @@ impl Room {
         // Single-tick causally ordered FrameFlush across all 5 phases:
         // 1. Declarations & Enter-AoI -> 2. Movement & ForcedMove -> 3. Cast Start & Launch ->
         // 4. Impacts, Health & Deaths -> 5. Cleanup & Clock.
+        self.advance_unadvertised_homeguard();
         let mut seat_frames =
             self.project_replication_frames(&contacts, &actor_deltas, &team_camps, &releases);
         self.ability_wire.deferred_legacy_casts.clear();
@@ -429,6 +430,38 @@ impl Room {
                     )
                 {
                     diag.decision(&self.world.entities[seat], elapsed, cmd, result);
+                }
+            }
+        }
+    }
+
+    // Solo broadcasts bot routes even when the pad and its speed pulses
+    // are hidden. Integrate the previous leg before point_move samples the
+    // new authoritative speed, so its normal correction can bound the drift.
+    fn advance_unadvertised_homeguard(&mut self) {
+        let tick = self.world.tick;
+        if self.known_queue != Some(KnownQueue::SoloBots)
+            || !self.world.is_5v5_enabled()
+            || tick
+                < halcyon_sim::SOVEREIGNS_5V5_PREP_TICKS
+                    + halcyon_sim::map_5v5::HOMEGUARD_MATCH_START_TICKS
+        {
+            return;
+        }
+        for hero in self
+            .world
+            .entities
+            .iter()
+            .take_while(|hero| hero.kind == halcyon_sim::Kind::Hero)
+        {
+            if !hero.bot || self.world.homeguard_remaining_ticks_5v5(hero.id) == 0 {
+                continue;
+            }
+            for (seat, view) in self.scene_views.iter_mut().enumerate() {
+                if self.world.entities[seat].team != hero.team
+                    && let Some(actor) = view.mirror.get_mut(hero.id)
+                {
+                    advance_hidden_departure(actor, tick);
                 }
             }
         }
@@ -1072,6 +1105,25 @@ impl Room {
                 );
             }
         }
+    }
+}
+
+fn advance_hidden_departure(actor: &mut crate::replication::mirror::MirroredActor, tick: u64) {
+    if actor.visible
+        || actor.dead
+        || actor
+            .rise_homeguard
+            .is_some_and(|id| actor.active_buffs.get(&id).is_some_and(|end| *end > tick))
+    {
+        return;
+    }
+    let speed = actor.effective_speed();
+    if let Some(route) = &mut actor.active_move
+        && speed > 0.
+        && route.speed > speed
+    {
+        route.speed = speed;
+        actor.advance_prediction(tick);
     }
 }
 
@@ -1789,6 +1841,76 @@ mod surrender_tail_tests {
                 .resource(),
             ActorResource::Hp
         );
+    }
+
+    #[test]
+    fn hidden_homeguard_does_not_accelerate_an_unbuffed_mirror() {
+        use crate::replication::{messages, mirror::ClientActorMirror};
+        let world = halcyon_sim::World::new(7, 10);
+        let hero = world.entities.view(0);
+        let mut body = messages::hero_spawn_body(Some(&world), hero, &[], None);
+        body.slot = 14;
+        body.move_speed = 4.2;
+        body.hp = 500.;
+        let start = Position {
+            x: body.position[0],
+            y: body.position[2],
+        };
+        let goal = Position {
+            x: start.x + 50.,
+            ..start
+        };
+        for granted in [false, true] {
+            let mut view = ClientActorMirror::default();
+            view.observe_declaration(&body.encode(), 0, false);
+            let speed = view.get(1).unwrap().effective_speed();
+            assert!(speed > 0.);
+            view.record_move_issued(1, goal, None, speed + 2., 0);
+            let actor = view.get_mut(1).unwrap();
+            if granted {
+                actor.rise_homeguard = Some(17);
+                actor.active_buffs.insert(17, 5 * TICK_HZ);
+            }
+            advance_hidden_departure(actor, TICK_HZ);
+            actor.advance_prediction(TICK_HZ);
+            let expected = speed + if granted { 2. } else { 0. };
+            assert!((actor.predicted_pos.x - start.x - expected).abs() < 1e-4);
+        }
+    }
+
+    #[tokio::test]
+    async fn hidden_homeguard_tracks_enemy_bots_beyond_the_connected_seats() {
+        let (_rooms, _id, shared, _rx, _opening) =
+            crate::protocol_invariants_tests::confirm_solo_roster(
+                "5v5_bots_solo",
+                None,
+                None,
+                None,
+            );
+        let mut room = shared.lock().unwrap();
+        assert_eq!(room.seats.len(), 1);
+        room.world.tick = halcyon_sim::SOVEREIGNS_5V5_PREP_TICKS
+            + halcyon_sim::map_5v5::HOMEGUARD_MATCH_START_TICKS;
+        room.tick();
+        let enemy = room.world.entities[5].id;
+        assert!(room.world.homeguard_remaining_ticks_5v5(enemy) > 0);
+        let tick = room.world.tick;
+        let mirror = &mut room.scene_views[0].mirror;
+        let actor = mirror.get_mut(enemy).unwrap();
+        actor.visible = false;
+        actor.rise_homeguard = None;
+        let speed = actor.effective_speed();
+        let start = actor.predicted_pos;
+        let goal = Position {
+            x: start.x - 30.,
+            ..start
+        };
+        mirror.record_move_issued(enemy, goal, None, speed + 2., tick);
+        room.world.tick += TICK_HZ;
+        room.advance_unadvertised_homeguard();
+        let actor = room.scene_views[0].mirror.get(enemy).unwrap();
+        assert_eq!(actor.predicted_tick, tick + TICK_HZ);
+        assert!((start.x - actor.predicted_pos.x - speed).abs() < 1e-4);
     }
 
     #[test]
