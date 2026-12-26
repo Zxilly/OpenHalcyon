@@ -146,6 +146,60 @@ async fn rise_debits_add_up_to_the_energy_every_hero_spends() {
     assert!(paid > 60, "only {paid} paid casts");
 }
 
+// The client clamps each credit at its maximum, so a charge the simulation takes
+// before its 041D goes out loses the regeneration that lands in between.
+#[tokio::test]
+async fn rise_client_energy_follows_casts_that_play_on_release() {
+    let mut paid = 0;
+    for (hero, slot) in [
+        (EntityTemplate::Lorelai, AbilitySlot::A),
+        (EntityTemplate::Lorelai, AbilitySlot::B),
+        (EntityTemplate::Lorelai, AbilitySlot::C),
+        (EntityTemplate::Lyra, AbilitySlot::A),
+        (EntityTemplate::Lyra, AbilitySlot::C),
+    ] {
+        // Move the cast across the regeneration interval.
+        for offset in 0..TICK_HZ as usize {
+            let (shared, mut owner, mut ally, _enemy) =
+                setup_5v5_room_with_two_peers(hero.as_raw(), 244, 243);
+            let mut room = shared.lock().unwrap();
+            room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+            tick_peers(&mut room, &mut owner, &mut ally, offset + 1);
+            let caster = room.world.entities[0].id;
+            let near = room.world.entities.position(5);
+            let max = room.world.entities.max_energy(0);
+            let mut client = room.world.entities.energy(0);
+            assert_eq!(client, max);
+            let accepted = [
+                CastTarget::Point(near),
+                CastTarget::Entity(caster),
+                CastTarget::SelfCast,
+            ]
+            .into_iter()
+            .any(|target| {
+                room.world
+                    .command(caster, halcyon_sim::Command::Cast { slot, target })
+                    .is_ok()
+            });
+            assert!(accepted, "{hero:?} {slot:?}");
+            for tick in 0..40 {
+                let [sent, _] = tick_peers(&mut room, &mut owner, &mut ally, 1);
+                for (_, mode, value) in energy_changes(&sent) {
+                    assert_eq!(mode, 0);
+                    paid += usize::from(value < 0.);
+                    client = (client + value).clamp(0., max);
+                }
+                let server = room.world.entities.energy(0);
+                assert!(
+                    (client - server).abs() < 0.01,
+                    "{hero:?} {slot:?} offset {offset} tick {tick}: client {client}, server {server}"
+                );
+            }
+        }
+    }
+    assert!(paid >= 5 * TICK_HZ as usize, "only {paid} paid casts");
+}
+
 fn balance(initial: f32, messages: &[Message]) -> f32 {
     energy_changes(messages)
         .into_iter()
@@ -174,12 +228,15 @@ async fn rise_regen_credits_only_the_tick_after_spending_at_full_energy() {
 }
 
 #[tokio::test]
-async fn rise_seek_during_a_prepaid_windup_matches_uninterrupted_energy() {
+async fn rise_seek_during_a_paid_windup_matches_uninterrupted_energy() {
     use crate::transport::recording::keyframe::Snapshot;
     use halcyon_protocol::HeroSpawnBody;
     // Celeste can still be in the command queue when a chunk begins.
-    // Lorelai spends several ticks waiting for the release projection.
-    for (hero, elapsed) in [(EntityTemplate::Celeste, 0), (EntityTemplate::Lorelai, 1)] {
+    // Lorelai spends several ticks in her windup and pays on release.
+    for (hero, elapsed, prepaid) in [
+        (EntityTemplate::Celeste, 0, true),
+        (EntityTemplate::Lorelai, 1, false),
+    ] {
         let (shared, mut owner, mut ally, _enemy) =
             setup_5v5_room_with_two_peers(hero.as_raw(), 244, 243);
         let mut room = shared.lock().unwrap();
@@ -188,7 +245,7 @@ async fn rise_seek_during_a_prepaid_windup_matches_uninterrupted_energy() {
         let aim = room.world.entities.position(5);
         mage_cast(&mut room, AbilitySlot::A, CastTarget::Point(aim));
         let [before, _] = tick_peers(&mut room, &mut owner, &mut ally, elapsed);
-        assert!(room.world.entities.energy(0) < initial);
+        assert_eq!(room.world.entities.energy(0) < initial, prepaid);
         assert!(
             energy_changes(&before).is_empty(),
             "{:?}",
@@ -206,11 +263,12 @@ async fn rise_seek_during_a_prepaid_windup_matches_uninterrupted_energy() {
         let live = balance(balance(initial, &before), &after);
         assert_eq!(balance(checkpoint.energy, &after), live);
         assert_eq!(live, room.world.entities.energy(0));
+        assert!(live < initial);
     }
 }
 
 #[tokio::test]
-async fn blackclaw_stomp_settles_lyras_debit_without_a_cancel_animation() {
+async fn blackclaw_stomp_interrupts_lyra_before_she_pays_or_plays() {
     let (shared, mut owner, mut ally, _enemy) =
         setup_5v5_room_with_two_peers(EntityTemplate::Lyra.as_raw(), 244, 243);
     let mut room = shared.lock().unwrap();
@@ -232,10 +290,9 @@ async fn blackclaw_stomp_settles_lyras_debit_without_a_cancel_animation() {
             ..pit
         }),
     );
-    let cost = before - room.world.entities.energy(0);
-    assert!(cost > 0.);
     tick_peers(&mut room, &mut owner, &mut ally, 1);
-    assert_eq!(room.ability_wire.deferred_energy(actor), cost);
+    assert_eq!(room.world.entities.energy(0), before);
+    assert_eq!(room.ability_wire.deferred_energy(actor), 0.);
     room.world
         .entities
         .set_order(index, halcyon_sim::Command::Attack(actor));
@@ -249,8 +306,9 @@ async fn blackclaw_stomp_settles_lyras_debit_without_a_cancel_animation() {
                 .iter()
                 .any(|m| is_play(m) || m.is(Opcode::CancelAbility))
         );
-        assert_eq!(balance(before, &messages), before - cost);
+        assert_eq!(balance(before, &messages), before);
     }
+    assert_eq!(room.world.entities.energy(0), before);
 }
 
 #[tokio::test]

@@ -334,6 +334,12 @@ impl Room<'_> {
             && matches!(policy.route, Route::Kit)
             && crate::heroes::kits::kit_spec(hero)
                 .is_some_and(|kit| kit.resource == ResourceKind::Energy)
+            // These play on release, so they pay there too. Paying earlier lets
+            // a client at full energy clamp the regeneration in between.
+            && !matches!(
+                (template, slot),
+                (Some(Hero::Lorelai), _) | (Some(Hero::Lyra), A | C)
+            )
         {
             policy.debit = DebitAt::Start;
         }
