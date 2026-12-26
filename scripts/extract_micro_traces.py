@@ -36,6 +36,7 @@ ARAL_2F70 = "20260404_200352_2f7085e8/packets.bin"
 RISE = "vgr_decoded.jsonl"
 
 ENTITY_SPAWN = 0x03F2
+MOVE_TO = 0x03F8
 STOP_ACTOR = 0x03FB
 AUTO_ACTOR_BOUNCE = 0x0402
 AUTO_MOVE_TO = 0x0403
@@ -117,6 +118,10 @@ PROJECTILE_OPERAND_OFFSET = 12
 POINT_PROJECTILE_OPERAND_OFFSET = 24
 DIRECTED_PROJECTILE_OPERAND_OFFSET = 40
 POINT_PROJECTILE_Y_OFFSET = 12
+POINT_PLAY_COORDINATES_OFFSET = 4
+CORRECTION_COORDINATES_OFFSET = 4
+MOVE_DESTINATION_OFFSET = 1
+KARAS_RETREAT_SLOT = 0x14  # 8454884c, row 23917
 POINT_PLAY_Y_OFFSET = 8
 POINT_PLAY_SELECTOR_OFFSET = 16
 TARGET_PLAY_SELECTOR_OFFSET = 8
@@ -215,6 +220,7 @@ class Slice(NamedTuple):
     check_impact_flags: bool = False
     check_cast_fields: bool = False
     stack_definition: int | None = None
+    respawn_pulses: bool = False
 
 
 def state(**changes) -> dict:
@@ -264,7 +270,8 @@ def structure_bounty(name: str, capture: str, rows: tuple[int, int], actor: int,
 def assisted_kill(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str,
                   level: int, target: int, victim: str, ally: int, second: int | None = None,
                   *, first_blood: bool = False, last_hits: int = 0,
-                  prior_victim: str | None = None, prior_deaths: int = 0) -> Slice:
+                  prior_victim: str | None = None, prior_deaths: int = 0,
+                  double_kill: bool = False, subject_died: bool = False) -> Slice:
     counters = (GOLD, KILLS, DEATHS, ASSISTS, ASSIST_STREAK)
     if prior_victim or prior_deaths:
         counters += (TOTAL_CS,)
@@ -272,6 +279,8 @@ def assisted_kill(name: str, capture: str, rows: tuple[int, int], actor: int, he
                  (ACTOR_DEATH, APPLY_BUFF_COMPACT, MODIFY_ATTRIBUTE, MODIFY_RESOURCE),
                  "aral", hero, level, state(position=[0., 0.], target_hero=victim, target_position=[1.5, 0.],
                                             first_blood_taken=not first_blood and not prior_deaths,
+                                            **({"prior_double_kill": True} if double_kill else {}),
+                                            **({"subject_died": True} if subject_died else {}),
                                             **({"target_deaths": prior_deaths} if prior_deaths else {}),
                                             **({"prior_victim": prior_victim} if prior_victim else {}),
                                             **({"target_last_hits": last_hits} if last_hits else {})),
@@ -304,6 +313,14 @@ def respawn(name: str, capture: str, row: int, actor: int, hero: str, level: int
                  bind_instances=frozenset({251, 174, 173}), check_grant_durations=True, check_grant_stacks=True)
 
 
+def respawn_run(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str, level: int,
+                viewer: str) -> Slice:
+    """The opening recharge carries seven stacks. Each speed pulse allocates a fresh handle."""
+    spec = respawn(name, capture, rows[0], actor, hero, level, viewer)
+    definitions = frozenset({251, 174, 173, 253})
+    return spec._replace(rows=rows, step_ticks=41, buffs=definitions, bind_instances=definitions, respawn_pulses=True)
+
+
 def stun_sweep(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str, level: int,
                target: int, victim: str, items: list[int], target_items: list[int], action: dict,
                viewer: str, **setup) -> Slice:
@@ -318,13 +335,13 @@ def stun_sweep(name: str, capture: str, rows: tuple[int, int], actor: int, hero:
 
 def shop_pair(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str, level: int,
               viewer: str, items: list[int], purchases: tuple[int, int], grants: tuple[int, ...] = (),
-              *, upgrade: bool = False) -> Slice:
+              *, upgrade: bool = False, balance: int = 5000) -> Slice:
     ops = (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, ITEM_GRANT)
     if upgrade:
         ops += (CONSUME_ITEM,)
     if grants:
         ops += (APPLY_BUFF_COMPACT,)
-    return Slice(name, capture, rows, actor, ops, "aral", hero, level, state(gold=5000, items=items),
+    return Slice(name, capture, rows, actor, ops, "aral", hero, level, state(gold=balance, items=items),
                  {"kind": "buy_pair", "first": purchases[0], "second": purchases[1]}, 8, viewer=viewer,
                  buffs=frozenset(grants), bind_instances=frozenset(grants), check_grant_durations=True,
                  resources=frozenset({(GOLD, -1)}), check_delta_bits=True, check_item_instances=True)
@@ -2632,6 +2649,111 @@ SLICES = (
     respawn("aral_caine_respawn", ARAL_2BEC, 22800, 1503, "Caine", 7, "teammate"),
     respawn("aral_yates_respawn", ARAL_2BEC, 25637, 1504, "Yates", 6, "teammate"),
     respawn("aral_gwen_respawn", ARAL_2F70, 33208, 1503, "Gwen", 7, "enemy"),
+    # Karas starts a basic on 1501, then orders a retreat on the arming tick.
+    Slice("aral_fish_food_karas", ARAL_8454, (23760, 23938), 1502,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT, ENTITY_SPAWN,
+           PLAY_TARGET_ABILITY, MOVE_TO, CANCEL_ABILITY), "aral", "Lorelai", 6,
+          state(position=[8.756533, -0.6884417], child_template=410, items=[505, 461], target_hero="Karas",
+                target_position=[2.118542, -0.60309416], target_items=[459, 460, 477, 463, 509, 467]),
+          {"kind": "fish_food_interrupt", "move_row": 23917}, 17, viewer="teammate", target=1504,
+          target_opcodes=(PLAY_TARGET_ABILITY, MOVE_TO, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT, CANCEL_ABILITY),
+          bind_instances=frozenset({61, 66, 949, 22}), resources=frozenset({(ENERGY, -1)}),
+          exact_resources=(ENERGY,), check_delta_bits=True, check_cast_fields=True, check_grant_durations=True),
+    # Native interrupt groups include every learned, passive and item selector.
+    stun_sweep("aral_varya_interrupts_idris", ARAL, (5757, 5779), 1504, "Varya", 4,
+               1500, "Idris", [512, 459, 472, 477], [477, 459, 459, 459, 459, 494],
+               {"kind": "cast_point_ability", "slot": 0, "rank": 3, "x": 10., "z": 0.}, "enemy", talent_slot=0, talent_level=20),
+    stun_sweep("aral_varya_interrupts_alpha", ARAL, (12468, 12483), 1504, "Varya", 5,
+               1501, "Alpha", [512, 459, 472, 477], [505, 500],
+               {"kind": "cast_point_ability", "slot": 0, "rank": 3, "x": 10., "z": 0.}, "enemy", talent_slot=0, talent_level=20),
+    Slice("aral_bloodsong_interrupts_ringo_lance", ARAL_B98D, (14759, 14788), 1504,
+          (APPLY_BUFF_COMPACT, MOVE_TO_CORRECTION, CANCEL_ABILITY), "aral", "Glaive", 6,
+          state(position=[0., 0.], items=[505, 500], talent_slot=1, target_hero="Ringo", target_position=[2., 0.],
+                target2_hero="Lance", target2_position=[-2., 0.], target_items=[472, 500, 458, 460, 517],
+                target2_items=[505, 500]),
+          {"kind": "cast_glaive_bloodsong_with_stack"}, 25, viewer="teammate", target=1505, second_target=1501,
+          target_opcodes=(APPLY_BUFF_COMPACT, MOVE_TO_CORRECTION, CANCEL_ABILITY),
+          buffs=frozenset({22}), bind_instances=frozenset({22}), check_grant_durations=True, check_cast_fields=True),
+    stun_sweep("aral_glaive_interrupts_inara", ARAL_B98D, (15516, 15532), 1504, "Glaive", 6,
+               1503, "Inara", [505, 500], [490, 459, 459], {"kind": "cast_glaive_afterburn_punt"}, "teammate"),
+    stun_sweep("aral_ylva_first_tether_skye", ARAL_2F70, (8144, 8163), 1504, "Ylva", 4,
+               1502, "Skye", [461, 458, 518, 469], [512, 475],
+               {"kind": "cast_ylva_tether_release", "rank": 1}, "teammate", talent_slot=2),
+    stun_sweep("aral_lorelai_interrupts_ardan", ARAL_8454, (64888, 64904), 1502, "Lorelai", 9,
+               1500, "Ardan", [505, 461], [458, 458, 504, 501, 469, 464, 482, 487, 478, 485, 501],
+               {"kind": "cast_point_ability", "slot": 0, "rank": 2, "x": 4., "z": 0.}, "teammate"),
+    structure_bounty("aral_ardan_outer_unlock", ARAL_8454, (64394, 64401), 1500, "Ardan", 11,
+                     0, (1504, 1505), 2015, 2014, 0),
+    assisted_kill("aral_idris_second_lyra", ARAL, (55471, 55483), 1500, "Idris", 9,
+                  1502, "Lyra", 1501, prior_deaths=1, last_hits=4),
+    assisted_kill("aral_celeste_revenge_ylva", ARAL_8033, (42636, 42649), 1502, "Celeste", 9,
+                  1503, "Ylva", 1500, double_kill=True, prior_victim="subject"),
+    assisted_kill("aral_rona_second_blackfeather", ARAL_8454, (81184, 81198), 1501, "Hero016", 12,
+                  1505, "Blackfeather", 1503, subject_died=True, prior_deaths=1, last_hits=4),
+    assisted_kill("aral_ringo_revenge_ardan", ARAL_8454, (98025, 98041), 1503, "Ringo", 12,
+                  1500, "Ardan", 1501, double_kill=True, prior_victim="subject", last_hits=6),
+    assisted_kill("aral_skaarf_ylva_split_caine", ARAL_2BEC, (27323, 27335), 1501, "Hero010", 7,
+                  1503, "Caine", 1505, double_kill=True, prior_victim="ally", last_hits=1),
+    assisted_kill("aral_ylva_revenge_caine", ARAL_2BEC, (45336, 45358), 1505, "Ylva", 8,
+                  1503, "Caine", 1501, 1502, double_kill=True, prior_victim="subject", last_hits=10),
+    shop_pair("aral_lyra_eye_current", ARAL, (43877, 44229), 1502, "Lyra", 8,
+              "enemy", [538, 462, 472, 473], (523, 509), (336, 337, 296), upgrade=True, balance=6000),
+    shop_pair("aral_alpha_opening_lifesteal", ARAL, (3847, 3872), 1501, "Alpha", 4,
+              "teammate", [], (505, 500), (327, 325, 329)),
+    shop_pair("aral_celeste_battery_boots", ARAL_8033, (2310, 2353), 1502, "Celeste", 4,
+              "enemy", [512, 459], (472, 477), (274,)),
+    shop_pair("aral_caine_boots_weapon", ARAL_8033, (2682, 2764), 1500, "Caine", 4,
+              "enemy", [], (477, 505), (274,)),
+    shop_pair("aral_ringo_travel_void_battery", ARAL_B98D, (25096, 25501), 1505, "Ringo", 7,
+              "enemy", [472, 500, 458, 460, 517, 464, 463], (478, 474), (275, 273), upgrade=True),
+    shop_pair("aral_ringo_shooter_minions_foot", ARAL_B98D, (2623, 2720), 1505, "Ringo", 4,
+              "enemy", [472, 500, 458], (460, 517), (304,)),
+    shop_pair("aral_amael_boots_oakheart", ARAL_B98D, (4181, 4263), 1500, "Amael", 4,
+              "teammate", [458, 499, 460], (477, 467), (274,)),
+    shop_pair("aral_karas_boots_salvo", ARAL_8454, (3831, 3860), 1504, "Karas", 4,
+              "enemy", [459, 460], (477, 463), (274,), upgrade=True),
+    shop_pair("aral_blackfeather_shooter_salvo", ARAL_8454, (9557, 9861), 1505, "Blackfeather", 4,
+              "enemy", [505, 500], (460, 463), upgrade=True),
+    shop_pair("aral_ardan_double_component", ARAL_8454, (47500, 47663), 1500, "Ardan", 10,
+              "enemy", [458, 458, 504, 501, 469], (464, 482), (264, 330, 332), upgrade=True, balance=6000),
+    shop_pair("aral_rona_late_defense", ARAL_8454, (62158, 62198), 1501, "Hero016", 12,
+              "teammate", [513, 477, 475, 519, 479], (507, 533), (257, 258, 351, 300)),
+    shop_pair("aral_saw_sins_blade", ARAL_36D9, (20626, 20723), 1505, "SAW", 6,
+              "teammate", [505, 500, 479], (461, 458)),
+    shop_pair("aral_blackfeather_double_upgrade", ARAL_2F70, (4213, 4264), 1501, "Blackfeather", 4,
+              "enemy", [459, 459, 477], (462, 512), upgrade=True),
+    shop_pair("aral_idris_boots_salvo", ARAL_2F70, (3012, 3028), 1505, "Idris", 4,
+              "teammate", [459, 460], (477, 463), (274,), upgrade=True),
+    Slice("rise_solo_tony_second_jawbreaker", RISE, (24495, 24693), 1521,
+          (MODIFY_RESOURCE, LEVEL_UP, MODIFY_ATTRIBUTE, GRANT_ABILITY), "rise5v5_solo", "Tony", 1,
+          state(xp=67.5), {"kind": "grant_xp", "amount": 0.6, "learn": 0}, 1,
+          check_delta_bits=True, resources=frozenset({(XP, 1)}), exact_resources=(XP,)),
+    respawn_run("aral_idris_return", ARAL, (32118, 32522), 1500, "Idris", 7, "subject"),
+    respawn_run("aral_lorelai_return", ARAL, (78991, 79429), 1503, "Lorelai", 9, "teammate"),
+    respawn_run("aral_ringo_return", ARAL_8454, (47644, 47880), 1503, "Ringo", 10, "teammate"),
+    respawn_run("aral_krul_return", ARAL_36D9, (18473, 18815), 1501, "Hero009", 5, "teammate"),
+    respawn_run("aral_caine_return", ARAL_2BEC, (31213, 31698), 1503, "Caine", 8, "teammate"),
+    respawn_run("aral_skye_return", ARAL_2F70, (22227, 22518), 1502, "Skye", 6, "subject"),
+    flask_pulses("aral_caine_mask_flask", ARAL_8033, (14258, 14367), 1500, "Caine", 5, "enemy",
+                 [477, 505, 499, 473]),
+    flask_pulses("aral_amael_lifespring_flask", ARAL_B98D, (9708, 9795), 1500, "Amael", 4, "teammate",
+                 [458, 499, 460, 477, 467, 504]),
+    flask_pulses("aral_ringo_chargers_flask", ARAL_8454, (14397, 14479), 1503, "Ringo", 6, "teammate",
+                 [490, 459, 459]),
+    flask_pulses("aral_varya_chronograph_flask", ARAL_2BEC, (16758, 16887), 1502, "Varya", 5, "enemy",
+                 [512, 475, 460]),
+    flask_pulses("aral_blackfeather_prism_flask", ARAL_2F70, (9755, 9908), 1501, "Blackfeather", 4, "enemy",
+                 [459, 459, 477, 462, 512]),
+    flask_pulses("aral_gwen_battery_flask", ARAL_2F70, (27296, 27373), 1503, "Gwen", 7, "enemy", [512, 462, 472]),
+    Slice("aral_lance_opening_reveal", ARAL, (5201, 5347), 1500,
+          (MODIFY_VISIBILITY,), "aral", "Idris", 4, state(target_hero="Lance"),
+          {"kind": "reenter_sight"}, 1, target=1505, target_opcodes=(MODIFY_VISIBILITY,)),
+    Slice("aral_celeste_reveal_after_kill", ARAL_8033, (19389, 19496), 1503,
+          (MODIFY_VISIBILITY,), "aral", "Ylva", 6, state(target_hero="Celeste"),
+          {"kind": "reenter_sight"}, 1, target=1502, target_opcodes=(MODIFY_VISIBILITY,)),
+    Slice("aral_ylva_opening_reveal", ARAL_2F70, (5777, 5890), 1502,
+          (MODIFY_VISIBILITY,), "aral", "Skye", 4, state(target_hero="Ylva"),
+          {"kind": "reenter_sight"}, 1, target=1504, target_opcodes=(MODIFY_VISIBILITY,)),
 )
 
 
@@ -2948,6 +3070,11 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
         if (opcode == HEALTH_IMPACT and spec.impact_presentation is not None
                 and struct.unpack_from(">H", body, IMPACT_PRESENTATION_OFFSET)[0] != spec.impact_presentation):
             continue
+        if opcode == MOVE_TO:
+            # This packet identifies its actor by the receiving seat's slot.
+            if body[0] != KARAS_RETREAT_SLOT:
+                continue
+            actor = spec.target
         role = actor_role(spec, opcode, actor, body, directed_projectiles, orbit_children, zones, children)
         if role is None:
             continue
@@ -2958,6 +3085,9 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
             check_target_play=spec.check_cast_fields,
             check_impact_words=spec.check_impact_words or spec.exact_impacts,
         )
+        if opcode in (MOVE_TO, MOVE_TO_CORRECTION) and spec.action["kind"] == "fish_food_interrupt":
+            offset = MOVE_DESTINATION_OFFSET if opcode == MOVE_TO else CORRECTION_COORDINATES_OFFSET
+            matcher = {"kind": "coordinates", "bits": list(struct.unpack_from(">II", body, offset))}
         if opcode == CANCEL_ABILITY and spec.check_cast_fields:
             reference, shared, item = struct.unpack_from(">IBB", body, CANCEL_REFERENCE_OFFSET)
             matcher = {"kind": "cancel_ability", "reference": reference, "cancel_shared": shared, "is_item": item}
@@ -2988,6 +3118,11 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
             continue
         if (spec.reveal_after is not None and opcode in BUFF_GRANTS and matcher["definition"] == REVEALED
                 and prior != (spec.reveal_after, actor)):
+            continue
+        # After the three opening grants, base-shop range (174) is
+        # re-evaluated independently of the seven public speed pulses.
+        if (spec.respawn_pulses and row > spec.rows[0] + 3
+                and matcher.get("definition") == 174):
             continue
         if matcher["kind"] == "buff" and spec.buffs is not None and matcher["definition"] not in spec.buffs:
             continue
@@ -3043,6 +3178,18 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
 
 
 def build(path: Path, spec: Slice, names: dict[int, str]) -> dict:
+    action = spec.action.copy()
+    if action["kind"] == "fish_food_interrupt":
+        row = action.pop("move_row")
+        _, move = next(read_rows(path, row, row))
+        opcode, seat, x, z = struct.unpack_from(">HBff", move)
+        if (opcode, seat) != (MOVE_TO, KARAS_RETREAT_SLOT):
+            raise CaptureError(f"{spec.id}: expected Karas MoveTo at {row}")
+        action["destination"] = [x, z]
+        _, play = next(read_rows(path, spec.rows[0] + 1, spec.rows[0] + 1))
+        if struct.unpack_from(">HI", play) != (PLAY_POINT_ABILITY, spec.actor):
+            raise CaptureError(f"{spec.id}: missing Fish Food cast")
+        action["coordinates"] = list(struct.unpack_from(">fff", play, OPCODE_WIDTH + POINT_PLAY_COORDINATES_OFFSET))
     return {
         "id": spec.id,
         "source_capture": spec.capture,
@@ -3052,7 +3199,7 @@ def build(path: Path, spec: Slice, names: dict[int, str]) -> dict:
         "viewer": spec.viewer,
         "level": spec.level,
         "pre_state": spec.pre_state,
-        "action": spec.action,
+        "action": action,
         "step_ticks": spec.step_ticks,
         "expected_sequence": expected_sequence(path, spec, names),
         "forbidden_opcodes": [{"opcode": names[code], "definition": buff} for code, buff in spec.forbidden],

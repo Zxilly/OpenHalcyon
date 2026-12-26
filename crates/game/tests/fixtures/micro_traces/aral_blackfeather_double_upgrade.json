@@ -1,0 +1,152 @@
+{
+  "id": "aral_blackfeather_double_upgrade",
+  "source_capture": "20260404_200352_2f7085e8/packets.bin",
+  "source_lines": [
+    4213,
+    4264
+  ],
+  "mode": "aral",
+  "subject_hero": "Blackfeather",
+  "viewer": "enemy",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": 5000,
+    "position": null,
+    "items": [
+      459,
+      459,
+      477
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "buy_pair",
+    "first": 462,
+    "second": 512
+  },
+  "step_ticks": 8,
+  "expected_sequence": [
+    {
+      "opcode": "ActionBuyItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 462
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": -1,
+        "exact_delta": -350.0
+      },
+      "delta_bits": 3283025920
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 5,
+        "layer": 1,
+        "exact_delta": -15.0
+      },
+      "delta_bits": 3245342720
+    },
+    {
+      "opcode": "ActionConsumeItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      },
+      "item_instance": 2002
+    },
+    {
+      "opcode": "ActionGrantItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 462
+      },
+      "item_instance": 2005
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 5,
+        "layer": 1,
+        "exact_delta": 30.0
+      },
+      "delta_bits": 1106247680
+    },
+    {
+      "opcode": "ActionBuyItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 512
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": -1,
+        "exact_delta": -750.0
+      },
+      "delta_bits": 3292233728
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 5,
+        "layer": 1,
+        "exact_delta": -15.0
+      },
+      "delta_bits": 3245342720
+    },
+    {
+      "opcode": "ActionConsumeItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      },
+      "item_instance": 2003
+    },
+    {
+      "opcode": "ActionGrantItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 512
+      },
+      "item_instance": 2006
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 5,
+        "layer": 1,
+        "exact_delta": 45.0
+      },
+      "delta_bits": 1110704128
+    }
+  ],
+  "forbidden_opcodes": []
+}

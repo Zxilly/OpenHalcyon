@@ -191,6 +191,35 @@ pub(crate) fn finish(
     grants: &mut Grants,
 ) {
     dragon_breath(room, seat, batch, grants);
+    // 8454884c #23917..24. A remote MoveTo was already delivered between
+    // ticks. If stunned before taking a step, the client needs both the
+    // route's origin and the interrupt's own correction.
+    for index in (0..batch.len().saturating_sub(1)).rev() {
+        if let Some((actor, _, definition)) = buff_grant_key(&batch[index])
+            && definition == Def::Stunned.as_raw()
+            && batch[index + 1].is(Opcode::MoveToCorrection)
+            && let Ok(anchor) = halcyon_protocol::PositionBody::read_body(&batch[index + 1].body)
+            && anchor.actor == actor
+            && let Some(hero) = room
+                .world
+                .entities
+                .iter()
+                .take(room.seats.len())
+                .find(|hero| u32::from(wire_id(hero.id)) == actor)
+            && let Some(route) = room.scene_views[seat]
+                .mirror
+                .get(hero.id)
+                .and_then(|m| m.active_move.as_ref())
+            && route.target.is_none()
+            && route.tick + 1 == room.world.tick
+            && !room.scene_views[seat]
+                .mirror
+                .in_forced_move(hero.id, room.world.tick)
+            && !batch[..index].contains(&batch[index + 1])
+        {
+            batch.insert(index, batch[index + 1].clone());
+        }
+    }
     if !batch.iter().any(|m| {
         matches!(
             m.known_opcode(),

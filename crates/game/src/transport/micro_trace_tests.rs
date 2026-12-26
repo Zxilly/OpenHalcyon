@@ -272,6 +272,10 @@ struct MicroPreState {
     #[serde(default)]
     first_blood_taken: bool,
     prior_victim: Option<PriorVictim>,
+    #[serde(default)]
+    prior_double_kill: bool,
+    #[serde(default)]
+    subject_died: bool,
     /// Optional ARAL talent slot (0 = Rare, 1 = Epic, 2 = Legendary) equipped before the action.
     #[serde(default)]
     talent_slot: Option<u8>,
@@ -291,6 +295,10 @@ enum PriorVictim {
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum MicroAction {
+    FishFoodInterrupt {
+        coordinates: [f32; 3],
+        destination: [f32; 2],
+    },
     BuyItem {
         item_id: u32,
     },
@@ -624,6 +632,9 @@ enum PacketConstraint {
         value: f32,
         mode: u8,
     },
+    Coordinates {
+        bits: [u32; 2],
+    },
     TargetPlay {
         selector: u8,
     },
@@ -735,6 +746,9 @@ enum PacketDetail {
         value: f32,
         mode: u8,
     },
+    Coordinates {
+        bits: [u32; 2],
+    },
     TargetPlay {
         selector: u8,
     },
@@ -812,6 +826,9 @@ impl PacketConstraint {
         };
         match (self, detail) {
             (Self::Any, _) => true,
+            (Self::Coordinates { bits }, PacketDetail::Coordinates { bits: actual }) => {
+                bits == actual
+            }
             (
                 Self::ResourceReset { resource },
                 PacketDetail::Resource {
@@ -1113,6 +1130,7 @@ fn check(fixture: &MicroTraceFixture, actual: &[ActualPacket]) -> Result<(), Str
 
 /// A second client in the same room.
 struct Observer {
+    seat: usize,
     rx: mpsc::Receiver<Delivery>,
 }
 
@@ -1137,7 +1155,7 @@ impl Observer {
             room.scene_views[seat].accept_guard_links(&opening);
         }
         room.world_connected(seat, channel);
-        Self { rx }
+        Self { seat, rx }
     }
 
     fn drain(&mut self) -> Vec<Message> {
@@ -1330,6 +1348,20 @@ impl Replay {
         for _ in 0..state.target_last_hits {
             self.victim_last_hit();
         }
+        if state.prior_double_kill || state.subject_died {
+            let casualty = if state.subject_died {
+                SUBJECT_SEAT
+            } else {
+                TEAMMATE2_SEAT
+            };
+            self.spend_first_blood(casualty, state.prior_double_kill);
+            for _ in 0..RESPAWN_LIMIT_TICKS {
+                if self.client.room.lock().unwrap().world.entities.hp(casualty) > 0. {
+                    break;
+                }
+                self.client.step(&[]);
+            }
+        }
         if state.first_blood_taken {
             let casualty = match state.prior_victim {
                 Some(PriorVictim::Subject) => SUBJECT_SEAT,
@@ -1360,6 +1392,11 @@ impl Replay {
                     .unwrap();
             }
             assert_eq!(room.world.entities.level(self.subject_seat), fixture.level);
+        }
+        if matches!(fixture.action, MicroAction::FishFoodInterrupt { .. }) {
+            // The room drops movement requests during the opening countdown.
+            let mut room = self.client.room.lock().unwrap();
+            room.world.tick = room.world.tick.max(halcyon_sim::ARAL_PREP_TICKS);
         }
         for (seat, actor, items) in [
             (TARGET_SEAT, self.target, &state.target_items),
@@ -1402,6 +1439,7 @@ impl Replay {
             });
         }
         let learned = match fixture.action {
+            MicroAction::FishFoodInterrupt { .. } => Some((0, 2)),
             MicroAction::RedMist { rank, .. } => Some((2, rank)),
             MicroAction::Skedaddle => Some((1, 1)),
             MicroAction::SkyeVolleyThenStrike { .. } => {
@@ -1595,6 +1633,15 @@ impl Replay {
                     Position {
                         x: origin.x + 2.,
                         y: origin.y,
+                    },
+                );
+            }
+            if matches!(fixture.action, MicroAction::FishFoodInterrupt { .. }) {
+                entities.set_position(
+                    TEAMMATE_SEAT,
+                    Position {
+                        x: 6.3878684,
+                        y: 2.050536,
                     },
                 );
             }
@@ -2575,6 +2622,15 @@ impl Replay {
                     .set_hp(target, hp);
             }
         }
+        if matches!(fixture.action, MicroAction::FishFoodInterrupt { .. }) {
+            self.client.step(&[]);
+            self.client
+                .room
+                .lock()
+                .unwrap()
+                .attack_swing_parity
+                .insert(self.target, true);
+        }
         if state.alternate_swing {
             self.client
                 .room
@@ -3350,6 +3406,12 @@ impl Replay {
         let action = fixture.action;
         let mut start = self.client.history.len();
         match action {
+            MicroAction::FishFoodInterrupt {
+                coordinates: [x, height, y],
+                ..
+            } => {
+                self.request_point_cast_at(AbilitySlot::A, Position { x, y }, height);
+            }
             MicroAction::BuyItem { item_id } => {
                 self.buy(item_id);
             }
@@ -3964,7 +4026,14 @@ impl Replay {
             } else {
                 decode(message, &mut self.definitions)
             };
-            let actor = if let Some(template) = self.child_template
+            let actor = if message.is(Opcode::MoveTo) {
+                let route = halcyon_protocol::MoveToBody::read_body(&message.body).unwrap();
+                let seat = self.observer.as_ref().map_or(self.subject_seat, |o| o.seat);
+                let room = self.client.room.lock().unwrap();
+                room.scene_views[seat]
+                    .registered(self.target, route.selector)
+                    .then_some(u32::from(wire_id(self.target)))
+            } else if let Some(template) = self.child_template
                 && message.is(Opcode::EntitySpawn)
                 && word(&message.body, 0)
                     .is_some_and(|id| id == template || self.second_child_template == Some(id))
@@ -4060,6 +4129,16 @@ fn decode(message: &Message, definitions: &mut BTreeMap<u32, u16>) -> PacketDeta
     let body = &message.body;
     let detail =
         match message.known_opcode() {
+            Some(Opcode::MoveTo) => halcyon_protocol::MoveToBody::read_body(body).ok().map(|p| {
+                PacketDetail::Coordinates {
+                    bits: [p.x.to_bits(), p.y.to_bits()],
+                }
+            }),
+            Some(Opcode::MoveToCorrection) => halcyon_protocol::PositionBody::read_body(body)
+                .ok()
+                .map(|p| PacketDetail::Coordinates {
+                    bits: [p.x.to_bits(), p.y.to_bits()],
+                }),
             Some(Opcode::ModifyActorResource) => {
                 ResourceChange::read(message).map(|change| PacketDetail::Resource {
                     resource: change.index,
@@ -4242,10 +4321,35 @@ fn load(id: &str) -> MicroTraceFixture {
 
 fn run_action(fixture: &MicroTraceFixture) -> (Replay, usize) {
     let mut replay = Replay::open(fixture);
+    let _target_client = matches!(fixture.action, MicroAction::FishFoodInterrupt { .. })
+        .then(|| Observer::join(&replay.client, TARGET_SEAT));
     replay.prepare(fixture);
     let start = replay.act(fixture);
     for tick in 1..fixture.step_ticks {
-        if fixture.pre_state.attack_after_ticks == Some(tick) {
+        if let MicroAction::FishFoodInterrupt {
+            destination: [x, y],
+            ..
+        } = fixture.action
+        {
+            match tick {
+                10 => replay
+                    .client
+                    .step(&[(replay.target, Command::Attack(replay.ally))]),
+                16 => {
+                    let request = halcyon_protocol::MovePointRequestBody { x, y }.encode_padded();
+                    let ack = replay
+                        .client
+                        .room
+                        .lock()
+                        .unwrap()
+                        .receive(TARGET_SEAT, 0, request)
+                        .unwrap();
+                    assert!(ack.iter().any(|m| m.is(Opcode::MoveTo)));
+                    replay.client.step(&[]);
+                }
+                _ => replay.client.step(&[]),
+            }
+        } else if fixture.pre_state.attack_after_ticks == Some(tick) {
             replay.command(Command::Attack(replay.target));
         } else if let Some(turn) = fixture
             .pre_state
@@ -9366,4 +9470,331 @@ async fn micro_trace_aral_yates_respawn() {
 #[tokio::test]
 async fn micro_trace_aral_gwen_respawn() {
     assert_micro_trace("aral_gwen_respawn");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_fish_food_karas() {
+    let id = "aral_fish_food_karas";
+    assert_stun_interrupts(id, 14);
+    let fixture = load(id);
+    let (mut replay, _) = run_action(&fixture);
+    let slot = replay.client.room.lock().unwrap().scene_views[TEAMMATE_SEAT]
+        .slot(replay.target)
+        .unwrap();
+    let karas = u32::from(wire_id(replay.target));
+    let batch = replay.observer.as_mut().unwrap().drain();
+    let mut sequence = Vec::new();
+    for m in batch {
+        match m.known_opcode() {
+            Some(Opcode::MoveTo) => {
+                let route = halcyon_protocol::MoveToBody::read_body(&m.body).unwrap();
+                if route.selector == slot {
+                    assert_eq!(
+                        [route.x.to_bits(), route.y.to_bits()],
+                        [0xc083_7235, 0xc016_163f]
+                    );
+                    sequence.push(Opcode::MoveTo);
+                }
+            }
+            Some(Opcode::PlayTargetAbility) if word(&m.body, 0) == Some(karas) => {
+                let play = PlayTargetAbilityBody::read_exact_or_padded(&m.body).unwrap();
+                assert_eq!(
+                    (play.target, play.selector),
+                    (u32::from(wire_id(replay.ally)), 9)
+                );
+                sequence.push(Opcode::PlayTargetAbility);
+            }
+            Some(Opcode::MoveToCorrection) if word(&m.body, 0) == Some(karas) => {
+                sequence.push(Opcode::MoveToCorrection)
+            }
+            Some(Opcode::ApplyBuffCompact)
+                if word(&m.body, 0) == Some(karas)
+                    && half(&m.body, BUFF_DEFINITION_OFFSET) == Some(STUNNED_BUFF) =>
+            {
+                assert_eq!(
+                    word(&m.body, BUFF_SOURCE_OFFSET),
+                    Some(u32::from(wire_id(replay.subject)))
+                );
+                sequence.push(Opcode::ApplyBuffCompact);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        sequence,
+        [
+            Opcode::PlayTargetAbility,
+            Opcode::MoveToCorrection,
+            Opcode::MoveTo,
+            Opcode::MoveToCorrection,
+            Opcode::ApplyBuffCompact,
+            Opcode::MoveToCorrection
+        ]
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_interrupts_idris() {
+    assert_stun_interrupts("aral_varya_interrupts_idris", 21);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_interrupts_alpha() {
+    assert_stun_interrupts("aral_varya_interrupts_alpha", 14);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_bloodsong_interrupts_ringo_lance() {
+    let packets = checked_replay("aral_bloodsong_interrupts_ringo_lance");
+    let victims: Vec<_> = packets
+        .iter()
+        .filter(|p| p.opcode == Opcode::CancelAbility)
+        .map(|p| p.actor)
+        .collect();
+    assert_eq!(
+        victims,
+        [
+            [ActorRoleOnWire::Target; 13],
+            [ActorRoleOnWire::Target2; 13]
+        ]
+        .concat()
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_glaive_interrupts_inara() {
+    assert_stun_interrupts("aral_glaive_interrupts_inara", 15);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_first_tether_skye() {
+    assert_stun_interrupts("aral_ylva_first_tether_skye", 18);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_interrupts_ardan() {
+    assert_stun_interrupts("aral_lorelai_interrupts_ardan", 15);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_outer_unlock() {
+    assert_micro_trace("aral_ardan_outer_unlock");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_second_lyra() {
+    assert_micro_trace("aral_idris_second_lyra");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_revenge_ylva() {
+    assert_micro_trace("aral_celeste_revenge_ylva");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_second_blackfeather() {
+    assert_micro_trace("aral_rona_second_blackfeather");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_revenge_ardan() {
+    assert_micro_trace("aral_ringo_revenge_ardan");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_ylva_split_caine() {
+    assert_micro_trace("aral_skaarf_ylva_split_caine");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_revenge_caine() {
+    assert_micro_trace("aral_ylva_revenge_caine");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_eye_current() {
+    assert_micro_trace("aral_lyra_eye_current");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_opening_lifesteal() {
+    assert_micro_trace("aral_alpha_opening_lifesteal");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_battery_boots() {
+    assert_micro_trace("aral_celeste_battery_boots");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_boots_weapon() {
+    assert_micro_trace("aral_caine_boots_weapon");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_travel_void_battery() {
+    assert_micro_trace("aral_ringo_travel_void_battery");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_shooter_minions_foot() {
+    assert_micro_trace("aral_ringo_shooter_minions_foot");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_boots_oakheart() {
+    assert_micro_trace("aral_amael_boots_oakheart");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_boots_salvo() {
+    assert_micro_trace("aral_karas_boots_salvo");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_shooter_salvo() {
+    assert_micro_trace("aral_blackfeather_shooter_salvo");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_double_component() {
+    assert_micro_trace("aral_ardan_double_component");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_late_defense() {
+    assert_micro_trace("aral_rona_late_defense");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_saw_sins_blade() {
+    assert_micro_trace("aral_saw_sins_blade");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_double_upgrade() {
+    assert_micro_trace("aral_blackfeather_double_upgrade");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_boots_salvo() {
+    assert_micro_trace("aral_idris_boots_salvo");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_tony_second_jawbreaker() {
+    assert_micro_trace("rise_solo_tony_second_jawbreaker");
+}
+
+fn assert_respawn_pulses(id: &str) {
+    let packets = checked_replay(id);
+    let start = packets
+        .iter()
+        .position(|p| p.actor == ActorRoleOnWire::Subject && p.opcode == Opcode::ActorRespawn)
+        .unwrap();
+    let pulses: Vec<_> = packets[start..]
+        .iter()
+        .filter(|p| {
+            p.actor == ActorRoleOnWire::Subject
+                && p.opcode == Opcode::ApplyBuffCompact
+                && p.detail
+                    == PacketDetail::Buff {
+                        definition: Some(253),
+                    }
+        })
+        .collect();
+    assert_eq!(pulses.len(), 7);
+    for pulse in pulses {
+        assert_eq!(
+            (pulse.buff_source, pulse.duration_bits),
+            (Some(u32::from(wire_id(1))), Some(0x4500))
+        );
+    }
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_return() {
+    assert_respawn_pulses("aral_idris_return");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_return() {
+    assert_respawn_pulses("aral_lorelai_return");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_return() {
+    assert_respawn_pulses("aral_ringo_return");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_krul_return() {
+    assert_respawn_pulses("aral_krul_return");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_return() {
+    assert_respawn_pulses("aral_caine_return");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skye_return() {
+    assert_respawn_pulses("aral_skye_return");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_mask_flask() {
+    assert_micro_trace("aral_caine_mask_flask");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_lifespring_flask() {
+    assert_micro_trace("aral_amael_lifespring_flask");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_chargers_flask() {
+    assert_micro_trace("aral_ringo_chargers_flask");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_chronograph_flask() {
+    assert_micro_trace("aral_varya_chronograph_flask");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_prism_flask() {
+    assert_micro_trace("aral_blackfeather_prism_flask");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_battery_flask() {
+    assert_micro_trace("aral_gwen_battery_flask");
+}
+
+fn assert_reentry(id: &str) {
+    let states: Vec<_> = checked_replay(id)
+        .into_iter()
+        .filter(|p| p.actor == ActorRoleOnWire::Target && p.opcode == Opcode::ModifyVisibility)
+        .map(|p| p.detail)
+        .collect();
+    assert_eq!(
+        states,
+        [1, 0, 1].map(|state| PacketDetail::Visibility { state })
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_opening_reveal() {
+    assert_reentry("aral_lance_opening_reveal");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_reveal_after_kill() {
+    assert_reentry("aral_celeste_reveal_after_kill");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_opening_reveal() {
+    assert_reentry("aral_ylva_opening_reveal");
 }
