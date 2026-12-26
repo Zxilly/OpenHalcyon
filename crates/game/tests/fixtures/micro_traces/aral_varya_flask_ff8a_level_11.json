@@ -1,0 +1,114 @@
+{
+  "id": "aral_varya_flask_ff8a_level_11",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    89473,
+    89841
+  ],
+  "mode": "aral",
+  "subject_hero": "Varya",
+  "viewer": "enemy",
+  "level": 11,
+  "pre_state": {
+    "hp": 300.0,
+    "energy": 100.0,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      512,
+      459,
+      472,
+      477,
+      465,
+      509,
+      474,
+      511,
+      459,
+      459
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "subject_seat": 0
+  },
+  "action": {
+    "kind": "activate_item",
+    "item_id": 2000
+  },
+  "step_ticks": 24,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "untargeted_activation"
+      },
+      "item_instance": 2000
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 259
+      },
+      "duration_bits": 17664,
+      "capture_instance": 15146
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 4,
+        "sign": 1,
+        "exact_delta": 465.0
+      },
+      "delta_bits": 1139310592
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": 27.000001907348633,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": 27.000001907348633,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": 27.000001907348633,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

@@ -253,6 +253,7 @@ struct MicroPreState {
     active_buffs: Vec<u16>,
     #[serde(default)]
     target_items: Vec<u32>,
+    target_consumed_infusion: Option<u32>,
     #[serde(default)]
     target2_items: Vec<u32>,
     #[serde(default)]
@@ -1445,6 +1446,26 @@ impl Replay {
                 self.client
                     .step(&[(actor, Command::Buy(BasicItem::from_template(item).unwrap()))]);
             }
+        }
+        if let Some(instance) = state.target_consumed_infusion {
+            let shared = self.client.room.clone();
+            let held = || {
+                let room = shared.lock().unwrap();
+                room.world.entities[TARGET_SEAT]
+                    .inventory
+                    .iter()
+                    .find(|held| held.instance == instance)
+                    .map(|held| held.kind)
+            };
+            assert_eq!(held(), Some(BasicItem::CrystalInfusion));
+            self.client.step(&[(
+                self.target,
+                Command::ActivateItem {
+                    instance,
+                    target: halcyon_sim::ItemTarget::SelfCast,
+                },
+            )]);
+            assert_eq!(held(), None);
         }
         for &item in &state.items {
             self.grant_gold(u32::MAX / 2);
@@ -10218,4 +10239,344 @@ async fn micro_trace_aral_ylva_public_shop_2bec() {
 #[tokio::test]
 async fn micro_trace_aral_blackfeather_public_shop_2f70() {
     assert_public_shop("aral_blackfeather_public_shop_2f70", 9085);
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_varya_lane_payout() {
+    assert_micro_trace("rise_solo_varya_lane_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_inara_lane_payout() {
+    assert_micro_trace("rise_solo_inara_lane_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_lane_payout() {
+    assert_micro_trace("aral_alpha_lane_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_lane_payout() {
+    assert_micro_trace("aral_lance_lane_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_lane_payout() {
+    assert_micro_trace("aral_lyra_lane_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_lane_payout() {
+    assert_micro_trace("aral_varya_lane_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_lane_payout() {
+    assert_micro_trace("aral_ylva_lane_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_reim_lane_payout() {
+    assert_micro_trace("aral_reim_lane_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_lane_payout() {
+    assert_micro_trace("aral_celeste_lane_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_lane_payout() {
+    assert_micro_trace("aral_caine_lane_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_glaive_lane_payout() {
+    assert_micro_trace("aral_glaive_lane_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_lane_payout() {
+    assert_micro_trace("aral_ringo_lane_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_lane_payout() {
+    assert_micro_trace("aral_rona_lane_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_lane_payout() {
+    assert_micro_trace("aral_karas_lane_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_lane_payout() {
+    assert_micro_trace("aral_ardan_lane_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_lane_payout() {
+    assert_micro_trace("aral_skaarf_lane_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_lane_payout() {
+    assert_micro_trace("aral_blackfeather_lane_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_flask_ff8a_level_8() {
+    assert_micro_trace("aral_lance_flask_ff8a_level_8");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_flask_ff8a_level_9() {
+    assert_micro_trace("aral_varya_flask_ff8a_level_9");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_flask_ff8a_level_10() {
+    assert_micro_trace("aral_lyra_flask_ff8a_level_10");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_flask_ff8a_level_11() {
+    assert_micro_trace("aral_lance_flask_ff8a_level_11");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_flask_ff8a_level_11() {
+    assert_micro_trace("aral_idris_flask_ff8a_level_11");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_flask_ff8a_level_11() {
+    assert_micro_trace("aral_varya_flask_ff8a_level_11");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_flask_8033_level_8() {
+    assert_micro_trace("aral_celeste_flask_8033_level_8");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_flask_8033_level_8() {
+    assert_micro_trace("aral_caine_flask_8033_level_8");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_flask_8454_level_8() {
+    assert_micro_trace("aral_ardan_flask_8454_level_8");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_flask_8454_level_8() {
+    assert_micro_trace("aral_ringo_flask_8454_level_8");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_flask_8454_level_10() {
+    assert_micro_trace("aral_karas_flask_8454_level_10");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_flask_8454_level_10() {
+    assert_micro_trace("aral_ardan_flask_8454_level_10");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_flask_8454_level_10() {
+    assert_micro_trace("aral_ringo_flask_8454_level_10");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_flask_8454_level_12() {
+    assert_micro_trace("aral_ardan_flask_8454_level_12");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_flask_8454_level_12() {
+    assert_micro_trace("aral_ringo_flask_8454_level_12");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_flask_2bec_level_9() {
+    assert_micro_trace("aral_skaarf_flask_2bec_level_9");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_flask_2bec_level_9() {
+    assert_micro_trace("aral_ylva_flask_2bec_level_9");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_flask_2bec_level_8() {
+    assert_micro_trace("aral_varya_flask_2bec_level_8");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_flask_2f70_level_9() {
+    assert_micro_trace("aral_blackfeather_flask_2f70_level_9");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_battery_boots() {
+    assert_micro_trace("aral_varya_battery_boots");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_twin_bits() {
+    assert_micro_trace("aral_varya_twin_bits");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_lifesteal() {
+    assert_micro_trace("aral_ylva_lifesteal");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_opening_pair() {
+    assert_micro_trace("aral_amael_opening_pair");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_battery_mask() {
+    assert_micro_trace("aral_ringo_battery_mask");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_glaive_lifesteal() {
+    assert_micro_trace("aral_glaive_lifesteal");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_inara_opening_pair() {
+    assert_micro_trace("aral_inara_opening_pair");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_banner_boots() {
+    assert_micro_trace("aral_rona_banner_boots");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_opening_pair() {
+    assert_micro_trace("aral_karas_opening_pair");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_opening_upgrades() {
+    assert_micro_trace("aral_ardan_opening_upgrades");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_opening_pair() {
+    assert_micro_trace("aral_caine_opening_pair");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_yates_twin_blades() {
+    assert_micro_trace("aral_yates_twin_blades");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_battery() {
+    assert_micro_trace("aral_skaarf_battery");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_boots_battery() {
+    assert_micro_trace("aral_varya_boots_battery");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_opening_pair() {
+    assert_micro_trace("aral_idris_opening_pair");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_opening_defense() {
+    assert_micro_trace("aral_ylva_opening_defense");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_opening_pair() {
+    assert_micro_trace("aral_gwen_opening_pair");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_twin_bits() {
+    assert_micro_trace("aral_blackfeather_twin_bits");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_stuns_idris_bit() {
+    assert_stun_interrupts("aral_varya_stuns_idris_bit", 20);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_stuns_alpha_mask() {
+    assert_stun_interrupts("aral_varya_stuns_alpha_mask", 14);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_stuns_idris_salvo() {
+    assert_stun_interrupts("aral_varya_stuns_idris_salvo", 20);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_stuns_reim() {
+    assert_stun_interrupts("aral_amael_stuns_reim", 13);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_glaive_stuns_inara() {
+    assert_stun_interrupts("aral_glaive_stuns_inara", 15);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_magnus_stuns_saw() {
+    assert_stun_interrupts("aral_magnus_stuns_saw", 14);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_stuns_caine() {
+    assert_stun_interrupts("aral_varya_stuns_caine", 15);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_stuns_caine_infusion() {
+    assert_stun_interrupts("aral_varya_stuns_caine_infusion", 15);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_bloodsong_second_ringo_lance() {
+    assert_micro_trace("aral_bloodsong_second_ringo_lance");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_lance_varya_finish_alpha() {
+    assert_micro_trace("aral_lyra_lance_varya_finish_alpha");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_ends_idris_run() {
+    assert_micro_trace("aral_lance_ends_idris_run");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_reappears() {
+    assert_reentry("aral_lyra_reappears");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_reappears() {
+    assert_reentry("aral_ylva_reappears");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_reappears() {
+    assert_reentry("aral_blackfeather_reappears");
 }
