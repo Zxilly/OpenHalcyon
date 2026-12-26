@@ -261,6 +261,15 @@ impl Cast {
                 hero_wire::baptiste::cast(source, origin, &mut room.ability_wire, &mut batch);
             }
             Cue::Karas => {
+                // 8454884c #5468..71 and #18211..15. A moving Devil's
+                // Dust also corrects the stop position before playing.
+                if matches!(slot, AbilitySlot::A | AbilitySlot::C) {
+                    let start = batch.len();
+                    let at = hero_wire::field::stop_for_cast(room, index, &mut batch);
+                    if slot == AbilitySlot::C && batch.len() > start {
+                        batch.push(Message::position(wire_id(source), at.x, at.y));
+                    }
+                }
                 batch.push(play);
                 hero_wire::karas::cast(
                     &mut room.ability_wire,
@@ -340,6 +349,66 @@ mod tests {
     use crate::abilities::tests::aral_streams;
     use halcyon_protocol::{BuffDefinition, Fields};
     use halcyon_sim::{CombatEvent, Command, Position};
+
+    #[tokio::test]
+    async fn karas_gust_and_devils_dust_stop_only_a_walking_caster_before_play() {
+        for (slot, cost) in [(AbilitySlot::A, 65.), (AbilitySlot::C, 120.)] {
+            for walking in [true, false] {
+                let (_rooms, shared, caster, mut streams) = aral_streams(Hero::Karas);
+                let mut room = shared.lock().unwrap();
+                room.world.use_aral_lane().unwrap();
+                room.world.set_external_bot_driver(true);
+                room.world.tick = 30 * halcyon_sim::TICK_HZ;
+                room.world
+                    .entities
+                    .set_position(0, Position { x: 0., y: 4. });
+                let aim = Position { x: 7., y: 4. };
+                if walking {
+                    room.world.command(1, Command::MoveTo(aim)).unwrap();
+                    room.world.step();
+                    room.world.command(1, Command::Stop).unwrap();
+                }
+                room.world.step();
+                room.scene_views[0].declarations(&[caster]);
+                room.visible[0].insert(1);
+                energy::publish(
+                    &mut room,
+                    &CombatEvent::CastReleased {
+                        source: 1,
+                        slot,
+                        target: CastTarget::Point(aim),
+                        energy_spent: Some(cost),
+                    }
+                    .into(),
+                );
+                let batch = streams[0].try_recv().unwrap().into_records();
+                assert_eq!(batch[0], energy::payment(1, cost));
+                let mut expected = vec![];
+                if walking {
+                    expected.push(Opcode::StopActor);
+                    if slot == AbilitySlot::C {
+                        expected.push(Opcode::MoveToCorrection);
+                    }
+                }
+                expected.extend([
+                    Opcode::PlayPointAbility,
+                    Opcode::MoveToCorrection,
+                    Opcode::ApplyBuffCompact,
+                ]);
+                if slot == AbilitySlot::C {
+                    expected.push(Opcode::ApplyBuffCompact);
+                }
+                expected.push(Opcode::ApplyBuffCompact);
+                assert_eq!(
+                    batch[1..]
+                        .iter()
+                        .map(|m| m.known_opcode().unwrap())
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+            }
+        }
+    }
 
     #[tokio::test]
     async fn immediate_goop_pays_before_stopping_a_walk_and_anchors_after_play() {
