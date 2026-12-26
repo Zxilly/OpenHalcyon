@@ -835,6 +835,8 @@ pub(crate) struct MirroredActor {
     // Pursuit can advertise only the armed attack, without its speed grant.
     pursuit_until: u64,
     pursuit_extra_distance: f32,
+    // First short leg out of the fountain, as seen without local Homeguard.
+    departure_walk: Option<Position>,
     pub(crate) inventory_instances: halcyon_protocol::ItemStacks,
     pub(crate) shields: ActorShieldState,
     /// Shield balance after every wire record so far. Frame assembly advances
@@ -1050,6 +1052,10 @@ impl MirroredActor {
         }
         let step = speed * (dt_ticks as f32 / TICK_HZ as f32);
         let next = advance_towards(self.predicted_pos, active.destination, step);
+        if let Some(origin) = self.departure_walk {
+            let ordinary = self.effective_speed().max(0.) * dt_ticks as f32 / TICK_HZ as f32;
+            self.departure_walk = Some(advance_towards(origin, active.destination, ordinary));
+        }
         if tick < self.pursuit_until {
             // Bound the gap to a viewer advancing solely on the advertised
             // walk speed. A short waypoint cannot consume the whole step.
@@ -1310,6 +1316,7 @@ impl ClientActorMirror {
                 flat_decay_active: false,
                 pursuit_until: 0,
                 pursuit_extra_distance: 0.,
+                departure_walk: None,
                 inventory_instances: Default::default(),
                 shields: ActorShieldState::default(),
                 hp_shields: ActorShieldState::default(),
@@ -1558,6 +1565,9 @@ impl ClientActorMirror {
                     }
                     actor.last_corr_tick = Some(tick);
                     actor.pursuit_extra_distance = 0.;
+                    if actor.departure_walk.is_some() {
+                        actor.departure_walk = Some(pos);
+                    }
                     actor.pending_release_position = false;
                 }
             }
@@ -2496,21 +2506,7 @@ impl ClientActorMirror {
             LIVE_SPEED_PCT_EPSILON
         };
 
-        if (mirrored.move_speed_flat - desired_flat).abs() > flat_eps {
-            let delta_flat = desired_flat - mirrored.move_speed_flat;
-            out.push(
-                AttributeChange {
-                    actor: u32::from(wire),
-                    source: u32::MAX,
-                    value: delta_flat,
-                    index: MOVE_SPEED_ATTRIBUTE_INDEX,
-                    layer: MOVE_SPEED_FLAT_LAYER,
-                    set_mode: 0,
-                }
-                .message(),
-            );
-            mirrored.move_speed_flat = desired_flat;
-        }
+        Self::sync_flat(mirrored, wire, desired_flat, flat_eps, out);
         if !world.actor_has_pace(index) {
             Self::sync_pct(mirrored, wire, desired_pct, pct_eps, out);
         }
@@ -2660,6 +2656,40 @@ impl ClientActorMirror {
         }
     }
 
+    fn sync_flat(
+        mirrored: &mut MirroredActor,
+        wire: u16,
+        desired_flat: f32,
+        flat_eps: f32,
+        out: &mut Batch,
+    ) {
+        if (mirrored.move_speed_flat - desired_flat).abs() > flat_eps {
+            let delta_flat = desired_flat - mirrored.move_speed_flat;
+            // A purchase can add boot speed while an existing boost is
+            // already capped. Make room before applying the positive delta
+            // so every intermediate StatBlock value stays within the cap.
+            let adjustment =
+                AttributeChange::flat_move_speed(u32::from(wire), delta_flat).message();
+            if delta_flat < 0.
+                && mirrored.effective_speed() > MoveSpeedSnapshot::MAX_HERO_SPEED
+                && let Some(index) = out.iter().position(|message| {
+                    AttributeChange::read(message).is_some_and(|a| {
+                        a.actor == u32::from(wire)
+                            && a.index == MOVE_SPEED_ATTRIBUTE_INDEX
+                            && a.layer == MOVE_SPEED_FLAT_LAYER
+                            && a.set_mode == 0
+                            && a.value > 0.
+                    })
+                })
+            {
+                out.insert(index, adjustment);
+            } else {
+                out.push(adjustment);
+            }
+            mirrored.move_speed_flat = desired_flat;
+        }
+    }
+
     fn sync_pct(
         mirrored: &mut MirroredActor,
         wire: u16,
@@ -2737,7 +2767,12 @@ impl ClientActorMirror {
             && mirrored.active_move.is_some()
             && mirrored.pursuit_extra_distance
                 >= PROTECTIVE_CORRECTION_MAX_DIST - PROTECTIVE_CORRECTION_MIN_DIST;
-        if error < PROTECTIVE_CORRECTION_MIN_DIST && !pursuit_anchor {
+        let departure_anchor = mirrored.active_move.is_some()
+            && mirrored.departure_walk.is_some_and(|walk| {
+                (walk.x - authoritative.x).hypot(walk.y - authoritative.y)
+                    >= PROTECTIVE_CORRECTION_MIN_DIST
+            });
+        if error < PROTECTIVE_CORRECTION_MIN_DIST && !pursuit_anchor && !departure_anchor {
             return false;
         }
         // Avoid firing a reversal 0x042E within 0.20s of an explicit 0x03FB stop
@@ -2781,6 +2816,9 @@ impl ClientActorMirror {
         mirrored.predicted_tick = tick;
         mirrored.last_corr_tick = Some(tick);
         mirrored.pursuit_extra_distance = 0.;
+        if mirrored.departure_walk.is_some() {
+            mirrored.departure_walk = Some(authoritative);
+        }
         true
     }
 
@@ -2882,6 +2920,23 @@ impl ClientActorMirror {
                 mirrored.move_speed_base = speed;
             }
             mirrored.advance_prediction(tick);
+            // Rise d8f6ff75: Gwen reaches the fountain corner in less
+            // than a second. A receiver advancing at StatBlock speed is
+            // already two units behind at the turn. Bound both predictions
+            // on this first leg, retaining the normal correction throttle.
+            mirrored.departure_walk = (mirrored.active_move.is_none()
+                && target.is_none()
+                && speed > mirrored.effective_speed()
+                && (destination.x - mirrored.predicted_pos.x)
+                    .hypot(destination.y - mirrored.predicted_pos.y)
+                    <= speed
+                && mirrored.rise_homeguard.is_some_and(|id| {
+                    mirrored
+                        .active_buffs
+                        .get(&id)
+                        .is_some_and(|end| *end > tick)
+                }))
+            .then_some(mirrored.predicted_pos);
             mirrored.pursuit_restart = (target.is_some()
                 && mirrored.active_move.is_none()
                 && mirrored.last_stop_tick.is_some_and(|stop| tick > stop + 1))
@@ -3056,6 +3111,73 @@ mod tests {
         }
         assert!(out.is_empty());
         assert!((mirror.get(1).unwrap().predicted_pos.x - pos.x).abs() < 1e-4);
+    }
+
+    #[test]
+    fn homeguard_departure_bounds_the_first_turn_for_both_walk_speeds() {
+        let mut mirror = ClientActorMirror::default();
+        let mut spawn = HeroSpawnBody::new(242, 0, 1500, 4, 16);
+        spawn.position = [0.; 3];
+        spawn.move_speed = 3.65;
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        let actor = mirror.get_mut(1).unwrap();
+        actor.rise_homeguard = Some(17);
+        actor.active_buffs.insert(17, 5 * TICK_HZ);
+        let goal = Position { x: 4.75, y: 0. };
+        let speed = spawn.move_speed + 2.;
+        mirror.record_move_issued(1, goal, None, speed, 0);
+        let mut walk = Position::default();
+        let mut out = Vec::new();
+        for tick in 1..=17 {
+            walk = advance_towards(walk, goal, spawn.move_speed / TICK_HZ as f32);
+            let pos = Position {
+                x: (speed * tick as f32 / TICK_HZ as f32).min(goal.x),
+                y: 0.,
+            };
+            assert!((pos.x - walk.x).hypot(pos.y - walk.y) < 1.);
+            if mirror.protective_position_sync(1, pos, unexpected_elevation, tick, &mut out) {
+                walk = pos;
+            }
+        }
+        assert_eq!(out.len(), 2);
+        mirror.record_move_issued(1, Position { x: 24., y: 4. }, None, speed, 18);
+        assert!(mirror.get(1).unwrap().departure_walk.is_none());
+    }
+
+    #[test]
+    fn capped_walk_debits_the_old_bonus_before_adding_boot_speed() {
+        let mut spawn = HeroSpawnBody::new(242, 0, 1500, 4, 16);
+        spawn.move_speed = 4.;
+        let capped_bonus = MoveSpeedSnapshot::MAX_HERO_SPEED - spawn.move_speed;
+        spawn.move_speed_bonus = capped_bonus;
+        spawn.move_speed_pct = 0.;
+        let mut mirror = ClientActorMirror::default();
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        assert_eq!(
+            mirror.get(1).unwrap().effective_speed(),
+            MoveSpeedSnapshot::MAX_HERO_SPEED
+        );
+        let mut out = vec![AttributeChange::flat_move_speed(spawn.actor, 0.3).message()];
+        mirror.observe_sent(&out[0], 1);
+        ClientActorMirror::sync_flat(
+            mirror.get_mut(1).unwrap(),
+            wire_id(1),
+            capped_bonus,
+            LIVE_SPEED_FLAT_EPSILON,
+            &mut out,
+        );
+        let mut flat = capped_bonus;
+        assert_eq!(out.len(), 2);
+        for row in out {
+            flat += AttributeChange::read(&row).unwrap().value;
+            assert!(spawn.move_speed + flat <= MoveSpeedSnapshot::MAX_HERO_SPEED);
+        }
+        assert!(
+            (spawn.move_speed + flat - mirror.get(1).unwrap().effective_speed()).abs() < 1e-5,
+            "replayed {}, mirror {}",
+            spawn.move_speed + flat,
+            mirror.get(1).unwrap().effective_speed()
+        );
     }
 
     #[test]
