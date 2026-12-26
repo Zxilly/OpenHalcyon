@@ -67,6 +67,17 @@ class LivingBladeTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertFalse(self.confirms(**change))
 
+    def test_moving_target_enters_the_blade_between_two_pre_walk_samples(self):
+        e = LandingEvidence({1501: {"template": ISHTAR}}, lambda t: round(t*20), 20)
+        e.cast(1501, 1., 0)
+        e.sweep(1501, 1., struct.pack(
+            ">II8fHBB", 3138, 0, 0., 0., 0., 1., 0., 1., 0., 24., 205, 17, 17))
+        e.detonate(3138, 1.35, struct.pack(">I3fB", 3138, 8., 0., 0., 1))
+        e.hit(1501, 1504, 1.25, 10, 1, (6.2, 0.))
+        for before, now, expected in [(6.7, 6.45, True), (6.5, 6.25, False), (8.1, 7.9, False)]:
+            e.blade_steps[1501, 1504, 25] = (before, 0.), (now, 0.)
+            self.assertEqual(e.confirms(1501, 1504, 1.25, 95, 1), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

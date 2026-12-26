@@ -69,6 +69,7 @@ class LandingEvidence:
         self.basics = defaultdict(list)
         self.riders = set()
         self.positions = {}
+        self.blade_steps = {}
         self.previous = None
 
     def cast(self, actor, time, selector):
@@ -188,9 +189,12 @@ class LandingEvidence:
         return landed == [tick]
 
     def blade(self, actor, target, tick):
-        position = self.positions.get((target, tick))
-        if position is None:
+        contact = self.positions.get((target, tick))
+        if contact is None:
             return False
+        # A moving victim can enter a blade's swept area between two
+        # ticks. Test each front against the victim at that step.
+        previous, position = self.blade_steps.get((actor, target, tick), (contact, contact))
         step = BLADE_SPEED / self.hz
         for sweep in self.sweeps[actor]:
             ends = self.ends.get(sweep.pid, ())
@@ -200,7 +204,7 @@ class LandingEvidence:
             if not sweep.tick < tick <= end:
                 continue
 
-            def touches(length):
+            def touches(length, position):
                 length = min(length, math.dist(sweep.origin, point))
                 along = sum((p - o) * d for p, o, d in zip(position, sweep.origin, sweep.direction))
                 along = min(max(along, 0.0), length)
@@ -208,6 +212,6 @@ class LandingEvidence:
                 return math.dist(closest, position) <= BLADE_REACH
 
             front = step * (tick - sweep.tick)
-            if touches(front) and not touches(front - step):
+            if touches(front, position) and not touches(front - step, previous):
                 return True
         return False

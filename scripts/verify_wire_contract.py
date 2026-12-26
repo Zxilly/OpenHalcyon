@@ -107,7 +107,7 @@ from rise_entities import (
     NEUTRAL_DRAGON_SPAWN_S,
     RISE_BASE_SHOPS, RISE_RIVER_OPEN_S, RISE_RIVER_SHOPS, RISE_STATIC_ACTORS, spawn_problem,
 )
-from wire_landings import GUST, KARAS, LandingEvidence
+from wire_landings import GUST, ISHTAR, KARAS, LandingEvidence
 from wire_piercing import PiercingEvidence
 
 
@@ -154,6 +154,7 @@ OP_RESPAWN_TIMER = 0x0433
 OP_LEVEL_UP = 0x0434
 OP_CANCEL_ABILITY = 0x043C
 OP_ITEM_GRANT = 0x043D
+OP_MODIFY_BUFF_STACK = 0x0443
 OP_APPLY_BUFF_COMPACT = 0x043E
 OP_APPLY_BUFF_EXTENDED = 0x043F
 OP_SHOW_FLYOUT = 0x0440
@@ -659,10 +660,26 @@ class SkaarfBurns:
     WEAPON = struct.pack(">HB", BASIC_ATTACK_IMPACT_WORD, 0)
     BURN = bytes.fromhex("00100100")
     SECONDS = 4.0
+    GOOP_SLOW, FAN_THE_FLAMES = 489, 493
 
     def __init__(self, heroes):
         self.heroes = heroes
         self.contacts = {}
+
+    def observe_goop(self, rows, i, died):
+        # An ignited pool can apply Fan the Flames without a direct
+        # damage record. Require both grants on the same victim.
+        ci, t, op, body = rows[i]
+        if (not i or rows[i-1][:3] != (ci, t, OP_APPLY_BUFF_COMPACT)
+                or not zero_padded(body, 34 if op == OP_APPLY_BUFF_EXTENDED else 16)):
+            return
+        slow = aral_grant(rows[i-1][3])
+        target, source, bits, instance, definition = ARAL_GRANT.unpack_from(body)
+        if (slow and target != source and self.heroes.get(source, {}).get("template") == self.TEMPLATE
+                and slow[:3] == (target, source, 0x3666) and slow[4] == self.GOOP_SLOW
+                and 0 < slow[3] != instance > 0 and definition == self.FAN_THE_FLAMES
+                and bits == 0x4400 and (died is None or 0 <= t-died <= DEAD_HERO_HIT_WINDOW)):
+            self.contacts[source, target] = t
 
     def observe(self, source, target, t, body, died):
         if (self.heroes.get(source, {}).get("template") != self.TEMPLATE
@@ -1987,6 +2004,96 @@ class JouleBeam:
         return True
 
 
+class FieldContacts:
+    """Correlate point casts with owned field actors, then prove individual contacts."""
+
+    FLICKER, LIGHT, LIGHT_GRANT = 393, 394, 794
+    SILVERNAIL, STAKE = 432, 433
+    LIGHT_COOLDOWN, STAKE_COOLDOWN = 0x2C5DD12E, 0x5F70E4BF
+    ARM_TICKS, LIGHT_CAST_TICKS = 8, 5
+    LIGHT_INTERVAL = REPLAY_TICK_HZ // 2
+    LIGHT_PULSES = (1, 11, 21, 31)
+    SLOW, SILENCE = 35, 32
+
+    def __init__(self, templates):
+        self.templates = templates
+        self.aim = {}
+        self.fields = {}
+        self.pulses = {}
+        self.stakes = set()
+
+    def observe(self, rows, i):
+        ci, t, op, b = rows[i]
+        if op == OP_DESTROY_ENTITY:
+            self.fields.pop(aral_actor(b), None)
+        elif op == OP_PLAY_PT_ABILITY and zero_padded(b, 17):
+            owner = aral_actor(b)
+            if self.templates.get(owner) in (self.FLICKER, self.SILVERNAIL):
+                self.aim[owner] = simulation_tick(t), b[16], b[4:8] + b[12:16]
+        elif op == OP_ENTITY_SPAWN and len(b) > ENTITY_SLOT_OFFSET and i+2 < len(rows):
+            template = aral_actor(b) & 0xffff
+            if template not in (self.LIGHT, self.STAKE):
+                return
+            child, owner = aral_actor(b[8:]), aral_actor(b[ENTITY_OWNER_OFFSET:])
+            point = b[12:16] + b[20:24]
+            tick = simulation_tick(t)
+            first, second = rows[i+1:i+3]
+            cd = second[3]
+            if (tick is None or not child or not all(map(math.isfinite, struct.unpack(">ff", point)))
+                    or first[:2] != (ci, t)
+                    or second[:3] != (ci, t, OP_MOD_COOLDOWN) or not zero_padded(cd, 13)
+                    or aral_actor(cd) != owner or cd[12] != 1):
+                return
+            if template == self.LIGHT and self.templates.get(owner) == self.FLICKER:
+                grant = aral_grant(first[3]) if first[2] == OP_APPLY_BUFF_COMPACT else None
+                if (grant and grant[:3] == (child, owner, 0x4000) and grant[3]
+                        and grant[4] == self.LIGHT_GRANT and aral_actor(cd[4:]) == self.LIGHT_COOLDOWN
+                        and self.aim.get(owner) == (tick-self.LIGHT_CAST_TICKS, 0, point)):
+                    self.fields[child] = owner, tick, template
+            elif (self.templates.get(owner) == self.SILVERNAIL and template == self.STAKE
+                  and self.aim.get(owner) == (tick, 2, point)
+                  and first[2] == OP_PLAY_PFX and first[3][4:8] == cd[:4]
+                  and first[3][8:12] + first[3][16:20] == point
+                  and aral_actor(cd[4:]) == self.STAKE_COOLDOWN):
+                self.fields[child] = owner, tick, template
+        elif op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF):
+            if len(b) >= 8 and aral_actor(b) in self.fields:
+                self.fields.pop(aral_actor(b))
+
+    def contact(self, rows, i):
+        _, t, _, body = rows[i]
+        if not self.fields or not zero_padded(body, ARAL_IMPACT.size):
+            return False
+        target, owner, value, word, school, flags = ARAL_IMPACT.unpack_from(body)
+        if ((word, school, flags) != (CRYSTAL_IMPACT_WORD, 1, 0)
+                or not -math.inf < value < 0 or target == owner):
+            return False
+        tick = simulation_tick(t)
+        if tick is None:
+            return False
+        for child, (caster, start, template) in self.fields.items():
+            if owner != caster:
+                continue
+            if template == self.LIGHT and tick-start in self.LIGHT_PULSES:
+                # Require the same victim and damage on consecutive 0.5 s pulses.
+                previous = self.pulses.get((child, target))
+                self.pulses[child, target] = tick, value
+                return previous == (tick-self.LIGHT_INTERVAL, value)
+            if template == self.STAKE and tick-start == self.ARM_TICKS:
+                grants = []
+                for row in reversed(rows[max(0, i-8):i]):
+                    if row[:2] != rows[i][:2]:
+                        break
+                    if row[2] == OP_APPLY_BUFF_COMPACT and (grant := aral_grant(row[3])):
+                        if grant[:2] == (target, owner):
+                            grants.append(grant[2:])
+                if (len(grants) == 2 and grants[0][::2] == (0x3e00, self.SILENCE)
+                        and grants[1][::2] == (0x3c00, self.SLOW)
+                        and 0 < grants[1][1] != grants[0][1] > 0):
+                    self.stakes.add((owner, target, t))
+        return False
+
+
 class WarhawkEvidence:
     """Connect a player's crystal damage to missile impacts and recurring burns."""
 
@@ -2326,6 +2433,13 @@ ARAL_RALLY_SPEED = 1164
 ARAL_FLAT_SPEED_REWARD, ARAL_BARRIER_REWARD = 21, 347
 ARAL_ALPHA_REFRESH = 689
 ARAL_SIGIL, ARAL_MINE, ARAL_WAVE = 272, 438, 343
+ARAL_BINDING_MINE = 437
+MINE_ROOT, MINE_MARK, MINE_OWNER = 1055, 1056, 1057
+SIGIL_SPEED = 713
+MAX_TIMER_ROUNDING = 2**-9  # Half a binary16 ULP for timers below eight seconds.
+ARAL_DISPLACEMENT_INTERRUPTION = 19
+ARAL_MALENE, RIBBON_ROOT = 281, 36
+HERO_CONTACT_RADIUS = .7
 ARAL_RED_MIST_COOLDOWN = 0xF3AD2EDC
 ARAL_LYRA_COOLDOWN = 0x589C2E36
 ARAL_IMPACT = struct.Struct(">IIfHBB")
@@ -2348,6 +2462,7 @@ class AralEvidence:
                            and b[69:] in (b"", b"\0") for _, _, op, b in records)
         self.templates = templates
         self.children = {}
+        self.checkpoint = None
         self.points = {}
         self.weapon = {}
         self.victims = set()
@@ -2377,9 +2492,26 @@ class AralEvidence:
         self.speed_delta = {}
         self.fortified = {}
         self.sprints = defaultdict(list)
+        self.ribbons = {}
+        self.ribbon_hits = set()
+
+    def masked_spawn(self, body):
+        # An enemy outside the recording seat's sight carries the last
+        # witnessed coordinates, sometimes the pad, not a new observation.
+        team = self.viewer_team
+        if not self.enabled or team not in ARAL_PADS or len(body) not in (746, 750):
+            return False
+        side = struct.unpack_from(">I", body, 12)[0]
+        return (side == 3 - team and body[HERO_VISIBILITY_REQUIRED + team] == NORMAL_SIGHT
+                and body[HERO_VISIBILITY_MASK + team] == body[HERO_VISIBILITY_AUX + team] == 0
+                and body[HERO_VISIBILITY_MASK + side] == TEAM_SIGHT)
 
     def observe(self, records, i):
         ci, t, op, b = records[i]
+        if op == OP_SCENE_SETTINGS and ci and b[:64] == ARAL_MODE:
+            self.checkpoint = ci, t
+        elif op == OP_SCENE_LOADED_DISMISS:
+            self.checkpoint = None
         if op == OP_MATCH_SETTINGS:
             self.viewer_team = None
             self.hidden.clear()
@@ -2390,7 +2522,10 @@ class AralEvidence:
         elif op == OP_HERO_SPAWN and len(b) in (746, 750):
             actor, side = struct.unpack_from(">II", b, 8)
             self.sides[actor] = side
-            self.hidden.discard(actor)
+            if self.checkpoint == (ci, t) and self.masked_spawn(b):
+                self.hidden.add(actor)
+            else:
+                self.hidden.discard(actor)
         elif op == OP_MOD_VIS and zero_padded(b, 8):
             actor, team, state, mask, aux = struct.unpack_from(">I4B", b)
             if team == self.viewer_team and self.sides.get(actor) == 3 - team:
@@ -2403,9 +2538,11 @@ class AralEvidence:
             if source == 0xffffffff and math.isfinite(speed):
                 self.speed_delta[actor] = ci, t, speed
         elif op == OP_HEALTH_IMPACT and zero_padded(b, ARAL_IMPACT.size):
-            target, source, amount, *_ = ARAL_IMPACT.unpack_from(b)
+            target, source, amount, word, school, flags = ARAL_IMPACT.unpack_from(b)
             if target != source and math.isfinite(amount) and amount < 0:
                 self.last_damage[source] = (ci, t, i)
+                if source in self.ribbons and (word, school, flags) == (CRYSTAL_IMPACT_WORD, 1, 0):
+                    self.ribbon_contact(records, i, source, target, amount)
         elif op == OP_AUTO_MOVE and zero_padded(b, 21) and b[20] == 1:
             speed, x, _, z = struct.unpack_from(">4f", b, 4)
             tick = simulation_tick(t)
@@ -2421,7 +2558,11 @@ class AralEvidence:
             self.short_shot(records, i)
         elif op == OP_ENTITY_SPAWN and len(b) >= 117:
             child = aral_actor(b[8:])
-            self.children[child] = (aral_actor(b[112:]), aral_actor(b) & 0xffff, t)
+            identity = aral_actor(b[ENTITY_OWNER_OFFSET:]), aral_actor(b) & 0xffff
+            # Seeking redeclares surviving mines. Only an uninterrupted
+            # child with the same owner and template retains its birth time.
+            if self.checkpoint != (ci, t) or self.children.get(child, ())[:2] != identity:
+                self.children[child] = (*identity, t)
         elif op == OP_DESTROY_ENTITY:
             self.close_warning(records, i)
             self.children.pop(aral_actor(b), None)
@@ -2430,6 +2571,10 @@ class AralEvidence:
             self.weapon.pop(aral_actor(b), None)
         elif op == OP_PLAY_PT_ABILITY and zero_padded(b, 17):
             self.points[aral_actor(b)] = (t, b[16])
+            if self.templates.get(aral_actor(b)) == ARAL_MALENE:
+                self.ribbons.pop(aral_actor(b), None)
+                if b[16] == 1 and (tick := simulation_tick(t)) is not None:
+                    self.ribbons[aral_actor(b)] = tick, struct.unpack_from(">f4xf", b, 4), {}
             if b[16] == 3 and self.templates.get(aral_actor(b)) == ARAL_BARON:
                 self.ion_aim[aral_actor(b)] = ci, t, b[4:8] + b[12:16]
         elif op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF) and len(b) >= 8:
@@ -2443,7 +2588,15 @@ class AralEvidence:
         elif op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED) and len(b) >= ARAL_GRANT.size:
             target, source, bits, instance, definition = ARAL_GRANT.unpack_from(b)
             duration = struct.unpack_from(">e", b, 8)[0]
-            self.grants[target, instance] = (definition, source, duration, t, duration)
+            previous = self.grants.get((target, instance))
+            # A checkpoint serializes the remaining timer as binary16. Keep
+            # the original refresh period only for the same live deadline.
+            if not (self.checkpoint == (ci, t) and previous and previous[:2] == (definition, source)
+                    and 0 < duration <= previous[2] <= 8 and 0 < previous[4] <= previous[2]
+                    and (last := simulation_tick(previous[3])) is not None
+                    and (now := simulation_tick(t)) is not None and last < now
+                    and abs(previous[4] - (now-last)/REPLAY_TICK_HZ - duration) <= MAX_TIMER_ROUNDING):
+                self.grants[target, instance] = (definition, source, duration, t, duration)
             cast, selector = self.points.get(source, (-1, None))
             template = self.templates.get(source)
             if (definition == ION_WARNING_GRANT and template == ARAL_BARON and instance
@@ -2584,10 +2737,22 @@ class AralEvidence:
             # pre-death child to still exist at the exact impact.
             child = {
                 (ARAL_LYRA, 711, 0x4100, CRYSTAL_IMPACT_WORD): ARAL_SIGIL,
-                (ARAL_YLVA, 1056, 0x2e66, 0x040A): ARAL_MINE,
+                (ARAL_YLVA, MINE_MARK, 0x2e66, 0x040A): ARAL_MINE,
             }.get((tpl, df, bits, word))
+            # Binding Mine and Shattered Fang share the contact marker.
+            # The base mine also applies its root and owner grant at contact.
+            binding = (child == ARAL_MINE and j >= 3
+                       and records[j-1][:3] == (ci, t, OP_APPLY_BUFF_COMPACT)
+                       and records[j-2][:3] == (ci, t, OP_MOVE_CORR)
+                       and records[j-3][:3] == (ci, t, OP_APPLY_BUFF_COMPACT)
+                       and aral_actor(records[j-2][3]) == target
+                       and (root := aral_grant(records[j-3][3]))
+                       and root[:3] == (target, source, 0x3f33) and root[4] == MINE_ROOT
+                       and (owner_grant := aral_grant(records[j-1][3]))
+                       and owner_grant[:3] == (source, source, 0x4200) and owner_grant[4] == MINE_OWNER)
             return death is not None and child is not None and any(
-                owner == source and template == child and created < death
+                owner == source and created < death and (template == child or
+                    (binding and template == ARAL_BINDING_MINE))
                 for owner, template, created in self.children.values())
         return False
 
@@ -2605,8 +2770,29 @@ class AralEvidence:
         # b98d3255 #4408..4411, the attacking hero receives a fraction of
         # the immediately preceding hit via the world-source lifesteal path.
         if source == 0xffffffff and target == attacker and victim != attacker:
+            # Crystal item hits can also return the five-percent share.
+            rates = (.05, .1, .15) if prev[12:16] == struct.pack(">HBB", 1, 1, 0) else (.1, .15)
             return math.isfinite(value) and any(math.isclose(amount, -value * rate, rel_tol=1e-5)
-                                                for rate in (.1, .15))
+                                                for rate in rates)
+        if (target == source and self.templates.get(source) == ARAL_LYRA
+                and i >= 3 and i+3 < len(records)
+                and records[i-3][:3] == (ci, t, OP_MOD_COOLDOWN)
+                and zero_padded(cd := records[i-3][3], 13)
+                and cd[:8] == struct.pack(">II", source, ARAL_LYRA_COOLDOWN) and cd[12] == 1):
+            # A three-way detonation has a matching speed grant for every
+            # heal, in the same order, including the caster.
+            recipients = set()
+            instances = set()
+            for hit, effect in zip(records[i-2:i+1], records[i+1:i+4]):
+                actor = aral_actor(hit[3])
+                if (hit[:3] != (ci, t, OP_HEALTH_IMPACT) or hit[3][4:] != b[4:]
+                        or effect[:3] != (ci, t, OP_APPLY_BUFF_COMPACT)
+                        or not (grant := aral_grant(effect[3]))
+                        or grant[:3] != (actor, source, 0x4000) or not grant[3] or grant[4] != SIGIL_SPEED):
+                    return False
+                recipients.add(actor)
+                instances.add(grant[3])
+            return len(recipients) == len(instances) == 3
         # ff8a37e1 #33131..33134, Lyra splits a heal into two equal amounts.
         if (i < 2 or i+1 >= len(records) or self.templates.get(source) != ARAL_LYRA
                 or target != source or victim == target or prev[4:] != b[4:]
@@ -2697,7 +2883,8 @@ class AralEvidence:
             return False
         ci, t, _, b = records[i]
         actor = aral_actor(b)
-        selectors = {ARAL_TAKA: (11, 12), ARAL_REZA: (8, 9)}.get(self.templates.get(actor))
+        selectors = {ARAL_TAKA: (11, 12), ARAL_REZA: (8, 9),
+                     CATHERINE_TEMPLATE: (9, 10)}.get(self.templates.get(actor))
         face = records[i+1][3]
         if (not selectors or not zero_padded(b, 17) or b[16]
                 or records[i+1][:3] != (ci, t, OP_MOVE_AND_FACE)
@@ -2866,6 +3053,80 @@ class AralEvidence:
                 return
             hits.append((target, j))
 
+    def ribbon_contact(self, records, i, source, target, amount):
+        # Light Ribbon can cross multiple lane units before rooting a hero.
+        # Require matching lane contacts on consecutive steps, then the
+        # root and a measured position within the ribbon at the aim point.
+        ci, t, _, _ = records[i]
+        start, aim, lane = self.ribbons[source]
+        tick = simulation_tick(t)
+        if tick is None or not 0 < tick-start <= 15:  # 9 m at 12 m/s
+            return
+        if self.templates.get(target) in BLITZ_LANE_TEMPLATES:
+            lane[target] = tick, amount
+            return
+        if not any((tick-1, value) in lane.values() for step, value in lane.values() if step == tick-2):
+            return
+        root = False
+        for j in range(i-1, -1, -1):
+            row = records[j]
+            if row[0] != ci or simulation_tick(row[1]) not in (tick, tick-1):
+                return
+            if row[2] == OP_APPLY_BUFF_COMPACT and row[1] == t:
+                grant = aral_grant(row[3])
+                if grant and grant[:2] == (target, source):
+                    if grant[4] != RIBBON_ROOT or grant[2] != 0x3e00 or not grant[3]:
+                        return
+                    root = True
+            if row[2] == OP_MOVE_CORR and aral_actor(row[3]) == target:
+                if root and zero_padded(row[3], 12) and math.dist(aim, struct.unpack_from(">ff", row[3], 4)) <= .9:
+                    self.ribbon_hits.add((source, target, t))
+                return
+
+    def glimmer_stack_contact(self, records, i, shot, hx, hz):
+        # A weapon stack increment and its +5 power update split the
+        # primary pair. Both components also pay world-source lifesteal.
+        ci, t, _, _ = records[i]
+        owner, fired, x, z, dx, dz = shot
+        start, end = simulation_tick(fired), simulation_tick(t)
+        along = (hx-x)*dx + (hz-z)*dz
+        lateral = abs((hx-x)*dz - (hz-z)*dx)
+        # Glimmer detonates at the victim centre when the ray enters
+        # its collision disc (KestrelGlimmerArrow in engine/effects.rs).
+        step = GLIMMERSHOT_SPEED / REPLAY_TICK_HZ
+        entry = along - math.sqrt(max(0., HERO_CONTACT_RADIUS**2 - lateral**2))
+        if (i < 6 or start is None or end is None or not 0 < end-start < PRIOR_PROJECTILE_MIN_TICKS
+                or not 0 < along or not lateral <= .55 or not 0 <= max(0., entry) <= step*(end-start)
+                or along + HERO_CONTACT_RADIUS < step*(end-start-1)):
+            return
+        j = i-4
+        if records[j][:3] == (ci, t, OP_MODIFY_BUFF_STACK):
+            reset = records[j][3]
+            if (not zero_padded(reset, 12) or aral_actor(reset) != owner
+                    or not aral_actor(reset[4:]) or aral_actor(reset[8:]) != 0):
+                return
+            j -= 1
+        if j < 2 or records[j][:3] != (ci, t, OP_MOD_ATTR) or records[j-1][:3] != (ci, t, OP_MODIFY_BUFF_STACK):
+            return
+        stack, power = records[j-1][3], records[j][3]
+        if (not zero_padded(stack, 12) or not zero_padded(power, 16)
+                or aral_actor(stack) != owner or not aral_actor(stack[4:]) or not aral_actor(stack[8:])
+                or power[:8] != stack[:8] or power[8:16] != struct.pack(">f4B", 5., 4, 1, 0, 0)):
+            return
+        hits = [records[k] for k in (j-2, i-3, i-2, i-1)]
+        if any(row[:3] != (ci, t, OP_HEALTH_IMPACT) or not zero_padded(row[3], ARAL_IMPACT.size)
+               for row in hits):
+            return
+        weapon, first, crystal, second = (ARAL_IMPACT.unpack_from(row[3]) for row in hits)
+        heal = (owner, 0xffffffff, BASIC_ATTACK_IMPACT_WORD, 0, 0)
+        if (weapon[:2] == crystal[:2] and weapon[0] != owner and weapon[1] == owner
+                and weapon[3:] == (BASIC_ATTACK_IMPACT_WORD, 0, 0)
+                and crystal[3:] == (CRYSTAL_IMPACT_WORD, 1, 0)
+                and first[:2]+first[3:] == second[:2]+second[3:] == heal
+                and -math.inf < weapon[2] < 0 and -math.inf < crystal[2] < 0 and 0 < first[2] < math.inf
+                and any(math.isclose(second[2], -crystal[2]*rate, rel_tol=1e-5) for rate in (.1, .15))):
+            self.arrow_hits.add((owner, weapon[0], t))
+
     def short_shot(self, records, i):
         # 8454884c #18376..18460 and 36d93919 #8157..8204 show ID-matched
         # directional impacts below 150 ms. Require both components of the
@@ -2885,6 +3146,7 @@ class AralEvidence:
         hx, _, hz = struct.unpack_from(">3f", end, 4)
         if val > 0:
             self.glimmer_splash(records, i, shot, hx, hz)
+            self.glimmer_stack_contact(records, i, shot, hx, hz)
         if (first[:8] == second[:8] and src == owner and target != owner
                 and first[12:16] == struct.pack(">HBB", BASIC_ATTACK_IMPACT_WORD, 0, 0)
                 and struct.unpack_from(">f", first, 8)[0] < 0 and val < 0
@@ -3619,6 +3881,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
     piercing = PiercingEvidence(hero_meta, simulation_tick, REPLAY_TICK_HZ)
     landings = LandingEvidence(hero_meta, simulation_tick, REPLAY_TICK_HZ)
     warhawk = WarhawkEvidence()
+    fields = FieldContacts(entity_tpl)
     joule = JouleBeam()
     impact_000a_by_tick: Dict[Tuple[int, float, int, int], List[Tuple[float, int]]] = defaultdict(list)
     impact_000a_tgts_by_tick: Dict[Tuple[int, float, int], set] = defaultdict(set)
@@ -3841,6 +4104,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             hero_sim[actor_id][:] = saved
 
     for record_index, (ci, t, op, body) in enumerate(records):
+        if op in (OP_PLAY_PT_ABILITY, OP_ENTITY_SPAWN, OP_DESTROY_ENTITY, OP_CANCEL_BUFF, OP_TIMEOUT_BUFF):
+            fields.observe(records, record_index)
         if aral.enabled:
             aral.observe(records, record_index)
         if op in (OP_ACTOR_DEATH, OP_ACTOR_DEAD, OP_ACTOR_RESPAWN) and len(body) >= 4:
@@ -4039,7 +4304,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 checkpoint and death_state_03f3 == 0
                 and on_forced_path(a, sample_t, x, z, checkpoint=True)
             )
-            if not continuing_dash:
+            masked = checkpoint and aral.masked_spawn(body)
+            if not continuing_dash and not masked:
                 forced.discard(a)
             ms_base[a], ms_flat[a], ms_pct[a] = mb, mf, mp
             cur_eff = eff_ms(a)
@@ -4047,14 +4313,15 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             if cur_eff > max_stat18_eff:
                 max_stat18_eff = cur_eff
                 max_stat18_actor = a
-            update_known_pos(a, t, x, z, "03F3")
-            auth_pts[a].append((sample_t, x, z, "03F3", cur_eff))
-            if a not in hero_sim:
-                hero_sim[a] = [x, z, t, x, z, False, cur_eff, t]
-            else:
-                hero_sim[a][0], hero_sim[a][1], hero_sim[a][2] = x, z, sample_t
-                if not continuing_dash:
-                    hero_sim[a][6], hero_sim[a][7] = cur_eff, t
+            if not masked:
+                update_known_pos(a, t, x, z, "03F3")
+                auth_pts[a].append((sample_t, x, z, "03F3", cur_eff))
+                if a not in hero_sim:
+                    hero_sim[a] = [x, z, t, x, z, False, cur_eff, t]
+                else:
+                    hero_sim[a][0], hero_sim[a][1], hero_sim[a][2] = x, z, sample_t
+                    if not continuing_dash:
+                        hero_sim[a][6], hero_sim[a][7] = cur_eff, t
             if a not in hero_seen_03f3:
                 hero_seen_03f3.add(a)
                 hero_dead_via_0430[a] = False
@@ -4139,6 +4406,24 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     # stat update. The landing check uses whole ticks from the
                     # checkpoint. Subtracting rounded f32 timestamps loses them.
                     if a not in forced:
+                        # Item Travel is debited immediately before a hit.
+                        # Sample both pre-walk positions while the prior
+                        # velocity is still available to the predictor.
+                        if (val == -.5 and (lyr, sm) == (1, 0) and a in hero_sim
+                                and body[4:8] == b"\xff"*4 and zero_padded(body, 16)
+                                and record_index+1 < len(records)
+                                and records[record_index+1][:3] == (ci, t, OP_HEALTH_IMPACT)
+                                and (tick := simulation_tick(t)) is not None
+                                and hero_sim[a][2] <= tick_start(tick_start(t))):
+                            impact = records[record_index+1][3]
+                            if zero_padded(impact, ARAL_IMPACT.size):
+                                victim, owner, damage, word, kind, flags = ARAL_IMPACT.unpack_from(impact)
+                                if (victim == a and entity_tpl.get(owner) == ISHTAR
+                                        and (word, kind, flags) == (CRYSTAL_IMPACT_WORD, 1, 0)
+                                        and -math.inf < damage < 0):
+                                    landings.blade_steps[owner, a, tick] = (
+                                        walking_position(a, tick_start(tick_start(t))),
+                                        walking_position(a, tick_start(t)))
                         advance_hero_sim(a, t)
                     hero_ms18_total += 1
                     if sm != 0:
@@ -4430,6 +4715,20 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 hero_respawn_timers[a].append((t, sec))
         elif op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED) and len(body) >= 16:
             tgt, src, dur_b, inst, df = struct.unpack_from(">IIHIH", body, 0)
+            if aral.enabled and df == SkaarfBurns.FAN_THE_FLAMES and aral.checkpoint != (ci, t):
+                burns.observe_goop(records, record_index, hero_dead_since.get(src))
+            # Bright Bulwark tests the next step before moving the hero.
+            # Its half-second interruption leaves the prior step in place.
+            if (aral.enabled and op == OP_APPLY_BUFF_COMPACT and tgt == src and inst
+                    and df == ARAL_DISPLACEMENT_INTERRUPTION and dur_b == 0x3800
+                    and tgt in forced and tgt in hero_sim and aral_grant(body)
+                    and aral.checkpoint != (ci, t) and simulation_tick(t) is not None):
+                advance_hero_sim(tgt, max(hero_sim[tgt][2], tick_start(t)))
+                forced.discard(tgt)
+                aral.slides.pop(tgt, None)
+                hero_sim[tgt][2] = t
+                hero_sim[tgt][5] = False
+                hero_sim[tgt][6] = eff_ms(tgt)
             if op == OP_APPLY_BUFF_COMPACT and df in SkyeVolleys.ZONES.values() and zero_padded(body, 16):
                 volleys.activate(src, tgt, df, t, struct.unpack_from(">e", body, 8)[0])
             if df == TURRET_DAMAGE_AMP and src == tgt and entity_tpl.get(tgt) in RISE_TURRET_TEMPLATES:
@@ -4986,6 +5285,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                         turret_hero_hits_pair[(src, tgt)].append((t, -val))
                     else:
                         turret_nonhero_hits[src].append(t)
+                field_pulse = fields.contact(records, record_index)
                 if player_actor is not None and tgt == player_actor and src != player_actor:
                     player_dmg_total += 1
                     if (word == CRYSTAL_IMPACT_WORD and ty == 1 and body[15] == 0
@@ -5003,7 +5303,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     )
                     beam_hit = (word == CRYSTAL_IMPACT_WORD and ty == 1 and body[15] == 0
                                 and joule.hit(src, t))
-                    if no_vis_2s or (unbacked_channel and not beam_hit):
+                    if no_vis_2s or (unbacked_channel and not (beam_hit or field_pulse)):
                         orphan_player_hits.append({
                             "record": record_index,
                             "t": round(t, 3),
@@ -5065,12 +5365,14 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 continue
             walk_t0 = t0
             if op0 in ("03FB", "042E", "042E reveal"):
-                first_move = next((mt for mt, *_ in mv_list if t0 <= mt <= t1), None)
+                first_move, command = next(((mt, action) for mt, action, *_ in mv_list
+                                            if t0 <= mt <= t1), (None, None))
                 if first_move is not None and first_move > t0:
                     # ReplayLocomotion::append records movement_step(tick)
                     # after the walk has advanced. Count that first step
-                    # when measuring up to the pre-step checkpoint.
-                    if op1 == "03F3" and (a, t1) in checkpoint_samples:
+                    # for a pre-step checkpoint or a post-walk ARAL fix.
+                    if (op1 == "03F3" and (a, t1) in checkpoint_samples
+                            or aral.enabled and op1 == "042E" and command == OP_MOVE_TO):
                         first_move = tick_start(first_move)
                     walk_t0 = max(t0, first_move)
             walk_dt = t1 - walk_t0
@@ -5567,7 +5869,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             continue
         if (sh, tg, tp) in aral.resonance:
             continue
-        if len(bonuses) == 1 and ((sh, tg, tp) in aral.ion_hits or (sh, tg, tp) in aral.arrow_hits):
+        if len(bonuses) == 1 and ((sh, tg, tp) in aral.ion_hits or (sh, tg, tp) in aral.arrow_hits
+                                  or (sh, tg, tp) in fields.stakes or (sh, tg, tp) in aral.ribbon_hits):
             continue
         if barrage.confirms(sh, tg, tp):
             continue

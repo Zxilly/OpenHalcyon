@@ -112,6 +112,100 @@ class AralWireTests(unittest.TestCase):
             evidence.observe(records, i)
         return evidence, records
 
+    def test_owned_fields_require_exact_cast_child_and_contact(self):
+        from verify_wire_contract import FieldContacts
+        for flicker in (True, False):
+            for change in ("", "owner", "cast", "cooldown", "contact", "destroy"):
+                key = 0x2c5dd12e if flicker else 0x5f70e4bf
+                cast = struct.pack(">IfffB", 1500, float(change == "cast"), 0., 0., 0 if flicker else 2)
+                child = self.spawn(394 if flicker else 433, 1501 if change == "owner" else 1500)
+                rows = [(0, .75 if flicker else 1., 0x416, cast), (0, 1., 0x3f2, child)]
+                if flicker:
+                    rows.append((0, 1., 0x43e, self.grant(4000, 1500, 794, 2.)))
+                else:
+                    rows.append((0, 1., 0x419, struct.pack(">II3f", 1, 1500, 0., 0., 0.)))
+                rows.append((0, 1., 0x428, struct.pack(">IIfB", 1500, key + (change == "cooldown"), 4., 1)))
+                if change == "destroy":
+                    rows.append((0, 1., 0x40b, struct.pack(">I", 4000)))
+                contact = self.hit(1501, 1500, -70.)
+                if flicker:
+                    rows.extend([(0, self.at_tick(21), 0x41e, contact),
+                                 (0, self.at_tick(31), 0x41e, self.hit(1501, 1500, -71.) if change == "contact" else contact)])
+                else:
+                    t = self.at_tick(28)
+                    rows.extend([(0, t, 0x43e, self.grant(1501, 1500, 35, 1.)),
+                                 (0, t, 0x43e, self.grant(1501, 1500, 32, 1.5, 42 if change == "contact" else 43)),
+                                 (0, t, 0x41e, contact)])
+                evidence = FieldContacts({1500: 393 if flicker else 432})
+                for i, (_, _, op, _) in enumerate(rows):
+                    evidence.observe(rows, i)
+                    if op == 0x41e:
+                        pulse = evidence.contact(rows, i)
+                self.assertEqual(pulse if flicker else bool(evidence.stakes), not change, (flicker, change))
+
+    @staticmethod
+    def at_tick(tick):
+        return struct.unpack(">f", struct.pack(">f", tick/20))[0]
+
+    def test_aral_only_enemy_fog_masks_checkpoint_coordinates(self):
+        from verify_wire_contract import AralEvidence
+        e = AralEvidence([self.scene], {})
+        e.viewer_team = 1
+        body = bytearray(hero(259, 1501, 2, 17))
+        body[714], body[723] = 1, 15
+        self.assertTrue(e.masked_spawn(body))
+        for offset in (722, 730):
+            body[offset] = 1
+            self.assertFalse(e.masked_spawn(body))
+            body[offset] = 0
+        e.viewer_team = 2
+        self.assertFalse(e.masked_spawn(body))
+
+    def test_checkpoint_preserves_only_the_matching_live_timer_and_mine(self):
+        from verify_wire_contract import AralEvidence
+        for owner, seconds, valid in [(1500, 1.5, True), (1501, 2., False)]:
+            rows = [self.scene, (0, 7.5, 0x43e, self.grant(1500, 1500, 347, 4.)),
+                    (0, 8., 0x3f2, self.spawn(437, 1500)), (1, 10., *self.scene[2:]),
+                    (1, 10., 0x3f2, self.spawn(437, owner)),
+                    (1, 10., 0x43e, self.grant(1500, 1500, 347, seconds)),
+                    (1, 11., 0x43e, self.grant(1501, 1500, 1055, 1.8)),
+                    (1, 11., 0x42e, struct.pack(">Iff", 1501, 1., 2.)),
+                    (1, 11., 0x43e, self.grant(1500, 1500, 1057, 3., 43)),
+                    (1, 11., 0x43e, self.grant(1501, 1500, 1056, .1, 44)),
+                    (1, 11., 0x41e, self.hit(1501, 1500, -50., 0x40a))]
+            e = AralEvidence(rows, {1500: 436})
+            for i in range(len(rows)):
+                e.observe(rows, i)
+            self.assertEqual(e.grants[1500, 42][2] == 4., valid)
+            self.assertEqual(e.marked_hit(rows, len(rows)-1, 9.), valid)
+            rows[-4] = (1, 11., 0x42e, struct.pack(">Iff", 1500, 1., 2.))
+            self.assertFalse(e.marked_hit(rows, len(rows)-1, 9.))
+
+    def test_crystal_item_and_split_sigil_heals_need_matched_payments(self):
+        for word, expected in [(1, True), (5, False)]:
+            e, rows = self.evidence(260, [(1., 0x41e, self.hit(1501, 1500, -10., word)),
+                                          (1., 0x41e, self.hit(1500, 0xffffffff, .5, 5, 0))])
+            self.assertEqual(e.paired_heal(rows, 2), expected)
+        recipients = (1501, 1502, 1500)
+        for last, expected in [(44, True), (42, False)]:
+            e, rows = self.evidence(269, [
+                (1., 0x428, struct.pack(">IIfB", 1500, 0x589c2e36, 5., 1)),
+                *((1., 0x41e, self.hit(a, 1500, .75, 5, 0)) for a in recipients),
+                *((1., 0x43e, self.grant(a, 1500, 713, 2., n)) for a, n in zip(recipients, (42, 43, last))),
+            ])
+            self.assertEqual(e.paired_heal(rows, 4), expected)
+
+    def test_catherine_chase_stop_requires_face_swing_and_both_reveals(self):
+        for selector, expected in [(9, True), (10, True), (8, False)]:
+            e, rows = self.evidence(242, [
+                (1., 0x3fb, struct.pack(">I3fB", 1500, 1., 0., 2., 0)),
+                (1., 0x3fa, struct.pack(">II3f", 1500, 1501, 1., 0., 2.)),
+                (1., 0x415, struct.pack(">IIB", 1500, 1501, selector)),
+                (1., 0x43e, self.grant(1500, 1500, 61, 2.2)),
+                (1., 0x43e, self.grant(1500, 1500, 66, 2.2, 43))])
+            self.assertEqual(e.attack_stop(rows, 1), expected)
+            self.assertFalse(e.attack_stop(rows[:-1], 1))
+
     def test_cast_and_face_anchors_require_immediate_exact_witnesses(self):
         from verify_wire_contract import AralEvidence
         anchor = (1., 0x042E, struct.pack(">Iff", 1500, 1., 2.))
@@ -396,6 +490,61 @@ class AralWireTests(unittest.TestCase):
             ])
             e.spell_contact(r, 6, (x, 0.))
             self.assertEqual(bool(e.ion_hits), expected)
+
+    def test_glimmer_primary_stack_and_leech_match_the_detonating_arrow(self):
+        from verify_wire_contract import AralEvidence
+        for pid, source, distance, payment, expected in [
+            (3000, 42, 2.05, 10., True), (3001, 42, 2.05, 10., False),
+            (3000, 43, 2.05, 10., False), (3000, 42, 2.21, 10., False),
+            (3000, 42, 2.05, 12., False),
+        ]:
+            t = self.at_tick(21)
+            rows = [self.scene, (0, t, 0x41e, self.hit(1501, 1500, -200., 5, 0)),
+                    (0, t, 0x443, struct.pack(">III", 1500, 42, 14)),
+                    (0, t, 0x41c, struct.pack(">IIf4B", 1500, source, 5., 4, 1, 0, 0)),
+                    (0, t, 0x41e, self.hit(1500, 0xffffffff, 20., 5, 0)),
+                    (0, t, 0x41e, self.hit(1501, 1500, -100.)),
+                    (0, t, 0x41e, self.hit(1500, 0xffffffff, payment, 5, 0)),
+                    (0, t, 0x410, struct.pack(">I3fB", pid, distance, .5, 0., 1))]
+            e = AralEvidence(rows, {1500: 267, 1501: 245})
+            e.arrows[3000] = 1500, 1., 0., 0., 1., 0.
+            e.short_shot(rows, 7)
+            self.assertEqual(bool(e.arrow_hits), expected)
+
+    def test_light_ribbon_requires_lane_contacts_root_and_position(self):
+        from verify_wire_contract import AralEvidence
+        for second, root, position, expected in [
+            (-110., 36, 1., True), (-100., 36, 1., False),
+            (-110., 35, 1., False), (-110., 36, 2., False),
+        ]:
+            rows = [self.scene, (0, 1., 0x416, struct.pack(">I3fB", 1500, 1., 0., 0., 1)),
+                    (0, 1.25, 0x41e, self.hit(2001, 1500, -110.)),
+                    (0, self.at_tick(26), 0x41e, self.hit(2002, 1500, second)),
+                    (0, self.at_tick(26), 0x42e, struct.pack(">Iff", 1501, position, 0.)),
+                    (0, self.at_tick(27), 0x43e, self.grant(1501, 1500, root, 1.5)),
+                    (0, self.at_tick(27), 0x41e, self.hit(1501, 1500, -111.))]
+            e = AralEvidence(rows, {1500: 281, 1501: 245, 2001: 289, 2002: 288})
+            for i in range(len(rows)):
+                e.observe(rows, i)
+            self.assertEqual(bool(e.ribbon_hits), expected)
+
+    def test_bulwark_stops_dead_reckoning_before_the_blocked_step(self):
+        for source, duration, expected in [(1500, .5, 0.), (1501, .5, 1.), (1500, 1., 1.)]:
+            result = self.audit(268, [
+                (1., 0x403, struct.pack(">I4fB", 1500, 16., 4., 0., 0., 1)),
+                (1.05, 0x43e, self.grant(1500, source, 19, duration)),
+                (1.25, 0x42e, struct.pack(">Iff", 1500, 0., 0.)),
+                (60., 0x42e, struct.pack(">Iff", 1500, 0., 0.))])
+            self.assertAlmostEqual(result["metrics"]["movement"]["hero_042e_err1_max_per_min"], expected)
+
+    def test_aral_walk_counts_the_first_published_step_and_still_rejects_excess(self):
+        for dist, valid in [(4.39, True), (4.41, False)]:
+            rows = [(40., 0x42e, struct.pack(">Iff", 1500, 0., 0.)),
+                    (40.1, 0x3f8, struct.pack(">Bff", 16, 10., 0.)),
+                    (41.05, 0x42e, struct.pack(">Iff", 1500, dist, 0.))]
+            result = self.audit(432, [(39., 0x41c, struct.pack(">IIf4B", 1500, 0xffffffff, 4., 18, 1, 0, 0))
+                                      ] + rows)
+            self.assertEqual(result["checks"]["walk_speed_excess_lt_10pct"]["pass"], valid)
 
     def test_glimmer_splash_requires_primary_pair_leech_geometry_and_detonation(self):
         from verify_wire_contract import AralEvidence
@@ -1233,6 +1382,16 @@ class SkaarfBurnTests(unittest.TestCase):
             events.append((t, frame(t, 0x041E, body)))
         data += b"".join(packet for _, packet in sorted(events, key=lambda event: event[0]))
         return checks(data)["no_dead_hero_actions"]["pass"]
+
+    def test_ignited_pool_requires_timed_slow_and_burn_on_the_same_target(self):
+        from verify_wire_contract import SkaarfBurns
+        for victim, start, expected in [(1501, 11., True), (1500, 11., False), (1501, 14.5, False)]:
+            e = SkaarfBurns({1504: {"template": 255}})
+            rows = [(0, start, 0x43e, AralWireTests.grant(victim, 1504, 489, .4, 42)),
+                    (0, start, 0x43e, AralWireTests.grant(1501, 1504, 493, 4., 43))]
+            e.observe_goop(rows, 1, 10.)
+            self.assertEqual(e.active(1504, 1501, start+4.), expected)
+            self.assertFalse(e.active(1504, 1501, start+4.1))
 
     def test_weapon_hit_only_refreshes_an_active_burn_on_the_same_target(self):
         weapon = (13.5, 1501, "00050000")
