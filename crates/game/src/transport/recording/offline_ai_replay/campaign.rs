@@ -47,7 +47,12 @@ impl ProjectedHealth {
     }
 
     /// The client keeps the filled share on a gain and only clamps on a loss.
+    /// While rebooting, `hp` tracks the reboot body rather than primary health.
     fn resize_health(&mut self, delta: f32) {
+        if self.rebooting {
+            self.max_hp += delta;
+            return;
+        }
         if self.hp > 0.0 && delta > 0.0 {
             // The unit fixtures start full, without a known maximum.
             let share = if self.max_hp.is_finite() && self.max_hp > 0.0 {
@@ -1000,7 +1005,8 @@ fn recorded_hp_switches_to_alt_hp_on_alpha_actor_undead_and_recovers() {
     observe_health(&mut hp, &clear_primary);
     assert_eq!(hp[&actor].hp, 2600.0);
 
-    // Reboot damage reduces the reboot bar; RebootRecovered sets primary HP and exits reboot.
+    // Reboot damage reduces the reboot bar; a level-up while rebooting grows
+    // only primary max_hp without healing the reboot body.
     let hit = Message::health_impact(
         actor,
         1501,
@@ -1011,6 +1017,13 @@ fn recorded_hp_switches_to_alt_hp_on_alpha_actor_undead_and_recovers() {
     );
     observe_health(&mut hp, &hit);
     assert_eq!(hp[&actor].hp, 2450.0);
+
+    let max_hp_before = hp[&actor].max_hp;
+    let level_up = halcyon_protocol::LevelUpBody { actor, operand: 1 }.encode_padded();
+    observe_health(&mut hp, &level_up);
+    assert!(hp[&actor].rebooting);
+    assert_eq!(hp[&actor].hp, 2450.0);
+    assert!(hp[&actor].max_hp > max_hp_before);
 
     let recover = ResourceChange {
         actor,
