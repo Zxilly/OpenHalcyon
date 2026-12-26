@@ -1491,6 +1491,14 @@ impl Effects {
     ) {
         let now = seconds(tick);
         let devices = scouts::declared(out);
+        // A public death identifies a source on reconnect and seek. Check
+        // the declarations actually sent, without adding recipients to sight.
+        let roster_hp: BTreeMap<_, _> = out
+            .iter()
+            .filter(|m| m.is(Opcode::HeroSpawn))
+            .filter_map(|m| HeroSpawnBody::read_summary_prefix(&m.body).ok())
+            .map(|hero| (hero.actor, hero.hp))
+            .collect();
         let mut ordered: Vec<_> = self
             .river_checkers
             .iter()
@@ -1509,11 +1517,11 @@ impl Effects {
             let immunity = buff.prefix.definition == BuffDefinition::LyraBulwarkImmunity.as_raw()
                 && !visible.contains(&buff.prefix.target)
                 && !masked_blitz.contains(&buff.prefix.target)
-                && out.iter().any(|m| {
-                    m.is(Opcode::HeroSpawn)
-                        && HeroSpawnBody::read_summary_prefix(&m.body)
-                            .is_ok_and(|h| h.actor == buff.prefix.target)
-                });
+                && roster_hp.contains_key(&buff.prefix.target);
+            let posthumous = visible.contains(&buff.prefix.target)
+                && roster_hp
+                    .get(&buff.prefix.source)
+                    .is_some_and(|&hp| hp <= 0.);
             if !(visible.contains(&buff.prefix.target) || masked || immunity)
                 || (devices.contains(&buff.prefix.target) && scouts::controller(buff.prefix))
                 || (solo_rise && scene::rise_shop::keeper_self_effect(buff.prefix))
@@ -1521,6 +1529,7 @@ impl Effects {
                     && buff.prefix.source != u32::MAX
                     && !visible.contains(&buff.prefix.source)
                     && !masked_blitz.contains(&buff.prefix.source)
+                    && !posthumous
                     && !self.children.mine_controller(buff.prefix))
                 || (!meter && buff.stacks == Some(0))
             {
@@ -2070,6 +2079,143 @@ mod tests {
         room.world.entities.set_hp(3, 0.);
         room.world.entities.set_respawn(3, 10 * TICK_HZ);
         assert_eq!(observed(&room).hp, 0.);
+    }
+
+    #[tokio::test]
+    async fn aral_seek_expires_both_spitfire_burns_on_the_last_pulse() {
+        use crate::transport::micro_trace_tests::replay_client;
+        use halcyon_protocol::ImpactBody;
+
+        let (mut client, start) = replay_client("aral_skaarf_pierce_burn");
+        let cast = client.history[start].0;
+        // The fixed-step fixture lands both hits at +6. A single tick
+        // remains at +85, encoded as binary16 by the buff prefix.
+        for elapsed in [85, 86] {
+            while client.history.last().unwrap().0 < cast + elapsed {
+                client.step(&[]);
+            }
+            let room = client.room.lock().unwrap();
+            let frame =
+                Snapshot::capture(&room, 0, room.world.tick).render_timeline(&client.history);
+            let grants = frame
+                .iter()
+                .filter_map(|m| match m.fields() {
+                    Ok(Fields::BuffApplication(b))
+                        if b.prefix.definition == BuffDefinition::SkaarfBurn.as_raw() =>
+                    {
+                        Some((b.prefix.target, b.prefix.duration()))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            if elapsed == 85 {
+                assert_eq!(grants, [(2085, 0.049987793), (2087, 0.049987793)]);
+            } else {
+                assert!(grants.is_empty());
+            }
+        }
+        let last = &client.history.last().unwrap().1;
+        let victims = last
+            .iter()
+            .filter(|m| m.is(Opcode::HealthImpact))
+            .map(|m| ImpactBody::read_body(&m.body).unwrap())
+            .filter(|hit| hit.source == 1500 && hit.word == 16)
+            .map(|hit| hit.target)
+            .collect::<Vec<_>>();
+        assert_eq!(victims, [2085, 2087]);
+    }
+
+    #[tokio::test]
+    async fn aral_seek_keeps_the_latest_posthumous_goop_refresh() {
+        use crate::transport::micro_trace_tests::replay_client;
+        use halcyon_sim::Position;
+
+        // 2becf48d #32682, #32783..33255 show burn hits after death.
+        // Move death earlier here so the pool can also refresh the timer.
+        let (mut client, _) = replay_client("aral_skaarf_spawn_interrupt");
+        let tick = {
+            let mut room = client.room.lock().unwrap();
+            room.world
+                .entities
+                .set_position(2, Position { x: 6., y: 0. });
+            let death = room.world.apply_true_damage(1, 100000.);
+            room.tick_with_command_events(death);
+            room.world.tick
+        };
+        client.drain(tick);
+        for _ in 0..12 {
+            client.step(&[]);
+        }
+        let room = client.room.lock().unwrap();
+        let snapshot = Snapshot::capture(&room, 0, room.world.tick);
+        assert!(!snapshot.visible.contains(&1500));
+        assert!(snapshot.visible.contains(&1501));
+        let seek = snapshot.render_timeline(&client.history);
+        let burns = seek
+            .iter()
+            .filter_map(|m| match m.fields() {
+                Ok(Fields::BuffApplication(b))
+                    if b.prefix.definition == BuffDefinition::SkaarfBurn.as_raw() =>
+                {
+                    let p = b.prefix;
+                    Some((p.source, p.target, p.instance, p.duration()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(burns, [(1500, 1501, 30021, 4.)]);
+    }
+
+    #[tokio::test]
+    async fn aral_seek_only_restores_active_grants_to_visible_living_victims() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        let (rooms, id) = aral_seek_room();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        let opening = aral::opening(&mut room, 0, None);
+        room.scene_views[0].declarations(&opening);
+        let (source, living, hidden, dead) = (1502, 1500, 1503, 1504);
+        for index in [2, 4] {
+            room.world.entities.set_hp(index, 0.);
+            room.world.entities.set_respawn(index, 10 * TICK_HZ);
+        }
+        let mut effects = Effects::default();
+        let burn = BuffDefinition::SkaarfBurn;
+        let fire = BuffDefinition::AdagioArcaneFire;
+        let start = room.world.tick;
+        effects.observe(
+            start,
+            &[
+                apply_buff(living, source, 9187, fire, 4.).unwrap(),
+                apply_buff(hidden, source, 9188, burn, 4.).unwrap(),
+                apply_buff(dead, source, 9189, burn, 4.).unwrap(),
+                apply_buff(living, hidden, 9190, burn, 4.).unwrap(),
+                apply_buff(living, source, 9191, burn, 1.).unwrap(),
+            ],
+        );
+        effects.observe(start, &[Message::actor_death(source, living)]);
+        room.world.tick += TICK_HZ;
+        let snapshot = Snapshot::capture(&room, 0, room.world.tick);
+        assert!(snapshot.visible.contains(&living));
+        for actor in [source, hidden, dead] {
+            assert!(!snapshot.visible.contains(&actor));
+        }
+        let grants = |batch: Batch| {
+            batch
+                .iter()
+                .filter_map(|m| match m.fields() {
+                    Ok(Fields::BuffApplication(b))
+                        if [fire.as_raw(), burn.as_raw()].contains(&b.prefix.definition) =>
+                    {
+                        Some((b.prefix.instance, b.prefix.duration()))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(grants(snapshot.render(&effects)), [(9187, 3.)]);
+        room.world.tick += 3 * TICK_HZ;
+        assert!(grants(Snapshot::capture(&room, 0, room.world.tick).render(&effects)).is_empty());
     }
 
     #[tokio::test]
