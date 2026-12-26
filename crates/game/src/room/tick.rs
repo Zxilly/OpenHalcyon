@@ -425,10 +425,11 @@ impl Room {
         }
         if legacy || self.world.is_5v5_enabled() {
             use halcyon_protocol::BuffDefinition::{
-                BlackfeatherUltBonusDefense, BlockDebuffs, ItemTravel, Slow,
+                BlackfeatherUltBonusDefense, BlockDebuffs, FlickerBSlow, ItemTravel,
+                SamuelBStandingInDarkField, Slow,
             };
             let replacements: &[_] = if legacy {
-                &[ItemTravel, Slow]
+                &[ItemTravel, Slow, SamuelBStandingInDarkField, FlickerBSlow]
             } else {
                 &[Slow, BlockDebuffs, BlackfeatherUltBonusDefense]
             };

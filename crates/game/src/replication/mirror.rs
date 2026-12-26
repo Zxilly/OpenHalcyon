@@ -680,6 +680,15 @@ fn forced_move_flight_ticks(
     declared.max(inferred).max(1)
 }
 
+fn is_field_pulse(def: BuffDefinition) -> bool {
+    matches!(
+        def,
+        BuffDefinition::Slow
+            | BuffDefinition::FlickerBSlow
+            | BuffDefinition::SamuelBStandingInDarkField
+    )
+}
+
 fn is_slow(def: BuffDefinition) -> bool {
     use BuffDefinition::*;
     matches!(
@@ -861,7 +870,7 @@ pub(crate) struct MirroredActor {
     pub(crate) attack_override: Option<(u32, BuffDefinition)>,
     /// Actual grants survive loss of sight. Rechecking source visibility
     /// instead would slow a continuously connected client twice.
-    slow_grants: Vec<(u32, u32, BuffDefinition, u64)>,
+    field_and_slow_grants: Vec<(u32, u32, BuffDefinition, u64)>,
     pub(crate) active_move: Option<MirroredMove>,
     pub(crate) stopped_sent: bool,
     pub(crate) last_visible_tick: Option<u64>,
@@ -1245,23 +1254,22 @@ impl ClientActorMirror {
                 };
                 // Sight reconciliation has already observed its own
                 // opening grants. They cannot retire an unseen predecessor.
-                let slow = actor
-                    .slow_grants
+                let pulse = actor
+                    .field_and_slow_grants
                     .iter()
-                    .find(|&&(id, _, _, _)| id == prefix.instance);
-                if prefix.definition == BuffDefinition::Slow.as_raw()
-                    && slow.is_some_and(|&(_, _, _, issued)| issued == tick)
-                {
+                    .find(|&&(id, _, def, _)| {
+                        id == prefix.instance
+                            && def.as_raw() == prefix.definition
+                            && is_field_pulse(def)
+                    });
+                if pulse.is_some_and(|&(_, _, _, issued)| issued == tick) {
                     continue;
                 }
                 if let Some(&until) = actor.active_buffs.get(&prefix.instance)
                     && (until > tick
                         || (until == tick
-                            && prefix.definition == BuffDefinition::Slow.as_raw()
                             && (prefix.duration() * TICK_HZ as f32).fract() > 0.
-                            && slow.is_some_and(|&(_, source, def, _)| {
-                                source == prefix.source && def == BuffDefinition::Slow
-                            })))
+                            && pulse.is_some_and(|&(_, source, _, _)| source == prefix.source)))
                 {
                     // A 0.150024 s pulse still occupies the slot at the
                     // start of its fourth step. Retire it before handing
@@ -1517,7 +1525,7 @@ impl ClientActorMirror {
                 malene_attack: None,
                 pending_attack: None,
                 attack_override: None,
-                slow_grants: Vec::new(),
+                field_and_slow_grants: Vec::new(),
                 active_move: None,
                 stopped_sent: true,
                 last_visible_tick: visible.then_some(tick),
@@ -2019,7 +2027,7 @@ impl ClientActorMirror {
                     actor.malene_dark_form = None;
                     actor.malene_attack = None;
                     actor.pending_attack = None;
-                    actor.slow_grants.clear();
+                    actor.field_and_slow_grants.clear();
                     actor.shields = ActorShieldState::default();
                     actor.hp_shields = ActorShieldState::default();
                 }
@@ -2143,13 +2151,23 @@ impl ClientActorMirror {
                 {
                     let seconds = buff.prefix.duration();
                     let definition = BuffDefinition::from_raw(buff.prefix.definition);
-                    let slow = definition.filter(|&def| actor.is_hero && is_slow(def));
+                    // Field clocks also apply to a caster standing in his own
+                    // field and to creeps slowed while the caster is in fog.
+                    // A reveal on step three must extend the witnessed timer.
+                    let tracked = definition.filter(|&def| {
+                        (actor.is_hero && is_slow(def))
+                            || matches!(
+                                def,
+                                BuffDefinition::SamuelBStandingInDarkField
+                                    | BuffDefinition::FlickerBSlow
+                            )
+                    });
                     let until = if seconds.is_finite() && seconds > 0. {
                         // Match buff_clock's advertised timer. A half-float
                         // 0.15s field grant lasts 0.150024s, so it is still
                         // present at tick three and renewed at tick four.
                         let ticks = seconds * TICK_HZ as f32;
-                        tick.saturating_add(if slow.is_some()
+                        tick.saturating_add(if tracked.is_some()
                             || definition == Some(BuffDefinition::GwenPerkTimer)
                         {
                             ticks.ceil()
@@ -2225,12 +2243,12 @@ impl ClientActorMirror {
                     // Fresh pulse handles expire locally without an explicit cancel.
                     actor.active_buffs.retain(|_, end| *end > tick);
                     actor.active_buffs.insert(buff.prefix.instance, until);
-                    actor.slow_grants.retain(|&(id, _, _, _)| {
+                    actor.field_and_slow_grants.retain(|&(id, _, _, _)| {
                         id != buff.prefix.instance
                             && actor.active_buffs.get(&id).is_some_and(|&end| end > tick)
                     });
-                    if let Some(def) = slow {
-                        actor.slow_grants.push((
+                    if let Some(def) = tracked {
+                        actor.field_and_slow_grants.push((
                             buff.prefix.instance,
                             buff.prefix.source,
                             def,
@@ -2304,7 +2322,7 @@ impl ClientActorMirror {
                             actor.malene_attack = None;
                         }
                         actor
-                            .slow_grants
+                            .field_and_slow_grants
                             .retain(|&(id, _, _, _)| id != mutation.instance);
                     }
                 }
@@ -3062,14 +3080,17 @@ impl ClientActorMirror {
                         def == BuffDefinition::ItemPulseweaveSlow
                     }
                 };
-                actor.slow_grants.iter().any(|&(id, owner, def, _)| {
-                    owner == u32::from(wire_id(source))
-                        && matches_grant(def)
-                        && actor
-                            .active_buffs
-                            .get(&id)
-                            .is_some_and(|&until| until > world.tick)
-                })
+                actor
+                    .field_and_slow_grants
+                    .iter()
+                    .any(|&(id, owner, def, _)| {
+                        owner == u32::from(wire_id(source))
+                            && matches_grant(def)
+                            && actor
+                                .active_buffs
+                                .get(&id)
+                                .is_some_and(|&until| until > world.tick)
+                    })
             });
             let speed = world.actor_move_speed_snapshot(index);
             let desired = (1. + speed.pct_amp) * pace - 1.;
@@ -3573,6 +3594,58 @@ mod tests {
         assert_eq!(frame.phase4_impacts_health.len(), 2);
         assert!(frame.phase4_impacts_health[0].is(Opcode::CancelBuff));
         assert_eq!(frame.phase4_impacts_health[1], pulse);
+    }
+
+    #[test]
+    fn aral_field_pulses_keep_the_fractional_step_for_casters_heroes_and_creeps() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use BuffDefinition::{FlickerBSlow, SamuelBStandingInDarkField};
+        // 1103a103 at 400.60 and 1104a104 at 233.65. Flicker's
+        // caster returns to sight three steps into the original pulse.
+        for (actor, source, instance, def) in [
+            (1505, 1505, 19054, SamuelBStandingInDarkField),
+            (1501, 1502, 15428, FlickerBSlow),
+            (2731, 1502, 15429, FlickerBSlow),
+        ] {
+            let mut mirror = ClientActorMirror::default();
+            let spawn = if actor == 2731 {
+                EntitySpawnBody::new(266, EntitySpawnBody::MINION_SKIN, actor, 50, 2).encode()
+            } else {
+                HeroSpawnBody::new(430, 0, actor, 1, 18).encode()
+            };
+            mirror.observe_declaration(&spawn, 0, true);
+            let pulse = apply_buff(actor, source, instance, def, 0.15).unwrap();
+            let mut frame = super::super::SeatTickFrame::default();
+            frame.phase4_impacts_health.push(pulse.clone());
+            mirror.close_replaced_grants(1, &mut frame, &[def]);
+            mirror.observe_sent(&pulse, 1);
+            mirror.close_replaced_grants(1, &mut frame, &[def]);
+            assert_eq!(frame.phase4_impacts_health, std::slice::from_ref(&pulse));
+            assert_eq!(mirror.get(actor - 1499).unwrap().active_buffs[&instance], 5);
+            if def == FlickerBSlow {
+                let update = BuffMutation {
+                    target: actor,
+                    instance,
+                    change: BuffChange::Duration(0.1),
+                    padding: &[],
+                }
+                .to_message()
+                .unwrap();
+                mirror.observe_sent(&update, 4);
+            }
+            mirror.close_replaced_grants(7, &mut frame, &[def]);
+            assert_eq!(frame.phase4_impacts_health, std::slice::from_ref(&pulse));
+            for _ in 0..2 {
+                mirror.close_replaced_grants(5, &mut frame, &[def]);
+            }
+            let [end, next] = frame.phase4_impacts_health.as_slice() else {
+                panic!("expected one cancellation before the replacement")
+            };
+            let mutation = end.buff_mutation().unwrap();
+            assert!(end.is(Opcode::CancelBuff));
+            assert_eq!((mutation.target, mutation.instance), (actor, instance));
+            assert_eq!(*next, pulse);
+        }
     }
 
     #[test]
