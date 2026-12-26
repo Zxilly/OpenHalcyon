@@ -19,6 +19,8 @@ pub(crate) enum Reapply {
 }
 
 impl Reapply {
+    // f24, f2c and f2e describe retirement of one handle. They do not
+    // encode whether two grants share a gameplay slot or a wire instance.
     pub(super) fn for_definition(def: BuffDefinition) -> Self {
         use BuffDefinition::*;
         match def {

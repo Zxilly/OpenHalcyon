@@ -4,6 +4,42 @@ use super::*;
 
 const INSTANCE: u32 = 4311;
 
+#[test]
+fn native_retirement_flags_apply_independently_of_reapplication() {
+    use halcyon_protocol::NativeBuffFlags;
+    for raw in 0..=halcyon_protocol::MAX_KINDRED_BUFF_DEF_ID {
+        let Some(definition) = BuffDefinition::from_raw(raw) else {
+            continue;
+        };
+        let flags = NativeBuffFlags::from_raw(raw).unwrap();
+        let mut buff = ActiveSimBuffWire {
+            attribute: None,
+            target_wire: 1500,
+            source_wire: 1500,
+            wire_instance: INSTANCE,
+            definition,
+            baron_slow_amount: None,
+            initial_seconds: 1.,
+            timer: super::super::buff_clock::Timer::new(0, 2., 1.),
+            last_sent_stacks: 1,
+        };
+        assert!(!buff.ended_locally(TICK_HZ - 1), "{definition:?}");
+        assert_eq!(
+            buff.ended_locally(TICK_HZ),
+            flags.client_expires_on_timeout()
+                && !packets::requires_cancel_on_timeout(definition)
+                && !is_vision_reveal_buff(definition),
+            "{definition:?}"
+        );
+        buff.last_sent_stacks = 0;
+        assert_eq!(
+            buff.ended_locally(0),
+            flags.ends_on_zero_stacks() && definition != BuffDefinition::SkaarfBurn,
+            "{definition:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn resonance_contacts_replace_the_mark_and_resume_the_latest_grant() {
     let (shared, ..) = setup_5v5_room_with_two_peers(EntityTemplate::Vox.as_raw(), 244, 245);
