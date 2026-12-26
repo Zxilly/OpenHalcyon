@@ -1,0 +1,119 @@
+{
+  "id": "aral_baptiste_twin_unlock",
+  "source_capture": "20260404_195042_36d93919/packets.bin",
+  "source_lines": [
+    15082,
+    15090
+  ],
+  "mode": "aral",
+  "subject_hero": "Baptiste",
+  "viewer": "enemy",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "turret_stacks": 1
+  },
+  "action": {
+    "kind": "destroy_last_lane_turret"
+  },
+  "step_ticks": 24,
+  "expected_sequence": [
+    {
+      "opcode": "ActionActorDie",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "target",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 13,
+        "layer": 1,
+        "exact_delta": -0.625
+      },
+      "delta_bits": 3206545408
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "target",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 14,
+        "layer": 1,
+        "exact_delta": -0.625
+      },
+      "delta_bits": 3206545408
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 7369
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "ally2",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 300.0
+      },
+      "delta_bits": 1133903872
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "ally",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 300.0
+      },
+      "delta_bits": 1133903872
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 300.0
+      },
+      "delta_bits": 1133903872
+    },
+    {
+      "opcode": "ActionDecrementBuffStack",
+      "actor": "next_target",
+      "matcher": {
+        "kind": "buff_stack",
+        "count": 1
+      }
+    },
+    {
+      "opcode": "ActionDecrementBuffStack",
+      "actor": "target2",
+      "matcher": {
+        "kind": "buff_stack",
+        "count": 1
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

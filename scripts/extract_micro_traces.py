@@ -87,6 +87,11 @@ SPAWN_ACTOR_OFFSET = 8
 BUFF_DEFINITION_OFFSET = 14
 REMOVED_INSTANCE_OFFSET = 4
 IMPACT_SOURCE_OFFSET = 4
+IMPACT_AMOUNT_OFFSET = 8
+RESOURCE_DELTA_OFFSET = 4
+ATTRIBUTE_DELTA_OFFSET = 8
+GRANTED_ITEM_INSTANCE_OFFSET = 8
+HELD_ITEM_INSTANCE_OFFSET = 4
 IMPACT_PRESENTATION_OFFSET = 12
 # 8454884c #7300..06. The middle impact is On Point. The other
 # two use the same basic and perk presentations as the next swing.
@@ -194,6 +199,9 @@ class Slice(NamedTuple):
     impact_presentation: int | None = None
     check_grant_durations: bool = False
     check_impact_words: bool = False
+    exact_impacts: bool = False
+    check_item_instances: bool = False
+    check_delta_bits: bool = False
     check_cast_fields: bool = False
     stack_definition: int | None = None
 
@@ -1950,6 +1958,151 @@ SLICES = (
           resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), projectile_operands=frozenset({132}),
           check_grant_durations=True, check_cast_fields=True,
           forbidden=((DETONATE_PROJECTILE, None), (APPLY_BUFF_COMPACT, 966))),
+    Slice("aral_amael_vamp_upgrade", ARAL_B98D, (19060, 19300), 1500,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, CANCEL_BUFF, ITEM_GRANT, APPLY_BUFF_COMPACT),
+          "aral", "Amael", 6, state(gold=2000, items=[458, 499]),
+          {"kind": "buy_pair", "first": 505, "second": 500}, 20, viewer="teammate",
+          buffs=frozenset({326, 325, 327, 329}), bind_instances=frozenset({325, 329}),
+          resources=frozenset({(GOLD, -1)})),
+    # The XP payment, new cap and first use of the earned point share a window.
+    Slice("rise_solo_skye_level_suri", RISE, (25480, 25555), 1519,
+          (MODIFY_RESOURCE, LEVEL_UP, MODIFY_ATTRIBUTE, GRANT_ABILITY), "rise5v5_solo", "Skye", 1,
+          state(xp=67.5), {"kind": "grant_xp", "amount": 0.6, "learn": 1}, 1,
+          check_delta_bits=True, resources=frozenset({(XP, 1)}), exact_resources=(XP,)),
+    Slice("rise_solo_tony_level_taunt", RISE, (42391, 42475), 1517,
+          (MODIFY_RESOURCE, LEVEL_UP, MODIFY_ATTRIBUTE, GRANT_ABILITY), "rise5v5_solo", "Tony", 2,
+          state(xp=83.5), {"kind": "grant_xp", "amount": 0.6, "learn": 1}, 1,
+          check_delta_bits=True, resources=frozenset({(XP, 1)}), exact_resources=(XP,)),
+    Slice("aral_glaive_level_bloodsong", ARAL_B98D, (14340, 14432), 1504,
+          (MODIFY_RESOURCE, LEVEL_UP, MODIFY_ATTRIBUTE, GRANT_ABILITY, APPLY_BUFF_COMPACT),
+          "aral", "Glaive", 5, state(xp=129.), {"kind": "grant_xp", "amount": 1.8, "learn": 2}, 1,
+          viewer="enemy", check_delta_bits=True, resources=frozenset({(XP, 1)}), exact_resources=(XP,),
+          buffs=frozenset({410}), check_grant_durations=True, bind_instances=frozenset({410})),
+    Slice("aral_skaarf_level_dragon_breath", ARAL_2BEC, (16694, 16702), 1501,
+          (MODIFY_RESOURCE, LEVEL_UP, MODIFY_ATTRIBUTE, GRANT_ABILITY), "aral", "Hero010", 5,
+          state(xp=129.), {"kind": "grant_xp", "amount": 1.8, "learn": 2}, 1,
+          viewer="enemy", check_delta_bits=True, resources=frozenset({(XP, 1)}), exact_resources=(XP,)),
+    Slice("aral_reim_level_valkyrie", ARAL_8033, (15535, 15605), 1505,
+          (MODIFY_RESOURCE, LEVEL_UP, MODIFY_ATTRIBUTE, GRANT_ABILITY), "aral", "Reim", 5,
+          state(xp=129.), {"kind": "grant_xp", "amount": 1.8, "learn": 2}, 1,
+          viewer="teammate", check_delta_bits=True, resources=frozenset({(XP, 1)}), exact_resources=(XP,)),
+    # #17976 carries the single-precision XP pulse one ULP below 0.18.
+    Slice("aral_varya_level_hammer_passive", ARAL_2BEC, (17976, 18123), 1502,
+          (MODIFY_RESOURCE, LEVEL_UP, MODIFY_ATTRIBUTE, GRANT_ABILITY, APPLY_BUFF_COMPACT),
+          "aral", "Varya", 5, state(xp=129.9), {"kind": "grant_xp", "amount": 0.17999999225139618, "learn": 2}, 1,
+          check_delta_bits=True, resources=frozenset({(XP, 1)}), exact_resources=(XP,),
+          attributes=frozenset({39, 15}), buffs=frozenset({960}), bind_instances=frozenset({960}),
+          check_grant_durations=True),
+    Slice("aral_kinetic_fog_return", ARAL_8033, (27501, 27737), 1504,
+          (MODIFY_VISIBILITY,), "aral", "Amael", 6, state(target_hero="Kinetic"),
+          {"kind": "reenter_sight"}, 1, target=1501, target_opcodes=(MODIFY_VISIBILITY,)),
+    Slice("aral_yates_fog_return", ARAL_2BEC, (15725, 15818), 1502,
+          (MODIFY_VISIBILITY,), "aral", "Varya", 5, state(target_hero="Yates"),
+          {"kind": "reenter_sight"}, 1, target=1504, target_opcodes=(MODIFY_VISIBILITY,)),
+    Slice("aral_shin_fog_return", ARAL_2F70, (40660, 41809), 1502,
+          (MODIFY_VISIBILITY,), "aral", "Skye", 8, state(target_hero="Shin"),
+          {"kind": "reenter_sight"}, 1, target=1500, target_opcodes=(MODIFY_VISIBILITY,)),
+    # Bind the two sight markers separately from the slow. Travel loses its speed between them.
+    Slice("aral_karas_gust_travel", ARAL_8454, (5468, 5556), 1504,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT,
+           FIRE_DIRECTED_PROJECTILE, MODIFY_ATTRIBUTE, HEALTH_IMPACT), "aral", "Karas", 4,
+          state(position=[0., 0.], walk_before_cast=True, items=[459, 460, 477, 463],
+                target_hero="Hero016", target_position=[4., 0.]),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 2, "x": 6.7, "z": 0., "y_bits": 0x35553424},
+          28, viewer="enemy", target=1501, target_opcodes=(*BUFF_GRANTS, MODIFY_ATTRIBUTE),
+          point_cast_anchor=True, buffs=frozenset({61, 1346, 1352, 62}), projectile_operands=frozenset({226}),
+          check_delta_bits=True, resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,),
+          exact_impacts=True, check_cast_fields=True, check_grant_durations=True, bind_instances=frozenset({61, 1346, 1352, 62}),
+          forbidden=((DETONATE_PROJECTILE, None), (APPLY_BUFF_COMPACT, 35))),
+    Slice("aral_karas_running_typhoon", ARAL_8454, (18211, 18380), 1504,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT,
+           FIRE_DIRECTED_PROJECTILE), "aral", "Karas", 6,
+          state(position=[0., 0.], talent_slot=2, walk_before_cast=True),
+          {"kind": "cast_point_ability", "slot": 2, "rank": 1, "x": 9., "z": 0., "y_bits": 0x35640FF4},
+          54, viewer="enemy", point_cast_anchor=True, buffs=frozenset({61, 1351, 1346}),
+          bind_instances=frozenset({61, 1351, 1346}), check_grant_durations=True,
+          projectile_operands=frozenset({228}), check_delta_bits=True, resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,),
+          check_cast_fields=True),
+    Slice("aral_reim_flask_pulses", ARAL_8033, (12539, 12659), 1505,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, HEALTH_IMPACT), "aral", "Reim", 5,
+          state(position=[0., 0.], items=[490, 459, 459], hp=500., energy=100.),
+          {"kind": "activate_item", "item_id": 2000}, 23, viewer="teammate", check_item_instances=True,
+          buffs=frozenset({259}), check_delta_bits=True, resources=frozenset({(BARRIER, 1)}), exact_resources=(BARRIER,),
+          self_impact_sources=frozenset({1505}), check_grant_durations=True, bind_instances=frozenset({259}),
+          exact_impacts=True),
+    Slice("aral_magnus_flask_recharge", ARAL_36D9, (8231, 8368), 1502,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, HEALTH_IMPACT), "aral", "Magnus", 4,
+          state(position=[0., 0.], items=[462, 512, 472], hp=500., energy=100.),
+          {"kind": "activate_item", "item_id": 2000}, 16, viewer="enemy", check_item_instances=True,
+          buffs=frozenset({259}), check_delta_bits=True, resources=frozenset({(BARRIER, 1), (ENERGY, 1)}), exact_resources=(BARRIER, ENERGY),
+          self_impact_sources=frozenset({1502}), check_grant_durations=True, bind_instances=frozenset({259}),
+          exact_impacts=True),
+    # Five traps stack on handle 2002. The sixth starts stack 2003 and is used first.
+    Slice("aral_petal_scout_trap", ARAL_36D9, (2517, 2520), 1504,
+          (ITEM_ACTIVATED, ENTITY_SPAWN, APPLY_BUFF_COMPACT, CONSUME_ITEM), "aral", "Petal", 4,
+          state(position=[0., 0.], items=[495] * 6, child_template=388),
+          {"kind": "activate_item", "item_id": 495, "instance": 2003}, 4, viewer="teammate", check_item_instances=True,
+          buffs=frozenset({285}), check_grant_durations=True, bind_instances=frozenset({285})),
+    Slice("aral_petal_banner_refresh", ARAL_36D9, (7102, 7153), 1504,
+          (BUY_ITEM, MODIFY_RESOURCE, ITEM_GRANT, MODIFY_ATTRIBUTE, APPLY_BUFF_COMPACT),
+          "aral", "Petal", 4, state(gold=1200, items=[495] * 6), {"kind": "buy_pair", "first": 513, "second": 513}, 4,
+          viewer="teammate", check_item_instances=True, buffs=frozenset({333}), bind_instances=frozenset({333}),
+          check_delta_bits=True, resources=frozenset({(GOLD, -1)}), check_grant_durations=True),
+    Slice("aral_krul_banner_boots", ARAL_36D9, (5863, 5887), 1501,
+          (BUY_ITEM, MODIFY_RESOURCE, ITEM_GRANT, MODIFY_ATTRIBUTE, APPLY_BUFF_COMPACT),
+          "aral", "Hero009", 4, state(gold=900), {"kind": "buy_pair", "first": 513, "second": 477}, 4,
+          viewer="teammate", check_item_instances=True, buffs=frozenset({333, 274}), bind_instances=frozenset({333, 274}),
+          check_delta_bits=True, resources=frozenset({(GOLD, -1)}), check_grant_durations=True),
+    Slice("aral_idris_alternating_travel", ARAL_2F70, (24281, 24406), 1505,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, ITEM_GRANT, CANCEL_BUFF, APPLY_BUFF_COMPACT),
+          "aral", "Idris", 6, state(gold=2150, items=[459, 460, 477, 463]),
+          {"kind": "buy_pair", "first": 509, "second": 478}, 8, viewer="teammate", check_item_instances=True,
+          buffs=frozenset({296, 274, 275, 273}), bind_instances=frozenset({296, 274, 275, 273}),
+          check_delta_bits=True, resources=frozenset({(GOLD, -1)}), check_grant_durations=True),
+    Slice("aral_blackfeather_crystal_cooldown", ARAL_2F70, (25368, 25594), 1501,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, ITEM_GRANT, APPLY_BUFF_COMPACT),
+          "aral", "Blackfeather", 6, state(gold=3900, items=[459, 459, 477, 462, 512]),
+          {"kind": "buy_pair", "first": 465, "second": 492}, 8, viewer="enemy", check_item_instances=True,
+          attributes=frozenset({5, 3, 25}),
+          buffs=frozenset({271}), bind_instances=frozenset({271}), check_grant_durations=True,
+          check_delta_bits=True, resources=frozenset({(GOLD, -1)})),
+    Slice("aral_skaarf_shatterglass_frostburn", ARAL_2BEC, (34397, 34632), 1501,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, ITEM_GRANT, APPLY_BUFF_COMPACT),
+          "aral", "Hero010", 8, state(gold=4000, items=[512, 472, 462]),
+          {"kind": "buy_pair", "first": 465, "second": 486}, 8, viewer="enemy", check_item_instances=True,
+          attributes=frozenset({5}),
+          buffs=frozenset({321}), bind_instances=frozenset({321}), check_grant_durations=True,
+          check_delta_bits=True, resources=frozenset({(GOLD, -1)})),
+    Slice("aral_yates_steel_hourglass", ARAL_2BEC, (2223, 2238), 1504,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, ITEM_GRANT),
+          "aral", "Yates", 4, state(gold=1100, items=[458, 458, 477]),
+          {"kind": "buy_pair", "first": 505, "second": 473}, 4, viewer="teammate", check_item_instances=True,
+          check_delta_bits=True, resources=frozenset({(GOLD, -1)})),
+    Slice("aral_lyra_defense_prism", ARAL, (4806, 4892), 1502,
+          (BUY_ITEM, MODIFY_RESOURCE, ITEM_GRANT, MODIFY_ATTRIBUTE), "aral", "Lyra", 4,
+          state(gold=1450), {"kind": "buy_pair", "first": 538, "second": 462}, 4,
+          viewer="teammate", check_item_instances=True, check_delta_bits=True, resources=frozenset({(GOLD, -1)})),
+    # The first two victims of Spitfire each receive their own four-second burn.
+    Slice("aral_skaarf_pierce_burn", ARAL_2BEC, (23702, 23911), 1501,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, FIRE_DIRECTED_PROJECTILE, HEALTH_IMPACT),
+          "aral", "Hero010", 6, state(position=[0., 0.], items=[512, 472, 462], talent_slot=2, talent_level=1,
+                                      lane_pair=[[3., 0.], [5., 0.]]),
+          {"kind": "cast_point_ability", "slot": 0, "rank": 3, "x": 10., "z": 0., "y_bits": 0x3AD8AA74},
+          30, viewer="enemy", target=6499, second_target=6576, target_opcodes=BUFF_GRANTS,
+          buffs=frozenset({61, 493}), reveal_after=PLAY_POINT_ABILITY, bind_instances=frozenset({61, 493}),
+          check_grant_durations=True, check_cast_fields=True, exact_impacts=True,
+          check_delta_bits=True, resources=frozenset({(ENERGY, -1)}), exact_resources=(ENERGY,), projectile_operands=frozenset({107})),
+    # The last lane turret drops both ramp bonuses before the three gold
+    # credits, then releases one protection stack from each Vain turret.
+    Slice("aral_baptiste_twin_unlock", ARAL_36D9, (15082, 15090), 1500,
+          (ACTOR_DEATH, MODIFY_ATTRIBUTE, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, DECREMENT_BUFF_STACK),
+          "aral", "Baptiste", 6, state(turret_stacks=1), {"kind": "destroy_last_lane_turret"}, 24,
+          viewer="enemy", target=2013, second_target=2012, next_target=2011,
+          target_opcodes=(ACTOR_DEATH, MODIFY_ATTRIBUTE, APPLY_BUFF_COMPACT, DECREMENT_BUFF_STACK),
+          next_target_opcodes=(DECREMENT_BUFF_STACK,), check_decrements=True,
+          ally=1502, second_ally=1503, ally_opcodes=(MODIFY_RESOURCE,),
+          resources=frozenset({(GOLD, 1)}), gold_values=frozenset({300}), check_delta_bits=True,
+          buffs=frozenset({61}), bind_instances=frozenset({61}), check_grant_durations=True),
 )
 
 
@@ -2273,8 +2426,14 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
             exact_resources=spec.exact_resources,
             check_point_play=spec.check_cast_fields or (spec.capture == RISE and FIRE_POINT_PROJECTILE in spec.opcodes),
             check_target_play=spec.check_cast_fields,
-            check_impact_words=spec.check_impact_words,
+            check_impact_words=spec.check_impact_words or spec.exact_impacts,
         )
+        if opcode == HEALTH_IMPACT and spec.exact_impacts:
+            matcher["amount"] = struct.unpack_from(">f", body, IMPACT_AMOUNT_OFFSET)[0]
+        # Later passive pulses during a skill selection do not pay for this level.
+        if (opcode == MODIFY_RESOURCE and matcher["resource"] == XP and LEVEL_UP in found
+                and spec.action.get("learn") is not None):
+            continue
         if matcher["kind"] == "projectile" and matcher["operand"] not in spec.projectile_operands:
             continue
         if (spec.exclude_target_reveals and role in ("target", "target2")
@@ -2305,6 +2464,12 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
                 continue
         found.add(opcode)
         entry = {"opcode": names[opcode], "actor": role, "matcher": matcher}
+        if spec.check_delta_bits and opcode in (MODIFY_RESOURCE, MODIFY_ATTRIBUTE):
+            offset = RESOURCE_DELTA_OFFSET if opcode == MODIFY_RESOURCE else ATTRIBUTE_DELTA_OFFSET
+            entry["delta_bits"] = struct.unpack_from(">I", body, offset)[0]
+        if spec.check_item_instances and opcode in (ITEM_ACTIVATED, CONSUME_ITEM, ITEM_GRANT):
+            offset = GRANTED_ITEM_INSTANCE_OFFSET if opcode == ITEM_GRANT else HELD_ITEM_INSTANCE_OFFSET
+            entry["item_instance"] = struct.unpack_from(">I", body, offset)[0]
         if spec.check_grant_durations and opcode in BUFF_GRANTS:
             entry["duration_bits"] = struct.unpack_from(">H", body, BUFF_DURATION_OFFSET)[0]
         if spec.bind_instances and opcode in (MODIFY_BUFF_DURATION, MODIFY_BUFF_STACK):

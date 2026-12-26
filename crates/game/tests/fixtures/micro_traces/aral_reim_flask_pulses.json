@@ -1,0 +1,94 @@
+{
+  "id": "aral_reim_flask_pulses",
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    12539,
+    12659
+  ],
+  "mode": "aral",
+  "subject_hero": "Reim",
+  "viewer": "teammate",
+  "level": 5,
+  "pre_state": {
+    "hp": 500.0,
+    "energy": 100.0,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      490,
+      459,
+      459
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "activate_item",
+    "item_id": 2000
+  },
+  "step_ticks": 23,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      },
+      "item_instance": 2000
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 259
+      },
+      "duration_bits": 17664,
+      "capture_instance": 5568
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 4,
+        "sign": 1,
+        "exact_delta": 255.0
+      },
+      "delta_bits": 1132396544
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": 18.0
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": 18.0
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": 18.0
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

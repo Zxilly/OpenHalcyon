@@ -1,0 +1,130 @@
+{
+  "id": "aral_skaarf_pierce_burn",
+  "source_capture": "20260404_195459_2becf48d/packets.bin",
+  "source_lines": [
+    23702,
+    23911
+  ],
+  "mode": "aral",
+  "subject_hero": "Hero010",
+  "viewer": "enemy",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      512,
+      472,
+      462
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "talent_slot": 2,
+    "talent_level": 1,
+    "lane_pair": [
+      [
+        3.0,
+        0.0
+      ],
+      [
+        5.0,
+        0.0
+      ]
+    ]
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 0,
+    "rank": 3,
+    "x": 10.0,
+    "z": 0.0,
+    "y_bits": 987277940
+  },
+  "step_ticks": 30,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -40.0
+      },
+      "delta_bits": 3256877056
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 0,
+        "y_bits": 987277940
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 6860
+    },
+    {
+      "opcode": "ActionFireProjectile_FullVector",
+      "actor": "any",
+      "matcher": {
+        "kind": "projectile",
+        "operand": 107
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 10,
+        "amount": -90.125
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 493
+      },
+      "duration_bits": 17408,
+      "capture_instance": 6885
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target2",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 10,
+        "amount": -76.60625457763672
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target2",
+      "matcher": {
+        "kind": "buff",
+        "definition": 493
+      },
+      "duration_bits": 17408,
+      "capture_instance": 6887
+    }
+  ],
+  "forbidden_opcodes": []
+}

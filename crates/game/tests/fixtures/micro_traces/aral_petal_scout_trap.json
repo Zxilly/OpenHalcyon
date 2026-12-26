@@ -1,0 +1,77 @@
+{
+  "id": "aral_petal_scout_trap",
+  "source_capture": "20260404_195042_36d93919/packets.bin",
+  "source_lines": [
+    2517,
+    2520
+  ],
+  "mode": "aral",
+  "subject_hero": "Petal",
+  "viewer": "teammate",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      495,
+      495,
+      495,
+      495,
+      495,
+      495
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "child_template": 388
+  },
+  "action": {
+    "kind": "activate_item",
+    "item_id": 495,
+    "instance": 2003
+  },
+  "step_ticks": 4,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      },
+      "item_instance": 2003
+    },
+    {
+      "opcode": "ActionEntitySpawn",
+      "actor": "child",
+      "matcher": {
+        "kind": "entity_spawn",
+        "template": 388
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "child",
+      "matcher": {
+        "kind": "buff",
+        "definition": 285
+      },
+      "duration_bits": 48128,
+      "capture_instance": 3997
+    },
+    {
+      "opcode": "ActionConsumeItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      },
+      "item_instance": 2003
+    }
+  ],
+  "forbidden_opcodes": []
+}

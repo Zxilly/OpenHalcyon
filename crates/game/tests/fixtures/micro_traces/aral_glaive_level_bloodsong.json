@@ -1,0 +1,81 @@
+{
+  "id": "aral_glaive_level_bloodsong",
+  "source_capture": "20260403_213752_b98d3255.jsonl",
+  "source_lines": [
+    14340,
+    14432
+  ],
+  "mode": "aral",
+  "subject_hero": "Glaive",
+  "viewer": "enemy",
+  "level": 5,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "xp": 129.0
+  },
+  "action": {
+    "kind": "grant_xp",
+    "amount": 1.8,
+    "learn": 2
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 1.8
+      },
+      "delta_bits": 1072064102
+    },
+    {
+      "opcode": "ActionLevelUp",
+      "actor": "subject",
+      "matcher": {
+        "kind": "level_delta",
+        "delta": 1
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 39,
+        "layer": 0,
+        "exact_delta": 140.0
+      },
+      "delta_bits": 1124859904
+    },
+    {
+      "opcode": "ActionGrantAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "ability_grant",
+        "slot": 3
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 410
+      },
+      "duration_bits": 48128,
+      "capture_instance": 6122
+    }
+  ],
+  "forbidden_opcodes": []
+}

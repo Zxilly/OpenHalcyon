@@ -1,0 +1,54 @@
+{
+  "id": "aral_shin_fog_return",
+  "source_capture": "20260404_200352_2f7085e8/packets.bin",
+  "source_lines": [
+    40660,
+    41809
+  ],
+  "mode": "aral",
+  "subject_hero": "Skye",
+  "viewer": "subject",
+  "level": 8,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Shin",
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "reenter_sight"
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyVisibility",
+      "actor": "target",
+      "matcher": {
+        "kind": "visibility",
+        "state": 1
+      }
+    },
+    {
+      "opcode": "ActionModifyVisibility",
+      "actor": "target",
+      "matcher": {
+        "kind": "visibility",
+        "state": 0
+      }
+    },
+    {
+      "opcode": "ActionModifyVisibility",
+      "actor": "target",
+      "matcher": {
+        "kind": "visibility",
+        "state": 1
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

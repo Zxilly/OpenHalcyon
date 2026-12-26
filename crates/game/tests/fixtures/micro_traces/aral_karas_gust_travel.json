@@ -1,0 +1,168 @@
+{
+  "id": "aral_karas_gust_travel",
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    5468,
+    5556
+  ],
+  "mode": "aral",
+  "subject_hero": "Karas",
+  "viewer": "enemy",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      459,
+      460,
+      477,
+      463
+    ],
+    "active_buffs": [],
+    "target_hero": "Hero016",
+    "target_position": [
+      4.0,
+      0.0
+    ],
+    "target_hp": null,
+    "walk_before_cast": true
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 0,
+    "rank": 2,
+    "x": 6.7,
+    "z": 0.0,
+    "y_bits": 894776356
+  },
+  "step_ticks": 28,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -65.0
+      },
+      "delta_bits": 3263299584
+    },
+    {
+      "opcode": "ActionStopActor",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 0,
+        "y_bits": 894776356
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 4166
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1346
+      },
+      "duration_bits": 17664,
+      "capture_instance": 4167
+    },
+    {
+      "opcode": "ActionFireProjectile_FullVector",
+      "actor": "any",
+      "matcher": {
+        "kind": "projectile",
+        "operand": 226
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1352
+      },
+      "duration_bits": 16128,
+      "capture_instance": 4176
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "target",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 18,
+        "layer": 1,
+        "exact_delta": -0.5
+      },
+      "delta_bits": 3204448256
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 62
+      },
+      "duration_bits": 15872,
+      "capture_instance": 4177
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 62
+      },
+      "duration_bits": 15872,
+      "capture_instance": 4178
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 10,
+        "amount": -120.69268798828125
+      }
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionDetonateProjectile",
+      "definition": null
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "definition": 35
+    }
+  ]
+}

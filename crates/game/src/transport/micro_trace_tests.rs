@@ -212,6 +212,8 @@ enum Viewer {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MicroPreState {
+    xp: Option<f32>,
+    talent_level: Option<std::num::NonZeroU8>,
     /// Follow the spawned ability entity and the buffs addressed to its allocated actor.
     #[serde(default)]
     child_template: Option<u32>,
@@ -324,6 +326,7 @@ enum MicroAction {
     /// its template.
     ActivateItem {
         item_id: u32,
+        instance: Option<u32>,
     },
     /// Activate a point-targeted item (e.g. Flare) at an offset from the subject.
     ActivatePointItem {
@@ -381,6 +384,7 @@ enum MicroAction {
     AdvanceToRespawn,
     GrantXp {
         amount: f32,
+        learn: Option<u8>,
     },
     /// The outer turret on the subject hero's side shoots the target. The
     /// turret is the subject of the expected packets.
@@ -548,6 +552,7 @@ enum PacketConstraint {
     Any,
     Impact {
         presentation: u16,
+        amount: Option<f32>,
     },
     Resource {
         resource: u8,
@@ -625,6 +630,8 @@ struct ExpectedPacket {
     actor: ActorRole,
     matcher: PacketConstraint,
     capture_instance: Option<u32>,
+    delta_bits: Option<u32>,
+    item_instance: Option<u32>,
     duration_bits: Option<u16>,
 }
 
@@ -728,6 +735,7 @@ struct ActualPacket {
     actor: ActorRoleOnWire,
     detail: PacketDetail,
     buff_source: Option<u32>,
+    item_instance: Option<u32>,
     duration_bits: Option<u16>,
     instance: Option<u32>,
 }
@@ -763,12 +771,15 @@ impl PacketConstraint {
         match (self, detail) {
             (Self::Any, _) => true,
             (
-                Self::Impact { presentation },
+                Self::Impact {
+                    presentation,
+                    amount,
+                },
                 PacketDetail::HealthImpact {
                     presentation: actual,
-                    ..
+                    amount: value,
                 },
-            ) => presentation == actual,
+            ) => presentation == actual && amount.is_none_or(|v| v.to_bits() == value.to_bits()),
             (Self::TargetPlay { selector }, PacketDetail::TargetPlay { selector: actual }) => {
                 selector == actual
             }
@@ -890,6 +901,15 @@ impl ExpectedPacket {
         actor
             && self.opcode == packet.opcode
             && self.matcher.accepts(packet.detail)
+            && self.delta_bits.is_none_or(|bits| match packet.detail {
+                PacketDetail::Resource { value, .. } | PacketDetail::Attribute { value, .. } => {
+                    value.to_bits() == bits
+                }
+                _ => false,
+            })
+            && self
+                .item_instance
+                .is_none_or(|id| packet.item_instance == Some(id))
             && self
                 .duration_bits
                 .is_none_or(|bits| packet.duration_bits == Some(bits))
@@ -1001,6 +1021,9 @@ fn check(fixture: &MicroTraceFixture, actual: &[ActualPacket]) -> Result<(), Str
             packet.detail
         )
         .unwrap();
+        if let Some(item) = packet.item_instance {
+            writeln!(diff, "    item instance {item}").unwrap();
+        }
     }
     for (step, expected) in fixture.expected_sequence.iter().enumerate().skip(next) {
         writeln!(
@@ -1183,6 +1206,12 @@ impl Replay {
             let reply = {
                 let mut room = self.client.room.lock().unwrap();
                 room.unlock_all_talents = true;
+                if let Some(level) = state.talent_level {
+                    let hero = room.world.entities[self.subject_seat].type_id;
+                    let seats = room.seats.len();
+                    room.talent_levels.resize_with(seats, Default::default);
+                    room.talent_levels[self.subject_seat].insert(hero, level);
+                }
                 room.receive(self.subject_seat, 0, selection.request())
                     .unwrap()
             };
@@ -1382,7 +1411,8 @@ impl Replay {
         if matches!(
             fixture.action,
             MicroAction::ActivateItem {
-                item_id: CRUCIBLE_ITEM_TEMPLATE
+                item_id: CRUCIBLE_ITEM_TEMPLATE,
+                ..
             }
         ) {
             let mut room = self.client.room.lock().unwrap();
@@ -1394,6 +1424,9 @@ impl Replay {
         {
             let mut room = self.client.room.lock().unwrap();
             let entities = &mut room.world.entities;
+            if let Some(xp) = state.xp {
+                entities.set_xp(subject_seat, xp);
+            }
             if let Some(hp) = state.hp {
                 entities.set_hp(subject_seat, hp);
             }
@@ -1420,7 +1453,8 @@ impl Replay {
             if matches!(
                 fixture.action,
                 MicroAction::ActivateItem {
-                    item_id: WAR_TREADS_ITEM_TEMPLATE | CRUCIBLE_ITEM_TEMPLATE
+                    item_id: WAR_TREADS_ITEM_TEMPLATE | CRUCIBLE_ITEM_TEMPLATE,
+                    ..
                 } | MicroAction::CastIdrisShimmerOnAllyAndLeap { .. }
             ) {
                 let origin = entities.position(subject_seat);
@@ -1471,7 +1505,8 @@ impl Replay {
                 && !matches!(
                     fixture.action,
                     MicroAction::ActivateItem {
-                        item_id: FOUNTAIN_ITEM_TEMPLATE
+                        item_id: FOUNTAIN_ITEM_TEMPLATE,
+                        ..
                     } | MicroAction::ChargersThenFountain { .. }
                         | MicroAction::CastStunOnAttackingTarget { .. }
                         | MicroAction::KillLaneMinion
@@ -1490,7 +1525,8 @@ impl Replay {
             if matches!(
                 fixture.action,
                 MicroAction::ActivateItem {
-                    item_id: FOUNTAIN_ITEM_TEMPLATE
+                    item_id: FOUNTAIN_ITEM_TEMPLATE,
+                    ..
                 } | MicroAction::ChargersThenFountain { .. }
             ) {
                 let origin = entities.position(SUBJECT_SEAT);
@@ -2252,7 +2288,8 @@ impl Replay {
                 item_id: FOUNTAIN_ITEM_TEMPLATE
                     | WAR_TREADS_ITEM_TEMPLATE
                     | CRUCIBLE_ITEM_TEMPLATE
-                    | ATLAS_PAULDRON_ITEM_TEMPLATE
+                    | ATLAS_PAULDRON_ITEM_TEMPLATE,
+                ..
             } | MicroAction::CastStunOnAttackingTarget { .. }
                 | MicroAction::CastLyraSigilOnAllies { .. }
                 | MicroAction::CastLanceGythianWallStun { .. }
@@ -2545,7 +2582,10 @@ impl Replay {
     }
 
     fn activate(&mut self, item: u32) {
-        let instance = self.held_instance(item);
+        self.activate_instance(self.held_instance(item));
+    }
+
+    fn activate_instance(&mut self, instance: u32) {
         if self.subject_seat != SUBJECT_SEAT {
             self.command(Command::ActivateItem {
                 instance,
@@ -2728,7 +2768,7 @@ impl Replay {
             }
             self.client.step(&[]);
         }
-        panic!("Vain turret never reached {stacks} stacks");
+        panic!("turret never reached {stacks} stacks");
     }
 
     fn turret_attack(&mut self) {
@@ -3131,10 +3171,27 @@ impl Replay {
             MicroAction::SellItem { item_id } => self.sell(item_id),
             MicroAction::ActivateItem {
                 item_id: STARTER_FLASK_INSTANCE,
+                instance: None,
             } => self.command(Command::ActivateHealingFlask {
                 instance: STARTER_FLASK_INSTANCE,
             }),
-            MicroAction::ActivateItem { item_id } => self.activate(item_id),
+            MicroAction::ActivateItem {
+                item_id,
+                instance: None,
+            } => self.activate(item_id),
+            MicroAction::ActivateItem {
+                item_id,
+                instance: Some(instance),
+            } => {
+                let kind = BasicItem::from_template(item_id).unwrap();
+                assert!(
+                    self.client.room.lock().unwrap().world.entities[self.subject_seat]
+                        .inventory
+                        .iter()
+                        .any(|item| item.kind == kind && item.instance == instance)
+                );
+                self.activate_instance(instance);
+            }
             MicroAction::ActivatePointItem { item_id, x, z } => {
                 let origin = self.subject_position();
                 self.activate_point(
@@ -3284,7 +3341,7 @@ impl Replay {
             MicroAction::StartRecall => self.command(Command::Recall),
             MicroAction::CompleteRecall => return self.complete_recall(),
             MicroAction::DealLethalDamage { damage } => self.kill(damage),
-            MicroAction::GrantXp { amount } => {
+            MicroAction::GrantXp { amount, learn } => {
                 let events = self
                     .client
                     .room
@@ -3293,6 +3350,9 @@ impl Replay {
                     .world
                     .award_mode_pace(0, amount);
                 self.publish(events);
+                if let Some(slot) = learn {
+                    self.command(Command::Learn(ability_slot(slot)));
+                }
             }
             MicroAction::TurretAttack => self.turret_attack(),
             MicroAction::TurretKillMinion => {
@@ -3640,6 +3700,23 @@ impl Replay {
                     actor,
                     detail,
                     buff_source,
+                    item_instance: match opcode {
+                        Opcode::ItemGrant => ItemGrantBody::read_exact_or_padded(&message.body)
+                            .ok()
+                            .map(|g| g.instance),
+                        Opcode::ConsumeItem => {
+                            halcyon_protocol::ConsumeItemBody::read_exact_or_padded(&message.body)
+                                .ok()
+                                .map(|c| c.instance)
+                        }
+                        Opcode::ItemActivated => match message.fields() {
+                            Ok(Fields::Live(halcyon_protocol::LiveFields::Item(
+                                ItemAction::Activation { instance, .. },
+                            ))) => Some(instance),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
                     duration_bits: buff_source.and_then(|_| match message.fields().ok()? {
                         halcyon_protocol::Fields::BuffApplication(b) => {
                             Some(b.prefix.duration_bits)
@@ -7773,6 +7850,7 @@ async fn micro_trace_rejects_a_forbidden_cancel() {
             definition: Some(HEALING_FLASK_BUFF),
         },
         buff_source: None,
+        item_instance: None,
         duration_bits: None,
         instance: None,
     });
@@ -8076,4 +8154,124 @@ async fn micro_trace_aral_caine_sprint_scout() {
 #[tokio::test]
 async fn micro_trace_aral_varya_spear_through_wave() {
     assert_micro_trace("aral_varya_spear_through_wave");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_vamp_upgrade() {
+    assert_micro_trace("aral_amael_vamp_upgrade");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_skye_level_suri() {
+    assert_micro_trace("rise_solo_skye_level_suri");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_tony_level_taunt() {
+    assert_micro_trace("rise_solo_tony_level_taunt");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_glaive_level_bloodsong() {
+    assert_micro_trace("aral_glaive_level_bloodsong");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_level_dragon_breath() {
+    assert_micro_trace("aral_skaarf_level_dragon_breath");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_reim_level_valkyrie() {
+    assert_micro_trace("aral_reim_level_valkyrie");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_level_hammer_passive() {
+    assert_micro_trace("aral_varya_level_hammer_passive");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_kinetic_fog_return() {
+    assert_micro_trace("aral_kinetic_fog_return");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_yates_fog_return() {
+    assert_micro_trace("aral_yates_fog_return");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_shin_fog_return() {
+    assert_micro_trace("aral_shin_fog_return");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_gust_travel() {
+    assert_micro_trace("aral_karas_gust_travel");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_running_typhoon() {
+    assert_micro_trace("aral_karas_running_typhoon");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_reim_flask_pulses() {
+    assert_micro_trace("aral_reim_flask_pulses");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_magnus_flask_recharge() {
+    assert_micro_trace("aral_magnus_flask_recharge");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_petal_scout_trap() {
+    assert_micro_trace("aral_petal_scout_trap");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_petal_banner_refresh() {
+    assert_micro_trace("aral_petal_banner_refresh");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_krul_banner_boots() {
+    assert_micro_trace("aral_krul_banner_boots");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_alternating_travel() {
+    assert_micro_trace("aral_idris_alternating_travel");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_crystal_cooldown() {
+    assert_micro_trace("aral_blackfeather_crystal_cooldown");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_shatterglass_frostburn() {
+    assert_micro_trace("aral_skaarf_shatterglass_frostburn");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_yates_steel_hourglass() {
+    assert_micro_trace("aral_yates_steel_hourglass");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_defense_prism() {
+    assert_micro_trace("aral_lyra_defense_prism");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_pierce_burn() {
+    assert_micro_trace("aral_skaarf_pierce_burn");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_twin_unlock() {
+    assert_micro_trace("aral_baptiste_twin_unlock");
 }

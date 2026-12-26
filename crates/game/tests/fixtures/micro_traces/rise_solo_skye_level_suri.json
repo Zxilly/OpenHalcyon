@@ -1,0 +1,71 @@
+{
+  "id": "rise_solo_skye_level_suri",
+  "source_capture": "vgr_decoded.jsonl",
+  "source_lines": [
+    25480,
+    25555
+  ],
+  "mode": "rise5v5_solo",
+  "subject_hero": "Skye",
+  "viewer": "subject",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "xp": 67.5
+  },
+  "action": {
+    "kind": "grant_xp",
+    "amount": 0.6,
+    "learn": 1
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 0.6
+      },
+      "delta_bits": 1058642330
+    },
+    {
+      "opcode": "ActionLevelUp",
+      "actor": "subject",
+      "matcher": {
+        "kind": "level_delta",
+        "delta": 1
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 39,
+        "layer": 0,
+        "exact_delta": 84.0
+      },
+      "delta_bits": 1118306304
+    },
+    {
+      "opcode": "ActionGrantAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "ability_grant",
+        "slot": 2
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

@@ -1,0 +1,54 @@
+{
+  "id": "aral_kinetic_fog_return",
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    27501,
+    27737
+  ],
+  "mode": "aral",
+  "subject_hero": "Amael",
+  "viewer": "subject",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Kinetic",
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "reenter_sight"
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyVisibility",
+      "actor": "target",
+      "matcher": {
+        "kind": "visibility",
+        "state": 1
+      }
+    },
+    {
+      "opcode": "ActionModifyVisibility",
+      "actor": "target",
+      "matcher": {
+        "kind": "visibility",
+        "state": 0
+      }
+    },
+    {
+      "opcode": "ActionModifyVisibility",
+      "actor": "target",
+      "matcher": {
+        "kind": "visibility",
+        "state": 1
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}
