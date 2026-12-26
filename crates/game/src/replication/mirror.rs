@@ -864,12 +864,14 @@ pub(crate) struct MirroredActor {
     forced_move_dedup: Option<(ForcedMoveKind, u64)>,
     pub(crate) forced_move_dest: Option<Position>,
     slide: Option<ForcedSlide>,
+    cast_origin: Option<(u64, Position, Position)>,
     /// Horizontal slides admitted on the current tick awaiting their emitted `0x0403`.
     pending_slides: Vec<ForcedSlide>,
     pub(crate) pending_release_position: bool,
     pub(crate) last_stop_tick: Option<u64>,
     pursuit_restart: Option<u64>,
     pub(crate) last_corr_tick: Option<u64>,
+    last_lane_correction: Option<Position>,
 }
 
 impl MirroredActor {
@@ -962,10 +964,22 @@ impl MirroredActor {
         })
     }
 
+    pub(crate) fn stage_cast_origin(&mut self, tick: u64, origin: Position, destination: Position) {
+        if self.is_hero {
+            self.cast_origin = Some((tick, origin, destination));
+        }
+    }
+
     /// A cast or an attack can release before a knockback lands. Only use
     /// this view's route if it owns the simulated endpoint. A launch admitted
     /// earlier in this tick is still waiting for the same batch to flush.
     pub(crate) fn knockback_position(&self, tick: u64, endpoint: Position) -> Option<Position> {
+        if let Some((at, origin, end)) = self.cast_origin
+            && at == tick
+            && endpoint == end
+        {
+            return Some(origin);
+        }
         let slide = self.slide?;
         if !self.is_hero
             || slide.kind != ForcedMoveKind::Knockback
@@ -1046,6 +1060,21 @@ impl MirroredActor {
             .is_some_and(|last| tick >= last + LONG_LEG_TICKS)
             && (position.x - self.last_known_pos.x).hypot(position.y - self.last_known_pos.y)
                 > PROTECTIVE_CORRECTION_MAX_DIST
+    }
+
+    fn resumes_from_release(&self, point: Position, tick: u64) -> bool {
+        let Some(path) = self.active_move else {
+            return false;
+        };
+        let distance = (point.x - self.last_known_pos.x).hypot(point.y - self.last_known_pos.y);
+        path.tick == tick
+            && path.target.is_some()
+            && (path.destination.x - point.x).hypot(path.destination.y - point.y)
+                <= path.speed * ClientActorMirror::HERO_CORRECTION_MIN_TICKS as f32 / TICK_HZ as f32
+            && self.last_corr_tick.is_some_and(|last| tick > last + 1)
+            && self.predicted_pos == self.last_known_pos
+            && distance > 0.
+            && distance <= path.speed / TICK_HZ as f32 + 0.00001
     }
 
     fn needs_pursuit_anchor(&self, position: Position, tick: u64) -> bool {
@@ -1140,9 +1169,16 @@ impl ClientActorMirror {
             return false;
         };
         end.target == u32::from(wire_id(source))
-            && [SimBuffKind::AmaelCharged, SimBuffKind::YlvaCharged]
-                .iter()
-                .any(|&kind| end.instance == sim_buff_instance(source, kind))
+            && [
+                SimBuffKind::AmaelCharged,
+                SimBuffKind::YlvaCharged,
+                SimBuffKind::ViolaTempestaReady,
+                SimBuffKind::ViolaBallataReady,
+                SimBuffKind::ViolaDissonanzaReady,
+                SimBuffKind::ViolaLullabyReady,
+            ]
+            .iter()
+            .any(|&kind| end.instance == sim_buff_instance(source, kind))
             && self
                 .get(source)
                 .is_some_and(|actor| actor.active_buffs.get(&end.instance) == Some(&u64::MAX))
@@ -1458,11 +1494,13 @@ impl ClientActorMirror {
                 forced_move_dedup: None,
                 forced_move_dest: None,
                 slide: None,
+                cast_origin: None,
                 pending_slides: Vec::new(),
                 pending_release_position: false,
                 last_stop_tick: None,
                 pursuit_restart: None,
                 last_corr_tick: None,
+                last_lane_correction: None,
             },
         ) && old.slot != slot
             && self.slots.get(&old.slot) == Some(&id)
@@ -1691,6 +1729,45 @@ impl ClientActorMirror {
                         actor.departure_walk = Some(pos);
                     }
                     actor.pending_release_position = false;
+                }
+            }
+            // An orbit is driven by its center, with no walking order of
+            // its own. Keep replay locomotion from stopping the owner at
+            // an intermediate point when a seek crosses the attachment.
+            Some(Opcode::AutoOrbit | Opcode::CancelAutoOrbit) => {
+                use halcyon_protocol::OrbitAction;
+                match message.orbit_action() {
+                    Some(OrbitAction::Start { actor, .. }) => {
+                        if let Some(sent) = actor
+                            .checked_sub(u32::from(wire_id(0)))
+                            .and_then(|id| self.get_mut(id))
+                        {
+                            sent.active_move = None;
+                            sent.slide = None;
+                            sent.pending_slides.clear();
+                            sent.forced_move_until_tick = Some(u64::MAX);
+                            sent.forced_move_dest = None;
+                            sent.forced_move_dedup = None;
+                        }
+                    }
+                    Some(OrbitAction::Cancel {
+                        actor, position, ..
+                    }) => {
+                        if let Some(sent) = actor
+                            .checked_sub(u32::from(wire_id(0)))
+                            .and_then(|id| self.get_mut(id))
+                            && sent.forced_move_until_tick == Some(u64::MAX)
+                        {
+                            sent.forced_move_until_tick = None;
+                            sent.last_known_pos = Position {
+                                x: f32::from_bits(position.x_bits),
+                                y: f32::from_bits(position.z_bits),
+                            };
+                            sent.predicted_pos = sent.last_known_pos;
+                            sent.predicted_tick = tick;
+                        }
+                    }
+                    None => {}
                 }
             }
             Some(Opcode::StopActor) => {
@@ -2662,6 +2739,92 @@ impl ClientActorMirror {
         }
     }
 
+    /// When a Blitz minion turns back to settle in its current combat
+    /// cell, the first step is already complete at publication. Sending
+    /// the old origin makes it arrive a tick early on this short return.
+    pub(crate) fn anchor_blitz_settling_steps(&mut self, world: &World, movement: &mut Batch) {
+        for index in 1..movement.len() {
+            let [order, anchor] = &mut movement[index - 1..=index] else {
+                continue;
+            };
+            if !order.is(Opcode::MoveTo) || !anchor.is(Opcode::MoveToCorrection) {
+                continue;
+            }
+            let (Ok(route), Ok(pos)) = (
+                MoveToBody::read_body(&order.body),
+                PositionBody::read_body(&anchor.body),
+            ) else {
+                continue;
+            };
+            let Some(&id) = self.slots.get(&route.selector) else {
+                continue;
+            };
+            if pos.actor != u32::from(wire_id(id)) {
+                continue;
+            }
+            let Some(sent) = self.get_mut(id).filter(|a| !a.is_hero) else {
+                continue;
+            };
+            // Route assembly can already have observed this origin.
+            // Compare with the last completed order on this slot.
+            let previous = sent
+                .last_lane_correction
+                .replace(Position { x: pos.x, y: pos.y });
+            if route.x != pos.x.floor() + 0.5 || route.y != pos.y.floor() + 0.5 {
+                continue;
+            }
+            let Some(i) = world.entities.gameplay_index(id) else {
+                continue;
+            };
+            let unit = world.entities.view(i);
+            if unit.kind == Kind::Minion
+                && unit.owner.is_none()
+                && unit.walk_origin(world.tick) == Some(Position { x: pos.x, y: pos.y })
+                && let Some(step) = world.entities.walked_position(i, world.tick)
+                && (step.x, step.y) != (route.x, route.y)
+                // A fresh turn away from the last published point must
+                // retain its origin. Only settle a return towards it.
+                && let Some(previous) = previous
+                && (step.x - previous.x).hypot(step.y - previous.y)
+                    < (pos.x - previous.x).hypot(pos.y - previous.y)
+            {
+                sent.last_lane_correction = Some(step);
+                *anchor = Message::position(wire_id(id), step.x, step.y);
+            }
+        }
+    }
+
+    /// Fold publishes a new pursuit after taking its first step. A stationary
+    /// release has no previous path to advance, so its last correction is
+    /// already one step behind when the order reaches the client.
+    pub(crate) fn anchor_fold_departures(&self, world: &World, movement: &mut Batch) {
+        for index in (0..movement.len()).rev() {
+            let order = &movement[index];
+            if !order.is(Opcode::MoveToServerAuthoritative) {
+                continue;
+            }
+            let Ok((command, _)) = ServerMoveBody::read_with_padding(&order.body) else {
+                continue;
+            };
+            let Some(&id) = self.slots.get(&command.selector) else {
+                continue;
+            };
+            let Some(actor) = self.get(id) else { continue };
+            if !actor.is_hero || !actor.visible || actor.dead || self.in_forced_move(id, world.tick)
+            {
+                continue;
+            }
+            let Some(seat) = world.entities.gameplay_index(id) else {
+                continue;
+            };
+            if let Some(point) = world.entities.walked_position(seat, world.tick)
+                && actor.resumes_from_release(point, world.tick)
+            {
+                movement.insert(index + 1, Message::position(wire_id(id), point.x, point.y));
+            }
+        }
+    }
+
     /// Most retail ARAL pursuits carry the post-step origin (637/689 in
     /// ff8a37e1, 201/201 in b98d3255). Restore the origin on resuming
     /// pursuit after a stop. A waypoint update on a moving path keeps its
@@ -3255,20 +3418,26 @@ mod tests {
 
     #[test]
     fn fog_retires_only_a_previously_delivered_charge() {
+        check_charge_end(
+            halcyon_sim::SimBuffKind::AmaelCharged,
+            BuffDefinition::AmaelACharged,
+        );
+        check_charge_end(
+            halcyon_sim::SimBuffKind::ViolaDissonanzaReady,
+            BuffDefinition::ViolaGrantDissonanza,
+        );
+    }
+
+    fn check_charge_end(kind: halcyon_sim::SimBuffKind, def: BuffDefinition) {
         let world = World::new(7, 6);
         let hero = world.entities.view(0);
         let mut spawn = messages::hero_spawn_body(Some(&world), hero, &[], None);
         spawn.slot = 16;
         let mut mirror = ClientActorMirror::default();
         mirror.observe_declaration(&spawn.encode(), 0, true);
-        let instance = halcyon_sim::sim_buff_instance(1, halcyon_sim::SimBuffKind::AmaelCharged);
+        let instance = halcyon_sim::sim_buff_instance(1, kind);
         let grant = BuffApplication {
-            prefix: BuffPrefix::timed_self(
-                spawn.actor,
-                instance,
-                BuffDefinition::AmaelACharged,
-                -1.,
-            ),
+            prefix: BuffPrefix::timed_self(spawn.actor, instance, def, -1.),
             extras: None,
             suffix: &[],
         }
@@ -3582,6 +3751,60 @@ mod tests {
     }
 
     #[test]
+    fn fold_pursuit_reports_the_first_post_release_step_once() {
+        let mut mirror = ClientActorMirror::default();
+        let spawn = HeroSpawnBody::new(259, 0, 1504, 1, 21);
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        mirror.observe_sent(&Message::position(1504, -21., 0.), 100);
+        mirror.record_move_issued(5, Position { x: -19., y: 0. }, Some(6), 6.1, 103);
+        let actor = mirror.get(5).unwrap();
+        let point = Position { x: -20.695, y: 0. };
+        assert!(actor.resumes_from_release(point, 103));
+        assert!(!actor.resumes_from_release(point, 104));
+        assert!(!actor.resumes_from_release(Position { x: -20., y: 0. }, 103));
+    }
+
+    #[test]
+    fn orbit_keeps_the_owner_moving_across_a_checkpoint_until_detachment() {
+        use halcyon_protocol::{OrbitAction, OrbitPosition};
+        let mut mirror = ClientActorMirror::default();
+        let spawn = HeroSpawnBody::new(
+            halcyon_data::EntityTemplate::Idris.as_raw().into(),
+            0,
+            1500,
+            1,
+            17,
+        );
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        let position = OrbitPosition {
+            x_bits: (-3.58f32).to_bits(),
+            y_bits: 0,
+            z_bits: 3f32.to_bits(),
+        };
+        let start = OrbitAction::Start {
+            actor: 1500,
+            unknown: [0; 2],
+            center: 1505,
+            parameter: 0,
+            position,
+            padding: None,
+        };
+        mirror.observe_sent(&start.to_message(), 8797);
+        assert!(mirror.in_forced_move(1, 8800));
+        let end = OrbitAction::Cancel {
+            actor: 1500,
+            position,
+            padding: None,
+        };
+        mirror.observe_sent(&end.to_message(), 8823);
+        assert!(!mirror.in_forced_move(1, 8824));
+        assert_eq!(
+            mirror.get(1).unwrap().predicted_pos,
+            Position { x: -3.58, y: 3. }
+        );
+    }
+
+    #[test]
     fn aral_pursuit_without_a_grant_uses_the_last_delivered_origin() {
         let mut mirror = ClientActorMirror::default();
         let mut spawn = HeroSpawnBody::new(242, 0, 1500, 2, 21);
@@ -3827,6 +4050,70 @@ mod tests {
         );
         let seen = mirror.get(hero.id).unwrap().hero.as_ref().unwrap();
         assert_eq!(seen.position, landing);
+    }
+
+    #[test]
+    fn blitz_settling_step_uses_the_live_position_only_inside_the_cell() {
+        let mut world = World::new(7, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        let mut mirror = ClientActorMirror::default();
+        for _ in 0..60 * TICK_HZ {
+            world.step();
+            for unit in world
+                .entities
+                .iter_views()
+                .filter(|e| e.kind == Kind::Minion)
+            {
+                let Some(from) = unit.walk_origin(world.tick) else {
+                    continue;
+                };
+                let step = unit.position();
+                let cell = Position {
+                    x: from.x.floor() + 0.5,
+                    y: from.y.floor() + 0.5,
+                };
+                if from == step || step == cell {
+                    continue;
+                }
+                let actor = wire_id(unit.id);
+                mirror.observe_declaration(
+                    &EntitySpawnBody::new(
+                        unit.type_id.into(),
+                        EntitySpawnBody::MINION_SKIN,
+                        actor.into(),
+                        40,
+                        unit.team + 1,
+                    )
+                    .encode(),
+                    world.tick,
+                    true,
+                );
+                let origin = Message::position(actor, from.x, from.y);
+                let mut path = vec![
+                    point_move::destination(40, cell),
+                    origin.clone(),
+                    point_move::destination(
+                        40,
+                        Position {
+                            x: cell.x + 1.,
+                            ..cell
+                        },
+                    ),
+                    origin.clone(),
+                ];
+                mirror.get_mut(unit.id).unwrap().last_lane_correction = Some(from);
+                mirror.anchor_blitz_settling_steps(&world, &mut path);
+                assert_eq!(path[1], origin);
+                mirror.get_mut(unit.id).unwrap().last_lane_correction = Some(step);
+                mirror.anchor_blitz_settling_steps(&world, &mut path);
+                assert_eq!(path[1], Message::position(actor, step.x, step.y));
+                assert_eq!(path[3], origin);
+                return;
+            }
+        }
+        panic!("missing Blitz lane walk");
     }
 
     #[test]
@@ -5141,6 +5428,25 @@ mod tests {
             &mut out
         ));
         assert_eq!(out, [Message::position(1500, dest.x, dest.y)]);
+    }
+
+    #[test]
+    fn displaced_cast_anchors_only_the_matching_endpoint_before_the_slide() {
+        let (_, mut mirror) = blitz_hero(700., 1000., 0.);
+        let actor = mirror.get_mut(1).unwrap();
+        let origin = Position {
+            x: 24.103481,
+            y: -0.123412,
+        };
+        let destination = Position {
+            x: 20.658272,
+            y: -6.198462,
+        };
+        actor.stage_cast_origin(10, origin, destination);
+        assert_eq!(actor.knockback_position(10, destination), Some(origin));
+        assert_eq!(actor.knockback_position(10, origin), None);
+        assert_eq!(actor.knockback_position(11, destination), None);
+        assert!(actor.slide.is_none());
     }
 
     #[test]

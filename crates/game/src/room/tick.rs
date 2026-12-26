@@ -304,6 +304,24 @@ impl Room {
         let after_purchases = self.publish_aral_items(&events);
         self.record_combat_metrics(&events);
         if legacy {
+            // Cast plays can be sent immediately or deferred. In both
+            // cases the client has yet to receive this tick's pushes.
+            for event in &events {
+                if let Event::Combat(CombatEvent::ForcedMove {
+                    actor,
+                    origin,
+                    destination,
+                    kind: halcyon_sim::ForcedMoveKind::Knockback,
+                    ..
+                }) = *event
+                {
+                    for view in &mut self.scene_views {
+                        if let Some(sent) = view.mirror.get_mut(actor) {
+                            sent.stage_cast_origin(self.world.tick, origin, destination);
+                        }
+                    }
+                }
+            }
             abilities::publish_before_impacts_for_tick(self, &events);
             abilities::hero_wire::lorelai::prepare_snaps(
                 &self.world,
@@ -322,11 +340,25 @@ impl Room {
         // 1. Declarations & Enter-AoI -> 2. Movement & ForcedMove -> 3. Cast Start & Launch ->
         // 4. Impacts, Health & Deaths -> 5. Cleanup & Clock.
         self.advance_unadvertised_homeguard();
+        // Timer top-ups are coalesced while in sight. A seat going into
+        // fog will miss the scheduled flush, so settle its known timers
+        // before the visibility change.
+        let closing_timers = legacy.then(|| self.aral_departing_timers());
         let mut seat_frames =
             self.project_replication_frames(&contacts, &actor_deltas, &team_camps, &releases);
+        if let Some(timers) = closing_timers {
+            for (seat, update) in timers {
+                seat_frames[seat].phase1_declare_aoi.insert(0, update);
+            }
+        }
         if self.is_standard_blitz() {
             for frame in &mut seat_frames {
                 stop_merciless_pursuit_on_arrival(&self.world, frame);
+            }
+        } else if self.world.halcyon_fold_state().is_some() {
+            for (view, frame) in self.scene_views.iter().zip(&mut seat_frames) {
+                view.mirror
+                    .anchor_fold_departures(&self.world, &mut frame.phase2_movement);
             }
         }
         self.ability_wire.deferred_legacy_casts.clear();
@@ -357,6 +389,12 @@ impl Room {
         scene::spawn_stage::collect_into_frames(self, &mut seat_frames);
         scene::collect_shops_into_frames(self, &mut seat_frames);
         self.collect_scene_views_into_frames(legacy || self.solo_scene(), &mut seat_frames);
+        if self.is_standard_blitz() {
+            for (view, frame) in self.scene_views.iter_mut().zip(&mut seat_frames) {
+                view.mirror
+                    .anchor_blitz_settling_steps(&self.world, &mut frame.phase2_movement);
+            }
+        }
         if !legacy {
             self.collect_modern_abilities_into_frames(&events, &mut seat_frames);
         }
@@ -371,6 +409,12 @@ impl Room {
             aral::retire_boomstick_timer(self, &mut seat_frames);
             anchor_suri_strike(&events, &mut seat_frames);
             for (view, frame) in self.scene_views.iter().zip(&mut seat_frames) {
+                keep_dash_on_launch(&events, frame);
+                publish_small_ace_pulses(
+                    &events,
+                    |id| view.mirror.get(id).is_some_and(|a| a.visible),
+                    frame,
+                );
                 face_lane_attack_on_arrival(&self.world, &view.mirror, frame);
             }
         }
@@ -429,6 +473,47 @@ impl Room {
             }
         }
         events
+    }
+
+    fn aral_departing_timers(&self) -> Vec<(usize, crate::Message)> {
+        use halcyon_protocol::Opcode;
+        let mut updates = Vec::new();
+        let mut snapshot = Vec::new();
+        for (seat, view) in self.scene_views.iter().enumerate() {
+            let team = self.world.entities[seat].team;
+            for (idx, hero) in self.world.entities.iter().take(aral::SEATS).enumerate() {
+                let Some(sent) = view.mirror.get(hero.id) else {
+                    continue;
+                };
+                if !sent.visible
+                    || sent.dead
+                    || hero.team == team
+                    || self.world.visible_index(team, idx)
+                {
+                    continue;
+                }
+                self.ability_wire.reconcile_revealed_buffs(
+                    &self.world,
+                    view,
+                    team,
+                    hero.id,
+                    sent,
+                    &mut snapshot,
+                );
+                updates.extend(
+                    snapshot
+                        .drain(..)
+                        .filter(|m| {
+                            m.is(Opcode::ModifyBuffDuration)
+                                && m.buff_mutation().is_some_and(|update| {
+                                    wire_to_sim_id(update.target) == Some(hero.id)
+                                })
+                        })
+                        .map(|m| (seat, m)),
+                );
+            }
+        }
+        updates
     }
 
     /// Drives all AI hero seats (and any opted-in `qa-ai-owner` seat) as internal virtual
@@ -1195,6 +1280,80 @@ impl Room {
     }
 }
 
+/// Ace splits the missing HP at grant into ten one-second pulses. Unlike a
+/// continuous trickle, losing even a small pulse loses that part of the
+/// award permanently. Larger pulses already go through combat replication.
+fn publish_small_ace_pulses(
+    events: &[Event],
+    known: impl Fn(u32) -> bool,
+    frame: &mut crate::replication::SeatTickFrame,
+) {
+    use crate::replication::messages::{MIN_HP_RESOURCE_DELTA, wire_id};
+    use halcyon_protocol::{ActorResource, ResourceChange};
+    for event in events {
+        if let Event::Combat(CombatEvent::Heal {
+            target,
+            amount,
+            kind: halcyon_sim::HealKind::Ace,
+            ..
+        }) = *event
+            && amount > 0.
+            && amount < MIN_HP_RESOURCE_DELTA
+            && known(target)
+        {
+            frame.phase4_impacts_health.push(
+                ResourceChange {
+                    actor: wire_id(target).into(),
+                    value: amount,
+                    index: ActorResource::Hp.raw(),
+                    set_mode: 0,
+                    flags: [1, 0],
+                }
+                .message(),
+            );
+        }
+    }
+}
+
+/// A queued walk stop at the launch point must not interrupt an
+/// already delivered dash (Glaive's Afterburn in b98d3255).
+fn keep_dash_on_launch(events: &[Event], frame: &mut crate::replication::SeatTickFrame) {
+    use halcyon_protocol::{Opcode, StopActorBody};
+    for event in events {
+        let Event::Combat(CombatEvent::ForcedMove {
+            actor,
+            origin,
+            destination,
+            kind: halcyon_sim::ForcedMoveKind::Dash,
+            ..
+        }) = event
+        else {
+            continue;
+        };
+        let launch = |message: &crate::Message| {
+            message.forced_move().is_some_and(|slide| {
+                wire_to_sim_id(slide.actor) == Some(*actor)
+                    && (slide.destination[0], slide.destination[2])
+                        == (destination.x, destination.y)
+            })
+        };
+        let stop = |message: &crate::Message| {
+            message.is(Opcode::StopActor)
+                && StopActorBody::read_exact_or_padded(&message.body).is_ok_and(|stop| {
+                    stop.flag == 0
+                        && wire_to_sim_id(stop.actor) == Some(*actor)
+                        && (stop.values[0], stop.values[2]) == (origin.x, origin.y)
+                })
+        };
+        if let Some(at) = frame.phase2_movement.iter().position(launch)
+            && let Some(late) = frame.phase4_impacts_health.iter().position(stop)
+        {
+            let halt = frame.phase4_impacts_health.remove(late);
+            frame.phase2_movement.insert(at, halt);
+        }
+    }
+}
+
 /// Suri Strike advances the world to the destination immediately. Supply
 /// the actual launch point to the contact projector even from rest, where
 /// there is no previous walking step to anchor the slide.
@@ -1778,6 +1937,168 @@ mod surrender_tail_tests {
     use halcyon_types::{MatchHost, Reservation};
     use tokio::sync::{mpsc, watch};
     use uuid::Uuid;
+
+    #[test]
+    fn aral_ace_keeps_fractional_pulses_only_for_visible_recipients() {
+        use halcyon_protocol::{ActorResource, ResourceChange};
+        use halcyon_sim::HealKind;
+        let heal = |target, kind, amount| {
+            Event::Combat(CombatEvent::Heal {
+                source: target,
+                target,
+                amount,
+                kind,
+                hp: 100.,
+            })
+        };
+        let events = [
+            heal(1, HealKind::Ace, 0.3425293),
+            heal(1, HealKind::Ace, 0.5),
+            heal(2, HealKind::Ace, 0.25),
+            heal(1, HealKind::PassiveRegen, 0.25),
+        ];
+        let mut frame = crate::replication::SeatTickFrame::default();
+        publish_small_ace_pulses(&events, |id| id == 1, &mut frame);
+        assert_eq!(frame.phase4_impacts_health.len(), 1);
+        let change = ResourceChange::read(&frame.phase4_impacts_health[0]).unwrap();
+        assert_eq!(
+            (
+                change.actor,
+                change.resource(),
+                change.set_mode,
+                change.value
+            ),
+            (1500, ActorResource::Hp, 0, 0.3425293)
+        );
+    }
+
+    #[test]
+    fn deferred_cast_stops_the_previous_walk_before_the_dash() {
+        use halcyon_protocol::{ForcedMove, ForcedMoveMode, StopActorBody};
+        let origin = Position {
+            x: 43.645023,
+            y: 2.8850513,
+        };
+        let destination = Position {
+            x: 51.427105,
+            y: 1.0305438,
+        };
+        let events = [Event::Combat(CombatEvent::ForcedMove {
+            actor: 5,
+            source: 5,
+            origin,
+            destination,
+            speed: 30.,
+            height: 0.,
+            duration_seconds: 8. / 30.,
+            kind: halcyon_sim::ForcedMoveKind::Dash,
+            lock: None,
+        })];
+        let dash = ForcedMove {
+            actor: 1504,
+            speed: 30.,
+            destination: [destination.x, 0., destination.y],
+            mode: ForcedMoveMode::Dash,
+        }
+        .encode_padded();
+        let stop = |actor| {
+            StopActorBody {
+                actor,
+                values: [origin.x, 0., origin.y],
+                flag: 0,
+            }
+            .encode_padded()
+        };
+        let mut frame = crate::replication::SeatTickFrame {
+            phase2_movement: vec![dash.clone()],
+            phase4_impacts_health: vec![stop(1503), stop(1504)],
+            ..Default::default()
+        };
+        keep_dash_on_launch(&events, &mut frame);
+        keep_dash_on_launch(&events, &mut frame);
+        assert_eq!(frame.phase2_movement, [stop(1504), dash]);
+        assert_eq!(frame.phase4_impacts_health, [stop(1503)]);
+    }
+
+    #[tokio::test]
+    async fn fog_settles_only_the_already_advertised_timer_before_expiry() {
+        use halcyon_protocol::BuffChange;
+        use halcyon_sim::{ActiveSimBuff, SimBuffKind};
+        let roster = ["Gwen", "Ringo", "Kestrel", "Catherine", "Ardan", "Lyra"];
+        let (_rooms, _, shared, _rx, opening) =
+            crate::protocol_invariants_tests::confirm_solo_roster(
+                "battle_royale_bots_solo",
+                Some(&roster),
+                None,
+                Some(7),
+            );
+        let mut room = shared.lock().unwrap();
+        room.scene_views[0].declarations(&opening);
+        // Use the legacy ARAL visibility and timer publisher with this seat.
+        room.known_queue = Some(KnownQueue::CasualAral);
+        room.world.tick = 30 * TICK_HZ;
+        let team = room.world.entities[0].team;
+        let enemy = (1..aral::SEATS)
+            .find(|&idx| room.world.entities[idx].team != team)
+            .unwrap();
+        let id = room.world.entities[enemy].id;
+        let pad = room.world.aral_hero_pad(id).unwrap();
+        room.world
+            .entities
+            .set_position(0, Position { x: 0., y: 4. });
+        room.world
+            .entities
+            .set_position(enemy, Position { x: 3., y: 4. });
+        room.visible[usize::from(team)].insert(id);
+        let instance = 4311;
+        room.replicate(&[CombatEvent::BuffApplied {
+            projectile: None,
+            buff: ActiveSimBuff {
+                source: id,
+                target: id,
+                kind: SimBuffKind::Root,
+                instance,
+                remaining_seconds: 6.,
+                stacks: 1,
+            },
+        }
+        .into()]);
+        room.world.tick += 50;
+        room.replicate(&[CombatEvent::BuffUpdated {
+            target: id,
+            instance,
+            remaining_seconds: Some(6.),
+            stacks: None,
+        }
+        .into()]);
+        assert!(room.aral_departing_timers().is_empty());
+        let sent = room.scene_views[0].mirror.get(id).unwrap();
+        assert!(sent.visible);
+        assert_eq!(
+            sent.active_buffs.get(&instance),
+            Some(&(room.world.tick + 70))
+        );
+        room.world.entities.set_position(enemy, pad);
+        assert!(!room.world.visible_index(team, enemy));
+        let updates = room.aral_departing_timers();
+        assert!(updates.iter().any(|(seat, m)| {
+            *seat == 0
+                && m.buff_mutation()
+                    .is_some_and(|b| b.instance == instance && b.change == BuffChange::Duration(6.))
+        }));
+        room.scene_views[0]
+            .mirror
+            .get_mut(id)
+            .unwrap()
+            .active_buffs
+            .remove(&instance);
+        assert!(
+            !room
+                .aral_departing_timers()
+                .iter()
+                .any(|(seat, _)| *seat == 0)
+        );
+    }
 
     #[test]
     fn aral_suri_strike_from_rest_only_anchors_a_delivered_dash() {

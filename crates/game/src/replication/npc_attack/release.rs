@@ -71,8 +71,22 @@ impl Releases {
             let Some(body) = play(world, swing, profile, selector, events) else {
                 continue;
             };
-            let anchor =
-                release_origin(room, source).map(|point| plan.at_release(index, source, point));
+            let anchor = release_origin(room, source).and_then(|point| {
+                // Lane attacks are assembled before the contact group. The
+                // world already holds the end of a same-tick knockback.
+                // Publishing it beside 0415 would snap the minion forward
+                // and then back to the origin carried by 0403 + 042E.
+                if world.is_aral_lane()
+                    && world.entities.gameplay_index(source).is_some_and(|i| {
+                        world.entities[i].kind == halcyon_sim::Kind::Minion
+                            && world.entities[i].owner.is_none()
+                    })
+                    && displaced_to(events, source, point)
+                {
+                    return None;
+                }
+                Some(plan.at_release(index, source, point))
+            });
             let pursuit_stop =
                 catherine_pursuit_release(world, source, target, body.selector).is_some();
             let grants = reveals
@@ -297,11 +311,50 @@ impl Release {
     }
 }
 
+fn displaced_to(events: &[halcyon_sim::Event], source: u32, point: Position) -> bool {
+    use halcyon_sim::{CombatEvent, Event, ForcedMoveKind};
+    events.iter().any(|event| {
+        matches!(event,
+            Event::Combat(CombatEvent::ForcedMove {
+                actor, origin, destination, kind: ForcedMoveKind::Knockback, ..
+            }) if *actor == source && *destination == point && origin != destination
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use halcyon_protocol::{ForcedMove, ForcedMoveMode, HeroSpawnBody};
     use halcyon_sim::ForcedMoveKind;
+
+    #[test]
+    fn lane_attack_does_not_announce_the_knockback_destination_before_launch() {
+        let origin = Position {
+            x: -66.127716,
+            y: 10.550441,
+        };
+        let destination = Position {
+            x: -69.37,
+            y: 7.880676,
+        };
+        let events = [halcyon_sim::Event::Combat(
+            halcyon_sim::CombatEvent::ForcedMove {
+                actor: 3366,
+                source: 6,
+                origin,
+                destination,
+                kind: ForcedMoveKind::Knockback,
+                speed: 15.,
+                height: 0.,
+                duration_seconds: 0.28,
+                lock: None,
+            },
+        )];
+        assert!(displaced_to(&events, 3366, destination));
+        assert!(!displaced_to(&events, 3366, origin));
+        assert!(!displaced_to(&events, 3367, destination));
+    }
 
     #[test]
     fn aral_attack_during_jump_jets_leaves_the_delivered_leap_intact() {
