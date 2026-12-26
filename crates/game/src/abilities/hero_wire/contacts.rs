@@ -201,6 +201,7 @@ impl<'a> Plan<'a> {
             respawns: Vec::new(),
         };
         let rise = world.is_5v5_enabled();
+        let track_devour = rise || world.uses_standard_blitz_basic_attack_phases();
         let mut opening = None;
         let mut starts = std::collections::HashMap::new();
         let mut sight = reveal::Contacts::default();
@@ -244,11 +245,16 @@ impl<'a> Plan<'a> {
                     }
                 }
                 Event::Lifecycle(halcyon_sim::LifecycleEvent::Move { id, position })
-                    if rise
+                    if track_devour
                         && world.entities.gameplay_index(*id).is_some_and(|i| {
                             world.entities[i].kind == halcyon_sim::Kind::Hero
                                 && world.entities.walked_position(i, world.tick).is_none()
                         })
+                        // Blitz announces the initial swallow with its own blink.
+                        && !matches!(events.get(index + 1),
+                            Some(Event::Combat(CombatEvent::ForcedMove {
+                                actor, kind: halcyon_sim::ForcedMoveKind::Blink, destination, ..
+                            })) if actor == id && destination == position)
                         && world
                             .active_actor_buffs(*id)
                             .iter()

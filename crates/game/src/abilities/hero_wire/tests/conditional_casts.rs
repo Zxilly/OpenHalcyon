@@ -18,6 +18,61 @@ pub(super) fn tick_peers(
 }
 
 #[tokio::test]
+async fn blitz_devour_updates_the_victim_between_swallow_and_release() {
+    use halcyon_sim::LifecycleEvent;
+
+    let (shared, _owner, _ally, _enemy) = setup_room_with_two_peers(
+        KnownQueue::BlitzBotsSolo,
+        EntityTemplate::Grumpjaw.as_raw(),
+        EntityTemplate::Flicker.as_raw(),
+        EntityTemplate::Tony.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    let victim = room.world.entities[3].id;
+    mage_cast(&mut room, AbilitySlot::C, CastTarget::Entity(victim));
+    let mut swallowed = false;
+    for _ in 0..TICK_HZ * 2 {
+        let events = room.world.step();
+        let Some(position) = events.iter().find_map(|e| match e {
+            Event::Lifecycle(LifecycleEvent::Move { id, position }) if *id == victim => {
+                Some(*position)
+            }
+            _ => None,
+        }) else {
+            continue;
+        };
+        let plan = contacts::Plan::prepare(&mut room, &events);
+        let mut out = Vec::new();
+        let mut view = std::mem::take(&mut room.scene_views[0]);
+        for step in plan.iter() {
+            if let contacts::Step::Project(p) = step {
+                p.seat(&room.world, &mut view, 0, Some(1), |_| true, &mut out);
+            }
+        }
+        room.scene_views[0] = view;
+        let correction = Message::position(wire_id(victim), position.x, position.y);
+        if swallowed {
+            assert!(out.contains(&correction), "{out:?}");
+            return;
+        }
+        assert!(events.iter().any(|event| matches!(event,
+            Event::Combat(CombatEvent::ForcedMove { actor, kind: halcyon_sim::ForcedMoveKind::Blink, .. })
+                if *actor == victim)));
+        assert!(!out.contains(&correction));
+        swallowed = true;
+        room.world.entities.set_position(
+            0,
+            Position {
+                x: position.x - 0.8,
+                ..position
+            },
+        );
+    }
+    panic!("expected the initial swallow and a carried step");
+}
+
+#[tokio::test]
 async fn catherine_self_buffs_continue_the_walk_on_both_seats() {
     use halcyon_protocol::StopActorBody;
     use halcyon_sim::Command;
