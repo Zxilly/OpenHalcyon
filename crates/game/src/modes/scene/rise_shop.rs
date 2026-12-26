@@ -219,24 +219,33 @@ pub(crate) fn declare(
         view.shop_base_declared = true;
     }
     if !view.shop_river_declared && world.tick >= halcyon_sim::map_5v5::RIVER_SHOP_SPAWN_TICK {
-        let mut complete = true;
-        for (right, actor) in RIVERS {
-            if keeper_slot(view, actor).is_some() {
-                continue;
-            }
-            let Some(slot) = slots.river_shop_slot(right) else {
-                complete = false;
-                continue;
-            };
-            out.push(SoloStructure::river_shopkeeper(right, slot).1);
-            out.extend(match phase {
-                KeeperPhase::Live => SoloStructure::shopkeeper_opening_buffs(actor),
-                KeeperPhase::Snapshot => SoloStructure::shopkeeper_snapshot_buffs(actor),
-            });
-        }
-        view.shop_river_declared = complete;
+        declare_rivers(slots, view, out, phase);
     }
     view.declarations_at(&out[start..], world.tick);
+}
+
+pub(super) fn declare_rivers(
+    slots: &mut ActorSlots,
+    view: &mut View,
+    out: &mut Batch,
+    phase: KeeperPhase,
+) {
+    let mut complete = true;
+    for (right, actor) in RIVERS {
+        if keeper_slot(view, actor).is_some() {
+            continue;
+        }
+        let Some(slot) = slots.river_shop_slot(right) else {
+            complete = false;
+            continue;
+        };
+        out.push(SoloStructure::river_shopkeeper(right, slot).1);
+        out.extend(match phase {
+            KeeperPhase::Live => SoloStructure::shopkeeper_opening_buffs(actor),
+            KeeperPhase::Snapshot => SoloStructure::shopkeeper_snapshot_buffs(actor),
+        });
+    }
+    view.shop_river_declared = complete;
 }
 
 /// Collect the keepers already registered for this viewer. The snapshot

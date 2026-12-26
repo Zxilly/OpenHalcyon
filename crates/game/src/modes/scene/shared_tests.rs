@@ -340,6 +340,65 @@ async fn rise_rejoin_streams_announcement_attack_and_projectile_before_ready() {
 // Repeat the mixed-client test's mid-lane traffic. The eight other players
 // keep walking back to mid without clearing waves or attacking each other.
 #[tokio::test]
+async fn rise_river_keeper_follows_same_tick_destroy_on_the_witnessing_seat() {
+    use crate::modes::aral::death;
+    use crate::replication::{SeatTickFrame, messages::wire_id};
+    use halcyon_protocol::{DestroyEntityBody, SoloStructure};
+    use halcyon_sim::{Event, LifecycleEvent};
+
+    in_shared_scene(KnownQueue::PvpCasualFive, |room, _| {
+        // Leave one earlier vacancy for the left shop. The right shop
+        // takes the minion's slot as soon as its corpse is retired.
+        let minion = 4722 - u32::from(wire_id(0));
+        for id in 3000..3010 {
+            room.solo_slots.alloc_dynamic(id).unwrap();
+        }
+        let slot = room.solo_slots.alloc_dynamic(minion).unwrap();
+        assert_eq!(slot, 62);
+        room.solo_slots.released(3000);
+        let spawn = EntitySpawnBody::new(266, EntitySpawnBody::MINION_SKIN, 4722, slot, 1);
+        room.scene_views[0].declarations(&[spawn.encode()]);
+        death::schedule(
+            room,
+            &[Event::Lifecycle(LifecycleEvent::Death {
+                id: minion,
+                killer: 1,
+            })],
+        );
+        room.world.tick = halcyon_sim::map_5v5::RIVER_SHOP_SPAWN_TICK;
+        let mut frames = vec![SeatTickFrame::default(); room.seats.len()];
+        death::collect_flush_into_frames(room, room.world.tick, &mut frames);
+        super::collect_shops_into_frames(room, &mut frames);
+        for (seat, frame) in frames.into_iter().take(2).enumerate() {
+            let batch = frame.into_combined();
+            let destroy = batch.iter().position(|m| {
+                m.is(Opcode::DestroyEntity)
+                    && DestroyEntityBody::read_with_padding(&m.body)
+                        .unwrap()
+                        .0
+                        .actor
+                        == 4722
+            });
+            let keeper = batch
+                .iter()
+                .position(|m| {
+                    if !m.is(Opcode::EntitySpawn) {
+                        return false;
+                    }
+                    let body = EntitySpawnBody::read_body(&m.body).unwrap();
+                    (body.actor, body.slot) == (SoloStructure::RIVER_SHOP_RIGHT_ACTOR, slot)
+                })
+                .unwrap();
+            if seat == 0 {
+                assert!(destroy.unwrap() < keeper);
+            } else {
+                assert_eq!(destroy, None);
+            }
+        }
+    });
+}
+
+#[tokio::test]
 async fn multiplayer_rise_recovers_actor_slots_without_hero_last_hits() {
     exercise_rise_lanes(360);
 }

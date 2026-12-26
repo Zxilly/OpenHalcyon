@@ -579,13 +579,27 @@ pub(crate) fn collect_shops_into_frames(
             continue;
         };
         if let ShopSyncMode::Sovereigns5v5 { river_ready } = mode {
+            // Corpse cleanup has already returned slots to the allocator, but
+            // its 040B is still queued in phase 5. On witnessing seats place
+            // the keepers after those destroys and before their store grants.
+            let declarations = if river_ready
+                && !room.scene_views[seat_idx].shop_river_declared
+                && seat_frame
+                    .phase5_cleanup_clock
+                    .iter()
+                    .any(|m| m.is(crate::Opcode::DestroyEntity))
+            {
+                &mut seat_frame.phase5_cleanup_clock
+            } else {
+                &mut seat_frame.phase1_declare_aoi
+            };
             if room.known_queue == Some(KnownQueue::SoloBots) && room.world.is_5v5_enabled() {
                 rise_shop::declare(
                     room.known_queue,
                     &room.world,
                     &mut room.solo_slots,
                     &mut room.scene_views[seat_idx],
-                    &mut seat_frame.phase1_declare_aoi,
+                    declarations,
                     rise_shop::KeeperPhase::Live,
                 );
                 rise_shop::sync(room, seat_idx, seat_frame);
@@ -598,22 +612,18 @@ pub(crate) fn collect_shops_into_frames(
                 decl.extend(SoloStructure::shopkeeper_opening_buffs(actor));
                 room.scene_views[seat_idx].declarations_at(&decl, room.world.tick);
                 room.scene_views[seat_idx].shop_base_declared = true;
-                seat_frame.phase1_declare_aoi.extend(decl);
+                declarations.extend(decl);
             }
             if river_ready && !room.scene_views[seat_idx].shop_river_declared {
-                let mut decl = Vec::new();
-                for right in [false, true] {
-                    if let Some(slot) = room.solo_slots.river_shop_slot(right) {
-                        let (actor, message) = SoloStructure::river_shopkeeper(right, slot);
-                        decl.push(message);
-                        decl.extend(SoloStructure::shopkeeper_opening_buffs(actor));
-                    }
-                }
-                if !decl.is_empty() {
-                    room.scene_views[seat_idx].declarations_at(&decl, room.world.tick);
-                    room.scene_views[seat_idx].shop_river_declared = true;
-                    seat_frame.phase1_declare_aoi.extend(decl);
-                }
+                let start = declarations.len();
+                let view = &mut room.scene_views[seat_idx];
+                rise_shop::declare_rivers(
+                    &mut room.solo_slots,
+                    view,
+                    declarations,
+                    rise_shop::KeeperPhase::Live,
+                );
+                view.declarations_at(&declarations[start..], room.world.tick);
             }
         }
         if room.known_queue == Some(KnownQueue::SoloBots)
