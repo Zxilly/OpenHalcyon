@@ -531,7 +531,9 @@ async fn red_solo_rise_owner_receives_all_camp_viewers() {
         .filter(|row| row.is(Opcode::SetMinimapSpawnPhase) || row.is(Opcode::CampVisibility))
         .collect();
     assert_eq!(camp_rows.len(), 108);
-    for (group, actor) in camp_rows.chunks_exact(9).zip(6580..6592) {
+    let (groups, remainder) = camp_rows.as_chunks::<9>();
+    assert!(remainder.is_empty());
+    for (group, actor) in groups.iter().zip(6580..6592) {
         assert_eq!(
             group[0],
             Message::minimap_spawn_phase(
