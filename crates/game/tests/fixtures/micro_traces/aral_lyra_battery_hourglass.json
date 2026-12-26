@@ -1,0 +1,135 @@
+{
+  "id": "aral_lyra_battery_hourglass",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    4929,
+    4976
+  ],
+  "mode": "aral",
+  "subject_hero": "Lyra",
+  "viewer": "enemy",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": 5000,
+    "position": null,
+    "items": [
+      538,
+      462
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "buy_pair",
+    "first": 472,
+    "second": 473
+  },
+  "step_ticks": 8,
+  "expected_sequence": [
+    {
+      "opcode": "ActionBuyItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 472
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": -1,
+        "exact_delta": -300.0
+      },
+      "delta_bits": 3281387520
+    },
+    {
+      "opcode": "ActionGrantItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 472
+      },
+      "item_instance": 2004
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 2,
+        "layer": 1,
+        "exact_delta": 100.0
+      },
+      "delta_bits": 1120403456
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 3,
+        "layer": 1,
+        "exact_delta": 1.5
+      },
+      "delta_bits": 1069547520
+    },
+    {
+      "opcode": "ActionBuyItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 473
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": -1,
+        "exact_delta": -250.0
+      },
+      "delta_bits": 3279552512
+    },
+    {
+      "opcode": "ActionGrantItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 473
+      },
+      "item_instance": 2005
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 25,
+        "layer": 1,
+        "exact_delta": 0.075
+      },
+      "delta_bits": 1033476506
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 3,
+        "layer": 1,
+        "exact_delta": 0.25
+      },
+      "delta_bits": 1048576000
+    }
+  ],
+  "forbidden_opcodes": []
+}

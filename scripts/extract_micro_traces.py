@@ -264,14 +264,15 @@ def structure_bounty(name: str, capture: str, rows: tuple[int, int], actor: int,
 def assisted_kill(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str,
                   level: int, target: int, victim: str, ally: int, second: int | None = None,
                   *, first_blood: bool = False, last_hits: int = 0,
-                  prior_victim: str | None = None) -> Slice:
+                  prior_victim: str | None = None, prior_deaths: int = 0) -> Slice:
     counters = (GOLD, KILLS, DEATHS, ASSISTS, ASSIST_STREAK)
-    if prior_victim:
+    if prior_victim or prior_deaths:
         counters += (TOTAL_CS,)
     return Slice(name, capture, rows, actor,
                  (ACTOR_DEATH, APPLY_BUFF_COMPACT, MODIFY_ATTRIBUTE, MODIFY_RESOURCE),
                  "aral", hero, level, state(position=[0., 0.], target_hero=victim, target_position=[1.5, 0.],
-                                            first_blood_taken=not first_blood,
+                                            first_blood_taken=not first_blood and not prior_deaths,
+                                            **({"target_deaths": prior_deaths} if prior_deaths else {}),
                                             **({"prior_victim": prior_victim} if prior_victim else {}),
                                             **({"target_last_hits": last_hits} if last_hits else {})),
                  {"kind": "kill_hero_with_two_assists" if second else "kill_hero_with_one_assist"}, 24,
@@ -301,6 +302,32 @@ def respawn(name: str, capture: str, row: int, actor: int, hero: str, level: int
                  "rise5v5_solo" if capture == RISE else "aral", hero, level, state(),
                  {"kind": "advance_to_respawn"}, 1, viewer=viewer, buffs=frozenset({251, 174, 173}),
                  bind_instances=frozenset({251, 174, 173}), check_grant_durations=True, check_grant_stacks=True)
+
+
+def stun_sweep(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str, level: int,
+               target: int, victim: str, items: list[int], target_items: list[int], action: dict,
+               viewer: str, **setup) -> Slice:
+    """The impact interrupts every ability and each held active item in native order."""
+    ops = (APPLY_BUFF_COMPACT, MOVE_TO_CORRECTION, CANCEL_ABILITY)
+    return Slice(name, capture, rows, actor, ops, "aral", hero, level,
+                 state(position=[0., 0.], target_hero=victim, target_position=[4., 0.],
+                       items=items, target_items=target_items, **setup),
+                 action, 50, viewer=viewer, target=target, target_opcodes=ops, buffs=frozenset({22}),
+                 bind_instances=frozenset({22}), check_grant_durations=True, check_cast_fields=True)
+
+
+def shop_pair(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str, level: int,
+              viewer: str, items: list[int], purchases: tuple[int, int], grants: tuple[int, ...] = (),
+              *, upgrade: bool = False) -> Slice:
+    ops = (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, ITEM_GRANT)
+    if upgrade:
+        ops += (CONSUME_ITEM,)
+    if grants:
+        ops += (APPLY_BUFF_COMPACT,)
+    return Slice(name, capture, rows, actor, ops, "aral", hero, level, state(gold=5000, items=items),
+                 {"kind": "buy_pair", "first": purchases[0], "second": purchases[1]}, 8, viewer=viewer,
+                 buffs=frozenset(grants), bind_instances=frozenset(grants), check_grant_durations=True,
+                 resources=frozenset({(GOLD, -1)}), check_delta_bits=True, check_item_instances=True)
 
 
 def moving_gust(name: str, rows: tuple[int, int], level: int, rank: int, height: int,
@@ -2523,6 +2550,88 @@ SLICES = (
           {"kind": "cast_ylva_tether_release", "rank": 5}, 20, viewer="teammate", target=1502,
           target_opcodes=(APPLY_BUFF_COMPACT, MOVE_TO_CORRECTION, CANCEL_ABILITY),
           buffs=frozenset({22}), bind_instances=frozenset({22}), check_grant_durations=True, check_cast_fields=True),
+    # 8033dd36: successive deaths pay 180, 115, 50 and finally the 25 minimum.
+    # The lane counter resets each time, including the last single credit at #30787.
+    assisted_kill("aral_amael_second_ylva", ARAL_8033, (14831, 14845), 1504, "Amael", 5,
+                  1503, "Ylva", 1500, 1502, prior_deaths=1, last_hits=1),
+    assisted_kill("aral_celeste_third_ylva", ARAL_8033, (18943, 18958), 1502, "Celeste", 6,
+                  1503, "Ylva", 1504, 1500, prior_deaths=2, last_hits=3),
+    assisted_kill("aral_celeste_fourth_ylva", ARAL_8033, (26007, 26018), 1502, "Celeste", 7,
+                  1503, "Ylva", 1500, prior_deaths=3, last_hits=5),
+    assisted_kill("aral_caine_minimum_ylva", ARAL_8033, (31456, 31471), 1500, "Caine", 7,
+                  1503, "Ylva", 1504, 1502, prior_deaths=4, last_hits=1),
+    assisted_kill("aral_gwen_blackfeather_split_skye", ARAL_2F70, (19351, 19365), 1503, "Gwen", 6,
+                  1502, "Skye", 1501, prior_deaths=1, last_hits=1),
+    assisted_kill("aral_baptiste_second_krul", ARAL_36D9, (15918, 15938), 1500, "Baptiste", 6,
+                  1501, "Hero009", 1502, 1503, prior_deaths=1),
+    assisted_kill("aral_ylva_second_yates", ARAL_2BEC, (50061, 50076), 1505, "Ylva", 9,
+                  1504, "Yates", 1502, 1501, prior_deaths=1),
+    assisted_kill("aral_ylva_varya_first_blood_caine", ARAL_2BEC, (19230, 19248), 1505, "Ylva", 6,
+                  1503, "Caine", 1502, first_blood=True, last_hits=9),
+    structure_bounty("aral_ringo_twin_guards", ARAL_8454, (80399, 80411), 1503, "Ringo", 12,
+                     4, (1502, 1501), 2005, 2003, 0, twin=2004),
+    structure_bounty("aral_ringo_crystal_guard", ARAL_8454, (83061, 83072), 1503, "Ringo", 12,
+                     4, (1502, 1501), 2004, 2001, 0),
+    structure_bounty("aral_ringo_final_guard", ARAL_8454, (83270, 83281), 1503, "Ringo", 12,
+                     4, (1502, 1501), 2003, 2001, 0, last_guard=True),
+    stun_sweep("aral_ylva_interrupts_caine", ARAL_8033, (13566, 13581), 1503, "Ylva", 5,
+               1500, "Caine", [505, 500, 460, 463], [477, 505, 499, 473],
+               {"kind": "cast_ylva_tether_release", "rank": 3}, "teammate"),
+    stun_sweep("aral_reim_interrupts_caine", ARAL_8033, (33688, 33703), 1505, "Reim", 7,
+               1500, "Caine", [490, 459, 459, 522], [477, 505, 499, 473],
+               {"kind": "cast_reim_valkyrie_detonate", "x": 4., "z": 0.}, "teammate"),
+    stun_sweep("aral_celeste_interrupts_reim", ARAL_8033, (3978, 3992), 1502, "Celeste", 4,
+               1505, "Reim", [512, 459, 472, 477, 481, 481], [490, 459, 459],
+               {"kind": "cast_stun_on_attacking_target", "slot": 1, "x": 4., "z": 0.}, "enemy"),
+    stun_sweep("aral_gwen_interrupts_idris", ARAL_2F70, (21338, 21359), 1503, "Gwen", 6,
+               1505, "Idris", [512, 462, 472], [459, 460, 477, 463, 509],
+               {"kind": "cast_point_ability", "slot": 2, "x": 10., "z": 0.}, "enemy", talent_slot=0),
+    # Both interrupt sweeps of the same Death from Above, including item references.
+    Slice("aral_skye_double_interrupt", ARAL_2F70, (19027, 19060), 1502,
+          (APPLY_BUFF_COMPACT, MOVE_TO_CORRECTION, CANCEL_ABILITY), "aral", "Skye", 6,
+          state(position=[0., 0.], target_hero="Blackfeather", target_position=[4., 0.],
+                target2_hero="Ylva", target2_position=[4.5, 0.], attack_lead_ticks=16,
+                target_items=[459, 459, 477, 462, 512], target2_items=[461, 458, 518, 469],
+                items=[512, 475, 538], talent_slot=2, child_template=384, walk_before_cast=True),
+          {"kind": "skye_volley_then_strike", "delay_ticks": 23}, 12, viewer="teammate",
+          target=1501, second_target=1504, target_opcodes=(APPLY_BUFF_COMPACT, MOVE_TO_CORRECTION, CANCEL_ABILITY),
+          buffs=frozenset({22}), bind_instances=frozenset({22}), check_grant_durations=True, check_cast_fields=True),
+    shop_pair("aral_lyra_battery_hourglass", ARAL, (4929, 4976), 1502, "Lyra", 4,
+              "enemy", [538, 462], (472, 473)),
+    Slice("aral_lyra_sell_hourglass_quarter", ARAL, (83264, 83268), 1502,
+          (SELL_ITEM, MODIFY_ATTRIBUTE, CONSUME_ITEM, MODIFY_RESOURCE), "aral", "Lyra", 11,
+          state(gold=1661.25, items=[538, 462, 472, 473, 523, 509, 477, 490, 504, 487, 525]),
+          {"kind": "sell_item", "item_id": 473}, 1, viewer="enemy",
+          resources=frozenset({(GOLD, 1)}), check_delta_bits=True, check_item_instances=True),
+    shop_pair("aral_caine_mask_hourglass", ARAL_8033, (2962, 3047), 1500, "Caine", 4,
+              "enemy", [477, 505], (499, 473), (326, 325, 329)),
+    shop_pair("aral_ringo_double_upgrade", ARAL_B98D, (24133, 24711), 1505, "Ringo", 7,
+              "enemy", [472, 500, 458, 460, 517], (464, 463), upgrade=True),
+    shop_pair("aral_vox_halcyon_mask", ARAL_36D9, (3216, 3298), 1503, "Vox", 4,
+              "enemy", [], (490, 499), (273, 275, 277, 326, 325, 329)),
+    shop_pair("aral_magnus_double_crystal", ARAL_36D9, (3089, 3130), 1502, "Magnus", 4,
+              "enemy", [], (462, 512)),
+    shop_pair("aral_skye_crystal_armor", ARAL_2F70, (5135, 5293), 1502, "Skye", 4,
+              "subject", [], (512, 475)),
+    shop_pair("aral_ylva_crystal_pair", ARAL_2BEC, (1422, 1461), 1505, "Ylva", 4,
+              "enemy", [], (512, 462)),
+    Slice("rise_solo_idris_level_shroud", RISE, (26919, 27191), 1522,
+          (MODIFY_RESOURCE, LEVEL_UP, MODIFY_ATTRIBUTE, GRANT_ABILITY), "rise5v5_solo", "Idris", 1,
+          state(xp=67.5), {"kind": "grant_xp", "amount": 0.6, "learn": 0}, 1,
+          check_delta_bits=True, resources=frozenset({(XP, 1)}), exact_resources=(XP,)),
+    Slice("rise_solo_varya_level_spear", RISE, (25359, 25637), 1518,
+          (MODIFY_RESOURCE, LEVEL_UP, MODIFY_ATTRIBUTE, GRANT_ABILITY), "rise5v5_solo", "Varya", 1,
+          state(xp=67.99), {"kind": "grant_xp", "amount": 0.06000000238418579, "learn": 0}, 1,
+          check_delta_bits=True, resources=frozenset({(XP, 1)}), exact_resources=(XP,)),
+    respawn("aral_alpha_respawn", ARAL, 16626, 1501, "Alpha", 5, "teammate"),
+    respawn("aral_lyra_respawn", ARAL, 43432, 1502, "Lyra", 8, "enemy"),
+    respawn("aral_rona_respawn", ARAL_B98D, 8274, 1502, "Hero016", 4, "subject"),
+    respawn("aral_glaive_respawn", ARAL_B98D, 22119, 1504, "Glaive", 7, "teammate"),
+    respawn("aral_karas_respawn", ARAL_8454, 13777, 1504, "Karas", 5, "enemy"),
+    respawn("aral_krul_respawn", ARAL_36D9, 12915, 1501, "Hero009", 5, "teammate"),
+    respawn("aral_caine_respawn", ARAL_2BEC, 22800, 1503, "Caine", 7, "teammate"),
+    respawn("aral_yates_respawn", ARAL_2BEC, 25637, 1504, "Yates", 6, "teammate"),
+    respawn("aral_gwen_respawn", ARAL_2F70, 33208, 1503, "Gwen", 7, "enemy"),
 )
 
 
@@ -2904,6 +3013,7 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
             offset = RESOURCE_DELTA_OFFSET if opcode == MODIFY_RESOURCE else ATTRIBUTE_DELTA_OFFSET
             entry["delta_bits"] = struct.unpack_from(">I", body, offset)[0]
         if opcode == MODIFY_RESOURCE and (spec.pre_state.get("prior_victim")
+                                          or spec.pre_state.get("target_deaths")
                                           or (SELL_ITEM in spec.opcodes and spec.check_item_instances)):
             entry["resource_mode"] = body[RESOURCE_MODE_OFFSET]
             if entry["resource_mode"] == RESOURCE_SET and matcher["exact_delta"] == 0:

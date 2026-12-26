@@ -1,0 +1,198 @@
+{
+  "id": "aral_celeste_interrupts_reim",
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    3978,
+    3992
+  ],
+  "mode": "aral",
+  "subject_hero": "Celeste",
+  "viewer": "enemy",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      512,
+      459,
+      472,
+      477,
+      481,
+      481
+    ],
+    "active_buffs": [],
+    "target_hero": "Reim",
+    "target_position": [
+      4.0,
+      0.0
+    ],
+    "target_hp": null,
+    "target_items": [
+      490,
+      459,
+      459
+    ]
+  },
+  "action": {
+    "kind": "cast_stun_on_attacking_target",
+    "slot": 1,
+    "x": 4.0,
+    "z": 0.0
+  },
+  "step_ticks": 50,
+  "expected_sequence": [
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 22
+      },
+      "duration_bits": 15360,
+      "capture_instance": 4420
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 0,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 1,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 2,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 3,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 4,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 5,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 6,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 7,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 8,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 9,
+        "cancel_shared": 0,
+        "is_item": 0
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 2000,
+        "cancel_shared": 0,
+        "is_item": 1
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 2001,
+        "cancel_shared": 0,
+        "is_item": 1
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "cancel_ability",
+        "reference": 2002,
+        "cancel_shared": 0,
+        "is_item": 1
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

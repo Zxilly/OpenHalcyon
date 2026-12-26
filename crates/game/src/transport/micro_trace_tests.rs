@@ -254,7 +254,11 @@ struct MicroPreState {
     #[serde(default)]
     target_items: Vec<u32>,
     #[serde(default)]
+    target2_items: Vec<u32>,
+    #[serde(default)]
     target_last_hits: u8,
+    #[serde(default)]
+    target_deaths: u8,
     target_hero: Option<String>,
     target_position: Option<[f32; 2]>,
     target_hp: Option<f32>,
@@ -1288,6 +1292,38 @@ impl Replay {
             assert!(!reply.is_empty(), "room refused talent slot {slot}");
             self.client.step(&[]);
         }
+        // Rebuild the victim's death streak before banking this life's last hits.
+        // First contact survives death and determines the order of assist payments.
+        for deaths in 1..=state.target_deaths {
+            {
+                let mut room = self.client.room.lock().unwrap();
+                let e = &mut room.world.entities;
+                e.set_position(TARGET_SEAT, Position { x: 0., y: 3. });
+                e.set_position(TEAMMATE_SEAT, Position { x: 1., y: 3. });
+                e.set_hp(TARGET_SEAT, 1.);
+            }
+            self.client
+                .step(&[(self.ally, Command::Attack(self.target))]);
+            for _ in 0..ATTACK_LIMIT_TICKS {
+                if self.target_hp() <= 0. {
+                    break;
+                }
+                self.client.step(&[]);
+            }
+            {
+                let room = self.client.room.lock().unwrap();
+                let score = room.world.player_score(self.target).unwrap();
+                assert_eq!(score.defeat.unwrap().killer, self.ally);
+                assert_eq!(score.combat_counters.death_streak, u32::from(deaths));
+            }
+            for _ in 0..RESPAWN_LIMIT_TICKS {
+                self.client.step(&[]);
+                if self.target_hp() > 0. {
+                    break;
+                }
+            }
+            assert!(self.target_hp() > 0.);
+        }
         if state.target_last_hits > 0 {
             self.place_target(Position { x: 5., y: 4. });
         }
@@ -1325,18 +1361,21 @@ impl Replay {
             }
             assert_eq!(room.world.entities.level(self.subject_seat), fixture.level);
         }
-        for &item in &state.target_items {
-            self.client
-                .room
-                .lock()
-                .unwrap()
-                .world
-                .entities
-                .set_gold(TARGET_SEAT, u32::MAX / 2);
-            self.client.step(&[(
-                self.target,
-                Command::Buy(BasicItem::from_template(item).unwrap()),
-            )]);
+        for (seat, actor, items) in [
+            (TARGET_SEAT, self.target, &state.target_items),
+            (SECOND_TARGET_SEAT, self.target2, &state.target2_items),
+        ] {
+            for &item in items {
+                self.client
+                    .room
+                    .lock()
+                    .unwrap()
+                    .world
+                    .entities
+                    .set_gold(seat, u32::MAX / 2);
+                self.client
+                    .step(&[(actor, Command::Buy(BasicItem::from_template(item).unwrap()))]);
+            }
         }
         for &item in &state.items {
             self.grant_gold(u32::MAX / 2);
@@ -9139,4 +9178,192 @@ fn assert_stun_interrupts(id: &str, count: usize) {
             .iter()
             .all(|p| p.opcode == Opcode::CancelAbility)
     );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_second_ylva() {
+    assert_micro_trace("aral_amael_second_ylva");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_third_ylva() {
+    assert_micro_trace("aral_celeste_third_ylva");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_fourth_ylva() {
+    assert_micro_trace("aral_celeste_fourth_ylva");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_minimum_ylva() {
+    assert_micro_trace("aral_caine_minimum_ylva");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_blackfeather_split_skye() {
+    assert_micro_trace("aral_gwen_blackfeather_split_skye");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_second_krul() {
+    assert_micro_trace("aral_baptiste_second_krul");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_second_yates() {
+    assert_micro_trace("aral_ylva_second_yates");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_varya_first_blood_caine() {
+    assert_micro_trace("aral_ylva_varya_first_blood_caine");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_twin_guards() {
+    assert_micro_trace("aral_ringo_twin_guards");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_crystal_guard() {
+    assert_micro_trace("aral_ringo_crystal_guard");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_final_guard() {
+    assert_micro_trace("aral_ringo_final_guard");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_interrupts_caine() {
+    assert_stun_interrupts("aral_ylva_interrupts_caine", 14);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_reim_interrupts_caine() {
+    assert_stun_interrupts("aral_reim_interrupts_caine", 14);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_interrupts_reim() {
+    assert_stun_interrupts("aral_celeste_interrupts_reim", 13);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_interrupts_idris() {
+    assert_stun_interrupts("aral_gwen_interrupts_idris", 20);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skye_double_interrupt() {
+    let packets = checked_replay("aral_skye_double_interrupt");
+    let victims: Vec<_> = packets
+        .iter()
+        .filter(|m| m.opcode == Opcode::CancelAbility)
+        .map(|m| m.actor)
+        .collect();
+    assert_eq!(
+        victims,
+        [
+            vec![ActorRoleOnWire::Target2; 17],
+            vec![ActorRoleOnWire::Target; 13]
+        ]
+        .concat()
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_battery_hourglass() {
+    assert_micro_trace("aral_lyra_battery_hourglass");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_sell_hourglass_quarter() {
+    assert_micro_trace("aral_lyra_sell_hourglass_quarter");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_mask_hourglass() {
+    assert_micro_trace("aral_caine_mask_hourglass");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_double_upgrade() {
+    assert_micro_trace("aral_ringo_double_upgrade");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_vox_halcyon_mask() {
+    assert_micro_trace("aral_vox_halcyon_mask");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_magnus_double_crystal() {
+    assert_micro_trace("aral_magnus_double_crystal");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skye_crystal_armor() {
+    assert_micro_trace("aral_skye_crystal_armor");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_crystal_pair() {
+    assert_micro_trace("aral_ylva_crystal_pair");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_idris_level_shroud() {
+    assert_micro_trace("rise_solo_idris_level_shroud");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_varya_level_spear() {
+    assert_micro_trace("rise_solo_varya_level_spear");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_respawn() {
+    assert_micro_trace("aral_alpha_respawn");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_respawn() {
+    assert_micro_trace("aral_lyra_respawn");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_respawn() {
+    assert_micro_trace("aral_rona_respawn");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_glaive_respawn() {
+    assert_micro_trace("aral_glaive_respawn");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_respawn() {
+    assert_micro_trace("aral_karas_respawn");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_krul_respawn() {
+    assert_micro_trace("aral_krul_respawn");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_respawn() {
+    assert_micro_trace("aral_caine_respawn");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_yates_respawn() {
+    assert_micro_trace("aral_yates_respawn");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_respawn() {
+    assert_micro_trace("aral_gwen_respawn");
 }
