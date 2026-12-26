@@ -718,7 +718,11 @@ fn idris_paths_at_delta(
     let Some(e) = room.entities.get(index) else {
         return (false, false);
     };
-    if e.type_id != T::Idris.as_raw() {
+    // Match entity_attack_range: an equipment-only world can carry
+    // Idris's template for stamina conversion without running his perk.
+    if e.type_id != T::Idris.as_raw()
+        || !(room.hero_kit_enabled() || room.entities.hero_kit(index).is_some())
+    {
         return (false, false);
     }
     use crate::heroes::talents::TalentSpecial;
@@ -840,6 +844,24 @@ fn idris_a_cast(
     let bonus_wp = ctx.room.entities[ctx.caster].weapon_power() * emp_amp;
     ctx.empower_next_attacks(1, bonus_wp, false, 0.0, 0.0, 0.0, 0.0, 4.0);
     Ok(true)
+}
+
+#[test]
+fn idris_path_projection_tracks_the_simulated_range_bonus() {
+    let mut world = crate::World::new(7, 6);
+    world.use_six_human_roster().unwrap();
+    world.use_aral_lane().unwrap();
+    world.entities[0].type_id = T::Idris.as_raw();
+    world.entities.set_gold(0, 5000);
+    world.purchase(1, crate::BasicItem::Shatterglass).unwrap();
+    let range = world.entity_attack_range(0);
+    assert_eq!(world.idris_unlocked_paths(1), (false, false));
+    world.enable_builtin_hero_kits();
+    assert_eq!(world.idris_unlocked_paths(1), (false, true));
+    assert_eq!(
+        world.entity_attack_range(0),
+        range + halcyon_data::ability_profiles::IDRIS_CRYSTAL_RANGE_BONUS
+    );
 }
 
 #[test]

@@ -147,7 +147,10 @@ impl AbilityWireState {
             return;
         }
         let next = IdrisPathWireState::new(paths, |def| {
-            if aral {
+            // Only paths with a crystal bonus can be interrupted and
+            // restored inside crystal_upgrade. Keep the original allocation
+            // order for weapon-only paths and their blink overrides.
+            if aral && paths.1 {
                 periodic_instance(def, id)
             } else {
                 self.alloc_buff()
