@@ -1599,6 +1599,7 @@ fn skaarf_a_cast(
     };
     let speed = v.var("SHOT_SPEED", [14.5; 5]);
     let minion_mult = v.var("MINION_DAMAGE_REDUCTION", [0.5; 5]);
+    let decay = v.var("DECAY", [0.85; 5]);
     let (origin, (dx, dy), _) = ctx.aim_ray(target, range);
     let flaming_sludge = ctx.talent_special() == TalentSpecial::SkaarfSpitfireDropsGoop;
     let is_splitfire = ctx.talent_special() == TalentSpecial::SkaarfSplitfireThreeCones;
@@ -1609,7 +1610,7 @@ fn skaarf_a_cast(
     let repeat_mult = if is_splitfire {
         ctx.talent_mod("DAMAGE_MODIFIER_PER_HIT").unwrap_or(0.5)
     } else {
-        0.85
+        decay
     };
     let angles_buf = [0.0, spread, -spread];
     let angles: &[f32] = if is_splitfire {

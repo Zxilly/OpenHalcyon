@@ -1555,7 +1555,13 @@ impl KitEffect {
                         } else if !is_hero {
                             raw *= *minion_mult;
                         }
-                        if hit_actors.len() > 1 {
+                        if spitfire {
+                            // 2becf48d #23876, #23910, #23923: 90.12,
+                            // 76.61, 65.12. Decay the projectile itself
+                            // after every hit, before the next victim's
+                            // minion modifier and mitigation are computed.
+                            *damage *= *repeat_mult;
+                        } else if hit_actors.len() > 1 {
                             raw *= *repeat_mult;
                         }
                         if matches!(impact, ProjectileImpact::IshtarBlade { .. }) {

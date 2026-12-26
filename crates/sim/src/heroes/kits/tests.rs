@@ -7092,6 +7092,48 @@ mod mage_mechanics {
     }
 
     #[test]
+    fn spitfire_loses_damage_after_each_pierced_minion() {
+        let (mut world, source, enemy) = matchup("Hero010");
+        sample(&mut world, enemy, 33., 0.);
+        let minions = [25., 27., 29.].map(|x| {
+            world.spawn_lane_minion(
+                world.entities[enemy].team,
+                crate::ecs::world::Stats::new(EntityTemplate::RangedMinion, 500., 0., 0., 0., 0.),
+                Position { x, y: 0. },
+                &mut Vec::new(),
+            );
+            world.entities[world.entities.len() - 1].id
+        });
+        release(
+            &mut world,
+            AbilitySlot::A,
+            CastTarget::Point(Position { x: 33., y: 0. }),
+        );
+        let hits: Vec<_> = step_ticks(&mut world, TICK_HZ as usize)
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Combat(CombatEvent::Damage {
+                    source: actor,
+                    target,
+                    amount,
+                    effect,
+                    ..
+                }) if actor == source
+                    && minions.contains(&target)
+                    && effect != crate::ImpactEffect::SkaarfBurn =>
+                {
+                    Some(amount)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(hits.len(), 3, "{hits:?}");
+        for pair in hits.windows(2) {
+            assert!((pair[1] / pair[0] - 0.85).abs() < 0.001, "{hits:?}");
+        }
+    }
+
+    #[test]
     fn skaarf_isolated_burn_includes_the_four_second_pulse() {
         let (mut world, _, enemy) = matchup("Hero010");
         let point = CastTarget::Point(world.entities.position(enemy));
