@@ -285,7 +285,7 @@ impl Snapshot {
                 if (solo_rise
                     || room.is_standard_blitz()
                     || fold_blitz::is_managed(room.known_queue)
-                    || (aral && in_sight))
+                    || aral)
                     && let Some(sent) = view.mirror.get(actor.id)
                     && sent.move_speed_base > 0.
                 {
@@ -2087,6 +2087,32 @@ mod tests {
             (hero.barrier, hero.max_barrier, hero.fortified_health),
             (110., 110., 35.)
         );
+    }
+
+    #[tokio::test]
+    async fn aral_hidden_seek_keeps_the_published_slow_until_its_inverse_delta() {
+        let (rooms, id) = aral_seek_room();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        let initial = aral::opening(&mut room, 0, None);
+        room.scene_views[0].declarations(&initial);
+        assert!(!room.world.visible_index(0, 3));
+        // A hidden Baron retained a 60% slow from 549.40 until 596.55.
+        // The next +0.6 is a restoration against the seat's last layers.
+        let sent = room.scene_views[0].mirror.get_mut(4).unwrap();
+        sent.move_speed_base = 3.6;
+        sent.move_speed_flat = 0.5;
+        sent.move_speed_pct = -0.6;
+        let hero = Snapshot::capture(&room, 0, room.world.tick)
+            .render_timeline(&[])
+            .into_iter()
+            .filter(|m| m.is(Opcode::HeroSpawn))
+            .map(|m| HeroSpawnBody::read_body(&m.body).unwrap())
+            .find(|h| h.actor == 1503)
+            .unwrap();
+        assert_eq!(hero.move_speed_pct + 0.6, 0.);
+        assert_eq!(hero.move_speed_bonus, 0.5);
+        assert_eq!(hero.move_speed, 3.6);
     }
 
     #[tokio::test]

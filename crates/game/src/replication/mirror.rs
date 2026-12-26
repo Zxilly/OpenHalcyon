@@ -1129,6 +1129,25 @@ pub(crate) struct ClientActorMirror {
 }
 
 impl ClientActorMirror {
+    /// A charged indicator is indefinite on the wire. Losing sight cannot
+    /// retire it, even when the finite charge control times out in fog.
+    pub(crate) fn witnessed_charge_end(&self, source: u32, message: &Message) -> bool {
+        use halcyon_sim::{SimBuffKind, sim_buff_instance};
+        let Some(end) = message
+            .buff_mutation()
+            .filter(|_| message.is(Opcode::CancelBuff))
+        else {
+            return false;
+        };
+        end.target == u32::from(wire_id(source))
+            && [SimBuffKind::AmaelCharged, SimBuffKind::YlvaCharged]
+                .iter()
+                .any(|&kind| end.instance == sim_buff_instance(source, kind))
+            && self
+                .get(source)
+                .is_some_and(|actor| actor.active_buffs.get(&end.instance) == Some(&u64::MAX))
+    }
+
     /// End a witnessed slot before its next compact grant. An upgrade
     /// may have already cancelled its component in an earlier phase.
     pub(crate) fn close_replaced_grants(
@@ -3232,6 +3251,44 @@ mod tests {
                 .instance,
             periodic_instance(travel, 1)
         );
+    }
+
+    #[test]
+    fn fog_retires_only_a_previously_delivered_charge() {
+        let world = World::new(7, 6);
+        let hero = world.entities.view(0);
+        let mut spawn = messages::hero_spawn_body(Some(&world), hero, &[], None);
+        spawn.slot = 16;
+        let mut mirror = ClientActorMirror::default();
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        let instance = halcyon_sim::sim_buff_instance(1, halcyon_sim::SimBuffKind::AmaelCharged);
+        let grant = BuffApplication {
+            prefix: BuffPrefix::timed_self(
+                spawn.actor,
+                instance,
+                BuffDefinition::AmaelACharged,
+                -1.,
+            ),
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap();
+        let end = BuffMutation {
+            target: spawn.actor,
+            instance,
+            change: BuffChange::Cancel,
+            padding: &[],
+        }
+        .to_message()
+        .unwrap();
+        assert!(!mirror.witnessed_charge_end(1, &end));
+        mirror.observe_sent(&grant, 1);
+        assert!(mirror.witnessed_charge_end(1, &end));
+        assert!(!mirror.witnessed_charge_end(2, &end));
+        assert!(!mirror.witnessed_charge_end(1, &grant));
+        mirror.observe_sent(&end, 2);
+        assert!(!mirror.witnessed_charge_end(1, &end));
     }
 
     #[test]

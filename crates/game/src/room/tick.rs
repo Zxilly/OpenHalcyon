@@ -1127,6 +1127,16 @@ impl Room {
                             batch,
                         );
                     if !source_visible && !intersects_vision {
+                        // Only close handles the seat already owns. Never
+                        // forward the hidden release, aim or new grants.
+                        if let Some(view) = view {
+                            frame.phase3_cast_launch.extend(
+                                batch
+                                    .iter()
+                                    .filter(|m| view.mirror.witnessed_charge_end(source, m))
+                                    .cloned(),
+                            );
+                        }
                         if !teardowns.is_empty() {
                             frame.phase5_cleanup_clock.extend(teardowns.iter().cloned());
                         }
