@@ -86,6 +86,71 @@ fn project_at(
 }
 
 #[test]
+fn last_rites_respawn_retires_only_the_witnessed_targets_indicator() {
+    let mut world = World::from_data(1, 6, GameData::builtin()).unwrap();
+    world.use_six_human_roster().unwrap();
+    world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+    world.select_hero(0, "Caine", GameData::builtin()).unwrap();
+    world.use_aral_lane().unwrap();
+    world.enable_builtin_hero_kits();
+    world.set_external_bot_driver(true);
+    world.tick = 30 * super::super::TICK_HZ;
+    world.entities.set_ability_ranks(0, [1, 1, 1]);
+    for i in [1, 3] {
+        world.entities.set_max_hp(i, 1000.);
+        world.entities.set_hp(i, 100.);
+    }
+    world.step();
+    let marks = [2, 4].map(|target| {
+        *world
+            .caine_markers(1)
+            .iter()
+            .find(|m| m.target == target && m.indicator.is_some())
+            .unwrap()
+    });
+    let mut state = AbilityWireState::default();
+    let death = [Event::Lifecycle(halcyon_sim::LifecycleEvent::Death {
+        id: 2,
+        killer: 1,
+    })];
+    Plan::for_events(&world, &mut state, &death, true, &[]);
+    assert_eq!(state.fallen_last_rites, [marks[0]]);
+    let events = [Event::Lifecycle(halcyon_sim::LifecycleEvent::Respawn {
+        id: 2,
+        position: world.entities.position(1),
+    })];
+    let respawn = Plan::for_events(&world, &mut state, &events, true, &[]);
+    assert_eq!(state.fallen_last_rites, [marks[0]]);
+    world.entities.set_hp(1, 900.);
+    world.step();
+    let plan = Plan::for_events(&world, &mut state, &[], true, &[]);
+    assert!(state.fallen_last_rites.is_empty());
+    for witnessed in [false, true] {
+        let mut view = roster(None);
+        view.caine_markers.extend(marks);
+        view.declarations(&[super::super::packets::apply_buff(
+            1501,
+            1500,
+            u32::from(super::super::wire_id(0)) + marks[0].indicator.unwrap(),
+            Def::CaineCKillMarkerPfx,
+            -1.,
+        )
+        .unwrap()]);
+        if witnessed {
+            view.declarations(&[Message::actor_death(1501, 1500)]);
+        }
+        assert!(project_at(&respawn, &world, &mut view, 0, &[2]).is_empty());
+        assert_eq!(view.caine_markers, marks);
+        assert!(project_at(&plan, &world, &mut view, 0, &[2]).is_empty());
+        let mut expected = marks;
+        if witnessed {
+            expected[0].indicator = None;
+        }
+        assert_eq!(view.caine_markers, expected);
+    }
+}
+
+#[test]
 fn a_lethal_sight_grant_needs_the_matching_hit_close_and_defeat() {
     let mut world = aral();
     world.entities.set_hp(1, 0.);

@@ -10620,6 +10620,91 @@ async fn aral_boomstick_reconnect_keeps_one_timer_until_the_original_deadline() 
 }
 
 #[tokio::test]
+async fn shimmer_detach_only_cancels_a_live_host_grant() {
+    let (shared, ..) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Idris.as_raw(),
+        EntityTemplate::Lorelai.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let source = room.world.entities[0].id;
+    for (index, definition) in [
+        (1, BuffDefinition::IdrisCAttachedAlly),
+        (5, BuffDefinition::IdrisCAttachedEnemy),
+    ] {
+        let host = room.world.entities[index].id;
+        let center = room.world.entities.position(index);
+        for died in [false, true] {
+            let mut state = AbilityWireState::default();
+            let attach = HeroAbilityEvent::IdrisAttach {
+                source,
+                host,
+                origin: center,
+                center,
+                hostile: index == 5,
+                duration: 1.,
+                heal_fraction: 0.,
+            };
+            let grants = tick_messages(&room, &mut state, &[attach.into()]);
+            let instance = |def: BuffDefinition| {
+                grants
+                    .iter()
+                    .find_map(|m| match m.fields().ok()? {
+                        Fields::BuffApplication(b) if b.prefix.definition == def.as_raw() => {
+                            Some(b.prefix.instance)
+                        }
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let host_instance = instance(definition);
+            if died {
+                room.world.tick += 1;
+                let death = LifecycleEvent::Death {
+                    id: host,
+                    killer: source,
+                };
+                tick_messages(&room, &mut state, &[death.into()]);
+                let mut resumed = Vec::new();
+                shimmer_strike::resume(&room.world, &state, &|_| true, &mut resumed);
+                assert!(!resumed.iter().any(|m| matches!(m.fields(),
+                    Ok(Fields::BuffApplication(b)) if b.prefix.instance == host_instance)));
+            }
+            room.world.tick += 1;
+            let detach = HeroAbilityEvent::IdrisDetach {
+                source,
+                host,
+                center,
+                aim: None,
+                cooldown: 60.,
+            };
+            let batch = tick_messages(&room, &mut state, &[detach.into()]);
+            let cancels = |id, instance| {
+                batch
+                    .iter()
+                    .filter(|m| {
+                        m.buff_mutation().is_some_and(|b| {
+                            b.target == u32::from(wire_id(id))
+                                && b.instance == instance
+                                && b.change == BuffChange::Cancel
+                        })
+                    })
+                    .count()
+            };
+            assert_eq!(cancels(host, host_instance), usize::from(!died));
+            assert_eq!(cancels(source, instance(BuffDefinition::IdrisCAttached)), 1);
+            assert_eq!(
+                batch
+                    .iter()
+                    .filter(|m| m.is(Opcode::ModifyCooldown))
+                    .count(),
+                1
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn shimmer_strike_detach_stamina_resumes_until_expiry_death_or_reattach() {
     let (shared, ..) = setup_5v5_room_with_two_peers(
         EntityTemplate::Idris.as_raw(),

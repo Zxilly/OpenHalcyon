@@ -23,7 +23,7 @@ const HEAL_PRESENTATION: u16 = 5;
 pub(super) struct Orbit {
     host: u32,
     enemy: bool,
-    host_buff: u32,
+    host_buff: Option<u32>,
     handler: u32,
     attached: u32,
     protected: u32,
@@ -53,17 +53,19 @@ fn cancel(id: u32, instance: u32) -> Message {
 }
 
 impl Orbit {
-    fn host_buff(&self, id: u32) -> Message {
-        let def = if self.enemy {
+    fn host_definition(&self) -> Def {
+        if self.enemy {
             Def::IdrisCAttachedEnemy
         } else {
             Def::IdrisCAttachedAlly
-        };
+        }
+    }
+    fn host_grant(&self, id: u32, instance: u32) -> Message {
         packets::grant_effect(
             actor(self.host),
             actor(id),
-            self.host_buff,
-            def,
+            instance,
+            self.host_definition(),
             INFINITE,
             None,
         )
@@ -103,7 +105,8 @@ impl AbilityWireState {
         out: &mut Vec<Message>,
     ) {
         for (&id, orbit) in &self.shimmer {
-            if visible(id)
+            if orbit.host_buff.is_some()
+                && visible(id)
                 && visible(orbit.host)
                 && let Some(host) = world.entities.gameplay_index(orbit.host)
             {
@@ -131,8 +134,12 @@ pub(super) fn resume(
         else {
             continue;
         };
+        out.extend(
+            orbit
+                .host_buff
+                .map(|instance| orbit.host_grant(id, instance)),
+        );
         out.extend([
-            orbit.host_buff(id),
             grant(
                 id,
                 orbit.handler,
@@ -140,8 +147,10 @@ pub(super) fn resume(
                 orbit.duration - elapsed,
             ),
             grant(id, orbit.attached, Def::IdrisCAttached, INFINITE),
-            orbit.start(world, id, world.entities.position(host)),
         ]);
+        if orbit.host_buff.is_some() {
+            out.push(orbit.start(world, id, world.entities.position(host)));
+        }
         orbit.protection(id, elapsed, out);
         if let Some(modal) = orbit.modal {
             out.push(grant(id, modal, Def::IdrisCAttachedLeapModal, INFINITE));
@@ -306,20 +315,21 @@ pub(super) fn collect(
                 heal_fraction,
             }) => {
                 state.shimmer_detach_stamina.remove(&source);
+                let host_buff = state.alloc_buff();
                 let orbit = Orbit {
                     host,
                     enemy: hostile,
                     tick: world.tick,
                     duration,
                     modal: None,
-                    host_buff: state.alloc_buff(),
+                    host_buff: Some(host_buff),
                     handler: state.alloc_buff(),
                     attached: state.alloc_buff(),
                     stamina: state.alloc_buff(),
                     protected: state.alloc_buff(),
                     dont_catch: state.alloc_buff(),
                 };
-                let mut before = vec![orbit.host_buff(source)];
+                let mut before = vec![orbit.host_grant(source, host_buff)];
                 if !hostile && heal_fraction > 0. {
                     before.push(packets::grant_effect(
                         actor(host),
@@ -367,7 +377,7 @@ pub(super) fn collect(
                 out.shimmer.push(Placement::Attach {
                     source,
                     host,
-                    instance: orbit.host_buff,
+                    instance: host_buff,
                     last_instance: orbit.stamina,
                     affects_host_health: hostile || heal_fraction > 0.,
                 });
@@ -439,7 +449,9 @@ pub(super) fn collect(
                 if let Some(modal) = orbit.modal {
                     batch.push(cancel(source, modal));
                 }
-                batch.push(cancel(host, orbit.host_buff));
+                if let Some(instance) = orbit.host_buff {
+                    batch.push(cancel(host, instance));
+                }
                 let stamina = state.alloc_buff();
                 state.shimmer_detach_stamina.insert(
                     source,
@@ -475,6 +487,13 @@ pub(super) fn collect(
             Event::Lifecycle(super::LifecycleEvent::Death { id, .. }) => {
                 state.shimmer.remove(&id);
                 state.shimmer_detach_stamina.remove(&id);
+                // The host can die a tick before Idris detaches. ActorDeath
+                // clears 832/833, but Idris still needs his own teardown.
+                for orbit in state.shimmer.values_mut() {
+                    if orbit.host == id && super::cleared_by_death(orbit.host_definition()) {
+                        orbit.host_buff = None;
+                    }
+                }
             }
             _ => {}
         }

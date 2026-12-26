@@ -67,6 +67,7 @@ enum Action<'a> {
         contact: stun::Contact,
     },
     Guard(u8),
+    RetireLastRites(halcyon_sim::CaineMarker),
     Heal(Heal),
     Devour {
         target: u32,
@@ -200,6 +201,20 @@ impl<'a> Plan<'a> {
             stamina_plays: Vec::new(),
             respawns: Vec::new(),
         };
+        // Caine can still carry the old indicator on the target's first
+        // live tick, or longer if Caine is dead. Dropping the view's copy
+        // any earlier would reapply 1213 to a full-health target.
+        state.fallen_last_rites.retain(|marker| {
+            if world.caine_markers(marker.source).contains(marker) {
+                return true;
+            }
+            plan.actions.push(Scheduled {
+                boundary: 0,
+                placement: PlacementAt::Before,
+                action: Action::RetireLastRites(*marker),
+            });
+            false
+        });
         let rise = world.is_5v5_enabled();
         let track_devour = rise || world.uses_standard_blitz_basic_attack_phases();
         let mut opening = None;
@@ -274,13 +289,31 @@ impl<'a> Plan<'a> {
                     }
                 }
                 Event::Lifecycle(halcyon_sim::LifecycleEvent::Death { id, .. })
-                    if legacy
-                        && world
-                            .entities
-                            .gameplay_index(*id)
-                            .is_some_and(|i| world.entities[i].kind == halcyon_sim::Kind::Hero) =>
+                    if world
+                        .entities
+                        .gameplay_index(*id)
+                        .is_some_and(|i| world.entities[i].kind == halcyon_sim::Kind::Hero) =>
                 {
-                    at.endings.begin(*id, index);
+                    if legacy {
+                        at.endings.begin(*id, index);
+                    }
+                    if super::cleared_by_death(super::BuffDefinition::CaineCKillMarkerPfx) {
+                        for hero in world
+                            .entities
+                            .iter()
+                            .take_while(|e| e.kind == halcyon_sim::Kind::Hero)
+                        {
+                            if hero.type_id == halcyon_data::EntityTemplate::Caine.as_raw() {
+                                state.fallen_last_rites.extend(
+                                    world
+                                        .caine_markers(hero.id)
+                                        .iter()
+                                        .filter(|m| m.target == *id && m.indicator.is_some())
+                                        .copied(),
+                                );
+                            }
+                        }
+                    }
                 }
                 Event::Progression(halcyon_sim::ProgressionEvent::HeroDefeatSettled { id })
                     if legacy =>
@@ -1092,6 +1125,21 @@ fn continuation(event: &Event, state: &mut AbilityWireState) -> Option<PendingPr
 #[derive(Clone, Copy)]
 pub(crate) struct Projection<'a>(&'a Action<'a>, Option<usize>, &'a [Witness]);
 
+/// A late viewer can have a live grant issued after the death. Leave it
+/// for normal recovery cancellation, along with every unrelated marker.
+fn retire_last_rites_indicator(view: &mut View, fallen: &halcyon_sim::CaineMarker) {
+    if let Some(indicator) = fallen.indicator
+        && let Some(marker) = view.caine_markers.iter_mut().find(|m| *m == fallen)
+        && !view.mirror.get(marker.target).is_some_and(|actor| {
+            actor
+                .active_buffs
+                .contains_key(&(u32::from(super::wire_id(0)) + indicator))
+        })
+    {
+        marker.indicator = None;
+    }
+}
+
 impl Projection<'_> {
     pub(crate) fn impact(self) -> Option<usize> {
         self.1
@@ -1116,6 +1164,7 @@ impl Projection<'_> {
     ) {
         let ready = generation.is_some();
         match self.0 {
+            Action::RetireLastRites(marker) => retire_last_rites_indicator(view, marker),
             Action::Stun { audience, contact } => {
                 if ready && audience.permits(view, Some(world.entities[seat].team), visible, self.2)
                 {
@@ -1180,6 +1229,7 @@ impl Projection<'_> {
         out: &mut Batch,
     ) {
         match self.0 {
+            Action::RetireLastRites(marker) => retire_last_rites_indicator(view, marker),
             Action::Stun { audience, contact } => {
                 if scene {
                     contact.observer(
