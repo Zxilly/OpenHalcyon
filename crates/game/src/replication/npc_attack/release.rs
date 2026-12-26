@@ -192,6 +192,11 @@ impl Release {
         // after a walk correction for all 4,193 ARAL lane attacks.
         if view.mirror.recent_hero_corr(self.source, tick)
             || defer_release_position(view, self.source, position, tick)
+            || (world.halcyon_fold_state().is_some()
+                && view
+                    .mirror
+                    .get_mut(self.source)
+                    .is_some_and(|actor| actor.defer_leap_release(tick, endpoint)))
         {
             return None;
         }

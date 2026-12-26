@@ -982,6 +982,16 @@ impl MirroredActor {
                 .is_some_and(|at| (at.x - point.x).hypot(at.y - point.y) <= LEAP_ANCHOR_TOLERANCE)
     }
 
+    /// A basic attack released inside a delivered leap keeps its play on time
+    /// and owes one position once the hero has landed.
+    pub(crate) fn defer_leap_release(&mut self, tick: u64, point: Position) -> bool {
+        if self.dead || !self.leap_covers(tick, point) {
+            return false;
+        }
+        self.pending_release_position = true;
+        true
+    }
+
     /// A mid-flight contact can anchor either the delivered 0403 or the
     /// fixed-duration dash. Accept only the exact point at this tick. In
     /// particular a repeated correction from a previous tick is a redirect.
@@ -4434,6 +4444,53 @@ mod tests {
         assert!(actor.leap_covers(104, airborne));
         assert!(!actor.leap_covers(104, Position { x: 2.6, y: 4. }));
         assert!(!actor.leap_covers(110, landing));
+    }
+
+    /// Fold R4 at 116.75 s. Baron fired 0.2 s into a jump and the attack's own
+    /// `0x042E` stopped the flight, so the landing read as a 6 u snap.
+    #[test]
+    fn a_fold_attack_inside_a_delivered_leap_defers_its_position_to_the_landing() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 2, data).unwrap();
+        world.select_hero(0, "Baron", data).unwrap();
+        let mut spawn = messages::hero_spawn_body(Some(&world), world.entities.view(0), &[], None);
+        spawn.slot = 14;
+        spawn.position = [0., 0., 0.];
+        let mut mirror = ClientActorMirror::default();
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        let landing = Position { x: 6.5, y: 0. };
+        let airborne = Position { x: 2.6, y: 0. };
+        mirror.mark_forced_move(
+            1,
+            ForcedMoveKind::Bounce,
+            Position { x: 0., y: 0. },
+            landing,
+            13.,
+            0.5,
+            100,
+        );
+        // An undelivered leap cannot stand in for the attack position.
+        assert!(!mirror.get_mut(1).unwrap().defer_leap_release(104, airborne));
+        assert!(!mirror.get(1).unwrap().pending_release_position);
+        mirror.observe_sent(
+            &ForcedMove {
+                actor: 1500,
+                speed: 13.,
+                destination: [landing.x, 0., landing.y],
+                mode: ForcedMoveMode::Knockback,
+            }
+            .encode_padded(),
+            100,
+        );
+        let actor = mirror.get_mut(1).unwrap();
+        // Off the announced path the client needs the correction at once.
+        assert!(!actor.defer_leap_release(104, Position { x: 2.6, y: 4. }));
+        assert!(!actor.pending_release_position);
+        assert!(actor.defer_leap_release(104, airborne));
+        assert!(actor.pending_release_position);
+        // The flight survives the attack, and a landed hero anchors normally.
+        assert_eq!(actor.forced_move_dest, Some(landing));
+        assert!(!actor.defer_leap_release(110, landing));
     }
 
     #[test]
