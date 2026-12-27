@@ -864,3 +864,12 @@ mod rank_contacts;
 mod seat_effects;
 #[path = "world_stacks.rs"]
 mod world_stacks;
+
+#[path = "native_ranges.rs"]
+mod native_ranges;
+
+#[path = "witnessed_recharge.rs"]
+mod witnessed_recharge;
+
+#[path = "standalone_chunks.rs"]
+mod standalone_chunks;
