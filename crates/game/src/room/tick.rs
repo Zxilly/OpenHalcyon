@@ -478,6 +478,9 @@ impl Room {
         }
         let mut seat_frames =
             self.project_replication_frames(&contacts, &actor_deltas, &team_camps, &releases);
+        if legacy {
+            aral::finish_structure_shots(self, &events, &mut seat_frames);
+        }
         for (seat, id, instance) in expiring {
             close_revealed_bleed(&mut seat_frames[seat].phase1_declare_aoi, id, instance);
         }
@@ -699,7 +702,13 @@ impl Room {
         } else if self.is_standard_blitz() {
             // A second wearer replaces the target's sprint slot. On a lethal
             // tick death clears that slot only after the new grant is sent.
-            &[Slow, FlickerBSlow, KarasWindBlur, ItemWarTreadsSpeed]
+            &[
+                Slow,
+                FlickerBSlow,
+                KarasWindBlur,
+                ItemWarTreadsSpeed,
+                BlockDebuffs,
+            ]
         } else if self.world.halcyon_fold_state().is_some() {
             &[BlackfeatherUltBonusDefense, GraceAGuardOmni]
         } else {
@@ -1652,9 +1661,26 @@ fn keep_dash_on_launch(events: &[Event], frame: &mut crate::replication::SeatTic
                         && (stop.values[0], stop.values[2]) == (origin.x, origin.y)
                 })
         };
-        if let Some(at) = frame.phase2_movement.iter().position(launch)
-            && let Some(late) = frame.phase4_impacts_health.iter().position(stop)
-        {
+        let Some(at) = frame.phase2_movement.iter().position(launch) else {
+            continue;
+        };
+        // An instant dash can itself reveal its caster. The sight snapshot
+        // samples the world after the move, but the following slide still
+        // needs its launch point (X-Retsu into vision).
+        for anchor in &mut frame.phase1_declare_aoi {
+            if anchor.is(Opcode::MoveToCorrection)
+                && let Ok(point) = halcyon_protocol::PositionBody::read_body(&anchor.body)
+                && wire_to_sim_id(point.actor) == Some(*actor)
+                && (point.x, point.y) == (destination.x, destination.y)
+            {
+                *anchor = crate::Message::position(
+                    crate::replication::messages::wire_id(*actor),
+                    origin.x,
+                    origin.y,
+                );
+            }
+        }
+        if let Some(late) = frame.phase4_impacts_health.iter().position(stop) {
             let halt = frame.phase4_impacts_health.remove(late);
             frame.phase2_movement.insert(at, halt);
         }
@@ -2230,8 +2256,9 @@ fn overrides_homeguard(kind: halcyon_sim::SimBuffKind) -> bool {
 }
 
 fn advance_hidden_departure(actor: &mut crate::replication::mirror::MirroredActor, tick: u64) {
-    if actor.visible
-        || actor.dead
+    // Sight of an enemy on the pad does not imply receipt of Homeguard.
+    // Continue predicting at the advertised speed until the grant arrives.
+    if actor.dead
         || actor
             .rise_homeguard
             .is_some_and(|id| actor.active_buffs.get(&id).is_some_and(|end| *end > tick))
@@ -2955,6 +2982,10 @@ mod surrender_tail_tests {
             .encode_padded()
         };
         let mut frame = crate::replication::SeatTickFrame {
+            phase1_declare_aoi: vec![
+                Message::position(1504, destination.x, destination.y),
+                Message::position(1503, destination.x, destination.y),
+            ],
             phase2_movement: vec![dash.clone()],
             phase4_impacts_health: vec![stop(1503), stop(1504)],
             ..Default::default()
@@ -2963,6 +2994,13 @@ mod surrender_tail_tests {
         keep_dash_on_launch(&events, &mut frame);
         assert_eq!(frame.phase2_movement, [stop(1504), dash]);
         assert_eq!(frame.phase4_impacts_health, [stop(1503)]);
+        assert_eq!(
+            frame.phase1_declare_aoi,
+            [
+                Message::position(1504, origin.x, origin.y),
+                Message::position(1503, destination.x, destination.y),
+            ]
+        );
     }
 
     #[tokio::test]
@@ -3115,6 +3153,38 @@ mod surrender_tail_tests {
             coalesce_field_reveal(&mut frame);
             assert_eq!(frame.phase1_declare_aoi, other);
             assert_eq!(frame.phase5_cleanup_clock, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn blitz_rose_offensive_replaces_immunity_before_the_first_dash_expires() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use halcyon_protocol::{BuffChange, BuffDefinition::BlockDebuffs};
+        let roster = ["Reim", "Ishtar", "Blackfeather", "Vox", "Koshka", "Warhawk"];
+        let (_rooms, _, shared, _rx, opening) =
+            crate::protocol_invariants_tests::confirm_solo_roster(
+                "blitz_bots_solo",
+                Some(&roster),
+                None,
+                Some(20261435),
+            );
+        let mut room = shared.lock().unwrap();
+        room.scene_views[0].declarations(&opening);
+        let grant = |duration| apply_buff(1502, 1502, 18330, BlockDebuffs, duration).unwrap();
+        room.scene_views[0].mirror.observe_sent(&grant(0.35), 3068);
+        for (tick, count) in [(3074, 2), (3075, 1)] {
+            room.world.tick = tick;
+            let mut frame = crate::replication::SeatTickFrame::default();
+            frame.phase4_impacts_health.push(grant(0.25));
+            room.close_replaced_grants(false, std::slice::from_mut(&mut frame));
+            assert_eq!(frame.phase4_impacts_health.len(), count);
+            if count == 2 {
+                let end = frame.phase4_impacts_health[0].buff_mutation().unwrap();
+                assert_eq!(
+                    (end.target, end.instance, end.change),
+                    (1502, 18330, BuffChange::Cancel)
+                );
+            }
         }
     }
 
@@ -4147,9 +4217,9 @@ mod surrender_tail_tests {
             x: start.x + 50.,
             ..start
         };
-        for granted in [false, true] {
+        for (visible, granted) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut view = ClientActorMirror::default();
-            view.observe_declaration(&body.encode(), 0, false);
+            view.observe_declaration(&body.encode(), 0, visible);
             let speed = view.get(1).unwrap().effective_speed();
             assert!(speed > 0.);
             view.record_move_issued(1, goal, None, speed + 2., 0);

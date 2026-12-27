@@ -24,6 +24,140 @@ pub(crate) use halcyon_data::LEGACY_ARAL_SEATS as SEATS;
 pub(crate) const DRAFT_SECONDS: f32 = 20.;
 const MODE: &str = halcyon_protocol::ce::NativeMode::Aral.asset();
 
+/// A hero's last bolt can land after their death takes the structure out
+/// of sight. Finish the witnessed launch before projectile retirement,
+/// keeping the same source and amount as the match damage ledger.
+pub(crate) fn finish_structure_shots(
+    room: &Room,
+    events: &[halcyon_sim::Event],
+    frames: &mut [crate::replication::SeatTickFrame],
+) {
+    use halcyon_sim::{CombatEvent, Event, ProjectileId};
+    // Compare only with the original projection. Two bolts in this
+    // batch can hit the same structure for the same amount.
+    let mut projected = [None; SEATS];
+    for event in events {
+        let Event::Combat(CombatEvent::Damage {
+            source,
+            target,
+            projectile: Some(shot @ ProjectileId::Hero(_)),
+            presentation: Some(hit),
+            ..
+        }) = *event
+        else {
+            continue;
+        };
+        let Some(shooter) = room.world.entities.gameplay_index(source) else {
+            continue;
+        };
+        if hit.basic_projectile_release_tick.is_none()
+            || !messages::is_structure(&room.world, target)
+            || room.world.entities.hp(shooter) > 0.
+        {
+            continue;
+        }
+        for (seat, (view, frame)) in room.scene_views.iter().zip(&mut *frames).enumerate() {
+            let Some(peer) = room.seats[seat].gameplay_peer() else {
+                continue;
+            };
+            let sight = &room.visible[usize::from(room.world.entities[seat].team)];
+            if view.knows(target)
+                && view.saw_projectile(shot, peer.generation)
+                && !sight.contains(&source)
+                && !sight.contains(&target)
+            {
+                // The ordinary projector retains prior sight when either
+                // actor dies this tick. Both can be absent from current
+                // sight even when it already sent the full impact.
+                let batch = &mut frame.phase4_impacts_health;
+                let end = *projected[seat].get_or_insert(batch.len());
+                let pair = (
+                    u32::from(messages::wire_id(source)),
+                    u32::from(messages::wire_id(target)),
+                );
+                if batch[..end].iter().any(|m| {
+                    m.is(crate::Opcode::HealthImpact)
+                        && halcyon_protocol::ImpactBody::read_body(&m.body)
+                            .is_ok_and(|h| (h.source, h.target) == pair && h.operand < 0.)
+                }) {
+                    continue;
+                }
+                messages::append_combat(batch, &room.world, event, |id| {
+                    id == source || id == target
+                });
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn last_crystal_shot_follows_the_launch_across_loss_of_sight() {
+    use halcyon_sim::{
+        CombatEvent, DamageOrigin, DamagePresentation, DamageSchool, Kind, ProjectileId,
+    };
+    crate::abilities::aral_input_tests::aral(halcyon_data::EntityTemplate::Caine, |room, _| {
+        let index = room
+            .world
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Crystal && e.team == 1)
+            .unwrap();
+        let crystal = room.world.entities.view(index);
+        let target = crystal.id;
+        let declaration = spawn::structure(&room.world, crystal).unwrap();
+        room.scene_views[0].declarations(&[declaration]);
+        room.world.entities.set_hp(0, 0.);
+        room.visible[0].remove(&1);
+        let shot = ProjectileId::Hero(73);
+        let event = CombatEvent::Damage {
+            source: 1,
+            target,
+            amount: 399.,
+            hp: 1000.,
+            projectile: Some(shot),
+            effect: halcyon_sim::ImpactEffect::Standard,
+            presentation: Some(DamagePresentation {
+                origin: DamageOrigin::BasicAttack,
+                school: DamageSchool::Weapon,
+                source_kind: Some(Kind::Hero),
+                basic_projectile_release_tick: Some(room.world.tick - 10),
+                critical: false,
+                unclamped_hp_damage: 399.,
+                absorbed: 0.,
+                shield_before: Default::default(),
+                shield_after: Default::default(),
+            }),
+        }
+        .into();
+        let generation = room.seats[0].gameplay_peer().unwrap().generation;
+        for (seen, visible, expected) in [
+            (generation - 1, false, 0),
+            (generation, true, 0),
+            (generation, false, 1),
+        ] {
+            room.scene_views[0].remember_projectile(shot, seen);
+            room.visible[0].clear();
+            if visible {
+                room.visible[0].insert(target);
+            }
+            let mut frames = [crate::replication::SeatTickFrame::default()];
+            finish_structure_shots(room, std::slice::from_ref(&event), &mut frames);
+            // A lethal contact may already be in the frame even when
+            // the post-step sight set contains neither actor.
+            finish_structure_shots(room, std::slice::from_ref(&event), &mut frames);
+            let impacts = &frames[0].phase4_impacts_health;
+            assert_eq!(impacts.len(), expected);
+            if let Some(message) = impacts.first() {
+                let hit = halcyon_protocol::ImpactBody::read_body(&message.body).unwrap();
+                assert_eq!(
+                    (hit.source, hit.target, hit.operand),
+                    (1500, messages::wire_id(target).into(), -399.)
+                );
+            }
+        }
+    });
+}
+
 /// The contact projector restarts Boomstick on an ordinary muzzle release.
 /// Retire the previous timer on exactly the seats which received it. When
 /// the ready override wins, it replaces the timer without a timeout callback.
