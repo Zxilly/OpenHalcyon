@@ -5692,6 +5692,92 @@ mod cast_accounting {
         impacts(&events)
     }
 
+    // A refused cast must leave the same charge available for the paid run.
+    fn exact_balance(
+        hero: &str,
+        slot: AbilitySlot,
+        target: CastTarget,
+        cost: f32,
+        ticks: u64,
+    ) -> Vec<f32> {
+        let mut w = lane_duel(hero, [5, 5, 3]);
+        for (i, x) in [(0, 0.), (1, 3.)] {
+            w.entities.set_position(i, Position { x, y: 4. });
+        }
+        // Admission permits a 0.01 energy margin. Exercise the first float
+        // outside that margin, then pay from the exact rank cost.
+        let refused = (cost - 0.01).next_down();
+        w.entities.set_energy(0, refused);
+        assert!(w.command(1, Command::Cast { slot, target }).is_err());
+        assert_eq!(w.entities.energy(0), refused);
+        w.entities.set_energy(0, cost);
+        let mut d = Duel::new(w, Arena::Aral, hero);
+        let mut events = cast(&mut d, slot, target);
+        assert_eq!(d.heroes[0].energy, 0.);
+        assert_payment(&events, cost);
+        events.extend((0..ticks).flat_map(|_| d.step()));
+        assert_payment(&events, cost);
+        impacts(&events)
+    }
+
+    #[test]
+    fn binding_light_at_exact_cost_pays_once_through_root() {
+        let hits = exact_balance("Flicker", AbilitySlot::A, point(3.), 70., 45);
+        assert!(hits.len() > 1, "{hits:?}");
+    }
+    #[test]
+    fn holy_nova_uses_the_last_energy_before_the_stun() {
+        assert_eq!(
+            exact_balance("Grace", AbilitySlot::B, CastTarget::SelfCast, 120., 25).len(),
+            1
+        );
+    }
+    #[test]
+    fn chill_winds_uses_the_last_energy_before_the_root() {
+        assert_eq!(
+            exact_balance("Reim", AbilitySlot::B, CastTarget::SelfCast, 80., 10).len(),
+            1
+        );
+    }
+    #[test]
+    fn overwhelm_has_no_second_debit_when_haste_ends() {
+        assert_eq!(
+            exact_balance("Yates", AbilitySlot::B, CastTarget::SelfCast, 80., 35).len(),
+            1
+        );
+    }
+    #[test]
+    fn suppressing_fire_completes_all_six_pulses_at_zero_energy() {
+        assert_eq!(
+            exact_balance("SAW", AbilitySlot::B, point(6.), 80., 42).len(),
+            6
+        );
+    }
+    #[test]
+    fn big_red_button_keeps_pulsing_after_the_final_debit() {
+        let hits = exact_balance("Joule", AbilitySlot::C, point(6.), 150., 32);
+        assert!(!hits.is_empty() && hits.iter().all(|&n| n > 0.));
+    }
+    #[test]
+    fn binding_mine_detonates_after_spending_the_entire_balance() {
+        assert_eq!(
+            exact_balance("Ylva", AbilitySlot::C, point(3.), 70., 80).len(),
+            1
+        );
+    }
+    #[test]
+    fn a_missed_rebuke_does_not_restore_the_last_energy() {
+        assert!(exact_balance("Silvernail", AbilitySlot::C, point(-6.), 80., 25).is_empty());
+    }
+    #[test]
+    fn a_lone_stake_expires_without_a_second_debit() {
+        assert!(exact_balance("Silvernail", AbilitySlot::A, point(-6.), 50., 145).is_empty());
+    }
+    #[test]
+    fn barrage_runs_to_expiry_without_energy_for_another_shot() {
+        assert!(exact_balance("Skye", AbilitySlot::A, point(-6.), 80., 75).is_empty());
+    }
+
     // Enemy-view debits in 36d93919, 8454884c and 8033dd36. Reconcile
     // both ledgers through the walk, release, then both legs of Mystic Binding.
     fn walking_payment(hero: &str, slot: AbilitySlot, rank: u8, cost: f32, aim: f32, hits: usize) {

@@ -2149,6 +2149,54 @@ mod sequences {
         assert_eq!(d.paid[0].energy_gained, 0.25);
     }
 
+    #[test]
+    fn rise_vox_clamps_both_pools_after_battery_and_crystal_bit() {
+        check_capped_pulse(
+            near_cap(
+                Arena::SovereignsRise,
+                "Vox",
+                &[BasicItem::EnergyBattery, BasicItem::CrystalBit],
+            ),
+            TICK_HZ,
+        );
+    }
+
+    #[test]
+    fn blitz_ylva_clamps_health_and_energy_after_a_mixed_purchase() {
+        check_capped_pulse(
+            near_cap(
+                Arena::Blitz,
+                "Ylva",
+                &[BasicItem::Oakheart, BasicItem::EnergyBattery],
+            ),
+            TICK_HZ,
+        );
+    }
+
+    #[test]
+    fn fold_silvernail_stops_credits_after_two_health_components() {
+        check_capped_pulse(
+            near_cap(
+                Arena::HalcyonFold,
+                "Silvernail",
+                &[BasicItem::Oakheart, BasicItem::Oakheart],
+            ),
+            TICK_HZ,
+        );
+    }
+
+    #[test]
+    fn rise_flicker_stops_credits_after_two_energy_components() {
+        check_capped_pulse(
+            near_cap(
+                Arena::SovereignsRise,
+                "Flicker",
+                &[BasicItem::EnergyBattery, BasicItem::EnergyBattery],
+            ),
+            TICK_HZ,
+        );
+    }
+
     fn check_capped_pulse(mut d: Duel, due: u64) {
         let actor = d.heroes[0].actor_id;
         for tick in 1..=2 * TICK_HZ {
@@ -4001,5 +4049,195 @@ mod amael_lane_contact {
     #[test]
     fn impact_reestablishes_cleared_release_sight() {
         strike(80., true);
+    }
+}
+
+// The room tests check 041E display operands. Reconcile the underlying
+// damage and credited healing independently, including a partially full bar.
+mod lane_contacts {
+    use super::ledger::{Arena, Duel};
+    use super::*;
+    use halcyon_sim::{CombatEvent, EquipmentHeal, Event, HealKind, ItemEvent, SimBuffKind};
+
+    fn contact(
+        hero: &str,
+        template: EntityTemplate,
+        items: &[u32],
+        missing: f32,
+        expected: &[f32],
+    ) {
+        let (arena, level) = match hero {
+            "Inara" => (Arena::SovereignsRise, 1),
+            "Vox" => (Arena::Aral, 5),
+            "Blackfeather" => (Arena::Aral, 6),
+            _ => unreachable!(),
+        };
+        let mut w = arena.world_with_heroes(&[(0, hero)]);
+        let source = w.entities[0].id;
+        if arena == Arena::SovereignsRise {
+            w.set_bot_difficulty(Some(halcyon_data::BotDifficulty::VeryEasy));
+            w.configure_solo_rise_owner(0);
+        } else {
+            w.practice_add_levels(source, level - w.entities.level(0))
+                .unwrap();
+            w.entities.set_gold(0, 20_000);
+            for &item in items {
+                w.purchase(source, BasicItem::from_template(item).unwrap())
+                    .unwrap();
+            }
+        }
+        let i = (0..120 * TICK_HZ)
+            .find_map(|_| {
+                w.step();
+                (0..w.entities.len()).find(|&i| {
+                    w.entities[i].type_id == template.as_raw()
+                        && w.entities[i].team != w.entities[0].team
+                })
+            })
+            .unwrap();
+        let victim = w.entities[i].id;
+        let origin = if arena == Arena::Aral {
+            Position { x: 0., y: 4. }
+        } else {
+            Position::default()
+        };
+        w.entities.set_position(0, origin);
+        w.entities.set_position(i, Position { x: 1., ..origin });
+        w.entities.set_hp(0, w.entities.max_hp(0) - missing);
+        w.command(source, Command::Attack(victim)).unwrap();
+        let mut d = Duel::new(w, arena, hero);
+        let mut reveals = 0;
+        for _ in 0..TICK_HZ {
+            let hp = d.world.entities.hp(i);
+            let mut credited = d.heroes[0].hp;
+            let mut damage = hp;
+            let mut display = vec![];
+            let mut heals = vec![];
+            let events = d.step();
+            reveals += usize::from(d.world.attack_revealed_this_tick(0));
+            for e in &events {
+                match *e {
+                    Event::Combat(CombatEvent::Damage {
+                        source: id,
+                        target,
+                        amount,
+                        ..
+                    }) if (id, target) == (source, victim) => {
+                        damage -= amount;
+                        display.push(-amount);
+                    }
+                    Event::Item(ItemEvent::EquipmentHeal {
+                        actor,
+                        kind: EquipmentHeal::Vampirism,
+                        amount,
+                    }) if actor == source => {
+                        display.push(amount);
+                        let next = (credited + amount).min(d.heroes[0].max_hp);
+                        if next > credited {
+                            heals.push(next - credited);
+                        }
+                        credited = next;
+                    }
+                    _ => {}
+                }
+            }
+            if display.is_empty() {
+                continue;
+            }
+            assert_eq!(display, expected);
+            assert_eq!(reveals, 1);
+            assert_eq!(d.world.entities.hp(i), damage);
+            let actual: Vec<_> = events
+                .iter()
+                .filter_map(|e| match *e {
+                    Event::Combat(CombatEvent::Heal {
+                        target,
+                        amount,
+                        kind: HealKind::Equipment(EquipmentHeal::Vampirism),
+                        ..
+                    }) if target == source => Some(amount),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(actual, heals);
+            assert_eq!(d.world.entities.hp(0), credited);
+            if hero == "Blackfeather" {
+                let marks: Vec<_> = d
+                    .world
+                    .active_actor_buffs(victim)
+                    .into_iter()
+                    .filter(|b| b.kind == SimBuffKind::BlackfeatherHeartthrob)
+                    .map(|b| (b.source, b.stacks))
+                    .collect();
+                assert_eq!(marks, [(source, 1)]);
+            }
+            return;
+        }
+        panic!("missing {hero} contact");
+    }
+
+    #[test]
+    fn vox_pays_both_vamp_components_in_order() {
+        contact(
+            "Vox",
+            EntityTemplate::TankMinion,
+            &[490, 499, 459],
+            100.,
+            &[-79., 3.95, -34., 1.7],
+        );
+    }
+    #[test]
+    fn vox_second_vamp_clamps_after_the_first() {
+        contact(
+            "Vox",
+            EntityTemplate::TankMinion,
+            &[490, 499, 459],
+            5.,
+            &[-79., 3.95, -34., 1.7],
+        );
+    }
+    #[test]
+    fn blackfeather_marks_a_tank_without_crystal_damage() {
+        contact(
+            "Blackfeather",
+            EntityTemplate::TankMinion,
+            &[459, 459, 477, 462, 512],
+            100.,
+            &[-117.],
+        );
+    }
+    #[test]
+    fn blackfeather_marks_a_lead_without_crystal_damage() {
+        contact(
+            "Blackfeather",
+            EntityTemplate::LeadMinion,
+            &[459, 459, 477, 462, 512],
+            100.,
+            &[-117.],
+        );
+    }
+    #[test]
+    fn blackfeather_first_mark_only_credits_weapon_vamp() {
+        contact(
+            "Blackfeather",
+            EntityTemplate::LeadMinion,
+            &[505, 500, 460, 463, 458],
+            100.,
+            &[-182., 18.2],
+        );
+    }
+    #[test]
+    fn blackfeather_first_mark_at_full_health_only_displays_vamp() {
+        contact(
+            "Blackfeather",
+            EntityTemplate::LeadMinion,
+            &[505, 500, 460, 463, 458],
+            0.,
+            &[-182., 18.2],
+        );
+    }
+    #[test]
+    fn assisted_inara_hits_the_ranged_minion_once() {
+        contact("Inara", EntityTemplate::MinionRange5v5, &[], 100., &[-85.8]);
     }
 }
