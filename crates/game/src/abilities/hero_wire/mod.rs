@@ -1061,7 +1061,7 @@ pub(crate) fn order_treant_orbs(batch: &mut [Message]) {
 
 /// ARAL 01 Shroudstep, ARAL 08 Sonic Zoom and Solo Rise Vanguard play before 0403.
 /// Reorder only the caster's own messages when both records are present.
-pub(crate) fn order_dash_plays(world: &World, batch: &mut [Message]) {
+pub(crate) fn order_dash_plays(world: &World, batch: &mut Vec<Message>) {
     use halcyon_protocol::{ForcedMoveMode, Opcode, PlayPointAbilityBody, PlayTargetAbilityBody};
 
     for i in (0..batch.len()).rev() {
@@ -2099,6 +2099,9 @@ impl AbilityWireState {
         for (&actor, step) in &self.idris_shroudsteps {
             if actor_visible(actor) {
                 step.snapshot(actor, tick, out);
+                if viewer_team.is_some() && world.is_aral_lane() {
+                    step.resume_launch(world, actor, out);
+                }
             }
         }
         for (&(target_id, _), active) in &self.sim_buffs {
@@ -5466,6 +5469,15 @@ pub(crate) fn prepare_aral<'a>(
         seats,
     );
     for event in events {
+        if let Event::Combat(
+            CombatEvent::ForcedMove { actor, .. }
+            | CombatEvent::ForcedMoveInterrupted { actor, .. }
+            | CombatEvent::ForcedMoveRedirected { actor, .. },
+        ) = *event
+            && let Some(step) = room.ability_wire.idris_shroudsteps.get_mut(&actor)
+        {
+            step.observe_motion(&room.world, event);
+        }
         // A new swing advertises its own ID while extending the first
         // stance. Keep that original wire handle alive for late viewers.
         if let Event::Combat(CombatEvent::Attack { source, .. }) = *event

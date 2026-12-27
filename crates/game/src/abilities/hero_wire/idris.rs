@@ -217,9 +217,60 @@ pub(super) struct Shroudstep {
     dont_catch: u32,
     stamina: u32,
     melee: Option<u32>,
+    launch: Option<(halcyon_sim::Position, Message)>,
 }
 
 impl Shroudstep {
+    // The simulation commits the destination immediately. On the launch
+    // tick a joining seat still needs the departure and the same 0403 as
+    // a live seat. A replacement or interruption invalidates that route.
+    pub(super) fn observe_motion(&mut self, world: &World, event: &Event) {
+        if self.started != world.tick {
+            return;
+        }
+        self.launch = None;
+        if let Event::Combat(CombatEvent::ForcedMove {
+            actor,
+            source,
+            kind: kind @ halcyon_sim::ForcedMoveKind::Dash,
+            origin,
+            destination,
+            speed,
+            height,
+            duration_seconds,
+            ..
+        }) = *event
+            && actor == source
+        {
+            let mut packets = Vec::new();
+            crate::replication::mirror::encode_forced_move(
+                world,
+                actor,
+                kind,
+                origin,
+                destination,
+                speed,
+                height,
+                duration_seconds,
+                &mut packets,
+            );
+            self.launch = packets.pop().map(|dash| (origin, dash));
+        }
+    }
+
+    pub(super) fn resume_launch(&self, world: &World, actor: u32, out: &mut Vec<Message>) {
+        if self.started == world.tick
+            && let Some((origin, dash)) = &self.launch
+            && world
+                .entities
+                .gameplay_index(actor)
+                .is_some_and(|i| world.entities.hp(i) > 0.)
+        {
+            out.push(Message::position(wire_id(actor), origin.x, origin.y));
+            out.push(dash.clone());
+        }
+    }
+
     fn markers(&self) -> [(u32, BuffDefinition, f32); 2] {
         [
             (
@@ -314,6 +365,7 @@ pub(super) fn shroudstep(
     let wire = u32::from(wire_id(actor));
     let step = Shroudstep {
         started: tick,
+        launch: None,
         melee: (def == BuffDefinition::IdrisRangedEmpoweredAttackAvailable)
             .then(|| state.alloc_buff()),
         dont_catch: state.alloc_buff(),
@@ -337,14 +389,13 @@ pub(super) fn shroudstep(
 
 /// Move only Idris's own plays, self buffs and dash. Do not pair a blink or
 /// an unrelated displacement with an incomplete Shroudstep.
-pub(super) fn order_dash(batch: &mut [Message], actor: u32, dash: usize) {
+pub(super) fn order_dash(batch: &mut Vec<Message>, actor: u32, dash: usize) {
     let Some(slots) = super::lookup_hero_ability_slots_by_raw(EntityTemplate::Idris.as_raw())
     else {
         return;
     };
     let dash_selector = slots.index_of("Ability__Idris__A_Dash");
-    let is_pair = |window: &[Message; 4]| {
-        let [primary, reveal, child, child_reveal] = window;
+    let is_pair = |[primary, reveal, child, child_reveal]: [&Message; 4]| {
         primary.is(Opcode::PlayPointAbility)
             && child.is(Opcode::PlayPointAbility)
             && super::self_reveal(reveal, actor)
@@ -362,9 +413,23 @@ pub(super) fn order_dash(batch: &mut [Message], actor: u32, dash: usize) {
                         && a.coordinates == b.coordinates
             )
     };
-    let (mut follow, mut reveal, mut motion) = if let Some(first) = batch[dash + 1..]
+    // ff8a37e1 #27552..61. The seat flush coalesces the two identical
+    // origins. Restore the child's anchor only for the matching pair,
+    // after moving the intervening self buffs into their retail order.
+    let anchor = batch[..dash].array_windows().enumerate().rev().find_map(
+        |(i, [primary, position, sight, child, child_sight])| {
+            (position.is(Opcode::MoveToCorrection)
+                && halcyon_protocol::PositionBody::read_body(&position.body)
+                    .is_ok_and(|p| p.actor == actor)
+                && is_pair([primary, sight, child, child_sight]))
+            .then(|| (i + 3, position.clone()))
+        },
+    );
+    let (mut follow, mut reveal, mut motion) = if let Some((child, _)) = anchor {
+        (child, child + 1, dash)
+    } else if let Some(first) = batch[dash + 1..]
         .array_windows()
-        .position(is_pair)
+        .position(|window: &[Message; 4]| is_pair(window.each_ref()))
         .map(|offset| dash + 1 + offset)
     {
         super::play_before_dash(batch, actor, dash, first);
@@ -376,7 +441,7 @@ pub(super) fn order_dash(batch: &mut [Message], actor: u32, dash: usize) {
     } else if dash >= 4
         && batch[dash - 4..dash]
             .try_into()
-            .is_ok_and(|window: &[Message; 4]| is_pair(window))
+            .is_ok_and(|window: &[Message; 4]| is_pair(window.each_ref()))
     {
         (dash - 2, dash - 1, dash)
     } else {
@@ -414,6 +479,9 @@ pub(super) fn order_dash(batch: &mut [Message], actor: u32, dash: usize) {
                 break;
             }
         }
+    }
+    if let Some((_, position)) = anchor {
+        batch.insert(follow + 1, position);
     }
 }
 

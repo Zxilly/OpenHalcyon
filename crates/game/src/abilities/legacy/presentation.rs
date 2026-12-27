@@ -85,6 +85,9 @@ impl Cast {
             return Cue::Varya(cost);
         }
         match (hero, self.slot, self.target) {
+            // 36d93919 #20951..55. Suppressing Fire anchors the channel
+            // after the point play even when a teleport preceded payment.
+            (Some(Hero::Saw), B, CastTarget::Point(_)) => Play(Position, Reveal),
             // 02 #16560..62 and #27454..56 anchor the cast before the backstep.
             (Some(Hero::Inara), B, CastTarget::Point(_)) => Play(Position, Reveal),
             (Some(Hero::Inara), C, _) => Play(Position, Reveal),

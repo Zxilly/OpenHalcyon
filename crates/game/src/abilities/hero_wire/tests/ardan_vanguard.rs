@@ -138,7 +138,7 @@ async fn ardan_vanguard_plays_before_only_its_own_ally_dash() {
     .encode();
     let reveal = packets::apply_buff_raw(1500, 1500, 15878, 61, 2.2).unwrap();
     let shield = Message::ability_target_used(1500, 1501, 0);
-    let mut batch = [dash.clone(), reveal.clone(), shield.clone()];
+    let mut batch = vec![dash.clone(), reveal.clone(), shield.clone()];
     order_dash_plays(&room.world, &mut batch);
     assert_eq!(batch, [shield, reveal, dash.clone()]);
     for play in [
@@ -147,7 +147,7 @@ async fn ardan_vanguard_plays_before_only_its_own_ally_dash() {
         Message::ability_target_used(1500, 1505, 1),
         Message::ability_target_used(1501, 1500, 0),
     ] {
-        let mut batch = [dash.clone(), play.clone()];
+        let mut batch = vec![dash.clone(), play.clone()];
         order_dash_plays(&room.world, &mut batch);
         assert_eq!(batch, [dash.clone(), play]);
     }

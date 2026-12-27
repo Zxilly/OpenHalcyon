@@ -119,11 +119,11 @@ async fn recast_precedes_its_own_dash_without_moving_other_play_messages() {
         let dash = motion(ForcedMoveMode::Dash);
         let play = Message::ability_point_used(1500, [10., 0., 0.], 3);
         let ally = Message::ability_point_used(1501, [4., 0., 0.], 3);
-        let mut batch = [dash.clone(), ally.clone(), play.clone()];
+        let mut batch = vec![dash.clone(), ally.clone(), play.clone()];
         order_dash_plays(&room.world, &mut batch);
         assert_eq!(batch, [play.clone(), ally.clone(), dash.clone()]);
         let b = Message::ability_point_used(1500, [4., 0., 0.], 1);
-        let mut batch = [dash.clone(), b.clone()];
+        let mut batch = vec![dash.clone(), b.clone()];
         order_dash_plays(&room.world, &mut batch);
         if hero == EntityTemplate::Amael {
             assert_eq!(batch, [b, dash.clone()]);
@@ -139,7 +139,7 @@ async fn recast_precedes_its_own_dash_without_moving_other_play_messages() {
             ],
             [play, dash],
         ] {
-            let mut batch = original.clone();
+            let mut batch = original.to_vec();
             order_dash_plays(&room.world, &mut batch);
             assert_eq!(batch, original);
         }
@@ -166,7 +166,7 @@ async fn tony_first_punch_and_alpha_core_charge_precede_their_dash() {
         let play = Message::ability_target_used(1500, 1505, 1);
         let reveal = packets::apply_buff(1500, 1500, 9001, BuffDefinition::Revealed, 2.2).unwrap();
         let other = Message::ability_target_used(1501, 1505, 1);
-        let mut batch = [dash.clone(), other.clone(), play.clone(), reveal.clone()];
+        let mut batch = vec![dash.clone(), other.clone(), play.clone(), reveal.clone()];
         order_dash_plays(&room.world, &mut batch);
         assert_eq!(
             batch,
@@ -179,7 +179,7 @@ async fn tony_first_punch_and_alpha_core_charge_precede_their_dash() {
             [dash.clone(), Message::ability_target_used(1500, 1505, 2)],
             [play, dash],
         ] {
-            let mut batch = original.clone();
+            let mut batch = original.to_vec();
             order_dash_plays(&room.world, &mut batch);
             assert_eq!(batch, original);
         }
@@ -220,7 +220,7 @@ async fn deferred_amael_b_after_level_up_keeps_debit_adjacent_to_play_and_moves_
     let play = Message::ability_point_used(1500, [4., 0., 0.], 1);
     let reveal = packets::apply_buff(1500, 1500, 9001, BuffDefinition::Revealed, 3.6).unwrap();
 
-    let mut batch = [
+    let mut batch = vec![
         dash.clone(),
         other_stop.clone(),
         level_up.clone(),

@@ -292,14 +292,10 @@ async fn bot_impale_keeps_the_accepted_point_across_a_position_correction() {
             }) if *delta < 0.)
             })
             .unwrap();
-        let sent = legacy::stamina::after_debit(
-            &r.world,
-            &mut r.ability_wire,
-            &r.seats,
-            &events[..=debit],
-        )
-        .unwrap()
-        .messages;
+        let sent =
+            legacy::stamina::after_debit(&r.world, &mut r.ability_wire, &r.seats, &events, debit)
+                .unwrap()
+                .messages;
         // A bot names no height of its own, so the point rests on the surface.
         let CastTarget::Point(point) = target else {
             unreachable!()
@@ -451,11 +447,30 @@ async fn recorded_aim_matches_the_command_and_the_play_on_every_clamped_input() 
 }
 
 #[tokio::test]
-async fn stationary_stamina_casts_anchor_sight_at_the_retail_origin() {
-    use EntityTemplate::{Blackfeather, Lance};
+async fn stationary_point_casts_anchor_sight_at_the_retail_origin() {
+    use EntityTemplate::{Blackfeather, Idris, Lance, Saw};
     use halcyon_protocol::BuffDefinition;
     // 0416 aim (XYZ) and 042E origin (XZ), with no preceding stop.
     for (hero, level, selector, rank, aim, origin, cost) in [
+        // ff8a37e1 #27551..54 and 36d93919 #20951..54
+        (
+            Idris,
+            7,
+            0,
+            2,
+            [0xbf750a0a, 0x3c690174, 0x40634ad5],
+            [0xc08b761a, 0x40cff06c],
+            70.,
+        ),
+        (
+            Saw,
+            6,
+            2,
+            2,
+            [0x428c9df5, 0xb4cedac0, 0x40919031],
+            [0x429ac829, 0x40208fc0],
+            50.,
+        ),
         // ff8a37e1 #9517..20 and #14866..69
         (
             Lance,
@@ -519,7 +534,12 @@ async fn stationary_stamina_casts_anchor_sight_at_the_retail_origin() {
             room.world.entities.set_position(0, Position { x, y });
             room.world.entities.set_level(0, level);
             let mut ranks = [1; 3];
-            ranks[usize::from(selector)] = rank;
+            let (slot, resource) = if hero == Saw {
+                (AbilitySlot::B as usize, ActorResource::Energy)
+            } else {
+                (usize::from(selector), ActorResource::SecondaryResource)
+            };
+            ranks[slot] = rank;
             room.world.entities.set_ability_ranks(0, ranks);
             room.world
                 .entities
@@ -532,7 +552,39 @@ async fn stationary_stamina_casts_anchor_sight_at_the_retail_origin() {
                 selector,
             };
             room.receive(0, 0, request.encode_padded()).unwrap();
-            let own = advance(room, rx, TICK_HZ);
+            let mut own = Vec::new();
+            for _ in 0..TICK_HZ {
+                let rows = advance(room, rx, 1);
+                if hero == Idris
+                    && let Some(dash) = rows
+                        .iter()
+                        .find(|m| m.forced_move().is_some_and(|d| d.actor == 1500))
+                {
+                    let reconnect = room.ability_wire.reconnect_frames(
+                        &room.world,
+                        &room.scene_views[1],
+                        room.world.entities[1].team,
+                    );
+                    assert!(
+                        reconnect.windows(2).any(
+                            |pair| pair[0] == Message::position(1500, x, y) && pair[1] == *dash
+                        )
+                    );
+                }
+                own.extend(rows);
+            }
+            if hero == Idris {
+                let reconnect = room.ability_wire.reconnect_frames(
+                    &room.world,
+                    &room.scene_views[1],
+                    room.world.entities[1].team,
+                );
+                assert!(
+                    !reconnect
+                        .iter()
+                        .any(|m| m.forced_move().is_some_and(|d| d.actor == 1500))
+                );
+            }
             let mut other = Vec::new();
             while let Ok(batch) = enemy.try_recv() {
                 other.extend(batch.into_records());
@@ -542,9 +594,7 @@ async fn stationary_stamina_casts_anchor_sight_at_the_retail_origin() {
                     .iter()
                     .position(|m| {
                         ResourceChange::read(m).is_some_and(|r| {
-                            r.actor == 1500
-                                && r.resource() == ActorResource::SecondaryResource
-                                && r.value < 0.
+                            r.actor == 1500 && r.resource() == resource && r.value < 0.
                         })
                     })
                     .unwrap();
@@ -568,6 +618,24 @@ async fn stationary_stamina_casts_anchor_sight_at_the_retail_origin() {
                     (b.target, b.source, b.duration_bits, b.definition),
                     (1500, 1500, 0x4066, BuffDefinition::Revealed.as_raw())
                 );
+                if hero == Idris {
+                    let dash = frames
+                        .iter()
+                        .position(|m| m.forced_move().is_some_and(|d| d.actor == 1500))
+                        .unwrap();
+                    let child = &frames[dash - 3];
+                    assert!(child.is(Opcode::PlayPointAbility));
+                    let p = PlayPointAbilityBody::read_exact_or_padded(&child.body).unwrap();
+                    assert_eq!(
+                        (p.actor, p.selector, p.coordinates.map(f32::to_bits)),
+                        (1500, 1, aim)
+                    );
+                    assert_eq!(&frames[dash - 2], position);
+                    assert!(
+                        matches!(frames[dash - 1].fields(), Ok(Fields::BuffApplication(child))
+                        if child.prefix.definition == b.definition && child.prefix.target == b.target && child.prefix.instance != b.instance)
+                    );
+                }
             }
         });
     }

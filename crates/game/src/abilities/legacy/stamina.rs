@@ -38,6 +38,26 @@ fn walked_into_cast(world: &World, index: usize) -> bool {
     })
 }
 
+// The world already contains the landing point when Shroudstep releases.
+// Only this cast's own dash or blink can supply its departure coordinates.
+fn shroudstep_origin(id: u32, following: &[Event]) -> Option<halcyon_sim::Position> {
+    use halcyon_sim::ForcedMoveKind::{Blink, Dash};
+    for event in following {
+        match *event {
+            Event::Combat(CombatEvent::CastReleased { source, .. }) if source == id => break,
+            Event::Combat(CombatEvent::ForcedMove {
+                actor,
+                source,
+                origin,
+                kind: Dash | Blink,
+                ..
+            }) if actor == id && source == id => return Some(origin),
+            _ => {}
+        }
+    }
+    None
+}
+
 pub(crate) struct Play {
     pub(crate) stops_walk: bool,
     pub(crate) messages: Vec<Message>,
@@ -50,8 +70,10 @@ pub(in crate::abilities) fn after_debit(
     world: &World,
     state: &mut hero_wire::AbilityWireState,
     seats: &[crate::Seat],
-    through_debit: &[Event],
+    events: &[Event],
+    debit: usize,
 ) -> Option<Play> {
+    let (through_debit, following) = events.split_at(debit + 1);
     let [
         before @ ..,
         Event::Progression(ProgressionEvent::SecondaryResource {
@@ -123,18 +145,20 @@ pub(in crate::abilities) fn after_debit(
     // blink already has its own selector and must not launch a dash too.
     let dash = hero_wire::point_sub_ability(world, *id, hero, *slot, &play);
     let template = EntityTemplate::from_raw(hero)?;
-    let mut batch = Vec::with_capacity(if dash.is_some() { 4 } else { 3 });
+    let origin = if template == EntityTemplate::Idris {
+        shroudstep_origin(*id, following).unwrap_or_else(|| world.entities.position(index))
+    } else {
+        world.entities.position(index)
+    };
+    let mut batch = Vec::with_capacity(if dash.is_some() { 7 } else { 4 });
     let stops_walk = stops_walk(template, *slot) && walked_into_cast(world, index);
     if stops_walk {
         batch.push(crate::replication::slots::point_move::stop(
-            world,
-            *id,
-            world.entities.position(index),
+            world, *id, origin,
         ));
     }
     if let (true, CastTarget::Entity(victim)) = (feint, *target) {
         // 8454884c #7094..99 vs #9072..75. Only the hero adds global sight.
-        let origin = world.entities.position(index);
         batch.push(play);
         batch.push(Message::position(
             super::super::wire_id(*id),
@@ -160,10 +184,10 @@ pub(in crate::abilities) fn after_debit(
         let reveal = hero_wire::cast_start_reveals(template, &message);
         batch.push(message);
         // The post-play origin is independent of the optional pre-play
-        // stop. Even stationary Impale and Gythian Wall casts anchor
-        // the reveal at the caster.
-        if reveal && template == EntityTemplate::Lance {
-            hero_wire::field::reveal_cast(*id, world.entities.position(index), state, &mut batch);
+        // stop. Idris anchors both Shroudstep and its dash at the
+        // same departure point (ff8a37e1 #27552..54 and #27559..61).
+        if reveal && matches!(template, EntityTemplate::Lance | EntityTemplate::Idris) {
+            hero_wire::field::reveal_cast(*id, origin, state, &mut batch);
         } else if template == EntityTemplate::Blackfeather && *slot == AbilitySlot::B {
             // Sight comes from the simulation. On a hero hit the Slash
             // Barrier group in aral_contacts::blackfeather supplies its
@@ -173,7 +197,6 @@ pub(in crate::abilities) fn after_debit(
                 .iter()
                 .any(|buff| buff.kind == halcyon_sim::SimBuffKind::Barrier && buff.source == *id)
             {
-                let origin = world.entities.position(index);
                 batch.push(Message::position(
                     super::super::wire_id(*id),
                     origin.x,
@@ -477,15 +500,13 @@ mod tests {
                                 assert!(j >= next);
                             }
                             next = j + 1;
-                            if hero == "Lance" && revealing {
+                            if revealing {
                                 assert!(frames[next].is(Opcode::MoveToCorrection));
                                 let p =
                                     halcyon_protocol::PositionBody::read_body(&frames[next].body)
                                         .unwrap();
                                 assert_eq!((p.actor, p.x, p.y), (1500, 0., 0.));
                                 next += 1;
-                            }
-                            if revealing {
                                 let (pos, grant) = reveals[actual.len()];
                                 assert_eq!(pos, next);
                                 assert!(frames[pos].is(Opcode::ApplyBuffCompact));
@@ -636,13 +657,7 @@ mod tests {
                 })
                 .unwrap();
             assert!(
-                after_debit(
-                    &room.world,
-                    &mut room.ability_wire,
-                    &room.seats,
-                    &events[..=i]
-                )
-                .is_some()
+                after_debit(&room.world, &mut room.ability_wire, &room.seats, &events, i).is_some()
             );
             for (id, delta) in [(2, -70.), (1, 0.5)] {
                 events[i] = ProgressionEvent::SecondaryResource {
@@ -654,13 +669,8 @@ mod tests {
                 }
                 .into();
                 assert!(
-                    after_debit(
-                        &room.world,
-                        &mut room.ability_wire,
-                        &room.seats,
-                        &events[..=i]
-                    )
-                    .is_none()
+                    after_debit(&room.world, &mut room.ability_wire, &room.seats, &events, i)
+                        .is_none()
                 );
             }
         });

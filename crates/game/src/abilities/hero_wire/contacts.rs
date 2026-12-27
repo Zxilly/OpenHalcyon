@@ -254,8 +254,7 @@ impl<'a> Plan<'a> {
                 Event::Progression(halcyon_sim::ProgressionEvent::SecondaryResource { .. })
                     if legacy =>
                 {
-                    if let Some(play) = stamina::after_debit(world, state, seats, &events[..=index])
-                    {
+                    if let Some(play) = stamina::after_debit(world, state, seats, events, index) {
                         plan.stamina_plays.push((index, play));
                     }
                 }
