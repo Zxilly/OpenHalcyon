@@ -900,3 +900,9 @@ mod ranked_effects;
 
 #[path = "aral_boundaries.rs"]
 mod aral_boundaries;
+
+#[path = "reach_delivery.rs"]
+mod reach_delivery;
+
+#[path = "enemy_releases.rs"]
+mod enemy_releases;
