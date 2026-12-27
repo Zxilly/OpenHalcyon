@@ -2269,6 +2269,123 @@ mod sequences {
     }
 
     #[test]
+    fn rise_warhawk_staggered_mixed_pools() {
+        staggered_caps(
+            Arena::SovereignsRise,
+            "Warhawk",
+            &[BasicItem::Oakheart, BasicItem::EnergyBattery],
+        );
+    }
+
+    #[test]
+    fn rise_skye_staggered_stacked_energy() {
+        staggered_caps(
+            Arena::SovereignsRise,
+            "Skye",
+            &[BasicItem::EnergyBattery, BasicItem::EnergyBattery],
+        );
+    }
+
+    #[test]
+    fn rise_baron_staggered_stacked_health() {
+        staggered_caps(
+            Arena::SovereignsRise,
+            "Baron",
+            &[BasicItem::Oakheart, BasicItem::Oakheart],
+        );
+    }
+
+    #[test]
+    fn rise_kestrel_staggered_crystal_and_energy() {
+        staggered_caps(
+            Arena::SovereignsRise,
+            "Kestrel",
+            &[BasicItem::CrystalBit, BasicItem::EnergyBattery],
+        );
+    }
+
+    #[test]
+    fn fold_varya_staggered_stacked_energy() {
+        staggered_caps(
+            Arena::HalcyonFold,
+            "Varya",
+            &[BasicItem::EnergyBattery, BasicItem::EnergyBattery],
+        );
+    }
+
+    #[test]
+    fn fold_magnus_staggered_health_and_crystal() {
+        staggered_caps(
+            Arena::HalcyonFold,
+            "Magnus",
+            &[BasicItem::Oakheart, BasicItem::CrystalBit],
+        );
+    }
+
+    #[test]
+    fn fold_warhawk_staggered_stacked_health() {
+        staggered_caps(
+            Arena::HalcyonFold,
+            "Warhawk",
+            &[BasicItem::Oakheart, BasicItem::Oakheart],
+        );
+    }
+
+    #[test]
+    fn fold_skye_staggered_crystal_and_energy() {
+        staggered_caps(
+            Arena::HalcyonFold,
+            "Skye",
+            &[BasicItem::CrystalBit, BasicItem::EnergyBattery],
+        );
+    }
+
+    #[test]
+    fn blitz_varya_staggered_mixed_pools() {
+        staggered_caps(
+            Arena::Blitz,
+            "Varya",
+            &[BasicItem::Oakheart, BasicItem::EnergyBattery],
+        );
+    }
+
+    #[test]
+    fn blitz_celeste_staggered_stacked_energy() {
+        staggered_caps(
+            Arena::Blitz,
+            "Celeste",
+            &[BasicItem::EnergyBattery, BasicItem::EnergyBattery],
+        );
+    }
+
+    #[test]
+    fn blitz_baron_staggered_crystal_and_energy() {
+        staggered_caps(
+            Arena::Blitz,
+            "Baron",
+            &[BasicItem::CrystalBit, BasicItem::EnergyBattery],
+        );
+    }
+
+    #[test]
+    fn blitz_kestrel_staggered_stacked_health() {
+        staggered_caps(
+            Arena::Blitz,
+            "Kestrel",
+            &[BasicItem::Oakheart, BasicItem::Oakheart],
+        );
+    }
+
+    #[test]
+    fn blitz_skye_staggered_health_and_crystal() {
+        staggered_caps(
+            Arena::Blitz,
+            "Skye",
+            &[BasicItem::Oakheart, BasicItem::CrystalBit],
+        );
+    }
+
+    #[test]
     fn rise_ylva_keeps_battery_full_after_health_loss() {
         staggered_caps(Arena::SovereignsRise, "Ylva", &[BasicItem::EnergyBattery]);
     }

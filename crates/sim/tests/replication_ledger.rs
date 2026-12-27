@@ -6976,6 +6976,184 @@ mod cast_accounting {
         assert_eq!(impacts(&events).len(), 1);
     }
 
+    // Enemy 03FB / 0416 pairs. Both spear animations share a single
+    // prepaid event. The ledger reconciles the launch and subsequent ticks
+    // even when the input has to be projected onto the current cast range.
+    fn spear_balance(origin: [u32; 2], aim: [u32; 3], rank: u8, talent: u8, cost: f32) {
+        let mut w = lane_duel("Varya", [rank, 1, 1]);
+        w.set_named_talent(
+            1,
+            Some((
+                "Talent_Varya_TalentA",
+                std::num::NonZeroU8::new(talent).unwrap(),
+            )),
+            GameData::builtin(),
+        )
+        .unwrap();
+        let [x, y] = origin.map(f32::from_bits);
+        let origin = Position { x, y };
+        w.entities.set_position(0, origin);
+        w.entities.set_energy(0, cost);
+        let [x, height, y] = w
+            .project_cast_point(
+                1,
+                AbilitySlot::A,
+                w.ground_height(origin),
+                aim.map(f32::from_bits),
+            )
+            .unwrap();
+        assert_eq!(height.to_bits(), aim[1]);
+        let target = CastTarget::Point(Position { x, y });
+        let mut d = Duel::new(w, Arena::Aral, "Varya");
+        d.cast(AbilitySlot::A, target);
+        let opening = d.step();
+        assert_eq!(d.heroes[0].energy, 0.);
+        let mut events = opening;
+        events.extend((0..3 * TICK_HZ).flat_map(|_| d.step()));
+        let payments: Vec<_> = events
+            .iter()
+            .filter_map(|e| match *e {
+                Event::HeroAbility(HeroAbilityEvent::VaryaSpearStarted {
+                    source: 1,
+                    target,
+                    cost,
+                }) => Some((target, cost)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(payments, [(target, cost)]);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    Event::Combat(CombatEvent::CastReleased {
+                        source: 1,
+                        slot: AbilitySlot::A,
+                        energy_spent: None,
+                        ..
+                    })
+                ))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn spear_2bec_7907_brush_edge() {
+        spear_balance(
+            [0xc0400064, 0x4116528a],
+            [0xc15b3fb4, 0x3d192e1f, 0x4121c34b],
+            3,
+            1,
+            475.,
+        );
+    }
+
+    #[test]
+    fn spear_2bec_15283_rank_three_long_aim() {
+        spear_balance(
+            [0xc099bd4c, 0x41145ce6],
+            [0xc1805836, 0x3b800648, 0x403b696a],
+            3,
+            1,
+            475.,
+        );
+    }
+
+    #[test]
+    fn spear_2bec_48865_downhill() {
+        spear_balance(
+            [0xc299103e, 0x41737ceb],
+            [0xc27cebea, 0x3d2829f8, 0x410f16ed],
+            5,
+            1,
+            375.,
+        );
+    }
+
+    #[test]
+    fn spear_2bec_52024_uphill() {
+        spear_balance(
+            [0xc295359c, 0x41bb2ead],
+            [0xc2a03190, 0x3ee5f8e6, 0x4195b6c7],
+            5,
+            1,
+            375.,
+        );
+    }
+
+    #[test]
+    fn spear_ff8a_81236_max_talent_long_aim() {
+        spear_balance(
+            [0x4037b74b, 0x4105f27b],
+            [0xc18ad95d, 0x3b77eee0, 0x408cddd8],
+            5,
+            20,
+            375.,
+        );
+    }
+
+    #[test]
+    fn orbital_center_consumes_the_last_energy_before_impact() {
+        let hits = exact_balance("Baron", AbilitySlot::C, point(3.), 150., 70);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+    }
+
+    #[test]
+    fn orbital_edge_consumes_the_same_energy_as_center() {
+        let hits = exact_balance("Baron", AbilitySlot::C, point(7.), 150., 70);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+    }
+
+    #[test]
+    fn grenade_fuse_expires_on_target_without_rebilling() {
+        let hits = exact_balance("Warhawk", AbilitySlot::B, point(3.), 60., 110);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+    }
+
+    #[test]
+    fn empty_grenade_spends_the_last_energy_through_expiry() {
+        let hits = exact_balance("Warhawk", AbilitySlot::B, point(-5.), 60., 110);
+        assert_eq!(hits.len(), 0, "{hits:?}");
+    }
+
+    #[test]
+    fn rocket_recoil_keeps_the_debit_after_a_miss() {
+        let hits = exact_balance("Warhawk", AbilitySlot::A, point(-6.), 50., 40);
+        assert_eq!(hits.len(), 0, "{hits:?}");
+    }
+
+    #[test]
+    fn active_camo_at_exact_cost_runs_through_mist_expiry() {
+        let hits = exact_balance("Kestrel", AbilitySlot::B, CastTarget::SelfCast, 140., 200);
+        assert_eq!(hits.len(), 0, "{hits:?}");
+    }
+
+    #[test]
+    fn overdrive_star_debits_before_formation_and_expiry() {
+        let hits = exact_balance("Celeste", AbilitySlot::A, point(3.), 50., 210);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+    }
+
+    #[test]
+    fn overdrive_star_miss_uses_the_last_energy() {
+        let hits = exact_balance("Celeste", AbilitySlot::A, point(-7.), 50., 210);
+        assert_eq!(hits.len(), 0, "{hits:?}");
+    }
+
+    #[test]
+    fn binding_return_miss_does_not_refund_the_outbound_shot() {
+        let hits = exact_balance("Magnus", AbilitySlot::B, point(-7.), 100., 45);
+        assert_eq!(hits.len(), 0, "{hits:?}");
+    }
+
+    #[test]
+    fn oblivion_miss_keeps_the_last_energy_spent() {
+        let hits = exact_balance("Magnus", AbilitySlot::C, point(-8.), 150., 50);
+        assert_eq!(hits.len(), 0, "{hits:?}");
+    }
+
     #[test]
     fn spear_prepayment_falls_at_overdrive_even_when_the_projectile_misses() {
         for (rank, expected) in [(4, 475.), (5, 375.)] {
