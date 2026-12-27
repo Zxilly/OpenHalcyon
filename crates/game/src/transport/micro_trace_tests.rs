@@ -16324,6 +16324,10 @@ mod release_chains {
     }
 
     fn assert_triple(id: &str) {
+        assert_cart(id, 3);
+    }
+
+    pub(super) fn assert_cart(id: &str, purchases: u64) {
         let fixture = load(id);
         let (mut replay, start) = run_action(&fixture);
         let packets = replay.packets_since(start);
@@ -16341,7 +16345,9 @@ mod release_chains {
             .collect();
         assert_eq!(
             ticks,
-            [ticks[0], ticks[0] + TICK_HZ, ticks[0] + 2 * TICK_HZ]
+            (0..purchases)
+                .map(|i| ticks[0] + i * TICK_HZ)
+                .collect::<Vec<_>>()
         );
         let receipt: Vec<_> = packets
             .iter()
@@ -19303,5 +19309,509 @@ mod engagements {
         rise_skye_engage_ranged_36567,
         rise_baron_engage_melee_38995,
         rise_idris_engage_ranged_41925,
+    );
+}
+
+// The receipt starts with the energy debit. Keep the play and all its
+// immediate grants, overrides and stat updates together on the receiving seat.
+mod sustained_releases {
+    use super::*;
+
+    fn assert_self_release(id: &str) {
+        let fixture = load(id);
+        let (mut r, start) = run_action(&fixture);
+        let source = u32::from(wire_id(r.subject));
+        let packets = r.packets_since(start);
+        check(&fixture, &packets).unwrap();
+        let plays: Vec<_> = packets
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                p.actor == ActorRoleOnWire::Subject && p.opcode == Opcode::PlayTargetAbility
+            })
+            .collect();
+        assert_eq!(plays.len(), 1, "{id}");
+        let (at, play) = plays[0];
+        assert!(matches!(
+            play.detail,
+            PacketDetail::TargetPlay {
+                target: u32::MAX,
+                ..
+            }
+        ));
+        let receipt = &packets[at - 1..at - 1 + fixture.expected_sequence.len()];
+        for (step, p) in fixture.expected_sequence.iter().zip(receipt) {
+            assert!(step.accepts(*p), "{id}: {p:?}");
+            if p.opcode == Opcode::ApplyBuffCompact {
+                assert_eq!(p.buff_source, Some(source));
+                assert!(p.instance.unwrap() > 0);
+            }
+        }
+    }
+
+    fn assert_follow_up(id: &str) {
+        let fixture = load(id);
+        let (mut r, start) = run_action(&fixture);
+        let source = u32::from(wire_id(r.subject));
+        let victim = u32::from(wire_id(r.target));
+        let packets = r.packets_since(start);
+        let mut hands = Vec::new();
+        let mut handles = std::collections::BTreeSet::new();
+        let mut actions = Vec::new();
+        for p in packets {
+            if p.actor != ActorRoleOnWire::Subject {
+                continue;
+            }
+            match p.detail {
+                PacketDetail::TargetPlay { selector, target } => {
+                    assert_eq!(target, victim);
+                    hands.push(selector);
+                }
+                PacketDetail::Coordinates { .. } => {}
+                PacketDetail::Buff {
+                    definition: Some(61 | 66),
+                } => {
+                    assert_eq!(p.buff_source, Some(source));
+                    let instance = p.instance.unwrap();
+                    assert!(instance > 0 && handles.insert(instance));
+                }
+                _ => continue,
+            }
+            actions.push(p);
+        }
+        assert_eq!(hands.len(), 2);
+        assert_ne!(hands[0], hands[1]);
+        assert_eq!(actions.len(), fixture.expected_sequence.len(), "{id}");
+        check(&fixture, &actions).unwrap();
+    }
+
+    traces!(
+        assert_self_release,
+        aral_8033_reim_chill_9955,
+        aral_8033_reim_chill_15370,
+        aral_8033_reim_chill_22473,
+        aral_8033_reim_chill_31632,
+        aral_8033_reim_chill_33807,
+        aral_8033_reim_chill_37790,
+        aral_8033_reim_chill_43492,
+        aral_b98d_ringo_twirling_5577,
+        aral_b98d_ringo_twirling_6571,
+        aral_b98d_ringo_twirling_9509,
+        aral_b98d_ringo_twirling_10580,
+        aral_b98d_ringo_twirling_15360,
+        aral_b98d_ringo_twirling_16611,
+        aral_b98d_ringo_twirling_22371,
+        aral_8454_ringo_twirling_3478,
+        aral_8454_ringo_twirling_4414,
+        aral_8454_ringo_twirling_9971,
+        aral_8454_ringo_twirling_11008,
+        aral_8454_ringo_twirling_14153,
+        aral_8454_ringo_twirling_15821,
+        aral_8454_ringo_twirling_23148,
+        aral_8454_ringo_twirling_27515,
+        aral_8454_ringo_twirling_31521,
+        aral_8454_ringo_twirling_33711,
+        aral_8454_ringo_twirling_41772,
+        aral_8454_ringo_twirling_42596,
+        aral_8454_ringo_twirling_49400,
+        aral_8454_ringo_twirling_50718,
+        aral_8454_ringo_twirling_56735,
+        aral_8454_ringo_twirling_65766,
+        aral_8454_ringo_twirling_74552,
+        rise_inara_dance_15038,
+        rise_inara_dance_17465,
+        rise_inara_dance_29579,
+        rise_inara_dance_32161,
+    );
+
+    traces!(
+        assert_follow_up,
+        aral_ff8a_lance_follow_up_21745,
+        aral_ff8a_lance_follow_up_22087,
+        aral_ff8a_alpha_follow_up_40088,
+        aral_ff8a_alpha_follow_up_46136,
+        aral_ff8a_alpha_follow_up_62133,
+        aral_ff8a_alpha_follow_up_79308,
+        aral_8033_celeste_follow_up_17113,
+        aral_8033_celeste_follow_up_26431,
+        aral_8033_ylva_follow_up_36364,
+        aral_b98d_ringo_follow_up_4758,
+        aral_b98d_ringo_follow_up_4969,
+        aral_b98d_amael_follow_up_23366,
+        aral_8454_ringo_follow_up_4103,
+        aral_8454_hero016_follow_up_4244,
+        aral_8454_hero016_follow_up_4320,
+        aral_8454_hero016_follow_up_4848,
+        aral_8454_blackfeather_follow_up_8270,
+        aral_8454_hero016_follow_up_9854,
+        aral_8454_karas_follow_up_9949,
+        aral_8454_hero016_follow_up_10051,
+        aral_8454_hero016_follow_up_12786,
+        aral_8454_hero016_follow_up_13306,
+        aral_8454_ardan_follow_up_17552,
+        aral_8454_ringo_follow_up_19508,
+        aral_8454_ringo_follow_up_19780,
+        aral_8454_ardan_follow_up_27199,
+        aral_8454_ringo_follow_up_29828,
+        aral_8454_hero016_follow_up_32465,
+        aral_8454_hero016_follow_up_49822,
+        aral_8454_ringo_follow_up_50093,
+        aral_8454_karas_follow_up_58096,
+        aral_8454_hero016_follow_up_75733,
+        aral_8454_ringo_follow_up_91623,
+        aral_36d9_vox_follow_up_5010,
+        aral_36d9_vox_follow_up_7644,
+        aral_36d9_vox_follow_up_8377,
+        aral_36d9_vox_follow_up_11013,
+        aral_36d9_vox_follow_up_16443,
+        aral_36d9_magnus_follow_up_19095,
+        aral_36d9_magnus_follow_up_19291,
+        aral_36d9_magnus_follow_up_19621,
+        aral_36d9_magnus_follow_up_19980,
+        aral_36d9_vox_follow_up_20479,
+        aral_36d9_vox_follow_up_20694,
+        aral_36d9_vox_follow_up_20784,
+        aral_36d9_vox_follow_up_20989,
+        aral_2bec_hero010_follow_up_12591,
+        aral_2bec_hero010_follow_up_12805,
+        aral_2bec_hero010_follow_up_27438,
+        aral_2f70_blackfeather_follow_up_5774,
+        aral_2f70_blackfeather_follow_up_6182,
+        aral_2f70_blackfeather_follow_up_6748,
+        aral_2f70_blackfeather_follow_up_36394,
+        aral_2f70_blackfeather_follow_up_36584,
+        aral_2f70_blackfeather_follow_up_37651,
+    );
+
+    fn assert_shop2(id: &str) {
+        release_chains::assert_cart(id, 2);
+    }
+    traces!(
+        assert_shop2,
+        aral_8033_reim_cart2_2421,
+        aral_8033_reim_cart2_40876,
+        aral_8033_reim_cart2_41239,
+        aral_b98d_inara_cart2_3885,
+        aral_8454_ardan_cart2_1737,
+        aral_8454_karas_cart2_3815,
+        aral_2bec_yates_cart2_2201,
+        aral_2bec_hero010_cart2_34628,
+        aral_2f70_blackfeather_cart2_4142,
+    );
+
+    fn assert_shop3(id: &str) {
+        release_chains::assert_cart(id, 3);
+    }
+    traces!(assert_shop3, aral_8454_hero016_cart3_62158,);
+
+    fn assert_payment_2(id: &str) {
+        check_income(&load(id), 2);
+    }
+    traces!(
+        assert_payment_2,
+        aral_ff8a_lyra_sustain_7767_2,
+        aral_ff8a_lyra_sustain_15769_2,
+        aral_8033_reim_sustain_6216_2,
+        aral_8033_celeste_sustain_12973_2,
+        aral_8033_celeste_sustain_24741_2,
+        aral_8033_reim_sustain_38636_2,
+        aral_b98d_ringo_sustain_6793_2,
+        aral_8454_ringo_sustain_15621_2,
+        aral_8454_lorelai_sustain_65404_2,
+        aral_8454_lorelai_sustain_65918_2,
+        aral_36d9_baptiste_sustain_7736_2,
+        aral_36d9_magnus_sustain_14918_2,
+        aral_36d9_baptiste_sustain_15981_2,
+        aral_36d9_petal_threshold_22293_2,
+        aral_36d9_magnus_sustain_22301_2,
+        aral_2bec_hero010_sustain_32157_2,
+        aral_2bec_hero010_sustain_40635_2,
+        aral_2bec_hero010_sustain_44915_2,
+        aral_2bec_varya_sustain_53411_2,
+        aral_2f70_ylva_sustain_8491_2,
+        rise_skye_threshold_25166_2,
+        rise_varya_sustain_38052_2,
+        rise_varya_sustain_38160_2,
+        rise_tony_sustain_41669_2,
+    );
+
+    fn assert_payment_3(id: &str) {
+        check_income(&load(id), 3);
+    }
+    traces!(
+        assert_payment_3,
+        aral_ff8a_alpha_sustain_36827_3,
+        aral_ff8a_lyra_sustain_54427_3,
+        aral_ff8a_lyra_threshold_55981_3,
+        aral_ff8a_lyra_sustain_56476_3,
+        aral_ff8a_varya_sustain_59202_3,
+        aral_ff8a_alpha_sustain_75956_3,
+        aral_ff8a_varya_threshold_92832_3,
+        aral_8033_reim_sustain_17621_3,
+        aral_8033_ylva_threshold_19184_3,
+        aral_8033_ylva_sustain_42131_3,
+        aral_b98d_amael_sustain_6644_3,
+        aral_b98d_amael_sustain_10452_3,
+        aral_b98d_glaive_sustain_19523_3,
+        aral_b98d_amael_sustain_20232_3,
+        aral_8454_karas_sustain_6516_3,
+        aral_8454_ardan_sustain_9816_3,
+        aral_8454_karas_sustain_10299_3,
+        aral_8454_hero016_sustain_19134_3,
+        aral_8454_hero016_threshold_21545_3,
+        aral_8454_lorelai_sustain_29368_3,
+        aral_8454_karas_sustain_31167_3,
+        aral_8454_karas_sustain_33681_3,
+        aral_8454_lorelai_sustain_39598_3,
+        aral_8454_karas_sustain_48890_3,
+        aral_8454_lorelai_sustain_64869_3,
+        aral_8454_lorelai_threshold_65404_3,
+        aral_36d9_magnus_sustain_5720_3,
+        aral_36d9_vox_threshold_8178_3,
+        aral_36d9_saw_sustain_9297_3,
+        aral_36d9_vox_sustain_9861_3,
+        aral_36d9_magnus_sustain_9865_3,
+        aral_36d9_baptiste_sustain_10322_3,
+        aral_36d9_saw_sustain_21706_3,
+        aral_2bec_hero010_sustain_3334_3,
+        aral_2bec_caine_threshold_13675_3,
+        aral_2bec_hero010_sustain_23895_3,
+        aral_2bec_caine_sustain_44653_3,
+        aral_2bec_yates_threshold_49127_3,
+        aral_2bec_yates_sustain_49316_3,
+        aral_2bec_varya_sustain_51018_3,
+        aral_2bec_caine_sustain_52969_3,
+        aral_2f70_ylva_sustain_15872_3,
+        aral_2f70_ylva_sustain_26451_3,
+        aral_2f70_ylva_sustain_39386_3,
+        aral_2f70_skye_sustain_39610_3,
+        rise_baron_sustain_23448_3,
+        rise_baron_sustain_37727_3,
+        rise_varya_sustain_38374_3,
+    );
+
+    fn assert_payment_4(id: &str) {
+        check_income(&load(id), 4);
+    }
+    traces!(
+        assert_payment_4,
+        aral_ff8a_varya_sustain_5649_4,
+        aral_ff8a_lyra_sustain_8817_4,
+        aral_ff8a_alpha_sustain_10392_4,
+        aral_ff8a_lyra_sustain_24855_4,
+        aral_ff8a_varya_sustain_33623_4,
+        aral_ff8a_alpha_sustain_38498_4,
+        aral_ff8a_lyra_sustain_39590_4,
+        aral_ff8a_varya_sustain_44337_4,
+        aral_ff8a_lorelai_sustain_45896_4,
+        aral_ff8a_varya_sustain_46574_4,
+        aral_ff8a_alpha_sustain_47586_4,
+        aral_ff8a_lyra_sustain_49448_4,
+        aral_ff8a_varya_sustain_65315_4,
+        aral_ff8a_lorelai_sustain_65833_4,
+        aral_ff8a_lyra_sustain_67406_4,
+        aral_ff8a_varya_sustain_68547_4,
+        aral_ff8a_varya_sustain_72646_4,
+        aral_ff8a_lyra_sustain_78477_4,
+        aral_ff8a_varya_sustain_83115_4,
+        aral_ff8a_varya_sustain_85694_4,
+        aral_8033_celeste_sustain_4452_4,
+        aral_8033_caine_sustain_8982_4,
+        aral_8033_reim_sustain_10111_4,
+        aral_8033_caine_sustain_12860_4,
+        aral_8033_ylva_sustain_15517_4,
+        aral_8033_caine_sustain_19343_4,
+        aral_8033_reim_sustain_19921_4,
+        aral_8033_caine_sustain_25012_4,
+        aral_8033_reim_sustain_25127_4,
+        aral_8033_ylva_sustain_29713_4,
+        aral_8033_ylva_sustain_30801_4,
+        aral_8033_caine_threshold_31621_4,
+        aral_8033_caine_sustain_31764_4,
+        aral_8033_celeste_threshold_38191_4,
+        aral_8033_ylva_sustain_39805_4,
+        aral_8033_ylva_sustain_42682_4,
+        aral_8033_caine_sustain_43222_4,
+        aral_8033_amael_threshold_45037_4,
+        aral_b98d_ringo_sustain_6071_4,
+        aral_b98d_inara_sustain_8244_4,
+        aral_b98d_ringo_sustain_10142_4,
+        aral_b98d_inara_sustain_12659_4,
+        aral_b98d_inara_sustain_13890_4,
+        aral_b98d_inara_sustain_22034_4,
+        aral_b98d_ringo_sustain_23066_4,
+        aral_8454_ringo_sustain_3740_4,
+        aral_8454_hero016_sustain_5952_4,
+        aral_8454_hero016_sustain_10629_4,
+        aral_8454_lorelai_sustain_13509_4,
+        aral_8454_karas_threshold_17764_4,
+        aral_8454_hero016_sustain_24060_4,
+        aral_8454_ardan_sustain_27970_4,
+        aral_8454_hero016_threshold_29948_4,
+        aral_8454_hero016_sustain_33300_4,
+        aral_8454_lorelai_sustain_33428_4,
+        aral_8454_lorelai_sustain_40639_4,
+        aral_8454_hero016_sustain_41971_4,
+        aral_8454_ardan_sustain_41974_4,
+        aral_8454_ringo_sustain_43999_4,
+        aral_8454_hero016_sustain_47408_4,
+        aral_8454_ringo_sustain_57898_4,
+        aral_8454_ardan_sustain_63416_4,
+        aral_8454_lorelai_sustain_79389_4,
+        aral_36d9_saw_sustain_5547_4,
+        aral_36d9_vox_sustain_5716_4,
+        aral_36d9_baptiste_sustain_6714_4,
+        aral_36d9_hero009_sustain_9309_4,
+        aral_36d9_hero009_sustain_15049_4,
+        aral_36d9_vox_sustain_17364_4,
+        aral_36d9_baptiste_sustain_17373_4,
+        aral_2bec_varya_sustain_6730_4,
+        aral_2bec_caine_sustain_8047_4,
+        aral_2bec_caine_sustain_15714_4,
+        aral_2bec_ylva_sustain_19431_4,
+        aral_2bec_varya_sustain_19888_4,
+        aral_2bec_varya_sustain_20729_4,
+        aral_2bec_yates_sustain_20994_4,
+        aral_2bec_varya_sustain_21094_4,
+        aral_2bec_varya_sustain_21655_4,
+        aral_2bec_caine_sustain_25470_4,
+        aral_2bec_varya_sustain_28076_4,
+        aral_2bec_varya_threshold_29981_4,
+        aral_2bec_caine_sustain_32978_4,
+        aral_2bec_hero010_sustain_33513_4,
+        aral_2bec_varya_sustain_34300_4,
+        aral_2bec_ylva_sustain_35286_4,
+        aral_2bec_varya_sustain_36074_4,
+        aral_2bec_varya_sustain_36394_4,
+        aral_2bec_varya_sustain_36826_4,
+        aral_2bec_caine_sustain_37111_4,
+        aral_2bec_ylva_sustain_37274_4,
+        aral_2bec_varya_sustain_43081_4,
+        aral_2bec_varya_sustain_53467_4,
+        aral_2f70_gwen_sustain_8034_4,
+        aral_2f70_skye_sustain_19464_4,
+        aral_2f70_ylva_sustain_27099_4,
+        aral_2f70_gwen_sustain_30055_4,
+        aral_2f70_skye_sustain_30971_4,
+        aral_2f70_ylva_sustain_35315_4,
+        aral_2f70_ylva_sustain_37910_4,
+        aral_2f70_skye_sustain_40573_4,
+        rise_baron_sustain_10788_4,
+        rise_skye_sustain_19510_4,
+        rise_skye_sustain_33198_4,
+        rise_varya_sustain_38793_4,
+    );
+
+    fn assert_payment_5(id: &str) {
+        check_income(&load(id), 5);
+    }
+    traces!(
+        assert_payment_5,
+        aral_ff8a_varya_threshold_32073_5,
+        aral_ff8a_varya_threshold_83000_5,
+        aral_8033_reim_threshold_8965_5,
+        aral_8033_celeste_sustain_17631_5,
+        aral_8033_amael_sustain_22978_5,
+        aral_8033_amael_sustain_29874_5,
+        aral_8033_celeste_sustain_40058_5,
+        aral_8033_caine_threshold_40064_5,
+        aral_b98d_glaive_sustain_8096_5,
+        aral_b98d_ringo_sustain_18310_5,
+        aral_8454_ringo_sustain_7184_5,
+        aral_8454_hero016_threshold_15093_5,
+        aral_8454_karas_sustain_23265_5,
+        aral_8454_lorelai_threshold_30880_5,
+        aral_8454_ringo_sustain_41819_5,
+        aral_8454_karas_sustain_45955_5,
+        aral_8454_ringo_threshold_64313_5,
+        aral_36d9_magnus_threshold_21716_5,
+        aral_2bec_hero010_sustain_13424_5,
+        aral_2bec_varya_threshold_17911_5,
+        aral_2f70_ylva_sustain_21709_5,
+        aral_2f70_gwen_sustain_22075_5,
+        aral_2f70_gwen_threshold_26455_5,
+        aral_2f70_skye_sustain_30058_5,
+        rise_tony_threshold_20762_5,
+    );
+
+    fn assert_payment_6(id: &str) {
+        check_income(&load(id), 6);
+    }
+    traces!(
+        assert_payment_6,
+        aral_8033_amael_sustain_34044_6,
+        aral_8033_celeste_sustain_37205_6,
+        aral_8454_ringo_sustain_11334_6,
+        aral_8454_lorelai_sustain_22695_6,
+        aral_8454_karas_sustain_29790_6,
+        aral_8454_ringo_sustain_50790_6,
+        aral_2bec_hero010_sustain_25475_6,
+        aral_2f70_gwen_sustain_28881_6,
+        aral_2f70_skye_threshold_35111_6,
+        rise_tony_sustain_20059_6,
+    );
+
+    fn assert_payment_7(id: &str) {
+        check_income(&load(id), 7);
+    }
+    traces!(
+        assert_payment_7,
+        aral_ff8a_varya_sustain_7629_7,
+        aral_ff8a_varya_sustain_12579_7,
+        aral_ff8a_lorelai_threshold_16231_7,
+        aral_ff8a_varya_sustain_22052_7,
+        aral_ff8a_lorelai_threshold_32290_7,
+        aral_ff8a_varya_sustain_35478_7,
+        aral_ff8a_varya_threshold_46418_7,
+        aral_ff8a_varya_sustain_48387_7,
+        aral_ff8a_varya_threshold_56428_7,
+        aral_ff8a_varya_sustain_56852_7,
+        aral_ff8a_varya_threshold_68536_7,
+        aral_ff8a_varya_sustain_71364_7,
+        aral_ff8a_varya_sustain_85227_7,
+        aral_ff8a_lorelai_threshold_90853_7,
+        aral_8033_ylva_sustain_4448_7,
+        aral_8033_amael_sustain_4635_7,
+        aral_8033_ylva_threshold_11665_7,
+        aral_8033_kinetic_threshold_13393_7,
+        aral_8033_amael_sustain_15539_7,
+        aral_8033_ylva_sustain_23940_7,
+        aral_8033_kinetic_threshold_25008_7,
+        aral_8033_kinetic_threshold_37209_7,
+        aral_b98d_hero016_threshold_10567_7,
+        aral_b98d_glaive_sustain_15319_7,
+        aral_b98d_amael_threshold_17643_7,
+        aral_b98d_amael_sustain_20987_7,
+        aral_b98d_hero016_threshold_21195_7,
+        aral_8454_ringo_sustain_27630_7,
+        aral_8454_ringo_sustain_36094_7,
+        aral_8454_karas_sustain_38534_7,
+        aral_8454_lorelai_threshold_42930_7,
+        aral_8454_lorelai_threshold_53261_7,
+        aral_8454_karas_sustain_59971_7,
+        aral_36d9_petal_threshold_11332_7,
+        aral_36d9_saw_threshold_19132_7,
+        aral_36d9_hero009_threshold_21023_7,
+        aral_2bec_varya_sustain_7924_7,
+        aral_2bec_varya_threshold_8970_7,
+        aral_2bec_varya_sustain_9090_7,
+        aral_2bec_yates_threshold_10265_7,
+        aral_2bec_varya_sustain_18569_7,
+        aral_2bec_yates_threshold_31925_7,
+        aral_2bec_varya_sustain_32836_7,
+        aral_2bec_varya_threshold_42510_7,
+        aral_2bec_varya_sustain_45519_7,
+        aral_2f70_shin_threshold_13625_7,
+        aral_2f70_skye_sustain_15506_7,
+        aral_2f70_skye_sustain_24620_7,
+        aral_2f70_shin_threshold_27557_7,
+        aral_2f70_shin_threshold_41462_7,
+        rise_varya_sustain_10510_7,
+        rise_inara_sustain_10601_7,
+        rise_tony_sustain_21521_7,
+        rise_varya_sustain_25614_7,
+        rise_inara_sustain_27610_7,
+        rise_tony_sustain_28772_7,
+        rise_baron_threshold_33509_7,
     );
 }
