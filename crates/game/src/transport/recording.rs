@@ -439,9 +439,13 @@ fn sanitize(m: &mut Message) -> bool {
         return true;
     }
     match m.known_opcode() {
+        // The handle belongs to an actor, including world entities and
+        // attackable devices. The wire buff registry resolves the pair.
         Some(Opcode::ModifyBuffStack)
             if m.buff_stack().is_some_and(|s| {
-                (1500..=1509).contains(&s.target) && s.instance > 1499 && s.suffix.is_empty()
+                (1500..=u32::from(u16::MAX)).contains(&s.target)
+                    && s.instance > 1499
+                    && s.suffix.iter().all(|&byte| byte == 0)
             }) => {}
         Some(Opcode::ApplyBuffCompact)
             if matches!(m.fields(), Ok(halcyon_protocol::Fields::BuffApplication(buff))
@@ -2312,6 +2316,48 @@ mod offline_ai_replay {
             }),
             "Ringo basic attack and same-target weapon impact on the owner wire"
         );
+    }
+
+    #[test]
+    fn stack_recording_preserves_world_actor_updates_and_checks_padding() {
+        // Continuous ARAL +877, 1102a102 #4372 and 1104a104 #2516.
+        for body in [
+            [0, 0, 7, 215, 0, 0, 46, 58, 0, 0, 0, 2, 0, 0],
+            [0, 0, 8, 41, 0, 0, 44, 252, 0, 0, 0, 2, 0, 0],
+        ] {
+            let mut update = Message::known(Opcode::ModifyBuffStack, body);
+            assert!(sanitize(&mut update));
+            assert_eq!(update.body, body);
+            *update.body.last_mut().unwrap() = 1;
+            assert!(!sanitize(&mut update));
+            update.body.pop();
+            assert!(!sanitize(&mut update));
+            update.body.pop();
+            assert!(sanitize(&mut update));
+        }
+    }
+
+    #[test]
+    fn stack_recording_checks_actor_and_instance_domains_independently() {
+        for (target, instance, valid) in [
+            (1499, 11834, false),
+            (2007, 1499, false),
+            (65536, 11834, false),
+            (u32::MAX, 11834, false),
+            (1510, 70000, true),
+            (3024, 70001, true),
+            (40000, 70002, true),
+        ] {
+            let message = halcyon_protocol::BuffStack {
+                target,
+                instance,
+                count: 0,
+                suffix: &[],
+            }
+            .to_message()
+            .unwrap();
+            assert_eq!(is_recordable_message(message), valid, "{target}/{instance}");
+        }
     }
 
     #[test]

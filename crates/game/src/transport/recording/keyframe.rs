@@ -4055,6 +4055,57 @@ mod tests {
     }
 
     #[test]
+    fn nonhero_stacks_survive_seeks_only_on_the_granted_actor_and_handle() {
+        // ARAL 1102a102 +877 #4316, #4372, #4449. The second update
+        // follows the 50s seek, so the checkpoint must still declare two.
+        let grant = Message::known(
+            Opcode::ApplyBuffCompact,
+            [
+                0, 0, 7, 215, 0, 0, 5, 223, 68, 0, 0, 0, 46, 58, 1, 218, 0, 0, 0, 0, 0, 0,
+            ],
+        );
+        let update = |target, instance, count| {
+            halcyon_protocol::BuffStack {
+                target,
+                instance,
+                count,
+                suffix: &[],
+            }
+            .to_message()
+            .unwrap()
+        };
+        let mut effects = Effects::default();
+        let mut batch = [
+            grant,
+            update(2007, 11834, 2),
+            update(2006, 11834, 7),
+            update(2007, 11835, 8),
+        ];
+        assert!(batch.iter_mut().all(super::super::sanitize));
+        effects.observe(969, &batch[..1]);
+        effects.observe(985, &batch[1..]);
+        let visible = BTreeSet::from([1503, 2007]);
+        let mut out = Vec::new();
+        effects.append(1000, &visible, &mut out);
+        assert_eq!(out.len(), 2);
+        assert!(matches!(out[0].fields(), Ok(Fields::BuffApplication(app))
+            if app.prefix.target == 2007 && app.prefix.instance == 11834
+            && app.prefix.definition == BuffDefinition::KrulSpectralSmiteDebuff.as_raw()));
+        assert_eq!(out[1], batch[1]);
+        effects.observe(1001, &[update(2007, 11834, 3)]);
+        out.clear();
+        effects.append_snapshot(1002, &visible, &mut out, true);
+        assert!(matches!(out.as_slice(), [m] if matches!(m.fields(),
+            Ok(Fields::BuffApplication(app)) if app.prefix.target == 2007
+            && app.prefix.instance == 11834 && app.extras.unwrap().stacks == 3)));
+        out.clear();
+        effects.append(1002, &BTreeSet::from([1503]), &mut out);
+        assert!(out.is_empty());
+        effects.append(1100, &visible, &mut out);
+        assert!(out.is_empty());
+    }
+
+    #[test]
     fn amael_zero_stack_meter_survives_a_seek_as_an_extended_declaration() {
         // c65272bb, 2.000 s initial meter and 5.116 s start-match reset.
         let mut effects = Effects::default();
