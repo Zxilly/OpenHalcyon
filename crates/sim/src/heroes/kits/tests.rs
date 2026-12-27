@@ -10361,6 +10361,7 @@ fn check_grumpjaw_swallow(mut world: World, index: usize) {
 
 mod hydrated_casts {
     mod measures;
+    mod projectiles;
     mod reach;
 
     use super::super::{ADAGIO, CHURNWALKER, HERO057, KESTREL, KOSHKA, OZO, SILVERNAIL};

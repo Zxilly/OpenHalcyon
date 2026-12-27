@@ -2853,6 +2853,27 @@ pub(crate) struct AbilityVars<'ctx, 'a, 'w> {
 
 #[allow(dead_code)]
 impl AbilityVars<'_, '_, '_> {
+    /// Resolve an unscaled rank curve without duplicating it in the kit.
+    /// Worlds with a partial book (or no book) use the shipped CE row.
+    pub(crate) fn ranked(&self, name: &'static str) -> f32 {
+        let hero = self.ctx.caster_type();
+        if let Some(book) = &self.ctx.room.abilities.hero_kits
+            && let Some(loaded) = book.hero_by_type(hero)
+            && let Some(ability) = loaded.abilities.get(self.ability_id)
+            && let Some(row) = ability.variable(name)
+        {
+            return row.eval(self.rank, ability.max_rank, self.ctx.eval_inputs(), false);
+        }
+        let spec = crate::heroes::kits::kit_spec(hero).expect("registered caster");
+        let ranks = halcyon_data::GameData::builtin()
+            .ability(spec.hero_id, self.ability_id)
+            .and_then(|ability| ability.variable(name))
+            .and_then(|row| row.ranks.as_deref())
+            .filter(|ranks| !ranks.is_empty())
+            .unwrap_or_else(|| panic!("missing embedded curve {} {name}", self.ability_id));
+        ranks[usize::from(self.rank.saturating_sub(1)).min(ranks.len() - 1)]
+    }
+
     /// Accept fractional Hertz. Only missing or invalid rows use the
     /// fallback floor. The scheduler rounds the resulting interval to ticks.
     pub(crate) fn frequency(&self, name: &'static str, fallback: f32) -> f32 {

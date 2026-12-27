@@ -458,10 +458,10 @@ fn karas_a_cast(
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Karas__A", rank);
     let range = super::eval_native_range(ctx, "Ability__Karas__A", rank);
-    let speed = v.var("A_BladeSpeed", [22.0; 5]);
+    let speed = v.ranked("A_BladeSpeed");
     let dmg = v.dmg_cp(0, [110.0, 140.0, 170.0, 200.0, 290.0], 1.2);
-    let slow = v.var("A_Slow", [0.12; 5]);
-    let slow_dur = v.var("A_Slow_Duration", [1.5, 1.75, 2.0, 2.25, 2.5]);
+    let slow = v.ranked("A_Slow");
+    let slow_dur = v.ranked("A_Slow_Duration");
     let (origin, (dx, dy), _) = ctx.aim_ray(target, range);
     let offsets: &[f32] = if ctx.talent_special() == TalentSpecial::KarasDoubleGust {
         &[-0.7, 0.7]
@@ -548,10 +548,10 @@ fn karas_c_cast(
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Karas__C", rank);
     let range = super::eval_native_range(ctx, "Ability__Karas__C", rank);
-    let speed = v.var3("SpeedBlade", [32.0; 3]);
-    let radius = v.var3("AreaOfEffect", [2.5; 3]);
-    let slow = v.var3("C_Slow", [0.12; 3]);
-    let slow_duration = v.var3("C_Slow_Duration", [1.2; 3]);
+    let speed = v.ranked("SpeedBlade");
+    let radius = v.ranked("AreaOfEffect");
+    let slow = v.ranked("C_Slow");
+    let slow_duration = v.ranked("C_Slow_Duration");
     let damage = v.dmg3_cp(0, [175., 200., 225.], 0.5);
     let burst = v.dmg3_cp(1, [225., 275., 325.], 0.5);
     let (origin, _, end) = ctx.aim_ray(target, range);
@@ -721,7 +721,7 @@ fn magnus_a_cast(
     let shot = KitEffectKind::projectile(
         slot.idx() as u8,
         rank,
-        v.var("MAIN_SHOTSPEED", [20.; 5]) / TICK_HZ as f32,
+        v.ranked("MAIN_SHOTSPEED") / TICK_HZ as f32,
         0.9,
         v.dmg_cp(0, [80., 140., 200., 260., 320.], 1.0),
         DamageSchool::Crystal,
@@ -977,16 +977,12 @@ fn malene_a1_cast(
     let shot = KitEffectKind::projectile(
         slot.idx() as u8,
         rank,
-        v.var("Shot Speed", [12.; 5]) / TICK_HZ as f32,
+        v.ranked("Shot Speed") / TICK_HZ as f32,
         0.9,
         v.dmg_cp(0, [60., 105., 150., 195., 240.], 1.1),
         DamageSchool::Crystal,
     )
-    .with_cc(
-        0,
-        seconds_to_ticks(v.var("Root Duration", [1., 1., 1., 1., 1.5])),
-        0,
-    )
+    .with_cc(0, seconds_to_ticks(v.ranked("Root Duration")), 0)
     .with_minion_mult(0.7)
     .with_impact(ProjectileImpact::MaleneRibbon);
     ctx.spawn_effect(shot, origin, end);
@@ -1610,9 +1606,9 @@ fn skaarf_a_cast(
     } else {
         base_dmg * ctx.talent_dmg_mult(slot)
     };
-    let speed = v.var("SHOT_SPEED", [14.5; 5]);
-    let minion_mult = v.var("MINION_DAMAGE_REDUCTION", [0.5; 5]);
-    let decay = v.var("DECAY", [0.85; 5]);
+    let speed = v.ranked("SHOT_SPEED");
+    let minion_mult = v.ranked("MINION_DAMAGE_REDUCTION");
+    let decay = v.ranked("DECAY");
     let (origin, (dx, dy), _) = ctx.aim_ray(target, range);
     let flaming_sludge = ctx.talent_special() == TalentSpecial::SkaarfSpitfireDropsGoop;
     let is_splitfire = ctx.talent_special() == TalentSpecial::SkaarfSplitfireThreeCones;

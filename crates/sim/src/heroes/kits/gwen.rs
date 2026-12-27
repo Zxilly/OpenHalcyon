@@ -105,8 +105,8 @@ pub(super) fn card(
 ) -> (KitEffectKind, Option<ProjectileDefinition>) {
     const ABILITY: &str = "Ability__Gwen__C";
     let v = ctx.vars(ABILITY, rank);
-    let speed = v.var3("Shot Speed", [18.; 3]);
-    let stun_seconds = v.var3("Stun Duration", [0.9, 1.2, 1.5]);
+    let speed = v.ranked("Shot Speed");
+    let stun_seconds = v.ranked("Stun Duration");
     let shot = |weapon| {
         KitEffectKind::projectile(
             AbilitySlot::C.idx() as u8,

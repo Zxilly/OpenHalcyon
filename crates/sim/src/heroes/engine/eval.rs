@@ -336,6 +336,17 @@ pub(crate) struct LoadedAbility {
     pub dmg_vars: Vec<LoadedDmgFormula>,
 }
 
+impl LoadedAbility {
+    pub(super) fn variable(&self, name: &str) -> Option<&LoadedVarFormula> {
+        self.vars.get(name).or_else(|| {
+            self.vars
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v)
+        })
+    }
+}
+
 /// Loaded hero kit parameters from `abilities.json`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct LoadedHero {
@@ -473,12 +484,7 @@ impl HeroKitBook {
             && let Some(ab) = hero.abilities.get(ability_id)
         {
             if let Some(var_name) = fallback.var_name
-                && let Some(v) = ab.vars.get(var_name).or_else(|| {
-                    ab.vars
-                        .iter()
-                        .find(|(k, _)| k.eq_ignore_ascii_case(var_name))
-                        .map(|(_, v)| v)
-                })
+                && let Some(v) = ab.variable(var_name)
             {
                 let use_bwp = fallback.bonus_wp_ratio > 0.0 && fallback.wp_ratio == 0.0;
                 let mut val = v.eval(rank, ab.max_rank, inputs, use_bwp);

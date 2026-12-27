@@ -100,7 +100,7 @@ fn anka_a_cast(
     let range = super::eval_native_range(ctx, "Ability__Anka__A", rank)
         + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
     let damage = v.dmg(0, [25.0, 50.0, 75.0, 100.0, 150.0], 0.4, 0.0, 0.0);
-    let speed = v.var("Shot Speed", [25.0; 5]);
+    let speed = v.ranked("Shot Speed");
     let (origin, _, end) = ctx.aim_ray(target, range);
     ctx.spawn_effect_with_projectile(
         KitEffectKind::projectile(
@@ -142,9 +142,9 @@ fn anka_b_cast(
 ) -> Result<bool, &'static str> {
     let vars = ctx.vars("Ability__Anka__B", rank);
     let range = super::eval_native_range(ctx, "Ability__Anka__B", rank);
-    let speed = vars.var("Shot Speed", [35.0; 5]);
+    let speed = vars.ranked("Shot Speed");
     let damage = vars.dmg_cp(0, [50.0, 80.0, 110.0, 140.0, 200.0], 0.45);
-    let extra_hit = vars.var("ExtraHitModifier", [0.4; 5]);
+    let extra_hit = vars.ranked("ExtraHitModifier");
     let (origin, (dx, dy), _) = ctx.aim_ray(target, range);
     for angle in [-24.0, -12.0, 0.0, 12.0, 24.0] {
         let (x, y) = rotate_dir(dx, dy, angle);
@@ -414,8 +414,8 @@ fn caine_a_cast(
     let range =
         v.var("RANGE", [8.0, 8.0, 8.0, 8.0, 9.5]) + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
     let damage = v.dmg(0, [35.0, 70.0, 105.0, 140.0, 175.0], 0.6, 1.15, 0.0);
-    let slow = v.var("SLOW_STRENGTH", [0.3, 0.35, 0.4, 0.45, 0.6]);
-    let duration = v.var("SLOW_DURATION", [2.0; 5]);
+    let slow = v.ranked("SLOW_STRENGTH");
+    let duration = v.ranked("SLOW_DURATION");
     let (origin, _, end) = ctx.aim_ray(target, range);
     let aim = ctx.resolve_target_pos(target, range);
     for index in 0..bullets {
@@ -1271,7 +1271,7 @@ fn kestrel_a_cast(
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Kestrel__A", rank);
     let impact_dmg = ctx.room.entities[ctx.caster].weapon_power()
-        * v.var("ImpactDamage", [1.05, 1.1, 1.15, 1.2, 1.3])
+        * v.ranked("ImpactDamage")
         * ctx.talent_dmg_mult(slot);
     let splash_dmg =
         v.dmg_cp(0, [40.0, 80.0, 120.0, 160.0, 200.0], 1.0) * ctx.talent_dmg_mult(slot);
@@ -1282,8 +1282,8 @@ fn kestrel_a_cast(
         return Ok(true);
     }
     let (dx, dy) = unit_dir(origin, aim);
-    let splash_radius = v.var("SplashRadius", [1.0; 5]);
-    let splash_distance = v.var("SplashDistance", [3.0; 5]);
+    let splash_radius = v.ranked("SplashRadius");
+    let splash_distance = v.ranked("SplashDistance");
     let arrows = if ctx.talent_special() == TalentSpecial::KestrelDoubleArrow {
         2
     } else {
@@ -1449,15 +1449,15 @@ fn kinetic_a_cast(
     let mut slow = 0.0;
     let mut slow_duration = 0;
     let mut stun = 0;
-    let mut speed = vars.var("SHOT_SPEED", [24.0; 5]);
+    let mut speed = vars.ranked("SHOT_SPEED");
     let definition = if charged {
         let b_rank = ctx.room.entities.ability_ranks(ctx.caster)[1].max(1);
         let b = ctx.vars("Ability__Kinetic__B", b_rank);
-        damage *= 1.0 + b.var("EMP_DAMAGE_AMP", [0.3, 0.35, 0.4, 0.45, 0.5]);
-        range += vars.var("EMP_BONUS_RANGE", [3.0; 5]);
-        speed = vars.var("EMP_SHOT_SPEED", [24.0; 5]);
-        slow = b.var("EMP_SLOW_STRENGTH", [0.3, 0.35, 0.4, 0.45, 0.5]);
-        slow_duration = seconds_to_ticks(b.var("EMP_SLOW_DURATION", [1.0; 5]));
+        damage *= 1.0 + b.ranked("EMP_DAMAGE_AMP");
+        range += vars.ranked("EMP_BONUS_RANGE");
+        speed = vars.ranked("EMP_SHOT_SPEED");
+        slow = b.ranked("EMP_SLOW_STRENGTH");
+        slow_duration = seconds_to_ticks(b.ranked("EMP_SLOW_DURATION"));
         if b_rank >= 5 {
             stun = seconds_to_ticks(b.var("EMP_STUN_DURATION", [0.2; 5]));
         }
@@ -1565,8 +1565,8 @@ fn kinetic_c_cast(
         ValueSpec::var3_scaled("DAMAGE", [250.0, 400.0, 550.0], 1.2).with_wp(1.2),
     );
     let vars = ctx.vars("Ability__Kinetic__C", rank);
-    let boost = vars.var3("DAMAGE_MULTIPLIER_PER_STACK", [0.25; 3]);
-    let speed = vars.var3("SHOT_SPEED", [35.0; 3]);
+    let boost = vars.ranked("DAMAGE_MULTIPLIER_PER_STACK");
+    let speed = vars.ranked("SHOT_SPEED");
     let damage = base * (1.0 + boost * f32::from(stacks)) * ctx.talent_dmg_mult(slot);
     ctx.launch_homing(
         j,
@@ -1851,7 +1851,7 @@ fn miho_c_cast(
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Miho__C", rank);
     let range = v.var3("RANGE", [25.0; 3]);
-    let spd = v.var3("PROJECTILE_SPEED", [18.0; 3]);
+    let spd = v.ranked("PROJECTILE_SPEED");
     let dmg = v.dmg3_cp(0, [300.0, 450.0, 600.0], 1.1);
     let (origin, _, end) = ctx.aim_ray(target, range);
     ctx.spawn_effect(
@@ -2778,9 +2778,9 @@ fn silvernail_c_cast(
     let (origin, _, end) = ctx.aim_ray(target, range);
     let damage = v.dmg3(0, [120.0, 180.0, 240.0], 1.2, 0.75, 0.0);
     let wall_damage = v.dmg3_cp(1, [60.0, 90.0, 120.0], 1.2) * ctx.talent_dmg_mult(slot);
-    let stun = v.var3("STUN_DURATION", [0.6, 0.8, 1.0]);
+    let stun = v.ranked("STUN_DURATION");
     let distance = v.var3("MINIMUM_KNOCKBACK", [2.2; 3]);
-    let speed = v.var3("SHOT_SPEED", [22.0; 3]);
+    let speed = v.ranked("SHOT_SPEED");
     ctx.spawn_effect_with_projectile(
         KitEffectKind::projectile(
             slot.idx() as u8,
@@ -3428,9 +3428,9 @@ fn ylva_a_cast(
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
     let vars = ctx.vars("Ability__Ylva__A", rank);
-    let duration = vars.var("Duration", [6.0; 5]);
-    let windup = vars.var("FullChargeTime", [1.6, 1.6, 1.6, 1.6, 1.2]);
-    let slow = vars.var("SelfSlowPercent", [0.2; 5]);
+    let duration = vars.ranked("Duration");
+    let windup = vars.ranked("FullChargeTime");
+    let slow = vars.ranked("SelfSlowPercent");
     let tick = ctx.tick;
     let kit = ctx.kit_or_insert();
     kit.timers[2] = tick;
@@ -3460,7 +3460,7 @@ pub(crate) fn ylva_release_charge(
     }
     let rank = ctx.room.entities.ability_ranks(ctx.caster)[0].max(1);
     let vars = ctx.vars("Ability__Ylva__A", rank);
-    let full = vars.var("FullChargeTime", [1.6, 1.6, 1.6, 1.6, 1.2]);
+    let full = vars.ranked("FullChargeTime");
     let elapsed = ctx.tick.saturating_sub(ctx.kit().unwrap().timers[2]);
     let progress = (elapsed as f32 / TICK_HZ as f32 / full).clamp(0.0, 1.0);
     let damage = vars.var_cp("BonusDamage", [80.0, 120.0, 160.0, 200.0, 240.0], 1.0)
@@ -3468,7 +3468,7 @@ pub(crate) fn ylva_release_charge(
         * ctx.talent_dmg_mult(AbilitySlot::A);
     let fully_charged = elapsed >= seconds_to_ticks(full);
     let stun = if fully_charged {
-        vars.var("StunDuration", [1.0; 5])
+        vars.ranked("StunDuration")
     } else {
         0.0
     };
@@ -3504,9 +3504,9 @@ fn ylva_b_cast(
             v.dmg(0, [140.0, 190.0, 240.0, 290.0, 390.0], 1.75, 1.4, 0.0)
                 * 0.75
                 * ctx.talent_dmg_mult(slot),
-            v.var("SpeedBuffDuration", [3.0; 5]),
-            v.var("BonusAttackSpeed", [0.4, 0.45, 0.5, 0.55, 0.6]),
-            v.var("BonusMoveSpeed", [1.5, 1.5, 1.5, 1.5, 2.0]),
+            v.ranked("SpeedBuffDuration"),
+            v.ranked("BonusAttackSpeed"),
+            v.ranked("BonusMoveSpeed"),
         )
     };
     let origin = ctx.caster_pos();
@@ -3518,7 +3518,7 @@ fn ylva_b_cast(
     let immobilized = status.stun.active(ctx.tick) || status.root.active(ctx.tick);
     let bonus = ctx
         .vars("Ability__Ylva__B", rank)
-        .var("DamageMultiplier", [0.5; 5]);
+        .ranked("DamageMultiplier");
     super::ylva::shattered_fang(ctx, origin);
     let travel = ctx.var("Ability__Ylva__B", rank, "DashTravelTime", [0.3; 5]);
     super::dash_over_time(ctx, dest, travel);

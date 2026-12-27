@@ -165,21 +165,18 @@ pub(super) fn shattered_fang(ctx: &mut HeroKitContext<'_, '_>, goal: crate::Posi
 pub(super) fn land(ctx: &mut HeroKitContext<'_, '_>, rank: u8, victim: usize) {
     let target = ctx.room.entities[victim].id;
     let v = ctx.vars(FANG, rank);
-    let speed_duration = v.var("SpeedBuffDuration", [3.; 5]);
+    let speed_duration = v.ranked("SpeedBuffDuration");
     // ARAL 01 #18313 and 07 #10046 use the interpolated rank-two
     // f32 (3ee66667), one ULP above the decimal table's 0.45.
-    let speed = |rank| {
-        ctx.vars(FANG, rank)
-            .var("BonusAttackSpeed", [0.4, 0.45, 0.5, 0.55, 0.6])
-    };
+    let speed = |rank| ctx.vars(FANG, rank).ranked("BonusAttackSpeed");
     let base = speed(1);
     let attack_speed = base + (speed(5) - base) * f32::from(rank.saturating_sub(1)) / 4.;
-    let move_speed = v.var("BonusMoveSpeed", [1.5, 1.5, 1.5, 1.5, 2.]);
+    let move_speed = v.ranked("BonusMoveSpeed");
     let status = ctx.room.entities.status(victim);
     let immobilized = status.stun.active(ctx.tick) || status.root.active(ctx.tick);
     let mut scale = ctx.talent_dmg_mult(AbilitySlot::B);
     if immobilized {
-        scale *= 1. + v.var("DamageMultiplier", [0.75; 5]);
+        scale *= 1. + v.ranked("DamageMultiplier");
     }
     // 08 #6241 and #6247 are 35 x 1.4 weapon and 240 crystal.
     // 07 #3399 has only 140 + 75 x 1.75 crystal. Split the same
