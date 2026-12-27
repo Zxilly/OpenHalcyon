@@ -1,0 +1,110 @@
+{
+  "id": "aral_idris_eclipse_prism",
+  "wire_instances": true,
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    62101,
+    62106
+  ],
+  "mode": "aral",
+  "subject_hero": "Idris",
+  "viewer": "teammate",
+  "level": 10,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": 5000,
+    "position": null,
+    "items": [
+      477,
+      459,
+      459,
+      459,
+      459,
+      494,
+      512
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "infusion_before_upgrade": [
+      5,
+      2007
+    ],
+    "purchases_after_infusion": [
+      509,
+      478,
+      501,
+      539,
+      511
+    ]
+  },
+  "action": {
+    "kind": "buy_item",
+    "item_id": 462
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionBuyItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 462
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": -1,
+        "exact_delta": -350.0
+      },
+      "delta_bits": 3283025920,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 5,
+        "layer": 1,
+        "exact_delta": -15.0
+      },
+      "delta_bits": 3245342720
+    },
+    {
+      "opcode": "ActionConsumeItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      },
+      "item_instance": 2005
+    },
+    {
+      "opcode": "ActionGrantItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 462
+      },
+      "item_instance": 2014
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 5,
+        "layer": 1,
+        "exact_delta": 30.0
+      },
+      "delta_bits": 1106247680
+    }
+  ],
+  "forbidden_opcodes": []
+}

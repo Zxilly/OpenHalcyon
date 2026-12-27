@@ -1,0 +1,88 @@
+{
+  "id": "aral_inara_kick_origin",
+  "source_capture": "20260403_213752_b98d3255.jsonl",
+  "source_lines": [
+    16706,
+    16709
+  ],
+  "mode": "aral",
+  "subject_hero": "Inara",
+  "viewer": "enemy",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -43.48760986328125,
+      -4.312591552734375
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      -41.48760986328125,
+      -4.312591552734375
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 1,
+    "rank": 1,
+    "absolute": true,
+    "x": -39.59550476074219,
+    "y_bits": 991481648,
+    "z": -1.174062967300415
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -60.0
+      },
+      "delta_bits": 3262119936,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 1,
+        "y_bits": 991481648,
+        "xz_bits": [
+          3256771020,
+          3214297010
+        ]
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          3257791312,
+          3230269632
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 6594
+    }
+  ],
+  "forbidden_opcodes": []
+}

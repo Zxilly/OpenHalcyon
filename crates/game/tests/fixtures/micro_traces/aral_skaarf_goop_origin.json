@@ -1,0 +1,88 @@
+{
+  "id": "aral_skaarf_goop_origin",
+  "source_capture": "20260404_195459_2becf48d/packets.bin",
+  "source_lines": [
+    21189,
+    21192
+  ],
+  "mode": "aral",
+  "subject_hero": "Hero010",
+  "viewer": "enemy",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -16.84407615661621,
+      4.446722030639648
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      -14.844076156616211,
+      4.446722030639648
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 1,
+    "rank": 2,
+    "absolute": true,
+    "x": -23.571928024291992,
+    "y_bits": 1025060383,
+    "z": 2.710892915725708
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -50.0
+      },
+      "delta_bits": 3259498496,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 1,
+        "y_bits": 1025060383,
+        "xz_bits": [
+          3250361167,
+          1076723525
+        ]
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          3246833835,
+          1083067276
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 6374
+    }
+  ],
+  "forbidden_opcodes": []
+}

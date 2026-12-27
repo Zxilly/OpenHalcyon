@@ -1,0 +1,95 @@
+{
+  "id": "rise_solo_inara_level_two_lane_credit",
+  "source_capture": "vgr_decoded.jsonl",
+  "source_lines": [
+    32397,
+    32402
+  ],
+  "mode": "rise5v5_solo",
+  "subject_hero": "Inara",
+  "viewer": "subject",
+  "level": 2,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "kill_lane_minion"
+  },
+  "step_ticks": 10,
+  "expected_sequence": [
+    {
+      "opcode": "ActionActorDie",
+      "actor": "target",
+      "matcher": {
+        "kind": "subject_kill"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 14401
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 35.0
+      },
+      "delta_bits": 1108082688,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 14,
+        "sign": 1,
+        "exact_delta": 1.0
+      },
+      "delta_bits": 1065353216,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 15,
+        "sign": 1,
+        "exact_delta": 1.0
+      },
+      "delta_bits": 1065353216,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 8.0
+      },
+      "delta_bits": 1090519040,
+      "resource_mode": 0
+    }
+  ],
+  "forbidden_opcodes": []
+}

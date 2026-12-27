@@ -256,6 +256,7 @@ struct MicroPreState {
     #[serde(default)]
     target_items: Vec<u32>,
     infusion_before_upgrade: Option<(u8, u32)>,
+    purchases_after_infusion: Option<Vec<u32>>,
     target_consumed_infusion: Option<u32>,
     #[serde(default)]
     target_shroud_spent: bool,
@@ -392,6 +393,8 @@ enum MicroAction {
     CastPointAbility {
         #[serde(default)]
         automated: bool,
+        #[serde(default)]
+        absolute: bool,
         y_bits: Option<u32>,
         slot: u8,
         rank: Option<u8>,
@@ -669,6 +672,7 @@ enum PacketConstraint {
         selector: u8,
     },
     PointPlay {
+        xz_bits: Option<[u32; 2]>,
         selector: u8,
         y_bits: u32,
     },
@@ -788,6 +792,7 @@ enum PacketDetail {
         selector: u8,
     },
     PointPlay {
+        xz_bits: [u32; 2],
         selector: u8,
         y_bits: u32,
     },
@@ -956,12 +961,17 @@ impl PacketConstraint {
                 },
             ) => (key, mode) == (actual_key, actual_mode) && close(Some(value), actual_value),
             (
-                Self::PointPlay { selector, y_bits },
+                Self::PointPlay {
+                    selector,
+                    y_bits,
+                    xz_bits,
+                },
                 PacketDetail::PointPlay {
+                    xz_bits: xz,
                     selector: actual,
                     y_bits: y,
                 },
-            ) => (selector, y_bits) == (actual, y),
+            ) => (selector, y_bits) == (actual, y) && xz_bits.is_none_or(|bits| bits == xz),
             (
                 Self::PointLaunch { operand, y_bits },
                 PacketDetail::PointLaunch {
@@ -1559,6 +1569,13 @@ impl Replay {
                 .practice_add_levels(self.subject, fixture.level - level)
                 .unwrap();
             assert_eq!(room.world.entities.level(self.subject_seat), fixture.level);
+        }
+        if let Some(items) = &state.purchases_after_infusion {
+            assert!(state.infusion_before_upgrade.is_some());
+            for &item in items {
+                self.grant_gold(u32::MAX / 2);
+                self.buy(item);
+            }
         }
         for &definition in &state.active_buffs {
             assert_eq!(
@@ -3857,13 +3874,18 @@ impl Replay {
                 x,
                 z,
                 automated,
+                absolute,
                 y_bits,
                 ..
             } => {
                 let origin = self.subject_position();
-                let point = Position {
-                    x: origin.x + x,
-                    y: origin.y + z,
+                let point = if absolute {
+                    Position { x, y: z }
+                } else {
+                    Position {
+                        x: origin.x + x,
+                        y: origin.y + z,
+                    }
                 };
                 let slot = ability_slot(slot);
                 match mode {
@@ -4568,6 +4590,7 @@ fn decode(message: &Message, definitions: &mut BTreeMap<u32, u16>) -> PacketDeta
                 .ok()
                 .map(|play| PacketDetail::PointPlay {
                     selector: play.selector,
+                    xz_bits: [play.coordinates[0].to_bits(), play.coordinates[2].to_bits()],
                     y_bits: play.coordinates[1].to_bits(),
                 }),
             Some(Opcode::FirePointProjectile) => match message.fields() {
@@ -11730,4 +11753,471 @@ async fn micro_trace_aral_lorelai_rediscovers_blackfeather() {
 #[tokio::test]
 async fn micro_trace_aral_yates_rediscovers_ylva() {
     assert_reentry("aral_yates_rediscovers_ylva");
+}
+
+fn assert_trace_group(id: &str) {
+    let fixture = load(id);
+    let (mut replay, start) = run_action(&fixture);
+    let packets = replay.packets_since(start);
+    check(&fixture, &packets).unwrap();
+    let expected = &fixture.expected_sequence;
+    let start = packets
+        .iter()
+        .position(|p| expected[0].accepts(*p))
+        .unwrap();
+    for (index, step) in expected.iter().enumerate() {
+        let packet = packets[start + index];
+        assert!(step.accepts(packet), "{id} step {index}: {packet:?}");
+        if packet.opcode == Opcode::ApplyBuffCompact {
+            let source = if packet.actor == ActorRoleOnWire::Target {
+                replay.target
+            } else {
+                replay.subject
+            };
+            assert_eq!(packet.buff_source, Some(u32::from(wire_id(source))));
+        }
+    }
+    for opcode in [Opcode::PlayPointAbility, Opcode::LevelUp] {
+        assert_eq!(
+            packets
+                .iter()
+                .filter(|p| p.actor == ActorRoleOnWire::Subject && p.opcode == opcode)
+                .count(),
+            expected.iter().filter(|p| p.opcode == opcode).count()
+        );
+    }
+}
+
+fn assert_flask_group(id: &str) {
+    let fixture = load(id);
+    let packets = replay(&fixture);
+    check(&fixture, &packets).unwrap();
+    let relevant: Vec<_> = packets
+        .iter()
+        .filter(|p| {
+            if p.actor != ActorRoleOnWire::Subject {
+                return false;
+            }
+            match p.detail {
+                PacketDetail::Buff {
+                    definition: Some(HEALING_FLASK_BUFF),
+                } => true,
+                PacketDetail::Resource { resource, value } => {
+                    resource == ActorResource::Barrier.raw() && value > 0.
+                }
+                _ => matches!(p.opcode, Opcode::ItemActivated | Opcode::HealthImpact),
+            }
+        })
+        .collect();
+    assert_eq!(fixture.expected_sequence.len(), 7);
+    assert_eq!(relevant.len(), 7);
+    assert_eq!(relevant[1].buff_source, Some(1500));
+    for (step, p) in fixture.expected_sequence.iter().zip(relevant) {
+        assert!(step.accepts(*p));
+    }
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_opening_arc_origin() {
+    assert_trace_group("aral_varya_opening_arc_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_overdrive_arc_origin() {
+    assert_trace_group("aral_varya_overdrive_arc_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_reim_spire_origin() {
+    assert_trace_group("aral_reim_spire_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_star_origin() {
+    assert_trace_group("aral_celeste_star_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_kick_origin() {
+    assert_trace_group("aral_amael_kick_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_fourth_star_origin() {
+    assert_trace_group("aral_celeste_fourth_star_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_collapse_origin() {
+    assert_trace_group("aral_celeste_collapse_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_overdrive_star_origin() {
+    assert_trace_group("aral_celeste_overdrive_star_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_first_kick_origin() {
+    assert_trace_group("aral_amael_first_kick_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_inara_kick_origin() {
+    assert_trace_group("aral_inara_kick_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_on_point_origin() {
+    assert_trace_group("aral_blackfeather_on_point_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_zephyr_origin() {
+    assert_trace_group("aral_karas_zephyr_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_splash_origin() {
+    assert_trace_group("aral_lorelai_splash_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_fish_food_origin() {
+    assert_trace_group("aral_lorelai_fish_food_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_overdrive_zephyr_origin() {
+    assert_trace_group("aral_karas_overdrive_zephyr_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_fourth_splash_origin() {
+    assert_trace_group("aral_lorelai_fourth_splash_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_gust_origin() {
+    assert_trace_group("aral_karas_gust_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_fourth_gust_origin() {
+    assert_trace_group("aral_karas_fourth_gust_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_magnus_missile_origin() {
+    assert_trace_group("aral_magnus_missile_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_third_mojo_origin() {
+    assert_trace_group("aral_baptiste_third_mojo_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_magnus_third_missile_origin() {
+    assert_trace_group("aral_magnus_third_missile_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_magnus_pulse_origin() {
+    assert_trace_group("aral_magnus_pulse_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_mid_arc_origin() {
+    assert_trace_group("aral_varya_mid_arc_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skaarf_goop_origin() {
+    assert_trace_group("aral_skaarf_goop_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_late_arc_origin() {
+    assert_trace_group("aral_varya_late_arc_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_buckshot_origin() {
+    assert_trace_group("aral_gwen_buckshot_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_overdrive_buckshot_origin() {
+    assert_trace_group("aral_gwen_overdrive_buckshot_origin");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_reboot_pool_level_5() {
+    assert_trace_group("aral_alpha_reboot_pool_level_5");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_reboot_pool_level_6() {
+    assert_trace_group("aral_alpha_reboot_pool_level_6");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_reboot_pool_level_7() {
+    assert_trace_group("aral_alpha_reboot_pool_level_7");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_reboot_pool_level_8() {
+    assert_trace_group("aral_alpha_reboot_pool_level_8");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_reboot_pool_level_9() {
+    assert_trace_group("aral_alpha_reboot_pool_level_9");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_reboot_pool_level_10() {
+    assert_trace_group("aral_alpha_reboot_pool_level_10");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_reboot_pool_level_11() {
+    assert_trace_group("aral_alpha_reboot_pool_level_11");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_reboot_pool_level_12() {
+    assert_trace_group("aral_alpha_reboot_pool_level_12");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_varya_level_two_lane_credit() {
+    assert_trace_group("rise_solo_varya_level_two_lane_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_varya_level_two_ranged_credit() {
+    assert_trace_group("rise_solo_varya_level_two_ranged_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_varya_level_two_siege_credit() {
+    assert_trace_group("rise_solo_varya_level_two_siege_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_inara_level_two_lane_credit() {
+    assert_trace_group("rise_solo_inara_level_two_lane_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_baron_level_two_lane_credit() {
+    assert_trace_group("rise_solo_baron_level_two_lane_credit");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_lance_tank_split() {
+    assert_shared_wave("aral_lyra_lance_tank_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_idris_tank_split() {
+    assert_shared_wave("aral_alpha_idris_tank_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_idris_ranged_split() {
+    assert_shared_wave("aral_alpha_idris_ranged_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_lance_tank_split() {
+    assert_shared_wave("aral_varya_lance_tank_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_kinetic_tracks_amael() {
+    assert_reentry("aral_kinetic_tracks_amael");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_amael_tank_split() {
+    assert_shared_wave("aral_caine_amael_tank_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_reim_ranged_split() {
+    assert_shared_wave("aral_ylva_reim_ranged_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_amael_lead_split() {
+    assert_shared_wave("aral_celeste_amael_lead_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_amael_lead_split() {
+    assert_shared_wave("aral_caine_amael_lead_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_amael_tank_split() {
+    assert_shared_wave("aral_celeste_amael_tank_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_lance_tank_split() {
+    assert_shared_wave("aral_ringo_lance_tank_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_inara_lance_tank_split() {
+    assert_shared_wave("aral_inara_lance_tank_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_tracks_ardan() {
+    assert_reentry("aral_lorelai_tracks_ardan");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_lorelai_tank_split() {
+    assert_shared_wave("aral_ringo_lorelai_tank_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_karas_lead_split() {
+    assert_shared_wave("aral_ardan_karas_lead_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_hero016_tank_split() {
+    assert_shared_wave("aral_ringo_hero016_tank_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_hero016_lead_split() {
+    assert_shared_wave("aral_ringo_hero016_lead_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_ardan_tank_split() {
+    assert_shared_wave("aral_blackfeather_ardan_tank_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_vox_magnus_tank_split() {
+    assert_shared_wave("aral_vox_magnus_tank_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_vox_magnus_lead_split() {
+    assert_shared_wave("aral_vox_magnus_lead_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_vox_magnus_ranged_split() {
+    assert_shared_wave("aral_vox_magnus_ranged_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_vox_baptiste_tank_split() {
+    assert_shared_wave("aral_vox_baptiste_tank_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_yates_tracks_ylva() {
+    assert_reentry("aral_yates_tracks_ylva");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_ylva_tank_split() {
+    assert_shared_wave("aral_varya_ylva_tank_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_varya_lead_split() {
+    assert_shared_wave("aral_ylva_varya_lead_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_hero010_tank_split() {
+    assert_shared_wave("aral_ylva_hero010_tank_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_varya_tank_split() {
+    assert_shared_wave("aral_ylva_varya_tank_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_hero010_tank_split() {
+    assert_shared_wave("aral_varya_hero010_tank_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_ylva_tank_split() {
+    assert_shared_wave("aral_gwen_ylva_tank_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_ylva_ranged_split() {
+    assert_shared_wave("aral_blackfeather_ylva_ranged_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_gwen_lead_split() {
+    assert_shared_wave("aral_ylva_gwen_lead_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_blackfeather_lead_split() {
+    assert_shared_wave("aral_ylva_blackfeather_lead_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_blackfeather_tank_split() {
+    assert_shared_wave("aral_gwen_blackfeather_tank_split");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_stuns_idris_27920() {
+    assert_stun_interrupts("aral_varya_stuns_idris_27920", 20);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_stuns_idris_49534() {
+    assert_stun_interrupts("aral_varya_stuns_idris_49534", 20);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_shroud() {
+    assert_upgrade_receipt("aral_idris_shroud");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_stuns_alpha_58110() {
+    assert_stun_interrupts("aral_varya_stuns_alpha_58110", 14);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_eclipse_prism() {
+    assert_upgrade_receipt("aral_idris_eclipse_prism");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_stuns_alpha_89381() {
+    assert_stun_interrupts("aral_varya_stuns_alpha_89381", 14);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_flask_at_7() {
+    assert_flask_group("aral_amael_flask_at_7");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_flask_at_12() {
+    assert_flask_group("aral_ringo_flask_at_12");
 }

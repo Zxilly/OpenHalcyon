@@ -424,16 +424,43 @@ def shared_wave(name: str, capture: str, rows: tuple[int, int], actor: int, hero
 
 def component_upgrade(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str, level: int,
                       viewer: str, items: list[int], purchase: int, buffs: tuple[int, ...] = (),
-                      *, cancel: bool = False) -> Slice:
+                      *, cancel: bool = False, **setup) -> Slice:
     ops = (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, ITEM_GRANT)
     if buffs:
         ops += (APPLY_BUFF_COMPACT,)
     if cancel:
         ops += (CANCEL_BUFF,)
-    return Slice(name, capture, rows, actor, ops, "aral", hero, level, state(gold=5000, items=items),
+    return Slice(name, capture, rows, actor, ops, "aral", hero, level, state(gold=5000, items=items, **setup),
                  {"kind": "buy_item", "item_id": purchase}, 1, viewer=viewer,
                  bind_instances=frozenset(buffs), wire_instances=True, check_grant_durations=True, check_item_instances=True,
                  resources=frozenset({(GOLD, -1)}), check_resource_mode=True, check_delta_bits=True)
+
+
+def anchored_cast(name: str, capture: str, row: int, actor: int, hero: str, level: int, viewer: str,
+                  slot: int, rank: int, *, resource: int = ENERGY, grants: tuple[int, ...] = (),
+                  launch: int | None = None, double: bool = False, **setup) -> Slice:
+    """Stationary casts carry an absolute aim and a separate correction for the caster."""
+    ops = (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT)
+    if launch is not None:
+        ops += (FIRE_POINT_PROJECTILE,)
+    definitions = frozenset((REVEALED, *grants))
+    last = row + 3 + 3 * double + len(grants) + int(launch is not None)
+    return Slice(name, capture, (row, last), actor, ops, "aral", hero, level, state(**setup),
+                 {"kind": "cast_point_ability", "slot": slot, "rank": rank, "absolute": True},
+                 20, viewer=viewer, buffs=definitions, bind_instances=definitions,
+                 check_grant_durations=True, check_origins=True, check_cast_fields=True,
+                 resources=frozenset({(resource, -1)}), exact_resources=(resource,),
+                 check_delta_bits=True, check_resource_mode=True,
+                 projectile_operands=None if launch is None else frozenset({launch}))
+
+
+def alpha_level(row: int, level: int) -> Slice:
+    """Level growth changes the reboot pool before publishing the new XP threshold."""
+    return Slice(f"aral_alpha_reboot_pool_level_{level + 1}", ARAL, (row, row + 4), 1501,
+                 (MODIFY_RESOURCE, LEVEL_UP, MODIFY_ATTRIBUTE), "aral", "Alpha", level,
+                 state(xp=89. if level == 4 else 129. + 10. * (level - 5)),
+                 {"kind": "grant_xp", "amount": 1.8}, 1, viewer="teammate",
+                 exact_resources=(XP, ALTERNATE_HP), check_delta_bits=True, check_resource_mode=True)
 
 
 SLICES = (
@@ -3443,6 +3470,158 @@ SLICES = (
     Slice("aral_yates_rediscovers_ylva", ARAL_2BEC, (9042, 9193), 1504,
           (MODIFY_VISIBILITY,), "aral", "Yates", 4, state(target_hero="Ylva"),
           {"kind": "reenter_sight"}, 1, target=1505, target_opcodes=(MODIFY_VISIBILITY,)),
+    anchored_cast("aral_varya_opening_arc_origin", ARAL, 10542, 1504, "Varya", 4, "enemy", 0, 3,
+                  grants=(965,), double=True, talent_slot=0, talent_level=20),
+    anchored_cast("aral_varya_overdrive_arc_origin", ARAL, 56836, 1504, "Varya", 9, "enemy", 0, 5,
+                  grants=(965,), double=True, talent_slot=0, talent_level=20),
+    anchored_cast("aral_reim_spire_origin", ARAL_8033, 3820, 1505, "Reim", 4, "teammate", 0, 3,
+                  launch=86),
+    anchored_cast("aral_celeste_star_origin", ARAL_8033, 4194, 1502, "Celeste", 4, "enemy", 0, 3),
+    anchored_cast("aral_amael_kick_origin", ARAL_8033, 12490, 1504, "Amael", 5, "enemy", 1, 2),
+    anchored_cast("aral_celeste_fourth_star_origin", ARAL_8033, 27756, 1502, "Celeste", 7, "enemy", 0, 4),
+    anchored_cast("aral_celeste_collapse_origin", ARAL_8033, 33905, 1502, "Celeste", 8, "enemy", 1, 2),
+    anchored_cast("aral_celeste_overdrive_star_origin", ARAL_8033, 39653, 1502, "Celeste", 9, "enemy", 0, 5),
+    anchored_cast("aral_amael_first_kick_origin", ARAL_B98D, 7050, 1500, "Amael", 4, "teammate", 1, 1),
+    anchored_cast("aral_inara_kick_origin", ARAL_B98D, 16706, 1503, "Inara", 6, "enemy", 1, 1),
+    anchored_cast("aral_blackfeather_on_point_origin", ARAL_8454, 8628, 1505, "Blackfeather", 4, "enemy", 1, 1,
+                  resource=STAMINA),
+    anchored_cast("aral_karas_zephyr_origin", ARAL_8454, 9109, 1504, "Karas", 5, "enemy", 1, 3,
+                  grants=(1346,), talent_slot=2),
+    anchored_cast("aral_lorelai_splash_origin", ARAL_8454, 12888, 1502, "Lorelai", 5, "subject", 1, 3),
+    anchored_cast("aral_lorelai_fish_food_origin", ARAL_8454, 33339, 1502, "Lorelai", 7, "subject", 0, 2),
+    anchored_cast("aral_karas_overdrive_zephyr_origin", ARAL_8454, 34052, 1504, "Karas", 8, "enemy", 1, 5,
+                  grants=(1346,), talent_slot=2),
+    anchored_cast("aral_lorelai_fourth_splash_origin", ARAL_8454, 34429, 1502, "Lorelai", 7, "subject", 1, 4),
+    anchored_cast("aral_karas_gust_origin", ARAL_8454, 42823, 1504, "Karas", 9, "enemy", 0, 2,
+                  grants=(1346,), talent_slot=2),
+    anchored_cast("aral_karas_fourth_gust_origin", ARAL_8454, 64707, 1504, "Karas", 12, "enemy", 0, 4,
+                  grants=(1346,), talent_slot=2),
+    anchored_cast("aral_magnus_missile_origin", ARAL_36D9, 8132, 1502, "Magnus", 4, "enemy", 0, 2),
+    anchored_cast("aral_baptiste_third_mojo_origin", ARAL_36D9, 10616, 1500, "Baptiste", 5, "enemy", 0, 3),
+    anchored_cast("aral_magnus_third_missile_origin", ARAL_36D9, 10680, 1502, "Magnus", 5, "enemy", 0, 3),
+    anchored_cast("aral_magnus_pulse_origin", ARAL_36D9, 12175, 1502, "Magnus", 5, "enemy", 1, 2),
+    anchored_cast("aral_varya_mid_arc_origin", ARAL_2BEC, 13948, 1502, "Varya", 5, "enemy", 0, 3,
+                  grants=(965,), double=True, talent_slot=0, talent_level=1),
+    anchored_cast("aral_skaarf_goop_origin", ARAL_2BEC, 21189, 1501, "Hero010", 6, "enemy", 1, 2),
+    anchored_cast("aral_varya_late_arc_origin", ARAL_2BEC, 44921, 1502, "Varya", 8, "enemy", 0, 5,
+                  grants=(965,), double=True, talent_slot=0, talent_level=1),
+    anchored_cast("aral_gwen_buckshot_origin", ARAL_2F70, 5928, 1503, "Gwen", 4, "enemy", 0, 3,
+                  talent_slot=0, talent_level=1),
+    anchored_cast("aral_gwen_overdrive_buckshot_origin", ARAL_2F70, 41170, 1503, "Gwen", 8, "enemy", 0, 5,
+                  talent_slot=0, talent_level=1),
+    alpha_level(11863, 4),
+    alpha_level(24861, 5),
+    alpha_level(37454, 6),
+    alpha_level(42921, 7),
+    alpha_level(56256, 8),
+    alpha_level(63377, 9),
+    alpha_level(75672, 10),
+    alpha_level(83244, 11),
+    wave_credit("rise_solo_varya_level_two_lane_credit", RISE, 25959, 1518, "Varya", 2,
+                "subject", 9534, "kill_lane_minion"),
+    wave_credit("rise_solo_varya_level_two_ranged_credit", RISE, 27013, 1518, "Varya", 2,
+                "subject", 9807, "kill_ranged_minion"),
+    wave_credit("rise_solo_varya_level_two_siege_credit", RISE, 28511, 1518, "Varya", 2,
+                "subject", 9704, "kill_siege_minion"),
+    wave_credit("rise_solo_inara_level_two_lane_credit", RISE, 32397, 1515, "Inara", 2,
+                "subject", 11670, "kill_lane_minion"),
+    wave_credit("rise_solo_baron_level_two_lane_credit", RISE, 39249, 1523, "Baron", 2,
+                "subject", 11675, "kill_lane_minion"),
+    shared_wave("aral_lyra_lance_tank_split", ARAL, (92562, 92574), 1502, "Lyra", 12, "enemy",
+                15111, "kill_tank_minion", ((1504, "Varya"), (1505, "Lance")), (1505, 1504)),
+    shared_wave("aral_alpha_idris_tank_split", ARAL, (8723, 8733), 1501, "Alpha", 4, "teammate",
+                4590, "kill_tank_minion", ((1500, "Idris"),), (1500,)),
+    shared_wave("aral_alpha_idris_ranged_split", ARAL, (9535, 9545), 1501, "Alpha", 4, "teammate",
+                4638, "kill_ranged_minion", ((1500, "Idris"),), (1500,)),
+    shared_wave("aral_varya_lance_tank_split", ARAL, (22309, 22320), 1504, "Varya", 6, "enemy",
+                6139, "kill_tank_minion", ((1502, "Lyra"), (1505, "Lance")), (1505,)),
+    Slice("aral_kinetic_tracks_amael", ARAL_8033, (36227, 39346), 1501,
+          (MODIFY_VISIBILITY,), "aral", "Kinetic", 6, state(target_hero="Amael"),
+          {"kind": "reenter_sight"}, 1, target=1504, target_opcodes=(MODIFY_VISIBILITY,)),
+    shared_wave("aral_caine_amael_tank_split", ARAL_8033, (26521, 26533), 1500, "Caine", 7, "enemy",
+                7187, "kill_tank_minion", ((1502, "Celeste"), (1504, "Amael")), (1502, 1504)),
+    shared_wave("aral_ylva_reim_ranged_split", ARAL_8033, (8778, 8788), 1503, "Ylva", 4, "teammate",
+                4311, "kill_ranged_minion", ((1505, "Reim"),), (1505,), hp=20.),
+    shared_wave("aral_celeste_amael_lead_split", ARAL_8033, (17217, 17228), 1502, "Celeste", 6, "enemy",
+                5821, "kill_lead_minion", ((1500, "Caine"), (1504, "Amael")), (1500,)),
+    shared_wave("aral_caine_amael_lead_split", ARAL_8033, (20887, 20898), 1500, "Caine", 6, "enemy",
+                6260, "kill_lead_minion", ((1502, "Celeste"), (1504, "Amael")), (1504,)),
+    shared_wave("aral_celeste_amael_tank_split", ARAL_8033, (20962, 20973), 1502, "Celeste", 6, "enemy",
+                6247, "kill_tank_minion", ((1500, "Caine"), (1504, "Amael")), (1504,)),
+    shared_wave("aral_ringo_lance_tank_split", ARAL_B98D, (17141, 17151), 1505, "Ringo", 6, "enemy",
+                6413, "kill_tank_minion", ((1501, "Lance"),), (1501,)),
+    shared_wave("aral_inara_lance_tank_split", ARAL_B98D, (27381, 27391), 1503, "Inara", 7, "enemy",
+                7765, "kill_tank_minion", ((1501, "Lance"),), (1501,)),
+    Slice("aral_lorelai_tracks_ardan", ARAL_8454, (80716, 82962), 1502,
+          (MODIFY_VISIBILITY,), "aral", "Lorelai", 11, state(target_hero="Ardan"),
+          {"kind": "reenter_sight"}, 1, target=1500, target_opcodes=(MODIFY_VISIBILITY,)),
+    shared_wave("aral_ringo_lorelai_tank_split", ARAL_8454, (38738, 38750), 1503, "Ringo", 8, "teammate",
+                6860, "kill_tank_minion", ((1501, "Hero016"), (1502, "Lorelai")), (1501, 1502)),
+    shared_wave("aral_ardan_karas_lead_split", ARAL_8454, (6142, 6152), 1500, "Ardan", 4, "enemy",
+                3592, "kill_lead_minion", ((1504, "Karas"),), (1504,)),
+    shared_wave("aral_ringo_hero016_tank_split", ARAL_8454, (12393, 12403), 1503, "Ringo", 5, "teammate",
+                4438, "kill_tank_minion", ((1501, "Hero016"),), (1501,)),
+    shared_wave("aral_ringo_hero016_lead_split", ARAL_8454, (13177, 13187), 1503, "Ringo", 5, "teammate",
+                4488, "kill_lead_minion", ((1501, "Hero016"),), (1501,)),
+    shared_wave("aral_blackfeather_ardan_tank_split", ARAL_8454, (16041, 16051), 1505, "Blackfeather", 5, "enemy",
+                4439, "kill_tank_minion", ((1500, "Ardan"),), (1500,)),
+    shared_wave("aral_vox_magnus_tank_split", ARAL_36D9, (16365, 16377), 1503, "Vox", 6, "enemy",
+                7454, "kill_tank_minion", ((1500, "Baptiste"), (1502, "Magnus")), (1502, 1500)),
+    shared_wave("aral_vox_magnus_lead_split", ARAL_36D9, (16694, 16706), 1503, "Vox", 6, "enemy",
+                7500, "kill_lead_minion", ((1500, "Baptiste"), (1502, "Magnus")), (1500, 1502)),
+    shared_wave("aral_vox_magnus_ranged_split", ARAL_36D9, (19879, 19890), 1503, "Vox", 6, "enemy",
+                8538, "kill_ranged_minion", ((1500, "Baptiste"), (1502, "Magnus")), (1500,)),
+    shared_wave("aral_vox_baptiste_tank_split", ARAL_36D9, (13339, 13348), 1503, "Vox", 5, "enemy",
+                6361, "kill_tank_minion", ((1500, "Baptiste"),), ()),
+    Slice("aral_yates_tracks_ylva", ARAL_2BEC, (38620, 39368), 1504,
+          (MODIFY_VISIBILITY,), "aral", "Yates", 7, state(target_hero="Ylva"),
+          {"kind": "reenter_sight"}, 1, target=1505, target_opcodes=(MODIFY_VISIBILITY,)),
+    shared_wave("aral_varya_ylva_tank_split", ARAL_2BEC, (42485, 42497), 1502, "Varya", 7, "enemy",
+                10074, "kill_tank_minion", ((1501, "Hero010"), (1505, "Ylva")), (1501, 1505)),
+    shared_wave("aral_ylva_varya_lead_split", ARAL_2BEC, (46015, 46027), 1505, "Ylva", 8, "enemy",
+                10991, "kill_lead_minion", ((1501, "Hero010"), (1502, "Varya")), (1502, 1501)),
+    shared_wave("aral_ylva_hero010_tank_split", ARAL_2BEC, (3817, 3827), 1505, "Ylva", 4, "enemy",
+                3363, "kill_tank_minion", ((1501, "Hero010"),), (1501,)),
+    shared_wave("aral_ylva_varya_tank_split", ARAL_2BEC, (11782, 11792), 1505, "Ylva", 5, "enemy",
+                4398, "kill_tank_minion", ((1502, "Varya"),), (1502,)),
+    shared_wave("aral_varya_hero010_tank_split", ARAL_2BEC, (28780, 28790), 1502, "Varya", 6, "enemy",
+                7329, "kill_tank_minion", ((1501, "Hero010"),), (1501,)),
+    shared_wave("aral_gwen_ylva_tank_split", ARAL_2F70, (10399, 10409), 1503, "Gwen", 4, "enemy",
+                5022, "kill_tank_minion", ((1504, "Ylva"),), (1504,)),
+    shared_wave("aral_blackfeather_ylva_ranged_split", ARAL_2F70, (14174, 14185), 1501, "Blackfeather", 5, "enemy",
+                5792, "kill_ranged_minion", ((1503, "Gwen"), (1504, "Ylva")), (1504,)),
+    shared_wave("aral_ylva_gwen_lead_split", ARAL_2F70, (25534, 25545), 1504, "Ylva", 6, "enemy",
+                8052, "kill_lead_minion", ((1501, "Blackfeather"), (1503, "Gwen")), (1503,)),
+    shared_wave("aral_ylva_blackfeather_lead_split", ARAL_2F70, (35186, 35196), 1504, "Ylva", 7, "enemy",
+                9908, "kill_lead_minion", ((1501, "Blackfeather"),), (1501,)),
+    shared_wave("aral_gwen_blackfeather_tank_split", ARAL_2F70, (40582, 40592), 1503, "Gwen", 7, "enemy",
+                11332, "kill_tank_minion", ((1501, "Blackfeather"),), (1501,)),
+    stun_sweep("aral_varya_stuns_idris_27920", ARAL, (27920, 27941), 1504, "Varya", 6,
+               1500, "Idris", [512, 459, 472, 477], [477, 459, 459, 459, 459, 494, 512],
+               {"kind": "cast_point_ability", "slot": 0, "rank": 3, "x": 10., "z": 0.}, "enemy",
+               origin=(0.27366819977760315, 2.8668508529663086), talent_slot=0, talent_level=20, target_consumed_infusion=2007),
+    stun_sweep("aral_varya_stuns_idris_49534", ARAL, (49534, 49555), 1504, "Varya", 8,
+               1500, "Idris", [512, 459, 472, 477, 465, 509, 474], [477, 459, 459, 459, 459, 494, 512, 509, 478, 501],
+               {"kind": "cast_point_ability", "slot": 0, "rank": 5, "x": 10., "z": 0.}, "enemy",
+               origin=(15.971471786499023, 7.334879398345947), talent_slot=0, talent_level=20, target_consumed_infusion=2007),
+    component_upgrade("aral_idris_shroud", ARAL, (56319, 56326), 1500, "Idris", 9,
+                      "teammate", [477, 459, 459, 459, 459, 494, 512], 539, (341,),
+                      infusion_before_upgrade=(5, 2007), purchases_after_infusion=[509, 478, 501]),
+    stun_sweep("aral_varya_stuns_alpha_58110", ARAL, (58110, 58125), 1504, "Varya", 9,
+               1501, "Alpha", [512, 459, 472, 477, 465, 509, 474], [505, 500, 502, 460, 460, 539],
+               {"kind": "cast_point_ability", "slot": 0, "rank": 5, "x": 10., "z": 0.}, "enemy",
+               origin=(-22.115041732788086, 4.467182636260986), talent_slot=0, talent_level=20, target_shroud_spent=True),
+    component_upgrade("aral_idris_eclipse_prism", ARAL, (62101, 62106), 1500, "Idris", 10,
+                      "teammate", [477, 459, 459, 459, 459, 494, 512], 462,
+                      infusion_before_upgrade=(5, 2007), purchases_after_infusion=[509, 478, 501, 539, 511]),
+    stun_sweep("aral_varya_stuns_alpha_89381", ARAL, (89381, 89396), 1504, "Varya", 11,
+               1501, "Alpha", [512, 459, 472, 477, 465, 509, 474, 511, 459, 459], [505, 500, 502, 460, 460, 539, 482, 507, 479, 502, 469],
+               {"kind": "cast_point_ability", "slot": 0, "rank": 5, "x": 10., "z": 0.}, "enemy",
+               origin=(7.693758964538574, 0.7993526458740234), talent_slot=0, talent_level=20, target_shroud_spent=True),
+    flask_pulses("aral_amael_flask_at_7", ARAL_8033, (31673, 31821), 1504, "Amael", 7, "enemy",
+                 [502, 518, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495], check_activation=True)._replace(check_resource_mode=True),
+    flask_pulses("aral_ringo_flask_at_12", ARAL_8454, (100148, 100345), 1503, "Ringo", 12, "teammate",
+                 [490, 459, 459, 465, 465, 463, 494, 499, 522, 494, 485, 500, 493, 539, 520, 493], check_activation=True)._replace(check_resource_mode=True),
 )
 
 
@@ -3774,6 +3953,9 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
             check_target_play=spec.check_cast_fields,
             check_impact_words=spec.check_impact_words or spec.exact_impacts,
         )
+        if opcode == PLAY_POINT_ABILITY and spec.action.get("absolute"):
+            x, _, z = struct.unpack_from(">III", body, POINT_PLAY_COORDINATES_OFFSET)
+            matcher["xz_bits"] = [x, z]
         if opcode in (MOVE_TO, MOVE_TO_CORRECTION) and (
                 spec.check_origins or spec.action["kind"] == "fish_food_interrupt"):
             offset = MOVE_DESTINATION_OFFSET if opcode == MOVE_TO else CORRECTION_COORDINATES_OFFSET
@@ -3903,6 +4085,20 @@ def build(path: Path, spec: Slice, names: dict[int, str]) -> dict:
                                 or spec.respawn_pulses and ("subject_seat" in spec.pre_state or spec.viewer == "enemy")):
         verify_aral_viewer(path, spec)
     action = spec.action.copy()
+    pre_state = spec.pre_state
+    if action.get("absolute"):
+        first = spec.rows[0]
+        play, correction = (packet for _, packet in read_rows(path, first + 1, first + 2))
+        if (struct.unpack_from(">HI", play) != (PLAY_POINT_ABILITY, spec.actor)
+                or struct.unpack_from(">HI", correction) != (MOVE_TO_CORRECTION, spec.actor)):
+            raise CaptureError(f"{spec.id}: expected point play followed by its origin")
+        x, height, z = struct.unpack_from(">fIf", play, OPCODE_WIDTH + POINT_PLAY_COORDINATES_OFFSET)
+        action.update(x=x, y_bits=height, z=z)
+        origin = struct.unpack_from(">ff", correction, OPCODE_WIDTH + CORRECTION_COORDINATES_OFFSET)
+        pre_state = dict(pre_state, position=list(origin))
+        if spec.viewer == "enemy":
+            # Keep the stationary caster inside the recording team's sight.
+            pre_state["target_position"] = [origin[0] + 2., origin[1]]
     if action["kind"] == "fish_food_interrupt":
         row = action.pop("move_row")
         _, move = next(read_rows(path, row, row))
@@ -3923,7 +4119,7 @@ def build(path: Path, spec: Slice, names: dict[int, str]) -> dict:
         "subject_hero": spec.subject_hero,
         "viewer": spec.viewer,
         "level": spec.level,
-        "pre_state": spec.pre_state,
+        "pre_state": pre_state,
         "action": action,
         "step_ticks": spec.step_ticks,
         "expected_sequence": expected_sequence(path, spec, names),
