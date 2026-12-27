@@ -3343,12 +3343,14 @@ def caine_reload(rows, i, actor):
 GUST_COOLDOWN_KEY = 0x6CAED088
 GUST_OVERDRIVE_COOLDOWN_BITS = 0x40E66666
 GUST_RANK_FOUR_HASTED_BITS = 0x40DE6666  # 9 s / 1.30 rounded up to a 20 Hz tick
+GUST_RANK_FOUR_SHARD_BITS = 0x40E1999A  # Fold +787 R7, 7.05 s
 KENSEI_TEMPLATE = 412
 KENSEI_SHIELD_GROWTH = 3.637  # units_full.json, shield_per_level
 KENSEI_C_KEY = 0x75496095
 FOLD_GUST_SLOW_BY_COOLDOWN_BITS = {0x41300000: 1.75, GUST_OVERDRIVE_COOLDOWN_BITS: 2.5}
 HF_CAPTURED_KRAKEN, TANK_MINION = 364, 289
 BROKEN_MYTH = 496
+PIERCING_SHARD = 510
 HERO_CRYSTAL_OFFSET = 158
 SAMUEL_A_COOLDOWN = 0x81077EDD
 
@@ -3743,8 +3745,8 @@ def fold_hero_gust_hit(rows, i, actor, target, damage, landings, followup):
     Retail 8454884c #5470..5521, #5552..56 and #5618..22 link the
     directional blade to a slow and a crystal impact per hero. Fold can
     interleave other actors' attacks between the stop and cast, or between
-    the slow and hit. Require the exact rank-five damage from Karas A
-    +1504 and Broken Myth +912 as well as the first reachable pulse.
+    the slow and hit. Require the exact rank damage from Karas A +1504
+    and the equipped Shieldbreaker as well as the first reachable pulse.
     """
     ci, t, _, basic = rows[i]
     tick = simulation_tick(t)
@@ -3755,6 +3757,7 @@ def fold_hero_gust_hit(rows, i, actor, target, damage, landings, followup):
         return False
     position, _ = contact
     rank, base_damage, cooldown = 5, 290, GUST_OVERDRIVE_COOLDOWN_BITS
+    breaker, pierce = BROKEN_MYTH, .45
     growth = 0.
     if contact == (None, None) and landings.templates.get(target) == KENSEI_TEMPLATE:
         crossing = levelled_kensei_contact(rows, i, actor, target, followup)
@@ -3770,6 +3773,13 @@ def fold_hero_gust_hit(rows, i, actor, target, damage, landings, followup):
             return False
         caster, victim, position = crossing
         rank, base_damage, cooldown = 4, 200, GUST_RANK_FOUR_HASTED_BITS
+    elif (position is not None and contact[1] is None and caster
+          and aral_actor(caster[HERO_RANKS_OFFSET:]) == 4):
+        # Fold R7 488.95. Kensei's own minion kill separates the slow
+        # from the payment. Item_PiercingShard +840 is a non-stacking
+        # 10% Shieldbreaker (items_full), not Broken Myth's 45% (+912).
+        rank, base_damage, cooldown = 4, 200, GUST_RANK_FOUR_SHARD_BITS
+        breaker, pierce = PIERCING_SHARD, .10
     if (not caster or not victim or position is None
             or not zero_padded(basic, 17) or not aral_actor(basic)
             or basic[14:17] != bytes([caster[HERO_SLOT_OFFSET]] * 2 + [victim[HERO_SLOT_OFFSET]])
@@ -3778,11 +3788,12 @@ def fold_hero_gust_hit(rows, i, actor, target, damage, landings, followup):
     count, *items = HERO_ITEM_TABLE.unpack_from(caster, HERO_ITEM_COUNT_OFFSET)
     power, flat, pct = struct.unpack_from(">3f", caster, HERO_CRYSTAL_OFFSET)
     base, bonus, amp = struct.unpack_from(">3f", victim, HERO_SHIELD_OFFSET)
-    if not (count <= len(items) and BROKEN_MYTH in items[:count] and power > 0
+    if not (count <= len(items) and breaker in items[:count] and power > 0
+            and (breaker != PIERCING_SHARD or BROKEN_MYTH not in items[:count])
             and base > 0 and bonus >= 0 and flat == pct == amp == 0):
         return False
     shield = base + bonus + growth
-    expected = (base_damage + 1.2 * power) * (100 + .45 * shield) / (100 + shield)
+    expected = (base_damage + 1.2 * power) * (100 + pierce * shield) / (100 + shield)
     if not math.isfinite(expected) or not math.isclose(-damage, expected, abs_tol=.001):
         return False
 

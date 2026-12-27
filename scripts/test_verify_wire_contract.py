@@ -4426,6 +4426,45 @@ class RangedBonusTests(unittest.TestCase):
             self.assertEqual(result["checks"]["no_premature_0ms_ranged_bonus"]["pass"],
                              change in (None, "stop", "other hit"), change)
 
+    def test_fold_rank_four_gust_with_shard_requires_both_payments_and_first_contact(self):
+        # Fold R7 +787 #49450..49540. Compare 8454884c #5470..5556,
+        # Karas A +1504 and Item_PiercingShard SHIELD_PIERCE +840.
+        rows = [
+            (488.45, 0x42e, "000005dd41d642ed406c37b3"),
+            (488.45, 0x416, "000005dd4189664e3be7a8f84086f9b100"),
+            (488.45, 0x428, "000005dd6caed08840e1999a0100"),
+            (488.75, 0x40f, "0000108db385801741d642ed3be7a8f8406c37b3"
+                            "bf7f9d9a3d605e8fbf7f9d9a3d605e8f0000000000e21212"),
+            (488.80, 0x42e, "000005de41b4ca8240862c7e"),
+            (488.95, 0x415, "000005dd000005de09"),
+            (488.95, 0x40d, "0000108e33a4ce950000000000de1212130000000000"),
+            (488.95, 0x43e, "000005de000005dd4080000034720023"),
+            (488.95, 0x41e, "00000e8c000005dec351000000050000000000000000"),
+            (488.95, 0x41e, "000005de000005ddc3ad3b4c000a0100000000000000"),
+            (489.15, 0x41e, "000005de000005ddc331a3a400050100000000000000"),
+        ]
+        for change in ("", "item", "stack", "rank", "power", "shield", "debit", "direction",
+                       "contact", "slow", "damage", "extra", "basic"):
+            caster = bytearray(hero(926, 1501, 2, 18))
+            victim = bytearray(hero(412, 1502, 1, 19))
+            struct.pack_into(">f", caster, 158, 226.363632 + (change == "power"))
+            struct.pack_into(">6I", caster, 350, 5 if change == "stack" else 4, 465, 490,
+                             511 if change == "item" else 510, 462, 496 if change == "stack" else 0)
+            struct.pack_into(">I", caster, 566, 5 if change == "rank" else 4)
+            struct.pack_into(">f", victim, 202, 41.822006 + (change == "shield"))
+            data = frame(480., 0x3f3, caster) + frame(480., 0x3f3, victim)
+            for j, (t, op, body) in enumerate(rows):
+                for mutation, index, old, new in [
+                    ("debit", 2, "e1999a", "e19999"), ("direction", 3, "bf7f", "3f7f"),
+                    ("contact", 4, "41b4", "4180"), ("slow", 7, "4080", "4100"),
+                    ("damage", 9, "ad3b", "ad3c"), ("basic", 10, "000501", "000500"),
+                ]:
+                    if (change, j) == (mutation, index):
+                        body = body.replace(old, new)
+                data += frame(t, op, bytes.fromhex(body)) * (2 if j == 9 and change == "extra" else 1)
+            result = replay_chunks(data, source="manifest:standard_bots_solo")
+            self.assertEqual(result["checks"]["no_premature_0ms_ranged_bonus"]["pass"], not change, change)
+
     def test_fold_gust_needs_the_cast_debit_first_contact_and_matching_slow(self):
         # Fold 7ffb6f76. Gust is already airborne when the basic launches.
         rows = [
