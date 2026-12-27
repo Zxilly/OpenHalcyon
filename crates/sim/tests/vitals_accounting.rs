@@ -2040,6 +2040,47 @@ mod sequences {
         );
     }
 
+    #[test]
+    fn fold_reim_battery_caps_energy_without_overhealing() {
+        check_capped_pulse(
+            near_cap(Arena::HalcyonFold, "Reim", &[BasicItem::EnergyBattery]),
+            TICK_HZ,
+        );
+    }
+
+    #[test]
+    fn rise_gwen_health_component_does_not_split_energy_regen() {
+        check_capped_pulse(
+            near_cap(Arena::SovereignsRise, "Gwen", &[BasicItem::Oakheart]),
+            TICK_HZ,
+        );
+    }
+
+    #[test]
+    fn blitz_phinn_caps_both_item_expanded_pools_on_one_pulse() {
+        check_capped_pulse(
+            near_cap(
+                Arena::Blitz,
+                "Phinn",
+                &[BasicItem::Oakheart, BasicItem::EnergyBattery],
+            ),
+            TICK_HZ,
+        );
+    }
+
+    #[test]
+    fn fold_yates_recovers_only_the_missing_health_after_damage() {
+        let mut d = near_cap(Arena::HalcyonFold, "Yates", &[]);
+        damage(&mut d, 0.25);
+        assert_eq!(d.heroes[0].hp, d.heroes[0].max_hp - 0.375);
+        for _ in 0..2 * TICK_HZ {
+            d.step();
+        }
+        assert_eq!(d.heroes[0].hp, d.heroes[0].max_hp);
+        assert_eq!(d.heroes[0].energy, d.heroes[0].max_energy);
+        assert_eq!(d.paid[0].energy_gained, 0.25);
+    }
+
     fn check_capped_pulse(mut d: Duel, due: u64) {
         let actor = d.heroes[0].actor_id;
         for tick in 1..=2 * TICK_HZ {

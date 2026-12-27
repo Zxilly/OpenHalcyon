@@ -6003,6 +6003,216 @@ mod cast_accounting {
         fortified_hit(d, AbilitySlot::B, CastTarget::SelfCast, fort);
     }
 
+    // 8033dd36 #4723, #23061 and #32153. Windup pauses the walk, but
+    // only release charges the energy account, even on a miss.
+    fn walking_spire(rank: u8, cost: f32, x: f32) -> (Duel, Vec<Event>) {
+        let mut d = face_enemy(lane_duel("Reim", [rank, 1, 0]), "Reim");
+        let start = d.world.entities.position(0);
+        d.world
+            .command(1, Command::MoveTo(Position { x: 8., y: 4. }))
+            .unwrap();
+        d.step();
+        let origin = d.world.entities.position(0);
+        assert_ne!(start, origin);
+        let balance = d.heroes[0].energy;
+        let mut events = cast(&mut d, AbilitySlot::A, point(x));
+        assert_eq!(d.world.entities.position(0), origin);
+        let windup = events
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    Event::Combat(CombatEvent::CastStarted {
+                        source: 1,
+                        slot: AbilitySlot::A,
+                        energy_spent: None,
+                        ..
+                    })
+                )
+            })
+            .unwrap();
+        let debit = events
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    Event::Combat(CombatEvent::CastReleased {
+                        source: 1,
+                        slot: AbilitySlot::A,
+                        energy_spent: Some(actual),
+                        ..
+                    }) if *actual == cost
+                )
+            })
+            .unwrap();
+        assert!(windup < debit);
+        assert_eq!(d.heroes[0].energy, balance - cost);
+        events.extend((0..2 * TICK_HZ).flat_map(|_| d.step()));
+        assert_payment(&events, cost);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    Event::HeroAbility(HeroAbilityEvent::WinterSpireProjectile { source: 1, .. })
+                ))
+                .count(),
+            1
+        );
+        (d, events)
+    }
+
+    #[test]
+    fn walking_winter_spire_miss_has_no_fortified_credit() {
+        let (d, events) = walking_spire(3, 40., -4.);
+        assert!(impacts(&events).is_empty());
+        assert_eq!(d.heroes[0].fortified_health, 0.);
+    }
+
+    #[test]
+    fn walking_spire_shatter_credits_fortification_without_another_debit() {
+        let (d, events) = walking_spire(4, 45., 3.);
+        assert!(impacts(&events).len() >= 2);
+        let gained: f32 = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::HeroAbility(HeroAbilityEvent::ReimFortified {
+                    source: 1, amount, ..
+                }) => Some(*amount),
+                _ => None,
+            })
+            .sum();
+        assert!(gained > 0.);
+        assert_eq!(d.heroes[0].fortified_health, gained);
+    }
+
+    #[test]
+    fn overdriven_walking_spire_keeps_the_extended_aim_on_a_miss() {
+        let (_, events) = walking_spire(5, 50., -7.);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::HeroAbility(HeroAbilityEvent::WinterSpireProjectile { point, .. })
+                if point.x == -7.
+        )));
+        assert!(impacts(&events).is_empty());
+    }
+
+    #[test]
+    fn unpaid_spire_rejection_keeps_the_walk_and_balance() {
+        let mut w = lane_duel("Reim", [3, 1, 0]);
+        w.entities.set_energy(0, 39.);
+        let mut d = face_enemy(w, "Reim");
+        d.world
+            .command(1, Command::MoveTo(Position { x: 8., y: 4. }))
+            .unwrap();
+        d.step();
+        let origin = d.world.entities.position(0);
+        assert!(
+            d.world
+                .command(
+                    1,
+                    Command::Cast {
+                        slot: AbilitySlot::A,
+                        target: point(3.)
+                    }
+                )
+                .is_err()
+        );
+        let events = d.step();
+        assert_ne!(d.world.entities.position(0), origin);
+        assert_eq!(d.heroes[0].energy, 39.);
+        assert!(!released_slot(&events, AbilitySlot::A));
+    }
+
+    #[test]
+    fn gwen_overdrive_prepays_immunity_without_healing() {
+        let mut d = face_enemy(lane_duel("Gwen", [1, 5, 1]), "Gwen");
+        let hp = d.heroes[0].hp;
+        let mut events = cast(&mut d, AbilitySlot::B, CastTarget::SelfCast);
+        events.extend((0..3 * TICK_HZ).flat_map(|_| d.step()));
+        assert_payment(&events, 80.);
+        assert_eq!(hp, d.heroes[0].hp);
+        assert!(impacts(&events).is_empty());
+    }
+
+    #[test]
+    fn hellrazor_miss_is_paid_even_without_a_weakness_target() {
+        let mut d = face_enemy(lane_duel("Hero009", [1, 1, 2]), "Hero009");
+        let events = through_impact(&mut d, AbilitySlot::C, -7.);
+        assert_payment(&events, 70.);
+        assert!(impacts(&events).is_empty());
+    }
+
+    #[test]
+    fn wolfs_maw_miss_charges_without_pulling_a_target() {
+        let events = through_impact(&mut duel("Yates"), AbilitySlot::A, -5.);
+        assert_payment(&events, 80.);
+        assert!(impacts(&events).is_empty());
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::Combat(CombatEvent::ForcedMove { actor: 2, .. })))
+        );
+    }
+
+    #[test]
+    fn forced_accord_whiff_never_refunds_energy() {
+        let mut d = face_enemy(lane_duel("Phinn", [1, 1, 3]), "Phinn");
+        let events = through_impact(&mut d, AbilitySlot::C, -7.);
+        assert_payment(&events, 60.);
+        assert!(impacts(&events).is_empty());
+    }
+
+    #[test]
+    fn crushing_strike_debits_only_the_rank_two_release() {
+        let mut d = face_enemy(lane_duel("Leo", [2, 1, 2]), "Leo");
+        let events = through_impact(&mut d, AbilitySlot::A, 3.);
+        assert_payment(&events, 45.);
+        assert_eq!(impacts(&events).len(), 1);
+    }
+
+    #[test]
+    fn glimmershot_hero_hit_does_not_refund_the_energy_payment() {
+        let mut d = face_enemy(lane_duel("Kestrel", [2, 1, 1]), "Kestrel");
+        let events = through_impact(&mut d, AbilitySlot::A, 6.);
+        assert_payment(&events, 35.);
+        assert_eq!(impacts(&events).len(), 2);
+    }
+
+    #[test]
+    fn law_of_the_claw_expiry_cannot_bill_an_untriggered_bleed() {
+        let mut d = face_enemy(lane_duel("Fortress", [1, 5, 1]), "Fortress");
+        let mut events = cast(&mut d, AbilitySlot::B, CastTarget::Entity(2));
+        events.extend((0..6 * TICK_HZ).flat_map(|_| d.step()));
+        assert_payment(&events, 70.);
+        assert_eq!(impacts(&events).len(), 1);
+    }
+
+    #[test]
+    fn empty_binding_mine_keeps_rank_three_payment_after_arming() {
+        let mut d = face_enemy(lane_duel("Ylva", [1, 1, 3]), "Ylva");
+        let mut events = through_impact(&mut d, AbilitySlot::C, -4.);
+        events.extend((0..TICK_HZ).flat_map(|_| d.step()));
+        assert_payment(&events, 70.);
+        assert!(impacts(&events).is_empty());
+    }
+
+    #[test]
+    fn walking_amael_backstep_does_not_pay_for_each_leg() {
+        let mut d = duel("Amael");
+        d.world
+            .command(1, Command::MoveTo(Position { x: 8., y: 4. }))
+            .unwrap();
+        d.step();
+        let events = through_impact(&mut d, AbilitySlot::B, 6.);
+        assert_payment(&events, 50.);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Combat(CombatEvent::ForcedMove { actor: 1, .. })))
+        );
+    }
+
     fn through_impact(d: &mut Duel, slot: AbilitySlot, x: f32) -> Vec<Event> {
         let mut events = cast(d, slot, point(x));
         for _ in 0..2 * TICK_HZ {
