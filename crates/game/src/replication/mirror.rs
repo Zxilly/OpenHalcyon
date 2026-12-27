@@ -20,8 +20,8 @@ use halcyon_protocol::{
     ActorDeadBody, ActorResource, ActorRespawnBody, AttributeChange, BuffApplication, BuffChange,
     BuffDefinition, BuffMutation, BuffPrefix, BuffStack, ConsumeItemBody, DeathBody,
     EntitySpawnBody, Fields, ForcedMove, ForcedMoveMode, HeroDeathState, HeroSpawnBody, ImpactBody,
-    ItemGrantBody, Message, MoveToBody, Opcode, PositionBody, ResourceChange, ServerMoveBody,
-    StopActorBody, TeleportToBody, VisibilityBody, ce::KnownQueue,
+    ItemGrantBody, Message, MoveAndFaceBody, MoveToBody, Opcode, PositionBody, ResourceChange,
+    ServerMoveBody, StopActorBody, TeleportToBody, VisibilityBody, ce::KnownQueue,
 };
 use halcyon_sim::emotes::{
     EMOTE_TAUNT_TICKS, EMOTE_TAUNT_VOICE_COOLDOWN_TICKS, EmoteEffect, EmoteSnapshot,
@@ -2445,6 +2445,24 @@ impl ClientActorMirror {
     ) {
         for (position, message) in batch.iter().enumerate() {
             match message.known_opcode() {
+                Some(Opcode::MoveAndFace) => {
+                    // A facing order alone need not relocate the actor. When
+                    // followed by a matching XZ correction, keep its ground Y
+                    // for the next masked hero declaration.
+                    if let Some(next) = batch.get(position + 1)
+                        && next.is(Opcode::MoveToCorrection)
+                        && let Ok(face) = MoveAndFaceBody::read_exact_or_padded(&message.body)
+                        && let Ok(fix) = PositionBody::read_body(&next.body)
+                        && fix.actor == face.actor
+                        && [fix.x, fix.y] == [face.values[0], face.values[2]]
+                        && let Some(id) = face.actor.checked_sub(1499)
+                        && let Some(actor) = self.get_mut(id)
+                        && actor.slide.is_none()
+                        && let Some(hero) = &mut actor.hero
+                    {
+                        hero.position[1] = face.values[1];
+                    }
+                }
                 Some(Opcode::LevelUp) => {
                     self.observe_with_limits(message, tick, hp_cap_world);
                     if let Some(world) = hp_cap_world {
@@ -3040,8 +3058,16 @@ impl ClientActorMirror {
             return;
         };
         actor.pursuit_walk += extra / TICK_HZ as f32;
-        // Leave room for the preceding leg when a seek starts mid-walk.
-        if actor.pursuit_walk >= PURSUIT_ANCHOR_DISTANCE && !self.recent_hero_corr(id, tick) {
+        // A moving target can redirect the next leg from a stale origin.
+        // At +2.75 u/s even eight ticks lose 1.1 units without a grant.
+        // Fixed destinations retain the single midpoint correction.
+        let anchor_due = if actor.active_move.is_some_and(|path| path.target.is_some()) {
+            actor.pursuit_walk >= PROTECTIVE_CORRECTION_MIN_DIST
+                && actor.last_corr_tick != Some(tick)
+        } else {
+            actor.pursuit_walk >= PURSUIT_ANCHOR_DISTANCE && !self.recent_hero_corr(id, tick)
+        };
+        if anchor_due {
             let anchor = Message::position(wire_id(id), point.x, point.y);
             self.observe_sent(&anchor, tick);
             movement.push(anchor);
@@ -4282,6 +4308,65 @@ mod tests {
             }
         }
         assert_eq!(movement.len(), 1);
+    }
+
+    #[test]
+    fn pursuit_chase_only_counts_continuous_visible_steps() {
+        let mut mirror = ClientActorMirror::default();
+        let mut spawn = HeroSpawnBody::new(242, 0, 1500, 1, 16);
+        spawn.hp = 100.;
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        mirror.record_move_issued(1, Position { x: 40., y: 0. }, Some(2), 7.35, 0);
+        let mut movement = Vec::new();
+        let mut expected = Vec::new();
+        for tick in 1..=42 {
+            let point = Position {
+                x: tick as f32 * 7.35 / TICK_HZ as f32,
+                y: 0.,
+            };
+            mirror.get_mut(1).unwrap().visible = tick != 5;
+            let step = (tick != 10).then_some((point, 2.75));
+            mirror.anchor_pursuit_walk(1, step, tick, &mut movement);
+            if tick > 10 && tick % 5 == 0 {
+                expected.push(Message::position(1500, point.x, point.y));
+            }
+            assert_eq!(movement, expected, "tick {tick}");
+        }
+    }
+
+    #[test]
+    fn attack_origin_replaces_pad_height_before_a_flat_correction() {
+        let mut mirror = ClientActorMirror::default();
+        let mut spawn = HeroSpawnBody::new(254, 0, 1500, 1, 16);
+        spawn.position = [-78., 1.267, 0.88];
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        let origin = [30.625, 0.007, 4.596];
+        let face = MoveAndFaceBody {
+            actor: 1500,
+            reference: 1503,
+            values: origin,
+        };
+        for correction in [
+            Message::position(1501, origin[0], origin[2]),
+            Message::position(1500, origin[0] + 1., origin[2]),
+        ] {
+            mirror.observe_flush(&[face.encode_padded(), correction], 1);
+            assert_eq!(
+                mirror.get(1).unwrap().hero.as_ref().unwrap().position[1],
+                spawn.position[1]
+            );
+        }
+        mirror.observe_flush(
+            &[
+                face.encode_padded(),
+                Message::position(1500, origin[0], origin[2]),
+            ],
+            2,
+        );
+        assert_eq!(
+            mirror.get(1).unwrap().hero.as_ref().unwrap().position,
+            origin
+        );
     }
 
     #[test]
