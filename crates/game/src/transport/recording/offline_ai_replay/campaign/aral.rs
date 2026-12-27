@@ -415,9 +415,12 @@ impl LiveStreams {
         checkpoint: Option<&keyframe::Snapshot>,
     ) {
         let time = tick as f32 / TICK_HZ as f32;
-        self.live_count += deliveries[self.viewer].len();
-        for ((writer, batch), reservation) in
-            self.writers.iter_mut().zip(&deliveries).zip(&mut reserved)
+        for (seat, ((writer, batch), reservation)) in self
+            .writers
+            .iter_mut()
+            .zip(&deliveries)
+            .zip(&mut reserved)
+            .enumerate()
         {
             // Direct scene responses bypass Peer::send. From tick one onward
             // the room already reserved all six streams in delivery order.
@@ -437,6 +440,10 @@ impl LiveStreams {
                 }
                 message.pad_transport_body();
                 writer.write_record(time, &message).unwrap();
+                // Rose Offensive can expand one delivery into two grants.
+                if seat == self.viewer {
+                    self.live_count += 1;
+                }
             }
         }
         let mut primary = std::mem::take(&mut deliveries[self.viewer]);
@@ -535,6 +542,64 @@ fn native_replay_and_live_seats_agree_after_a_private_grant() {
             native
         );
     }
+}
+
+#[test]
+fn aral_live_count_includes_each_rose_grant_only_for_the_selected_seat() {
+    use crate::abilities::hero_wire::packets::apply_buff;
+    use crate::replication::wire_buffs::Viewer;
+    use halcyon_protocol::BuffDefinition;
+
+    let table = SharedWireBuffInstances::default();
+    let (tx, _samples) = mpsc::channel(2);
+    let mut recorder = Recorder {
+        solo_rise: false,
+        tx,
+        budget: Arc::default(),
+        queued_bytes: Arc::default(),
+        last_chunk: None,
+        effects: keyframe::SharedEffects::default(),
+        wire_buffs: table.clone(),
+        blitz: None,
+    };
+    // 1104a104 +1429 at 200.80. One hit and one logical Heartthrob.
+    let mut live = LiveStreams::new(3);
+    let mut deliveries = Deliveries::default();
+    let mut reserved = Reservations::default();
+    for seat in [0, 3] {
+        deliveries[seat] = vec![
+            Message::health_impact(2596, 1500, -60., 67, 1, 0),
+            apply_buff(
+                2596,
+                1500,
+                0x40_0042,
+                BuffDefinition::BlackfeatherHeartThrob,
+                7.,
+            )
+            .unwrap(),
+        ];
+        reserved[seat] = Some(table.reserve_for(Viewer::Peer(seat as u64), &deliveries[seat]));
+    }
+    live.record(&mut recorder, 4016, deliveries, reserved, None);
+    assert_eq!(live.live_count, 3);
+    let bytes = live.writers.into_iter().nth(3).unwrap().into_inner();
+    let mut reader = ReplayReader::new(bytes.as_slice());
+    assert!(
+        reader
+            .next_record()
+            .unwrap()
+            .unwrap()
+            .message
+            .is(Opcode::HealthImpact)
+    );
+    for expected in [(645, 0x2e66), (641, 0x4700)] {
+        let row = reader.next_record().unwrap().unwrap();
+        let Fields::BuffApplication(b) = row.message.fields().unwrap() else {
+            panic!("missing Rose grant")
+        };
+        assert_eq!((b.prefix.definition, b.prefix.duration_bits), expected);
+    }
+    assert!(reader.next_record().unwrap().is_none());
 }
 
 fn check_live_stream(path: &Path, viewer: u32, count: usize, reference: &Reference) {
