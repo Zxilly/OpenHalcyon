@@ -39,6 +39,7 @@ mod skaarf;
 mod storm;
 mod varya;
 mod vox;
+mod walking;
 mod ylva;
 
 const LORELAI: &str = include_str!("../../modes/aral/fixtures/lorelai_pools.tsv");

@@ -672,9 +672,30 @@ fn is_paid_energy_cast(frames: &[Message]) -> bool {
     })
 }
 
-/// Retail ARAL streams only the cast's energy debit and play (`0x041D`/`0x0415`/`0x0416`)
-/// through fog; self-buffs and stat deltas (e.g. Ringo Twirling Silver) stay hidden until reveal.
-fn fog_energy_cast_messages(frames: &[Message]) -> Batch {
+/// An enemy in sight range can witness the release that reveals a walker
+/// even when the previous visibility snapshot hid the caster (8033dd36
+/// #5038..42). Only this prefix is public. Keep unrelated grants and stat
+/// deltas hidden, and send only payment and play beyond sight range.
+fn fog_energy_cast_messages(room: &Room, team: u8, frames: &[Message]) -> Batch {
+    use halcyon_protocol::{BuffDefinition, Fields, Opcode, PositionBody};
+    if let Some(prefix @ [cost, stop, play, anchor, reveal]) = frames.first_chunk()
+        && let Some(payment) = halcyon_protocol::ResourceChange::read(cost)
+        && stop.is(Opcode::StopActor)
+        && play.is(Opcode::PlayPointAbility)
+        && anchor.is(Opcode::MoveToCorrection)
+        && reveal.is(Opcode::ApplyBuffCompact)
+        && let Ok(Fields::BuffApplication(buff)) = reveal.fields()
+        && buff.prefix.definition == BuffDefinition::Revealed.as_raw()
+        && buff.prefix.source == buff.prefix.target
+        && buff.prefix.source == payment.actor
+        && let Ok(pos) = PositionBody::read_body(&anchor.body)
+        && pos.actor == buff.prefix.source
+        && room
+            .world
+            .any_ally_within_sight(team, Position { x: pos.x, y: pos.y })
+    {
+        return prefix.to_vec();
+    }
     frames
         .iter()
         .filter(|m| {
@@ -714,7 +735,7 @@ fn publish_projected(
                 && seat.gameplay_peer().is_some()
             {
                 let records = if legacy && !all_visible {
-                    fog_energy_cast_messages(frames)
+                    fog_energy_cast_messages(room, team as u8, frames)
                 } else {
                     project(&room.scene_views[i]).unwrap_or_else(|| frames.to_vec())
                 };
@@ -768,7 +789,7 @@ fn publish_projected_to_seats(
             && let Some(peer) = seat.gameplay_peer()
         {
             let records = if legacy && !all_visible {
-                let fog_msgs = fog_energy_cast_messages(frames);
+                let fog_msgs = fog_energy_cast_messages(room, team as u8, frames);
                 if fog_msgs.is_empty() {
                     continue;
                 }

@@ -112,11 +112,20 @@ pub(in crate::abilities) fn cast(
             TICK_HZ * 18 / 10,
         ));
     }
+    mistral(state, source, world.tick, out);
+}
+
+pub(in crate::abilities) fn mistral(
+    state: &mut AbilityWireState,
+    source: u32,
+    tick: u64,
+    out: &mut Vec<Message>,
+) {
     out.push(grant(
         state,
         source,
         Def::KarasMistralSpeed,
-        world.tick,
+        tick,
         TICK_HZ * 5,
     ));
 }

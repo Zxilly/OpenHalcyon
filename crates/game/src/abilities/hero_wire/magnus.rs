@@ -1,29 +1,10 @@
 //! ARAL 06. Mystic Missile checks the previous mark, fans out and only
 //! then refreshes the mark. Oblivion batches its marks before its effects.
-use super::{AbilityWireState, World, field, packets, seconds_to_ticks, wire_id};
-use crate::{Message, Opcode, replication::Batch};
+use super::{AbilityWireState, World, packets, seconds_to_ticks, wire_id};
+use crate::{Message, replication::Batch};
 use halcyon_data::fnv1a_32_const;
-use halcyon_protocol::{BuffDefinition as Def, CooldownMode, PlayPointAbilityBody};
-use halcyon_sim::{AbilitySlot, Kind, MagnusTrigger as Trigger, Position, TICK_HZ};
-
-pub(in crate::abilities) fn cast(
-    state: &mut AbilityWireState,
-    source: u32,
-    slot: AbilitySlot,
-    origin: Position,
-    out: &mut Vec<Message>,
-) {
-    if slot == AbilitySlot::C {
-        out.push(Message::position(wire_id(source), origin.x, origin.y));
-        return;
-    }
-    if let Some(m) = out.last().filter(|p| p.is(Opcode::PlayPointAbility))
-        && let Ok(play) = PlayPointAbilityBody::read_body(&m.body)
-    {
-        state.primary_aim.insert(source, play.coordinates);
-    }
-    field::reveal_cast(source, origin, state, out);
-}
+use halcyon_protocol::{BuffDefinition as Def, CooldownMode};
+use halcyon_sim::{Kind, MagnusTrigger as Trigger, Position, TICK_HZ};
 
 pub(super) fn flight_height(world: &World, origin: Position) -> f32 {
     const MUZZLE_HEIGHT: f32 = 2.025;

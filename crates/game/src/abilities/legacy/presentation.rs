@@ -29,10 +29,8 @@ enum Cue {
     Termination,
     Afterburn,
     Celeste,
-    Baptiste,
     Varya(f32),
     Karas,
-    Magnus,
     Vox,
     CrimsonFang(u32),
     AttackSpeed(halcyon_sim::SimBuffKind),
@@ -162,6 +160,13 @@ impl Cast {
             (Some(Hero::Ylva), C, _) => Play(StopAndPosition, Sight::None),
             (Some(Hero::Ardan), A, _) => Play(StopAndPosition, Reveal),
             (Some(Hero::Ardan), B, _) => Play(StopAndPosition, Sight::None),
+            // Walking releases in 36d93919 #5389/#6350/#4569, 8454884c
+            // #22313 and 8033dd36 #5038 all own the same stop and anchor.
+            // Select the same cue at windup so movement waits for payment.
+            (Some(Hero::Baptiste | Hero::Celeste), A, CastTarget::Point(_))
+            | (Some(Hero::Magnus), A | B, _)
+            | (Some(Hero::Karas), B, _) => Play(StopAndPosition, Reveal),
+            (Some(Hero::Magnus), C, _) => Play(Position, Sight::None),
             (Some(Hero::Celeste), _, _) => Cue::Celeste,
             (Some(Hero::Glaive), A, _) => Cue::Afterburn,
             (Some(Hero::Glaive), _, _) | (Some(Hero::Skaarf), A, _) => Play(Keep, Reveal),
@@ -175,9 +180,7 @@ impl Cast {
             // ARAL 00 #9953..9955 (Lyra A) and #38577..38580 (Lyra C): a moving Lyra stops
             // between the energy debit and PlayPointAbility.
             (Some(Hero::Lyra), A | C, CastTarget::Point(_)) => Play(StopAndPosition, Sight::None),
-            (Some(Hero::Baptiste), A, CastTarget::Point(_)) => Cue::Baptiste,
             (Some(Hero::Karas), _, _) => Cue::Karas,
-            (Some(Hero::Magnus), _, _) => Cue::Magnus,
             (Some(Hero::Vox), A | C, _) => Cue::Vox,
             _ => Play(Keep, Sight::None),
         }
@@ -224,7 +227,8 @@ impl Cast {
             (
                 Some(Hero::Baptiste | Hero::Lyra | Hero::Reim),
                 AbilitySlot::A
-            ) | (Some(Hero::Gwen), AbilitySlot::C)
+            ) | (Some(Hero::Magnus), AbilitySlot::A | AbilitySlot::B)
+                | (Some(Hero::Gwen), AbilitySlot::C)
         ) && play.is(Opcode::PlayPointAbility)
             && let Ok(point) = PlayPointAbilityBody::read_body(&play.body)
         {
@@ -293,6 +297,14 @@ impl Cast {
                         hero_wire::field::global_sight(source, &mut room.ability_wire, &mut batch)
                     }
                 }
+                if hero == Some(Hero::Karas) {
+                    hero_wire::karas::mistral(
+                        &mut room.ability_wire,
+                        source,
+                        room.world.tick,
+                        &mut batch,
+                    );
+                }
                 if foesplitter {
                     hero_wire::red_mist::foesplitter(room, source, &mut batch);
                 }
@@ -324,10 +336,6 @@ impl Cast {
                 batch.push(play);
                 hero_wire::afterburn::arm(source, origin, &mut room.ability_wire, &mut batch);
             }
-            Cue::Baptiste => {
-                batch.push(play);
-                hero_wire::baptiste::cast(source, origin, &mut room.ability_wire, &mut batch);
-            }
             Cue::Karas => {
                 // 8454884c #5468..71 and #18211..15. A moving Devil's
                 // Dust also corrects the stop position before playing.
@@ -346,10 +354,6 @@ impl Cast {
                     slot,
                     &mut batch,
                 );
-            }
-            Cue::Magnus => {
-                batch.push(play);
-                hero_wire::magnus::cast(&mut room.ability_wire, source, slot, origin, &mut batch);
             }
             Cue::Vox => {
                 batch.push(play);
