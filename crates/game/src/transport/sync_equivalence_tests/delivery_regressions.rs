@@ -726,3 +726,6 @@ delivery_cases!(live, Live);
 delivery_cases!(keyframe_seek, Seek);
 delivery_cases!(late_tcp, Observer);
 delivery_cases!(reconnect, Reconnect);
+
+#[path = "release_paths.rs"]
+mod release_paths;
