@@ -249,6 +249,7 @@ HERO_VISIBILITY_REQUIRED = 713
 HERO_VISIBILITY_MASK = 721
 HERO_VISIBILITY_AUX = 729
 ARAL_MODE = b"*GameMode_Aral_Casual*".ljust(64, b"\0")
+FOLD_SOLO_MODE = b"*GameMode_HF_SoloBots*".ljust(64, b"\0")
 MATCH_VIEWER = struct.Struct(">I28x64s4xB")
 NORMAL_SIGHT = 1
 TEAM_SIGHT = 15
@@ -4981,6 +4982,38 @@ class AralEvidence:
                 and body[HERO_VISIBILITY_MASK + team] == body[HERO_VISIBILITY_AUX + team] == 0
                 and body[HERO_VISIBILITY_MASK + side] == TEAM_SIGHT)
 
+    def restored_walk(self, records, index, moves):
+        """A visible waypoint restore provides a new pre-step position.
+
+        c65272bb actor 1517 repeats the live 03F8 from chunk 1 #1353
+        in chunk 2 #57. ARAL delivers the sight rows separately. Require
+        both teams' 042B evidence before measuring either half of the walk.
+        """
+        ci, t, _, body = records[index]
+        if self.checkpoint != (ci, t) or not moves or not self.masked_spawn(body):
+            return False
+        actor, side = struct.unpack_from(">II", body, HERO_ACTOR_OFFSET)
+        at, op, x, z = moves[-1]
+        if (op != OP_MOVE_TO or not at < t or not all(map(math.isfinite, (x, z)))
+                or struct.unpack_from(">I", body, HERO_DEATH_STATE_OFFSET)[0]):
+            return False
+        for j in range(index + 1, len(records) - 2):
+            chunk, when, code, row = records[j]
+            if (chunk, when) != (ci, t) or code in (OP_HERO_SPAWN, OP_SCENE_LOADED_DISMISS):
+                return False
+            if code != OP_MOVE_TO:
+                continue
+            if not zero_padded(row, 9) or row[:9] != struct.pack(">Bff", body[HERO_SLOT_OFFSET], x, z):
+                return False
+            viewer, ally = records[j+1:j+3]
+            if any(r[:3] != (ci, t, OP_MOD_VIS) or not zero_padded(r[3], 8) for r in (viewer, ally)):
+                return False
+            target, team, state, mask, aux = struct.unpack_from(">I4B", viewer[3])
+            return ((target, team, state) == (actor, self.viewer_team, NORMAL_SIGHT)
+                    and (mask | aux) & state == state
+                    and ally[3][:8] == struct.pack(">I4B", actor, side, NORMAL_SIGHT, TEAM_SIGHT, 0))
+        return False
+
     def observe(self, records, i):
         ci, t, op, b = records[i]
         if op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF, OP_MOD_BUFF_DURATION) and len(b) >= 8:
@@ -6937,6 +6970,61 @@ def snapshot_rows(records):
             snapshot = False
 
 
+def fold_restored_positions(records):
+    """Find exact copies of an enemy's last published position in a seek prefix.
+
+    c65272bb chunk 1 record 67 (1519) repeats the opening pad with all
+    eight required bytes set to 1, team-only sight and no auxiliary masks.
+    The same mask can accompany a moving hero. Require the actual position
+    words from the live connection as well as the original registration.
+    """
+    registrations, positions = {}, {}
+    restored = set()
+    owner = settings = scene = None
+    for i, (ci, t, op, body, prefix) in enumerate(snapshot_rows(records)):
+        if op == OP_MATCH_SETTINGS:
+            settings = scene = None
+            if not prefix or not zero_padded(body, MATCH_VIEWER.size):
+                owner = None
+                continue
+            viewer, mode, team = MATCH_VIEWER.unpack_from(body)
+            if mode != FOLD_SOLO_MODE or not viewer or team not in (1, 2):
+                owner = None
+                continue
+            if not ci:
+                owner = viewer, team
+            if owner == (viewer, team):
+                settings = ci, t
+        elif op == OP_SCENE_SETTINGS:
+            scene = settings if zero_padded(body, 69) and body[:64] == FOLD_SOLO_MODE else None
+        elif op == OP_HERO_SPAWN and zero_padded(body, HERO_SLOT_OFFSET + 1):
+            actor, side = struct.unpack_from(">II", body, HERO_ACTOR_OFFSET)
+            identity = body[:16], body[HERO_SLOT_OFFSET]
+            point = body[18:22] + body[26:30]
+            if not ci or not prefix:
+                registrations[actor] = identity
+                positions[actor] = point
+            elif (scene == (ci, t) and owner and actor != owner[0] and side == 3 - owner[1]
+                  and registrations.get(actor) == identity and positions.get(actor) == point
+                  and body[HERO_VISIBILITY_REQUIRED:HERO_VISIBILITY_MASK] == bytes([NORMAL_SIGHT]) * 8
+                  and body[HERO_VISIBILITY_MASK:HERO_VISIBILITY_AUX] == bytes(side) + bytes([TEAM_SIGHT]) + bytes(7-side)
+                  and body[HERO_VISIBILITY_AUX:HERO_VISIBILITY_AUX+8] == bytes(8)):
+                restored.add(i)
+        elif not prefix and len(body) >= 4:
+            actor = aral_actor(body)
+            if actor not in registrations:
+                continue
+            if op == OP_DESTROY_ENTITY:
+                registrations.pop(actor)
+            elif op == OP_MOVE_CORR and zero_padded(body, 12):
+                positions[actor] = body[4:12]
+            elif op in (OP_STOP_ACTOR, OP_ACTOR_RESPAWN, OP_TELEPORT_TO) and len(body) >= 16:
+                positions[actor] = body[4:8] + body[12:16]
+            elif op == OP_AUTO_MOVE and len(body) >= 20:
+                positions[actor] = body[8:12] + body[16:20]
+    return restored
+
+
 def absorb_damage(pools, damage):
     """Spend the barrier first, then fortify at most half the remaining hit. Return HP loss."""
     blocked = min(pools[RESOURCE_BARRIER], damage)
@@ -7637,6 +7725,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
     # Infer local actions only in queues with a known replay contract.
     standard_blitz = source_kind in {"manifest:blitz_bots_solo", "manifest:blitz_pvp_pure"}
     fold = source_kind in FOLD_MANIFESTS
+    restored_positions = fold_restored_positions(records) if fold else set()
     model_pace = standard_blitz or fold or source_kind == "manifest:5v5_bots_solo"
     slow_stats = {}
     slows = defaultdict(WalkSlows)
@@ -7960,7 +8049,10 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 checkpoint and death_state_03f3 == 0
                 and on_forced_path(a, sample_t, x, z, checkpoint=True)
             )
-            masked = checkpoint and aral.masked_spawn(body)
+            masked = checkpoint and (
+                record_index in restored_positions
+                or (aral.masked_spawn(body) and not aral.restored_walk(records, record_index, moves[a]))
+            )
             if not continuing_dash and not masked:
                 forced.discard(a)
             ms_base[a], ms_flat[a], ms_pct[a] = mb, mf, mp

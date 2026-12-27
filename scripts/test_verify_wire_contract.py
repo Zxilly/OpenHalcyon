@@ -221,6 +221,89 @@ def frame(t, op, body):
     return struct.pack(">fIH", t, len(body) + 2, op) + body
 
 
+class CheckpointMotionTests(unittest.TestCase):
+    def test_fold_seek_keeps_the_live_walk_budget_and_still_rejects_snaps(self):
+        mode = b"*GameMode_HF_SoloBots*".ljust(64, b"\0")
+        settings = struct.pack(">I28x64s4xB", 1500, mode, 1)
+        enemy = bytearray(hero(249, 1503, 2, 20))
+        struct.pack_into(">f", enemy, HERO_MOVE_SPEED_OFFSET, 4.)
+        opening = [(0, 0., 0x03E9, settings), (0, 0., 0x046F, mode + bytes(5)),
+                   (0, 0., 0x03F3, hero(242, 1500, 1, 16)), (0, 0., 0x03F3, bytes(enemy)),
+                   (0, 0., 0x0470, bytes(1)), (0, 2., 0x042E, struct.pack(">Iff", 1503, 0., 0.))]
+        for visible, distance, expected in [(False, 20., True), (False, 60., False), (True, 20., False)]:
+            with self.subTest(visible=visible, distance=distance):
+                enemy[713:721] = bytes([1]) * 8
+                enemy[722], enemy[723] = int(visible), 15
+                seek = [(1, 10., 0x03E9, settings), (1, 10., 0x046F, mode + bytes(5)),
+                        (1, 10., 0x03F3, bytes(enemy)), (1, 10., 0x0470, bytes(1)),
+                        (1, 10.5, 0x042E, struct.pack(">Iff", 1503, distance, 0.))]
+                with patch.object(wire, "resolve_vgr_files", return_value=("manifest:standard_bots_solo", [])), \
+                        patch.object(wire, "read_all_records", return_value=opening + seek):
+                    result = verify_replay(Path("fold"))
+                self.assertEqual(result["checks"]["corr_042e_no_gt5u_snaps"]["pass"], expected)
+
+    def test_fold_fog_repeats_only_the_registered_live_position(self):
+        # c65272bb chunk 1 #67, actor 1519. The team mask is independent
+        # of the position. Fold uses the same 24 bytes for a masked slot.
+        mode = b"*GameMode_HF_SoloBots*".ljust(64, b"\0")
+        settings = struct.pack(">I28x64s4xB", 1500, mode, 1)
+        for change in ("", "slot", "actor", "team", "template", "mask", "aux", "required",
+                       "position", "later fix", "removed", "viewer", "scene", "live"):
+            with self.subTest(change=change):
+                original = hero(249, 1503, 2, 20)
+                restored = bytearray(original)
+                restored[713:737] = bytes.fromhex("010101010101010100000f00000000000000000000000000")
+                struct.pack_into(">fff", restored, 18, -4., .007, 5.)
+                for name, offset in (("slot", 745), ("actor", 11), ("team", 15), ("template", 3),
+                                     ("mask", 722), ("aux", 730), ("required", 714), ("position", 29)):
+                    if change == name:
+                        restored[offset] ^= 1
+                rows = [(0, 0., 0x03E9, settings), (0, 0., 0x046F, mode + bytes(5)),
+                        (0, 0., 0x03F3, original), (0, 0., 0x0470, bytes(1)),
+                        (0, 1., 0x042E, struct.pack(">Iff", 1503, -4., 5.))]
+                if change == "later fix":
+                    rows.append((0, 2., 0x042E, struct.pack(">Iff", 1503, -3., 5.)))
+                if change == "removed":
+                    rows.append((0, 2., 0x040B, struct.pack(">I", 1503)))
+                rows.extend([(1, 10., 0x03E9, bytes(101) if change == "viewer" else settings),
+                             (1, 10., 0x046F, bytes(69) if change == "scene" else mode + bytes(5))])
+                if change == "live":
+                    rows.append((1, 10., 0x0470, bytes(1)))
+                rows.append((1, 10., 0x03F3, bytes(restored)))
+                self.assertEqual(wire.fold_restored_positions(rows), set() if change else {len(rows)-1})
+
+    def test_aral_walk_sample_needs_the_published_route_and_both_sight_rows(self):
+        # b98d3255 +1009. At 180 s Lance resumes the 178.85 s order.
+        # c65272bb chunk 2 #57 repeats the same slot and planar words
+        # as chunk 1 #1353. A changed goal is a new order.
+        for change in ("", "slot", "goal", "order", "time", "viewer", "ally", "hidden",
+                       "dead", "mask", "chunk", "dismissed", "padding"):
+            with self.subTest(change=change):
+                body = bytearray(hero(275, 1501, 2, 17))
+                body[714], body[723] = 1, 15
+                body[333] = int(change == "dead")
+                body[722] = int(change == "mask")
+                order = bytes.fromhex("114207ec20bf9d0125")
+                goal = struct.unpack_from(">ff", order, 1)
+                if change == "slot":
+                    order = bytes([18]) + order[1:]
+                if change == "goal":
+                    order = order[:-1] + bytes([order[-1] ^ 1])
+                if change == "padding":
+                    order += bytes(4) + b"\1"
+                rows = [(1, 180., 0x03F3, bytes(body)), (1, 180., 0x03F8, order),
+                        (1, 180., 0x042B, struct.pack(">I4B", 1501, 1 + (change == "viewer"), 1,
+                                                      0 if change == "hidden" else 5, 0)),
+                        (1 + (change == "chunk"), 180., 0x042B,
+                         struct.pack(">I4B", 1501 + (change == "ally"), 2, 1, 15, 0))]
+                if change == "dismissed":
+                    rows.insert(1, (1, 180., 0x0470, bytes(1)))
+                ev = wire.AralEvidence([AralWireTests.scene], {})
+                ev.viewer_team, ev.checkpoint = 1, (1, 180.)
+                moves = [(180. if change == "time" else 178.85, 0x03F9 if change == "order" else 0x03F8, *goal)]
+                self.assertEqual(ev.restored_walk(rows, 0, moves), not change)
+
+
 class AralWireTests(unittest.TestCase):
     scene = (0, 0., 0x046F, b"*GameMode_Aral_Casual*".ljust(69, b"\0"))
 
