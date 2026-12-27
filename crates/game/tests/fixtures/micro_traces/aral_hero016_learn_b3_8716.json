@@ -1,0 +1,44 @@
+{
+  "id": "aral_hero016_learn_b3_8716",
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    8716,
+    8716
+  ],
+  "mode": "aral",
+  "subject_hero": "Hero016",
+  "viewer": "teammate",
+  "level": 5,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "prior_ranks": [
+      2,
+      2,
+      0
+    ]
+  },
+  "action": {
+    "kind": "learn_ability",
+    "slot": 1
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionGrantAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "ability_grant",
+        "slot": 1
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

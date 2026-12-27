@@ -1,0 +1,44 @@
+{
+  "id": "aral_inara_learn_a4_16252",
+  "source_capture": "20260403_213752_b98d3255.jsonl",
+  "source_lines": [
+    16252,
+    16252
+  ],
+  "mode": "aral",
+  "subject_hero": "Inara",
+  "viewer": "enemy",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "prior_ranks": [
+      3,
+      1,
+      1
+    ]
+  },
+  "action": {
+    "kind": "learn_ability",
+    "slot": 0
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionGrantAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "ability_grant",
+        "slot": 0
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

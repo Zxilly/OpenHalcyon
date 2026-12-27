@@ -18,7 +18,9 @@ use halcyon_protocol::{
     PlayPointAbilityBody, PlayTargetAbilityBody, ProjectileAction, RequestPointAbilityBody,
     RequestTargetAbilityBody, ResourceChange, TalentSelection, VisibilityBody, ZoneAction,
 };
-use halcyon_sim::{AbilitySlot, BasicItem, CastTarget, Command, Event, Kind, Position, TICK_HZ};
+use halcyon_sim::{
+    AbilitySlot, BasicItem, CastTarget, Command, Event, Kind, NativeItemStat, Position, TICK_HZ,
+};
 use serde::{Deserialize, Deserializer, de::Error as _};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -459,6 +461,10 @@ enum MicroAction {
     KillTankMinion,
     KillRangedMinion,
     KillSiegeMinion,
+    /// ARAL opening purchases, one command per tick in capture order.
+    OpeningRanks {
+        slots: [u8; 4],
+    },
     /// The subject learns or upgrades an ability slot (`0x043A`).
     LearnAbility {
         slot: u8,
@@ -4220,7 +4226,10 @@ impl Replay {
             | MicroAction::KillSiegeMinion => {
                 self.kill_lane_minion(fixture.pre_state.target_hp.unwrap_or(1.))
             }
-            MicroAction::LearnAbility { slot } => self.command(Command::Learn(ability_slot(slot))),
+            MicroAction::OpeningRanks { slots: [slot, ..] }
+            | MicroAction::LearnAbility { slot } => {
+                self.command(Command::Learn(ability_slot(slot)))
+            }
             MicroAction::FlaskAbsorbHits { hits } => self.flask_absorb_hits(hits),
             MicroAction::CastStunOnAttackingTarget { slot, x, z } => {
                 self.cast_stun_on_attacking_target(slot, x, z)
@@ -4862,7 +4871,9 @@ fn run_action(fixture: &MicroTraceFixture) -> (Replay, usize) {
     replay.prepare(fixture);
     let start = replay.act(fixture);
     for tick in 1..fixture.step_ticks {
-        if let MicroAction::FishFoodInterrupt {
+        if let MicroAction::OpeningRanks { slots } = fixture.action {
+            replay.command(Command::Learn(ability_slot(slots[tick as usize])));
+        } else if let MicroAction::FishFoodInterrupt {
             destination: [x, y],
             ..
         } = fixture.action
@@ -14262,19 +14273,80 @@ async fn micro_trace_aral_blackfeather_elusiveness_17558() {
     assert_trace_group("aral_blackfeather_elusiveness_17558");
 }
 
+fn assert_skill_spend(id: &str) {
+    let fixture = load(id);
+    let (mut replay, start) = run_action(&fixture);
+    let packets = replay.packets_since(start);
+    check(&fixture, &packets).unwrap();
+    let slots = match &fixture.action {
+        MicroAction::OpeningRanks { slots } => slots.as_slice(),
+        MicroAction::LearnAbility { slot } => std::slice::from_ref(slot),
+        _ => unreachable!(),
+    };
+    let mut ranks = fixture.pre_state.prior_ranks.unwrap_or_default();
+    // Check both the recording viewer's stream and the caster's individual
+    // command replies. Repeated grants of one operand must occupy distinct ticks.
+    let actor = u32::from(wire_id(replay.subject));
+    let grants: Vec<_> = packets
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.actor == ActorRoleOnWire::Subject && p.opcode == Opcode::GrantAbility)
+        .collect();
+    assert_eq!(grants.len(), slots.len());
+    let commands = &replay.client.history[start..];
+    assert_eq!(commands.len(), slots.len());
+    for (index, (&slot, (_, batch))) in slots.iter().zip(commands).enumerate() {
+        let (at, grant) = grants[index];
+        let expected = fixture.expected_sequence[index];
+        assert!(expected.accepts(*grant), "{id}: {grant:?}");
+        let PacketConstraint::AbilityGrant { slot: operand } = expected.matcher else {
+            unreachable!()
+        };
+        let replies: Vec<_> = batch
+            .iter()
+            .filter(|m| m.is(Opcode::GrantAbility) && word(&m.body, 0) == Some(actor))
+            .collect();
+        assert_eq!(replies, [&Message::ability_learned(actor, operand)]);
+        if fixture.subject_hero == "Lyra" && slot == 2 {
+            assert!(fixture.expected_sequence[index + 1].accepts(packets[at + 1]));
+            let passive = AttributeChange {
+                actor,
+                source: u32::MAX,
+                value: 0.5,
+                index: NativeItemStat::AttackRange.wire_index(),
+                layer: 1,
+                set_mode: 0,
+            }
+            .message();
+            let i = batch.iter().position(|m| m == replies[0]).unwrap();
+            assert_eq!(batch[i + 1], passive);
+        }
+        ranks[usize::from(slot)] += 1;
+    }
+    let room = replay.client.room.lock().unwrap();
+    let e = &room.world.entities;
+    let seat = replay.subject_seat;
+    assert_eq!(e.level(seat), fixture.level);
+    assert_eq!(e.ability_ranks(seat), ranks);
+    assert_eq!(
+        e.skill_points(seat),
+        fixture.level - ranks.iter().sum::<u8>()
+    );
+}
+
+macro_rules! traces {
+    ($check:ident, $($name:ident),+ $(,)?) => {
+        $(
+            #[tokio::test]
+            async fn $name() {
+                $check(stringify!($name));
+            }
+        )+
+    };
+}
+
 mod lane_income {
     use super::*;
-
-    macro_rules! traces {
-        ($check:ident, $($name:ident),+ $(,)?) => {
-            $(
-                #[tokio::test]
-                async fn $name() {
-                    $check(stringify!($name));
-                }
-            )+
-        };
-    }
 
     traces!(
         assert_trace_group,
@@ -14385,5 +14457,177 @@ mod lane_income {
         aral_gwen_ranged_split_19340,
         aral_ylva_lead_split_19757,
         aral_gwen_tank_split_20498,
+    );
+}
+
+mod skill_purchases {
+    use super::*;
+
+    traces!(
+        assert_skill_spend,
+        rise_solo_inara_learn_a1_5924,
+        rise_solo_ardan_learn_a1_5920,
+        rise_solo_tony_learn_a1_5915,
+        rise_solo_tony_learn_a2_22344,
+        rise_solo_varya_learn_a1_5911,
+        rise_solo_skye_learn_b1_5908,
+        rise_solo_alpha_learn_b1_5907,
+        rise_solo_alpha_learn_b2_33016,
+        rise_solo_idris_learn_a1_5902,
+        rise_solo_baron_learn_a1_5899,
+        aral_idris_opening_ranks_4836,
+        aral_idris_learn_a2_12722,
+        aral_idris_learn_b4_28313,
+        aral_idris_learn_b5_40196,
+        aral_idris_learn_c2_46282,
+        aral_idris_learn_a3_62190,
+        aral_idris_learn_a4_78488,
+        aral_idris_learn_c3_81397,
+        aral_alpha_opening_ranks_4285,
+        aral_alpha_learn_a2_12087,
+        aral_alpha_learn_c1_25122,
+        aral_alpha_learn_b4_37585,
+        aral_alpha_learn_a3_43068,
+        aral_alpha_learn_b5_56506,
+        aral_alpha_learn_c2_63582,
+        aral_alpha_learn_a4_75856,
+        aral_alpha_learn_a5_83498,
+        aral_lyra_opening_ranks_4452,
+        aral_lyra_learn_b4_31536,
+        aral_lyra_learn_b5_44931,
+        aral_lyra_learn_c2_56504,
+        aral_lyra_learn_a3_67554,
+        aral_lyra_learn_a4_77390,
+        aral_lyra_learn_c3_91696,
+        aral_varya_opening_ranks_3813,
+        aral_varya_learn_b2_18710,
+        aral_varya_learn_a4_32458,
+        aral_varya_learn_a5_48851,
+        aral_varya_learn_c2_63991,
+        aral_varya_learn_b3_69020,
+        aral_varya_learn_b4_83544,
+        aral_varya_learn_c3_93032,
+        aral_lance_opening_ranks_4594,
+        aral_lance_learn_a2_13150,
+        aral_lance_learn_c1_30918,
+        aral_lance_learn_b5_41376,
+        aral_lance_learn_a3_49400,
+        aral_lance_learn_c2_62176,
+        aral_lance_learn_a4_77146,
+        aral_lance_learn_a5_91480,
+        aral_caine_opening_ranks_3224,
+        aral_celeste_opening_ranks_2592,
+        aral_celeste_learn_b2_11130,
+        aral_celeste_learn_a4_24878,
+        aral_celeste_learn_a5_31786,
+        aral_celeste_learn_c2_38509,
+        aral_ylva_opening_ranks_2530,
+        aral_ylva_learn_c1_21388,
+        aral_ylva_learn_a5_36282,
+        aral_amael_opening_ranks_3268,
+        aral_amael_learn_b2_10595,
+        aral_amael_learn_a4_25109,
+        aral_amael_learn_a5_32880,
+        aral_reim_opening_ranks_2867,
+        aral_reim_learn_a4_22671,
+        aral_reim_learn_a5_29559,
+        aral_reim_learn_c2_36369,
+        aral_reim_learn_b3_44339,
+        aral_amael_opening_ranks_5129,
+        aral_amael_learn_c1_18892,
+        aral_amael_learn_a4_19063,
+        aral_amael_learn_b2_23977,
+        aral_lance_opening_ranks_2914,
+        aral_lance_learn_b2_8442,
+        aral_lance_learn_a4_21381,
+        aral_inara_opening_ranks_4071,
+        aral_inara_learn_a4_16252,
+        aral_glaive_learn_a4_23494,
+        aral_ringo_opening_ranks_2783,
+        aral_ringo_learn_a2_8532,
+        aral_ringo_learn_c1_15436,
+        aral_ringo_learn_b4_22167,
+        aral_ardan_opening_ranks_1836,
+        aral_ardan_learn_b4_24949,
+        aral_ardan_learn_b5_32496,
+        aral_ardan_learn_c2_42546,
+        aral_ardan_learn_c3_65631,
+        aral_hero016_opening_ranks_2090,
+        aral_hero016_learn_b3_8716,
+        aral_hero016_learn_b4_22399,
+        aral_hero016_learn_a3_46100,
+        aral_hero016_learn_a4_53008,
+        aral_lorelai_opening_ranks_4984,
+        aral_lorelai_learn_b3_12058,
+        aral_ringo_opening_ranks_1969,
+        aral_ringo_learn_b2_8596,
+        aral_ringo_learn_a4_21524,
+        aral_ringo_learn_b3_31147,
+        aral_ringo_learn_c2_39544,
+        aral_ringo_learn_a5_47123,
+        aral_ringo_learn_b4_56673,
+        aral_karas_opening_ranks_4347,
+        aral_karas_learn_b3_8795,
+        aral_karas_learn_b4_25382,
+        aral_karas_learn_b5_33514,
+        aral_karas_learn_c2_41978,
+        aral_karas_learn_a3_47767,
+        aral_karas_learn_a4_58302,
+        aral_karas_learn_c3_61332,
+        aral_blackfeather_opening_ranks_2850,
+        aral_blackfeather_learn_b2_13608,
+        aral_blackfeather_learn_a4_30993,
+        aral_blackfeather_learn_a5_41885,
+        aral_blackfeather_learn_c2_58293,
+        aral_blackfeather_learn_b3_82729,
+        aral_baptiste_opening_ranks_3661,
+        aral_baptiste_learn_a3_9287,
+        aral_baptiste_learn_a4_21200,
+        aral_hero009_opening_ranks_6457,
+        aral_hero009_learn_a3_13984,
+        aral_magnus_opening_ranks_3236,
+        aral_vox_opening_ranks_3463,
+        aral_vox_learn_a2_9939,
+        aral_vox_learn_b4_20555,
+        aral_saw_opening_ranks_2423,
+        aral_hero010_opening_ranks_1721,
+        aral_hero010_learn_a4_25274,
+        aral_hero010_learn_a5_31753,
+        aral_hero010_learn_b3_42156,
+        aral_hero010_learn_b4_51896,
+        aral_varya_opening_ranks_4899,
+        aral_varya_learn_b2_9229,
+        aral_varya_learn_a4_30172,
+        aral_varya_learn_a5_42745,
+        aral_varya_learn_b3_53376,
+        aral_caine_opening_ranks_2266,
+        aral_caine_learn_b3_21460,
+        aral_caine_learn_b5_51595,
+        aral_yates_opening_ranks_2317,
+        aral_yates_learn_c1_23096,
+        aral_ylva_opening_ranks_1545,
+        aral_ylva_learn_a4_24641,
+        aral_ylva_learn_b4_46232,
+        aral_blackfeather_opening_ranks_3838,
+        aral_blackfeather_learn_b4_26056,
+        aral_blackfeather_learn_b5_34750,
+        aral_blackfeather_learn_c2_40973,
+        aral_skye_opening_ranks_5700,
+        aral_skye_learn_b2_9542,
+        aral_skye_learn_a4_27251,
+        aral_skye_learn_a5_35604,
+        aral_gwen_opening_ranks_4666,
+        aral_gwen_learn_b2_10691,
+        aral_gwen_learn_c1_19441,
+        aral_gwen_learn_a4_27143,
+        aral_gwen_learn_a5_40972,
+        aral_ylva_opening_ranks_4266,
+        aral_ylva_learn_c1_18355,
+        aral_ylva_learn_b4_25954,
+        aral_ylva_learn_b5_37295,
+        aral_idris_opening_ranks_3207,
+        aral_idris_learn_a2_23481,
+        aral_idris_learn_c1_23801,
+        aral_idris_learn_b4_31201,
     );
 }

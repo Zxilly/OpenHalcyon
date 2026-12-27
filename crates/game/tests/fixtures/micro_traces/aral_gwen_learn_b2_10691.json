@@ -1,0 +1,44 @@
+{
+  "id": "aral_gwen_learn_b2_10691",
+  "source_capture": "20260404_200352_2f7085e8/packets.bin",
+  "source_lines": [
+    10691,
+    10691
+  ],
+  "mode": "aral",
+  "subject_hero": "Gwen",
+  "viewer": "enemy",
+  "level": 5,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "prior_ranks": [
+      3,
+      1,
+      0
+    ]
+  },
+  "action": {
+    "kind": "learn_ability",
+    "slot": 1
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionGrantAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "ability_grant",
+        "slot": 2
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

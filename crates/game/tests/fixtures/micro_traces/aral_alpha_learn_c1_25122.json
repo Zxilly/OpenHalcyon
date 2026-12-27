@@ -1,0 +1,44 @@
+{
+  "id": "aral_alpha_learn_c1_25122",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    25122,
+    25122
+  ],
+  "mode": "aral",
+  "subject_hero": "Alpha",
+  "viewer": "teammate",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "prior_ranks": [
+      2,
+      3,
+      0
+    ]
+  },
+  "action": {
+    "kind": "learn_ability",
+    "slot": 2
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionGrantAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "ability_grant",
+        "slot": 2
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

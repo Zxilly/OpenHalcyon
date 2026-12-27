@@ -3,7 +3,7 @@
   "source_capture": "20260404_195042_36d93919/packets.bin",
   "source_lines": [
     20951,
-    20954
+    20955
   ],
   "mode": "aral",
   "subject_hero": "SAW",
@@ -85,6 +85,16 @@
       },
       "duration_bits": 16486,
       "capture_instance": 9134
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 448
+      },
+      "duration_bits": 16896,
+      "capture_instance": 9135
     }
   ],
   "forbidden_opcodes": []

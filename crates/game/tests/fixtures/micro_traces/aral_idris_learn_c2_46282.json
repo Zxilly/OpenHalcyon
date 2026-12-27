@@ -1,0 +1,44 @@
+{
+  "id": "aral_idris_learn_c2_46282",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    46282,
+    46282
+  ],
+  "mode": "aral",
+  "subject_hero": "Idris",
+  "viewer": "teammate",
+  "level": 9,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "prior_ranks": [
+      2,
+      5,
+      1
+    ]
+  },
+  "action": {
+    "kind": "learn_ability",
+    "slot": 2
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionGrantAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "ability_grant",
+        "slot": 4
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

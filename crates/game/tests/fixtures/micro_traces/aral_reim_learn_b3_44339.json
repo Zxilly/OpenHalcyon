@@ -1,0 +1,44 @@
+{
+  "id": "aral_reim_learn_b3_44339",
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    44339,
+    44339
+  ],
+  "mode": "aral",
+  "subject_hero": "Reim",
+  "viewer": "teammate",
+  "level": 10,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "prior_ranks": [
+      5,
+      2,
+      2
+    ]
+  },
+  "action": {
+    "kind": "learn_ability",
+    "slot": 1
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionGrantAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "ability_grant",
+        "slot": 1
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

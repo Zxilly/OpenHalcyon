@@ -1,0 +1,44 @@
+{
+  "id": "aral_celeste_learn_c2_38509",
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    38509,
+    38509
+  ],
+  "mode": "aral",
+  "subject_hero": "Celeste",
+  "viewer": "enemy",
+  "level": 9,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "prior_ranks": [
+      5,
+      2,
+      1
+    ]
+  },
+  "action": {
+    "kind": "learn_ability",
+    "slot": 2
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionGrantAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "ability_grant",
+        "slot": 2
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}
