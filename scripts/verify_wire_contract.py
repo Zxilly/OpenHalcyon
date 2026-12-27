@@ -1828,7 +1828,40 @@ class SkyeVolleys:
         tick = simulation_tick(t)
         return tick is not None and start < tick <= end and (tick - start) % self.PULSE_TICKS == 0
 
-    def spellfire_tail(self, rows, i, source, target, death):
+    def blitz_barrage_wound(self, rows, j, start, death):
+        # Kindred 29/608, ARAL 08 #7414. Blitz declares the wound on
+        # Forward Barrage before the field activates. Require the same
+        # victim, crystal impact and hit marker in that exact delivery.
+        ci, t, _, body = rows[j]
+        step = simulation_tick(t)
+        if (step is None or not start - self.ACTIVATE_TICKS <= step < start
+                or t >= death or j + 2 >= len(rows)):
+            return False
+        hit, marker = rows[j+1:j+3]
+        if (hit[:3] != (ci, t, OP_HEALTH_IMPACT) or marker[:3] != (ci, t, OP_APPLY_BUFF_COMPACT)
+                or not zero_padded(hit[3], BARRAGE_DAMAGE.size)):
+            return False
+        wound, barrage = aral_grant(body), aral_grant(marker[3])
+        return (wound and barrage and body[:8] == hit[3][:8] == marker[3][:8]
+                and wound[2] == 0x4200 and wound[4] == self.MORTAL_WOUND
+                and 0 < wound[3] != barrage[3] > 0
+                and barrage[2] == FORWARD_BARRAGE_HIT_DURATION and barrage[4] == FORWARD_BARRAGE_HIT
+                and hit[3][12:16] == struct.pack(">HBB", CRYSTAL_IMPACT_WORD, 1, 0)
+                and -math.inf < struct.unpack_from(">f", hit[3], 8)[0] < 0)
+
+    def volley_contact(self, rows, j, source, target, death):
+        ci, t, _, body = rows[j]
+        if j < 2 or t <= death or not self.lingers(source, t, body):
+            return False
+        mark, slow = rows[j-2:j]
+        if mark[:3] != slow[:3] or mark[:3] != (ci, t, OP_APPLY_BUFF_COMPACT):
+            return False
+        m, s = aral_grant(mark[3]), aral_grant(slow[3])
+        return (-math.inf < struct.unpack_from(">f", body, 8)[0] < 0 and m and s
+                and m[:3] == s[:3] == (target, source, 0x2e66)
+                and 0 < m[3] != s[3] > 0 and (m[4], s[4]) == (self.VOLLEY_HIT, 35))
+
+    def spellfire_tail(self, rows, i, source, target, death, *, blitz=False):
         # Mortal Wounds 07 #51114.. and 04 #74576..75352 establish six
         # half-second payments. Fold uses standard crystal item impacts,
         # not ARAL's word 16. Require the owned zone, its final 618/35
@@ -1843,7 +1876,13 @@ class SkyeVolleys:
                 or (tick - end) % self.BURN_STEP):
             return False
         due = tick
-        contact = wound = False
+        final_volley = None
+        wound = False
+        # Blitz can refresh an existing wound without redeclaring 29.
+        # In addition to the entire tail, prove the same burn was already
+        # ticking from an earlier post-death volley contact (Kindred 613,
+        # 618). Require two identical payments before the final refresh.
+        prior = []
         for j in range(i, -1, -1):
             chunk, t, op, b = rows[j]
             if chunk != ci:
@@ -1851,7 +1890,8 @@ class SkyeVolleys:
             if (op == OP_HERO_SPAWN and len(b) >= HERO_ITEM_COUNT_OFFSET + HERO_ITEM_TABLE.size
                     and aral_actor(b[HERO_ACTOR_OFFSET:]) == source):
                 count, *items = HERO_ITEM_TABLE.unpack_from(b, HERO_ITEM_COUNT_OFFSET)
-                return (contact and wound and due == end and t < death
+                return (final_volley is not None and wound and due == end and t < death
+                        and (not blitz or len(prior) == 3)
                         and 0 < count <= len(items) and self.SPELLFIRE in items[:count])
             if op == OP_CONSUME_ITEM and aral_actor(b) == source:
                 return False
@@ -1864,16 +1904,23 @@ class SkyeVolleys:
                 if step != due or b != hit:
                     return False
                 due -= self.BURN_STEP
-            elif op == OP_HEALTH_IMPACT and step == end and j >= 2:
-                mark, slow = rows[j-2:j]
-                if mark[:3] != slow[:3] or mark[:3] != (ci, t, OP_APPLY_BUFF_COMPACT):
+            elif op == OP_HEALTH_IMPACT and step == end:
+                if final_volley is not None or not self.volley_contact(rows, j, source, target, death):
                     return False
-                m, s = aral_grant(mark[3]), aral_grant(slow[3])
-                contact = (t > death and self.lingers(source, t, b)
-                           and -math.inf < struct.unpack_from(">f", b, 8)[0] < 0 and m and s
-                           and m[:3] == s[:3] == (target, source, 0x2e66)
-                           and 0 < m[3] != s[3] > 0 and (m[4], s[4]) == (self.VOLLEY_HIT, 35))
-            elif (op == OP_APPLY_BUFF_COMPACT and start < step <= end and t > death
+                final_volley = b
+            elif blitz and op == OP_HEALTH_IMPACT and death < t and step < end and len(prior) < 3:
+                if final_volley is None or (prior and step != prior[-1] - self.BURN_STEP):
+                    return False
+                if len(prior) < 2:
+                    if b != hit or (not prior and end - step >= self.BURN_STEP):
+                        return False
+                elif b != final_volley or not self.volley_contact(rows, j, source, target, death):
+                    return False
+                prior.append(step)
+            elif blitz and op == OP_APPLY_BUFF_COMPACT:
+                if self.blitz_barrage_wound(rows, j, start, death):
+                    wound = True
+            elif (not blitz and op == OP_APPLY_BUFF_COMPACT and start < step <= end and t > death
                   and end - step < self.BURN_PULSES * self.BURN_STEP
                   and (grant := aral_grant(b)) and grant[4] == self.MORTAL_WOUND
                   and grant[2] == 0x4200 and grant[3] and j >= 2):
@@ -7618,7 +7665,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                         and not child_hit and not burns.lingers(src, tgt, t, body)
                         and not adagio_fires.lingers(src, tgt, t, body)
                         and not volleys.lingers(src, t, body)
-                        and not (fold and volleys.spellfire_tail(records, record_index, src, tgt, hero_dead_since[src]))):
+                        and not ((fold or standard_blitz) and volleys.spellfire_tail(
+                            records, record_index, src, tgt, hero_dead_since[src], blitz=standard_blitz))):
                     dead_hero_impacts.append({
                         "actor": src,
                         "hero": hero_meta[src]["name"],

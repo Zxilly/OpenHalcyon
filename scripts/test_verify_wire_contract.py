@@ -2232,6 +2232,51 @@ class ForcedMinionTests(unittest.TestCase):
 
 
 class SkyeVolleyTests(unittest.TestCase):
+    def test_blitz_spellfire_refresh_requires_barrage_and_both_burn_sequences(self):
+        # Blitz f6fa7ff7 #795..797, #1429..1431, #1579..1581 (chunk 26).
+        # Retail ARAL 08 #7414 identifies the Barrage marker. Mortal Wounds
+        # 07 #51114..15 and 04 #74576..75352 establish the wound and cadence.
+        for change in ("", "mode", "item", "sale", "owner", "zone", "wound", "marker",
+                       "barrage", "victim", "prior", "prior_mark", "missing", "interval", "refresh",
+                       "slow", "gap", "amount", "word", "late", "seventh"):
+            caster = bytearray(hero(265, 1505, 2, 22))
+            struct.pack_into(">II", caster, 350, 1, 521 if change == "item" else 522)
+            grant, hit = AralWireTests.grant, AralWireTests.hit
+            burn = hit(1500, 1505, -21.66652, 5)
+            rows = [
+                (260., 0x3f3, caster), (260., 0x3f3, hero(275, 1500, 1, 17)),
+                (261.75, 0x416, struct.pack(">I3fB", 1505, 1., 0., 2., 4)),
+                (261.75, 0x3f2, AralWireTests.spawn(384, 1500 if change == "owner" else 1505)),
+                (262.35, 0x43e, grant(1500, 1505, 28 if change == "wound" else 29, 3., 1)),
+                (262.35, 0x41e, hit(1500, 1505, 59.54 if change == "barrage" else -59.54)),
+                (262.35, 0x43e, grant(1501 if change == "victim" else 1500, 1505,
+                                       607 if change == "marker" else 608, .2, 2)),
+                (262.95, 0x43e, grant(4000, 1505, 615 if change == "zone" else 613, 4., 3)),
+                (265.25, 0x430, struct.pack(">II6x", 1505, 1500)),
+                (265.65, 0x43e, grant(1500, 1505, 619 if change == "prior_mark" else 618, .1, 6)),
+                (265.65, 0x43e, grant(1500, 1505, 35, .1, 7)),
+                (265.65, 0x41e, hit(1500, 1505, -33.15, 395 if change == "prior" else 394)),
+            ]
+            if change != "missing":
+                rows.append((266.1 if change == "interval" else 266.15, 0x41e, burn))
+            rows.extend([
+                (266.65, 0x41e, burn),
+                (266.95, 0x43e, grant(1500, 1505, 617 if change == "refresh" else 618, .1, 4)),
+                (266.95, 0x43e, grant(1500, 1505, 35, .2 if change == "slow" else .1, 5)),
+                (266.95, 0x41e, hit(1500, 1505, -33.15, 394)),
+            ])
+            if change == "sale":
+                rows.append((267., 0x44b, struct.pack(">IIH", 1505, 1, 1)))
+            for j in range(1, 8 if change == "seventh" else 7):
+                if change == "gap" and j == 2:
+                    continue
+                t = 266.95 + .5 * j + (.05 if change == "late" and j == 6 else 0.)
+                rows.append((t, 0x41e, hit(1500, 1505, -21. if change == "amount" and j == 6
+                                           else -21.66652, 10 if change == "word" else 5)))
+            mode = "standard_bots_solo" if change == "mode" else "blitz_bots_solo"
+            result = replay_chunks(b"".join(frame(*r) for r in rows), source="manifest:" + mode)
+            self.assertEqual(result["checks"]["no_dead_hero_actions"]["pass"], not change, change)
+
     def test_fold_spellfire_needs_the_entire_pulse_prefix_after_the_last_volley(self):
         # Fold fb73eff7, 962.65..969.35. Compare the payment cadence with
         # mortal_wounds.tsv 07 #51114 and the Kindred 615/618 definitions.
