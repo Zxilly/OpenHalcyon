@@ -362,6 +362,28 @@ fn aral_lance_wall_spends_only_stamina_before_the_windup() {
 }
 
 #[test]
+fn gift_of_fire_contacts_include_only_applied_outer_burns() {
+    for (x, expected) in [(4.44, true), (5.1, false)] {
+        let mut w = aral("Adagio");
+        w.entities.set_position(1, Position { x, y: 4. });
+        w.entities.set_ability_ranks(0, [5, 1, 1]);
+        w.command(
+            1,
+            Command::Cast {
+                slot: A,
+                target: SelfCast,
+            },
+        )
+        .unwrap();
+        assert!(w.arcane_fire_contacts().is_empty());
+        for _ in 0..crate::TICK_HZ {
+            w.step();
+        }
+        assert_eq!(w.arcane_fire_contacts().contains(&(1, 2)), expected);
+    }
+}
+
+#[test]
 fn verse_reserves_on_start_and_cancel_clears_only_protection() {
     let mut w = aral("Adagio");
     let plan = w.preview_cast(1, C, SelfCast).unwrap();

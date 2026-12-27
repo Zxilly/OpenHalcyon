@@ -578,6 +578,23 @@ struct Rules {
     cooldown_seconds: f32,
 }
 impl Room<'_> {
+    /// Active native Arcane Fire contacts (caster, victim) for replication.
+    /// Use the applied pulses, which already account for terrain and immunity.
+    pub fn arcane_fire_contacts(&self) -> Vec<(u32, u32)> {
+        let heroes = || self.entities.iter().take_while(|e| e.kind == Kind::Hero);
+        let mut contacts = Vec::new();
+        for caster in
+            heroes().filter(|e| e.type_id == halcyon_data::EntityTemplate::Adagio.as_raw())
+        {
+            for hero in heroes() {
+                if hero.team != caster.team && self.has_arcane_fire(hero.id, caster.id) {
+                    contacts.push((caster.id, hero.id));
+                }
+            }
+        }
+        contacts
+    }
+
     /// Merciless Pursuit's movement window is independent of the armed hit.
     pub fn pursuit_speed(&self, actor: u32) -> Option<f32> {
         let index = self.index(actor)?;

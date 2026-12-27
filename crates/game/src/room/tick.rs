@@ -38,16 +38,24 @@ fn fold_soul_meter(id: u32) -> crate::Message {
 fn coalesce_field_reveal(frame: &mut crate::replication::SeatTickFrame) {
     use halcyon_protocol::{BuffDefinition, Fields, Opcode};
     let pulse = |message: &crate::Message| {
-        if message.is(Opcode::ApplyBuffCompact)
-            && let Ok(Fields::BuffApplication(grant)) = message.fields()
-            && matches!(
-                BuffDefinition::from_raw(grant.prefix.definition),
-                Some(BuffDefinition::FlickerBSlow | BuffDefinition::Slow)
-            )
-        {
-            return Some(grant.prefix);
+        if !message.is(Opcode::ApplyBuffCompact) {
+            return None;
         }
-        None
+        let Fields::BuffApplication(grant) = message.fields().ok()? else {
+            return None;
+        };
+        let prefix = grant.prefix;
+        match BuffDefinition::from_raw(prefix.definition)? {
+            BuffDefinition::FlickerBSlow | BuffDefinition::Slow => Some(prefix),
+            // Lorelai's pool refreshes both self effects on the same step.
+            BuffDefinition::LorelaiWaterSourceEmpowered
+            | BuffDefinition::TalentBonusDamageAttackSpeed
+                if prefix.target == prefix.source =>
+            {
+                Some(prefix)
+            }
+            _ => None,
+        }
     };
     frame.phase1_declare_aoi.retain(|message| {
         let Some(reveal) = pulse(message) else {
@@ -75,6 +83,90 @@ fn coalesce_field_reveal(frame: &mut crate::replication::SeatTickFrame) {
         }
         true
     });
+}
+
+/// The legacy cast visual covers only the inner radius of Gift of Fire.
+/// Project newly applied native burns through the ordinary witness filters
+/// without changing the combat event stream or the simulation replay digest.
+fn aral_fire_contacts<'a>(
+    world: &halcyon_sim::World,
+    before: Option<Vec<(u32, u32)>>,
+    events: &'a [Event],
+) -> std::borrow::Cow<'a, [Event]> {
+    use halcyon_data::{AbilityParameter, AbilitySlot, EntityTemplate, GameData};
+    use halcyon_sim::{ActiveSimBuff, SimBuffKind};
+    let mut projected = std::borrow::Cow::Borrowed(events);
+    let Some(before) = before else {
+        return projected;
+    };
+    for event in events {
+        let Event::Combat(CombatEvent::Cast {
+            source,
+            slot: halcyon_sim::AbilitySlot::A,
+            ..
+        }) = *event
+        else {
+            continue;
+        };
+        let Some(index) = world.entities.gameplay_index(source) else {
+            continue;
+        };
+        if world.entities[index].type_id != EntityTemplate::Adagio.as_raw() {
+            continue;
+        }
+        let rank = world.entities.ability_ranks(index)[AbilitySlot::A.ordinal()];
+        let Some(&seconds) = GameData::builtin()
+            .ability_ranks_for_slot(
+                EntityTemplate::Adagio,
+                AbilitySlot::A,
+                AbilityParameter::ArcaneFireDuration.as_str(),
+            )
+            .and_then(|ranks| ranks.get(usize::from(rank.checked_sub(1)?)))
+        else {
+            continue;
+        };
+        for (caster, target) in world.arcane_fire_contacts() {
+            if caster == source && !before.contains(&(source, target)) {
+                projected
+                    .to_mut()
+                    .push(Event::Combat(CombatEvent::BuffApplied {
+                        projectile: None,
+                        buff: ActiveSimBuff {
+                            source,
+                            target,
+                            kind: SimBuffKind::AdagioArcaneFire,
+                            // The projection allocates a fresh wire instance.
+                            instance: 0,
+                            remaining_seconds: seconds,
+                            stacks: 1,
+                        },
+                    }));
+            }
+        }
+    }
+    projected
+}
+
+/// The cast visual can include a hero who also received the ranked burn.
+/// Keep the later simulation grant and its handle, once per caster and target.
+fn coalesce_arcane_fire<'a>(batches: impl IntoIterator<Item = &'a mut Vec<crate::Message>>) {
+    use halcyon_protocol::{BuffDefinition, Fields, Opcode};
+    let mut seen = Vec::new();
+    for batch in batches {
+        for i in (0..batch.len()).rev() {
+            if batch[i].is(Opcode::ApplyBuffCompact)
+                && let Ok(Fields::BuffApplication(grant)) = batch[i].fields()
+                && grant.prefix.definition == BuffDefinition::AdagioArcaneFire.as_raw()
+            {
+                let key = (grant.prefix.source, grant.prefix.target);
+                if seen.contains(&key) {
+                    batch.remove(i);
+                } else {
+                    seen.push(key);
+                }
+            }
+        }
+    }
 }
 
 /// An existing oil pool becomes a damage source on ignition. Publish its
@@ -383,6 +475,7 @@ impl Room {
                 self, 0, next_tick,
             ));
         }
+        let previous_fires = legacy.then(|| self.world.arcane_fire_contacts());
         self.world.set_external_bot_driver(true);
         self.drive_virtual_bot_players(diagnostics.as_deref_mut(), &mut virtual_events);
         let mut events = match diagnostics {
@@ -445,7 +538,8 @@ impl Room {
         let attack_parities = self.next_attack_parities(&events);
         let attack_reveals = self.next_attack_reveals(&events);
         let announcements = self.aral_announcements.prepare(&self.world, &events);
-        let contacts = abilities::hero_wire::contacts::Plan::prepare(self, &events);
+        let projected = aral_fire_contacts(&self.world, previous_fires, &events);
+        let contacts = abilities::hero_wire::contacts::Plan::prepare(self, &projected);
         let releases =
             npc_attack::Releases::prepare(self, &contacts, &attack_parities, &attack_reveals);
         let observers = self.prepare_observers(&contacts, &releases, &announcements);
@@ -1300,6 +1394,21 @@ impl Room {
         ability_frames.place_solar_stops(seat_frames);
         ability_frames.place_dash_projectiles(seat_frames);
         ability_frames.place_alpha_charge_dashes(&self.world, seat_frames);
+        let fire = plan.is_some_and(|plan| {
+            plan.events().iter().any(|event| {
+                matches!(event, Event::Combat(CombatEvent::BuffApplied { buff, .. })
+                if buff.kind == halcyon_sim::SimBuffKind::AdagioArcaneFire)
+            })
+        });
+        if fire {
+            for seat in &mut *seat_frames {
+                coalesce_arcane_fire([
+                    &mut seat.phase5_cleanup_clock,
+                    &mut seat.phase4_impacts_health,
+                    &mut seat.phase3_cast_launch,
+                ]);
+            }
+        }
 
         // Coalesce all observer frames for this tick into one batch per observer.
         let has_observer_work = ability_frames.has_view_dependent_launches()
@@ -1387,6 +1496,9 @@ impl Room {
             }
             if live && let Some(plan) = plan {
                 aral::stun::retain_cancellations(plan, view, &mut batch);
+            }
+            if fire {
+                coalesce_arcane_fire([&mut batch]);
             }
             // Bare observers also need the exact child slot for later field updates.
             view.mirror.observe_child_lifecycle(&batch);
@@ -3453,6 +3565,44 @@ mod surrender_tail_tests {
             assert_eq!(frame.phase1_declare_aoi, other);
             assert_eq!(frame.phase5_cleanup_clock, expected);
         }
+    }
+
+    #[test]
+    fn arcane_fire_keeps_ranked_contacts_and_independent_sources() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use halcyon_protocol::BuffDefinition::AdagioArcaneFire;
+        let burn =
+            |source, target, id| apply_buff(target, source, id, AdagioArcaneFire, 7.).unwrap();
+        let mut casts = vec![burn(1501, 1503, 10), burn(1502, 1503, 11)];
+        let mut impacts = vec![burn(1501, 1503, 12), burn(1501, 1504, 13)];
+        coalesce_arcane_fire([&mut impacts, &mut casts]);
+        assert_eq!(casts, [burn(1502, 1503, 11)]);
+        assert_eq!(impacts, [burn(1501, 1503, 12), burn(1501, 1504, 13)]);
+    }
+
+    #[test]
+    fn blitz_lorelai_reveal_keeps_the_full_pool_pair_and_unrelated_grants() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use halcyon_protocol::BuffDefinition::{
+            LorelaiWaterSourceEmpowered, TalentBonusDamageAttackSpeed,
+        };
+        let mut frame = crate::replication::SeatTickFrame::default();
+        let grant = |source, id, def, seconds| apply_buff(1505, source, id, def, seconds).unwrap();
+        let other = grant(1504, 11375, TalentBonusDamageAttackSpeed, 0.1);
+        frame.phase1_declare_aoi = vec![
+            grant(1505, 11373, TalentBonusDamageAttackSpeed, 0.1),
+            grant(1505, 11374, LorelaiWaterSourceEmpowered, 0.1),
+            other.clone(),
+        ];
+        let full = vec![
+            grant(1505, 11374, LorelaiWaterSourceEmpowered, 0.15),
+            grant(1505, 11373, TalentBonusDamageAttackSpeed, 0.15),
+            grant(1504, 11375, TalentBonusDamageAttackSpeed, 0.15),
+        ];
+        frame.phase4_impacts_health = full.clone();
+        coalesce_field_reveal(&mut frame);
+        assert_eq!(frame.phase1_declare_aoi, [other]);
+        assert_eq!(frame.phase4_impacts_health, full);
     }
 
     #[tokio::test]

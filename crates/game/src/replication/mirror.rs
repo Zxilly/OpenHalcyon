@@ -3650,12 +3650,18 @@ impl ClientActorMirror {
                     && path.destination == mirrored.predicted_pos
                     && path.destination != destination
             });
-            // Rally's client-local boost can carry a point walk well past
-            // its published origin. Rebase once on the switch to pursuit.
-            let from_waypoint = mirrored
-                .active_move
-                .is_some_and(|path| path.target.is_none())
-                && mirrored.has_rally_speed(tick);
+            // A correction partway through a point walk can be the last
+            // public origin when pursuit takes over at the waypoint. Rebase
+            // once there, as for a walk accelerated by Rally.
+            let from_waypoint = mirrored.active_move.is_some_and(|path| {
+                path.target.is_none()
+                    && (mirrored.has_rally_speed(tick)
+                        || (mirrored.last_corr_tick.is_some_and(|last| last > path.tick)
+                            && path.destination != destination
+                            && (path.destination.x - mirrored.predicted_pos.x)
+                                .hypot(path.destination.y - mirrored.predicted_pos.y)
+                                <= path.speed / TICK_HZ as f32))
+            });
             mirrored.pursuit_restart = (target.is_some()
                 && (stalled
                     || from_waypoint
@@ -4276,6 +4282,19 @@ mod tests {
             mirror.record_move_issued(1, goal, Some(2), 4., 4);
             assert_eq!(mirror.get(1).unwrap().pursuit_restart, None);
         }
+    }
+
+    #[test]
+    fn pursuit_rebases_at_a_waypoint_after_a_mid_walk_correction() {
+        let (_, mut mirror) = blitz_hero(700., 1000., 0.);
+        let waypoint = Position { x: 17.06, y: 6.5 };
+        let goal = Position { x: 33., y: 5.7 };
+        mirror.record_move_issued(1, waypoint, None, 4.9, 1);
+        mirror.observe_sent(&Message::position(1500, 11.73, 6.05), 39);
+        mirror.record_move_issued(1, goal, Some(2), 4.9, 61);
+        assert_eq!(mirror.get(1).unwrap().pursuit_restart, Some(61));
+        mirror.record_move_issued(1, goal, Some(2), 4.9, 62);
+        assert_eq!(mirror.get(1).unwrap().pursuit_restart, None);
     }
 
     #[test]
