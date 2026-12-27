@@ -947,6 +947,52 @@ mod tests {
     }
 
     #[test]
+    fn warhawk_slow_on_leo_shares_one_generation_when_three_seats_regain_sight() {
+        // 1106a106 +0, 568.35..568.95. The wire duration 0x30cd is
+        // slightly longer than three ticks. Every replacement is at expiry.
+        const LEO: u32 = 1504;
+        const WARHAWK: u32 = 1505;
+        const CONTINUOUS: [u64; 3] = [1501, 1502, 1504];
+        let key = periodic_instance(BuffDefinition::Slow, 5);
+        let mut slow = application(LEO, key, BuffDefinition::Slow.as_raw(), 0x30cd);
+        slow.body[4..8].copy_from_slice(&WARHAWK.to_be_bytes());
+        let pulse = [reference(Opcode::CancelBuff, LEO, key), slow];
+        for first in [1500, 1501] {
+            let table = SharedWireBuffInstances::default();
+            let deliver = |seat, batch: &[Message]| {
+                wire(
+                    &table
+                        .reserve_for(Viewer::Peer(seat), batch)
+                        .rewritten(batch)
+                        .unwrap(),
+                )
+            };
+            table.set_tick(11367);
+            table.lock().next_wire_buff_instance = 22228;
+            for seat in CONTINUOUS {
+                assert_eq!(deliver(seat, &pulse[1..]), [22228]);
+            }
+            for (tick, previous, next) in [
+                (11371, 22228, 22232),
+                (11375, 22232, 22240),
+                (11379, 22240, 22246),
+            ] {
+                table.set_tick(tick);
+                table.lock().next_wire_buff_instance = next;
+                for offset in 0..6 {
+                    let seat = 1500 + (first + offset) % 6;
+                    if tick == 11371 && !CONTINUOUS.contains(&seat) {
+                        assert_eq!(deliver(seat, &pulse[1..]), [next]);
+                    } else {
+                        assert_eq!(deliver(seat, &pulse), [previous, next]);
+                    }
+                }
+                assert_eq!(table.lock().next_wire_buff_instance, next + 1);
+            }
+        }
+    }
+
+    #[test]
     fn unseen_cancel_does_not_retire_another_viewers_grant() {
         let table = SharedWireBuffInstances::default();
         let key = periodic_instance(BuffDefinition::GwenPerkTimer, 4);
