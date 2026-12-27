@@ -6250,4 +6250,79 @@ mod cast_accounting {
             assert!(impacts(&events).is_empty());
         }
     }
+
+    // Native energy curves from abilities.json. Count every contact over
+    // both legs of a shot, including misses which still consume the cost.
+
+    #[test]
+    fn gust_charges_once_on_a_direct_hit() {
+        let mut d = face_enemy(lane_duel("Karas", [2, 1, 1]), "Karas");
+        let events = through_impact(&mut d, AbilitySlot::A, 5.);
+        assert_payment(&events, 65.);
+        assert_eq!(impacts(&events).len(), 1);
+    }
+
+    #[test]
+    fn twister_pays_once_for_the_crossing_and_landing() {
+        let mut d = face_enemy(lane_duel("Karas", [1, 2, 1]), "Karas");
+        let events = through_impact(&mut d, AbilitySlot::B, 6.);
+        assert_payment(&events, 70.);
+        assert_eq!(impacts(&events).len(), 1);
+    }
+
+    #[test]
+    fn razor_wind_misses_pay_for_one_volley() {
+        let mut d = face_enemy(lane_duel("Karas", [1, 1, 2]), "Karas");
+        let events = through_impact(&mut d, AbilitySlot::C, -6.);
+        assert_payment(&events, 140.);
+        assert_eq!(impacts(&events).len(), 0);
+    }
+
+    #[test]
+    fn mystic_missile_pays_the_overdrive_cost_on_a_miss() {
+        let mut d = face_enemy(lane_duel("Magnus", [5, 1, 1]), "Magnus");
+        let events = through_impact(&mut d, AbilitySlot::A, -6.);
+        assert_payment(&events, 60.);
+        assert_eq!(impacts(&events).len(), 0);
+    }
+
+    #[test]
+    fn mystic_binding_pays_once_for_both_legs() {
+        let mut d = face_enemy(lane_duel("Magnus", [1, 2, 1]), "Magnus");
+        let events = through_impact(&mut d, AbilitySlot::B, 5.);
+        assert_payment(&events, 70.);
+        assert_eq!(impacts(&events).len(), 2);
+    }
+
+    #[test]
+    fn oblivion_charges_only_on_cast_before_delayed_damage() {
+        let mut d = face_enemy(lane_duel("Magnus", [1, 1, 2]), "Magnus");
+        let events = through_impact(&mut d, AbilitySlot::C, 5.);
+        assert_payment(&events, 125.);
+        assert_eq!(impacts(&events).len(), 1);
+    }
+
+    #[test]
+    fn knife_fan_miss_pays_once_for_all_five_daggers() {
+        let mut d = face_enemy(lane_duel("Anka", [1, 2, 1]), "Anka");
+        let events = through_impact(&mut d, AbilitySlot::B, -6.);
+        assert_payment(&events, 40.);
+        assert_eq!(impacts(&events).len(), 0);
+    }
+
+    #[test]
+    fn plasma_driver_spends_one_overdrive_charge_on_contact() {
+        let mut d = face_enemy(lane_duel("Kinetic", [5, 1, 1]), "Kinetic");
+        let events = through_impact(&mut d, AbilitySlot::A, 5.);
+        assert_payment(&events, 35.);
+        assert_eq!(impacts(&events).len(), 1);
+    }
+
+    #[test]
+    fn aces_high_overdrive_debits_the_discounted_cost_on_a_miss() {
+        let mut d = face_enemy(lane_duel("Gwen", [1, 1, 3]), "Gwen");
+        let events = through_impact(&mut d, AbilitySlot::C, -6.);
+        assert_payment(&events, 70.);
+        assert_eq!(impacts(&events).len(), 0);
+    }
 }

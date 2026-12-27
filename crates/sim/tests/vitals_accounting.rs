@@ -3505,4 +3505,115 @@ mod dead_inventory {
         assert_eq!(d.world.entities.respawn_tick(0), deadline);
         respawn(&mut d);
     }
+
+    #[test]
+    fn rejected_clockwork_upgrade_cannot_spend_the_dead_energy_pool() {
+        let mut d = fallen_with_balance("Varya", &[BasicItem::VoidBattery], Some(0));
+        let inventory = d.world.entities[0].inventory.clone();
+        let max = d.heroes[0].max_energy;
+        assert!(d.world.purchase(1, BasicItem::Clockwork).is_err());
+        assert_eq!(d.world.entities[0].inventory, inventory);
+        assert_eq!(d.world.entities.max_energy(0), max);
+        d.check(&[]);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn reselling_an_already_sold_dead_battery_cannot_debit_a_second_copy() {
+        let mut d = fallen(
+            "Karas",
+            &[BasicItem::EnergyBattery, BasicItem::EnergyBattery],
+        );
+        let energy = d.heroes[0].max_energy;
+        let sold = d.world.entities[0]
+            .inventory
+            .iter()
+            .find(|i| i.kind == BasicItem::EnergyBattery)
+            .unwrap()
+            .instance;
+        sell(&mut d, BasicItem::EnergyBattery);
+        assert!(d.world.sell_item(1, sold).is_err());
+        assert_eq!(d.world.entities.max_energy(0), energy - 100.);
+        d.check(&[]);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn dead_twin_oakhearts_keep_the_second_copy_after_dragonheart_sale() {
+        let mut d = fallen("Phinn", &[BasicItem::Oakheart, BasicItem::Oakheart]);
+        let hp = d.heroes[0].max_hp;
+        upgrade(&mut d, BasicItem::Dragonheart, BasicItem::Oakheart);
+        sell(&mut d, BasicItem::Dragonheart);
+        assert_eq!(d.heroes[0].max_hp, hp - 150.);
+        upgrade(&mut d, BasicItem::ReflexBlock, BasicItem::Oakheart);
+        assert_eq!(d.heroes[0].max_hp, hp - 150.);
+        assert_eq!(d.heroes[0].barrier, 0.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn dead_double_void_battery_conversion_and_sale_leave_only_clockwork() {
+        let mut d = fallen("Celeste", &[BasicItem::VoidBattery, BasicItem::VoidBattery]);
+        let energy = d.heroes[0].max_energy;
+        upgrade(&mut d, BasicItem::Clockwork, BasicItem::VoidBattery);
+        sell(&mut d, BasicItem::VoidBattery);
+        assert_eq!(d.heroes[0].max_energy, energy - 100.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn dead_chargers_sale_keeps_the_completed_health_upgrade() {
+        let mut d = fallen("Gwen", &[BasicItem::HalcyonChargers, BasicItem::Oakheart]);
+        let h = d.heroes[0];
+        upgrade(&mut d, BasicItem::Dragonheart, BasicItem::Oakheart);
+        sell(&mut d, BasicItem::HalcyonChargers);
+        assert_eq!(
+            (d.heroes[0].max_hp, d.heroes[0].max_energy),
+            (h.max_hp + 50., h.max_energy - 250.)
+        );
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn charging_the_last_dead_tick_with_a_void_battery_changes_only_the_refill() {
+        let mut d = fallen("Magnus", &[BasicItem::EnergyBattery]);
+        let h = d.heroes[0];
+        while d.world.tick + 1 < d.world.entities.respawn_tick(0) {
+            d.step();
+        }
+        upgrade(&mut d, BasicItem::VoidBattery, BasicItem::EnergyBattery);
+        assert_eq!(d.heroes[0].max_energy, h.max_energy + 150.);
+        assert_eq!(d.heroes[0].max_hp, h.max_hp);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn crucible_built_on_the_last_dead_tick_grants_no_preemptive_barrier() {
+        let mut d = fallen("Lyra", &[BasicItem::Dragonheart, BasicItem::ReflexBlock]);
+        let hp = d.heroes[0].max_hp;
+        while d.world.tick + 1 < d.world.entities.respawn_tick(0) {
+            d.step();
+        }
+        upgrade(&mut d, BasicItem::Crucible, BasicItem::Dragonheart);
+        assert_eq!(d.heroes[0].max_hp, hp + 50.);
+        assert_eq!(d.heroes[0].barrier, 0.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn dead_health_sale_and_battery_conversion_share_the_original_deadline() {
+        let mut d = fallen(
+            "Varya",
+            &[BasicItem::FountainOfRenewal, BasicItem::VoidBattery],
+        );
+        let h = d.heroes[0];
+        sell(&mut d, BasicItem::FountainOfRenewal);
+        upgrade(&mut d, BasicItem::EveOfHarvest, BasicItem::VoidBattery);
+        assert_eq!(
+            (d.heroes[0].max_hp, d.heroes[0].max_energy),
+            (h.max_hp - 400., h.max_energy + 50.)
+        );
+        assert_eq!(d.paid[0].hp_gained, 0.);
+        respawn(&mut d);
+    }
 }
