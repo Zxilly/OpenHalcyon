@@ -1602,6 +1602,24 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                         else {
                             return Vec::new();
                         };
+                        // Heliogenesis checks ground reach before projecting an
+                        // out-of-range request onto the 3D cast sphere. In
+                        // 8033dd36 #23737..43 XZ is inside seven units even
+                        // though the height difference puts XYZ outside.
+                        let aim = if room.legacy_aral()
+                            && hero == halcyon_data::EntityTemplate::Celeste.as_raw()
+                            && slot == AbilitySlot::A
+                            && aim != requested
+                            && elevation.is_some_and(|h| (0.0..=h).contains(&requested[1]))
+                            && let Some(range) = room.world.effective_cast_range(id, slot)
+                            && {
+                                let origin = room.world.entities.position(seat);
+                                (p.x - origin.x).hypot(p.y - origin.y) <= range
+                            } {
+                            requested
+                        } else {
+                            aim
+                        };
                         target = CastTarget::Point(Position {
                             x: aim[0],
                             y: aim[2],

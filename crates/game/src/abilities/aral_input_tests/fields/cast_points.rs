@@ -640,3 +640,191 @@ async fn stationary_point_casts_anchor_sight_at_the_retail_origin() {
         });
     }
 }
+
+struct AnchoredCast {
+    hero: EntityTemplate,
+    level: u8,
+    rank: u8,
+    origin: [u32; 2],
+    aim: [u32; 3],
+    cost: f32,
+}
+
+impl AnchoredCast {
+    fn replay(self, request: [u32; 3]) {
+        use EntityTemplate::{Blackfeather, Lance, Varya};
+        use halcyon_protocol::{BuffDefinition as Def, TalentSelection};
+        aral(self.hero, |room, rx| {
+            // 0481: 8033dd36 #2059, ff8a37e1 #3315/#3324, 8454884c #2571.
+            let (selection, level, selector) = if self.hero == Blackfeather {
+                (TalentSelection::Slot2, 1, 2)
+            } else {
+                (TalentSelection::Slot0, 20, 0)
+            };
+            room.unlock_all_talents = true;
+            room.talent_levels = vec![Default::default(); 6];
+            room.talent_levels[0]
+                .insert(self.hero.as_raw(), std::num::NonZeroU8::new(level).unwrap());
+            assert!(!room.receive(0, 0, selection.request()).unwrap().is_empty());
+            let [x, y] = self.origin.map(f32::from_bits);
+            let mut ranks = [1; 3];
+            ranks[usize::from(selector)] = self.rank;
+            room.world.entities.set_level(0, self.level);
+            room.world.entities.set_ability_ranks(0, ranks);
+            room.world.entities.set_position(0, Position { x, y });
+            // ff8a37e1 #87468..74 exposes the caster before payment.
+            // The usual +2 offset is across the brush boundary here.
+            let witness = if self.hero == Varya && self.level == 11 {
+                Position { x: x - 0.5, y }
+            } else {
+                Position { x: x + 2., y }
+            };
+            room.world.entities.set_position(1, witness);
+            let mut enemy = watch_from(room, 1);
+            advance(room, rx, 1);
+            while enemy.try_recv().is_ok() {}
+            assert!(room.visible[1].contains(&1), "caster hidden at {witness:?}");
+            let input = RequestPointAbilityBody {
+                coordinates: request.map(f32::from_bits),
+                selector,
+            }
+            .encode_padded();
+            assert_eq!(room.receive(0, 0, input.clone()).unwrap(), [input]);
+            let own = advance(room, rx, TICK_HZ);
+            let mut other = Vec::new();
+            while let Ok(batch) = enemy.try_recv() {
+                other.extend(batch.into_records());
+            }
+            for frames in [own, other] {
+                let resource = if matches!(self.hero, Lance | Blackfeather) {
+                    ActorResource::SecondaryResource
+                } else {
+                    ActorResource::Energy
+                };
+                let start = frames
+                    .iter()
+                    .position(|m| {
+                        ResourceChange::read(m).is_some_and(|r| {
+                            r.actor == 1500 && r.resource() == resource && r.value < 0.
+                        })
+                    })
+                    .expect("paid cast");
+                let debit = ResourceChange::read(&frames[start]).unwrap();
+                assert_eq!(
+                    (debit.value, debit.set_mode, debit.flags),
+                    (-self.cost, 0, [1, 0])
+                );
+                let mut rows = frames[start + 1..].iter();
+                let mut handles = Vec::new();
+                for sel in std::iter::once(selector).chain((self.hero == Varya).then_some(1)) {
+                    let play = rows.next().unwrap();
+                    assert!(play.is(Opcode::PlayPointAbility));
+                    let p = PlayPointAbilityBody::read_exact_or_padded(&play.body).unwrap();
+                    assert_eq!((p.actor, p.selector), (1500, sel));
+                    assert_eq!(
+                        p.coordinates.map(f32::to_bits),
+                        self.aim,
+                        "{:?} L{}",
+                        self.hero,
+                        self.level
+                    );
+                    assert_eq!(*rows.next().unwrap(), Message::position(1500, x, y));
+                    let reveal = grant(rows.next().unwrap()).unwrap().prefix;
+                    assert_eq!(
+                        (
+                            reveal.target,
+                            reveal.source,
+                            reveal.definition,
+                            reveal.duration_bits
+                        ),
+                        (1500, 1500, Def::Revealed.as_raw(), 0x4066)
+                    );
+                    handles.push(reveal.instance);
+                }
+                if self.hero == Varya {
+                    assert_ne!(handles[0], handles[1]);
+                    let watch = grant(rows.next().unwrap()).unwrap().prefix;
+                    assert_eq!(
+                        (
+                            watch.target,
+                            watch.source,
+                            watch.definition,
+                            watch.duration_bits
+                        ),
+                        (1500, 1500, Def::VaryaSpearWatchForStun.as_raw(), 0x3c66)
+                    );
+                }
+            }
+        });
+    }
+
+    fn replay_aim(self) {
+        let aim = self.aim;
+        self.replay(aim);
+    }
+}
+
+#[tokio::test]
+async fn anchored_celeste_edge_request_8033dd36_23737() {
+    AnchoredCast {
+        hero: EntityTemplate::Celeste,
+        level: 6,
+        rank: 3,
+        origin: [0x420a50bc, 0x40ecd455],
+        aim: [0x42263ed5, 0x3c2df482, 0x40fca1c4],
+        cost: 40.,
+    }
+    .replay_aim();
+}
+
+#[tokio::test]
+async fn anchored_lance_projection_ff8a37e1_97910() {
+    AnchoredCast {
+        hero: EntityTemplate::Lance,
+        level: 12,
+        rank: 5,
+        origin: [0xc28ccf26, 0x4180c474],
+        aim: [0xc283ead6, 0x3c963f72, 0x41766920],
+        cost: 30.,
+    }
+    .replay([0xc276b812, 0, 0x416bb454]);
+}
+
+#[tokio::test]
+async fn anchored_varya_spear_ff8a37e1_87495() {
+    AnchoredCast {
+        hero: EntityTemplate::Varya,
+        level: 11,
+        rank: 5,
+        origin: [0x41ac278f, 0xc0535ad1],
+        aim: [0x41547043, 0, 0x3d0ba100],
+        cost: 375.,
+    }
+    .replay_aim();
+}
+
+#[tokio::test]
+async fn anchored_varya_long_spear_ff8a37e1_98981() {
+    AnchoredCast {
+        hero: EntityTemplate::Varya,
+        level: 12,
+        rank: 5,
+        origin: [0xc29e8f51, 0x41bd0d19],
+        aim: [0xc28045b5, 0, 0x414f1d84],
+        cost: 375.,
+    }
+    .replay_aim();
+}
+
+#[tokio::test]
+async fn anchored_blackfeather_elusiveness_8454884c_17558() {
+    AnchoredCast {
+        hero: EntityTemplate::Blackfeather,
+        level: 6,
+        rank: 1,
+        origin: [0xc0e145a2, 0x409611ac],
+        aim: [0xc07b7395, 0xb500d77c, 0x4083e3a5],
+        cost: 2.25,
+    }
+    .replay_aim();
+}

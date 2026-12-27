@@ -214,9 +214,10 @@ fn take_scene(r: &mut Room, seat: usize) -> (Vec<Message>, mpsc::Receiver<Delive
 
 pub(super) fn watch_from(r: &mut Room, seat: usize) -> mpsc::Receiver<Delivery> {
     let (tx, rx) = mpsc::channel(512);
+    r.generation += 1;
     r.seats[seat].peers[1] = Some(Peer {
         wire_buffs: r.wire_buff_instances.clone(),
-        generation: 1,
+        generation: r.generation,
         tx,
         stalled: watch::channel(false).0,
     });

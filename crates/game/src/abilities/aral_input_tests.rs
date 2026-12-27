@@ -216,9 +216,11 @@ fn aral_with_id(
         .entities
         .set_position(1, Position { x: 3., y: 4. });
     let (tx, mut rx) = mpsc::channel(512);
+    // Leave the next attach (e.g. the opposing scene) a distinct viewer.
+    room.generation += 1;
     room.seats[0].peers[0] = Some(Peer {
         wire_buffs: room.wire_buff_instances.clone(),
-        generation: 1,
+        generation: room.generation,
         tx,
         stalled: watch::channel(false).0,
     });
