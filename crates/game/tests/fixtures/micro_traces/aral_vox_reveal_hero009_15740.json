@@ -1,0 +1,77 @@
+{
+  "id": "aral_vox_reveal_hero009_15740",
+  "wire_instances": true,
+  "source_capture": "20260404_195042_36d93919/packets.bin",
+  "source_lines": [
+    15740,
+    15743
+  ],
+  "mode": "aral",
+  "subject_hero": "Vox",
+  "viewer": "enemy",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      66.23042297363281,
+      2.61533784866333
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Hero009",
+    "target_position": [
+      67.23042297363281,
+      2.61533784866333
+    ],
+    "target_hp": null,
+    "alternate_swing": true
+  },
+  "action": {
+    "kind": "attack_from_rest"
+  },
+  "step_ticks": 5,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 11
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1115977210,
+          1076322738
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 7536
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 66
+      },
+      "duration_bits": 16486,
+      "capture_instance": 7537
+    }
+  ],
+  "forbidden_opcodes": []
+}

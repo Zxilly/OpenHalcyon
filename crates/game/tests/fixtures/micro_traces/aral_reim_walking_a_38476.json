@@ -1,0 +1,98 @@
+{
+  "id": "aral_reim_walking_a_38476",
+  "wire_instances": true,
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    38476,
+    38480
+  ],
+  "mode": "aral",
+  "subject_hero": "Reim",
+  "viewer": "teammate",
+  "level": 9,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      51.647342681884766,
+      5.3432230949401855
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "stop_height": 0.03739750012755394
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 0,
+    "rank": 5,
+    "absolute": true,
+    "x": 43.666900634765625,
+    "y_bits": 1014240240,
+    "z": 4.784646987915039
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -50.0
+      },
+      "delta_bits": 3259498496,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionStopActor",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 0,
+        "y_bits": 1014240240,
+        "xz_bits": [
+          1110354664,
+          1083775956
+        ]
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1112446689,
+          1084947375
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 9028
+    }
+  ],
+  "forbidden_opcodes": []
+}

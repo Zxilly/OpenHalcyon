@@ -1,0 +1,89 @@
+{
+  "id": "aral_lance_acquire_471_18021",
+  "wire_instances": true,
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    18021,
+    18026
+  ],
+  "mode": "aral",
+  "subject_hero": "Lance",
+  "viewer": "enemy",
+  "level": 5,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": 5000,
+    "position": null,
+    "items": [
+      534
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "buy_item",
+    "item_id": 471
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionBuyItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 471
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": -1,
+        "exact_delta": -1900.0
+      },
+      "delta_bits": 3303899136,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionGrantItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 471
+      },
+      "item_instance": 2003
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 7,
+        "layer": 1,
+        "exact_delta": 95.0
+      },
+      "delta_bits": 1119748096
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 340
+      },
+      "duration_bits": 48128,
+      "capture_instance": 6222
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionConsumeItem",
+      "definition": null
+    }
+  ]
+}

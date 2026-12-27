@@ -1,0 +1,54 @@
+{
+  "id": "aral_lorelai_rediscover_blackfeather_49629",
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    49629,
+    50413
+  ],
+  "mode": "aral",
+  "subject_hero": "Lorelai",
+  "viewer": "subject",
+  "level": 8,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Blackfeather",
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "reenter_sight"
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyVisibility",
+      "actor": "target",
+      "matcher": {
+        "kind": "visibility",
+        "state": 1
+      }
+    },
+    {
+      "opcode": "ActionModifyVisibility",
+      "actor": "target",
+      "matcher": {
+        "kind": "visibility",
+        "state": 0
+      }
+    },
+    {
+      "opcode": "ActionModifyVisibility",
+      "actor": "target",
+      "matcher": {
+        "kind": "visibility",
+        "state": 1
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}
