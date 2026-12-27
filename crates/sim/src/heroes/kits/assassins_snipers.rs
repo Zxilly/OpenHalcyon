@@ -316,10 +316,10 @@ fn baron_c_cast(
         DamageKind::Crystal,
     )
     .with_inner(
-        v.var3("Center Radius", [2.8; 3]),
-        v.var3("Percent Damage At Edge", [0.65; 3]),
+        v.ranked("Center Radius"),
+        v.ranked("Percent Damage At Edge"),
     )
-    .with_reveal(v.var3("Reveal Duration", [3.; 3]))
+    .with_reveal(v.ranked("Reveal Duration"))
     .with_minion_mult(0.5)];
     ctx.exec_primitives(ABILITY, slot, rank, target, &effects);
     Ok(true)
@@ -1329,11 +1329,11 @@ fn kestrel_b_cast(
             v.var_cp("StealthDuration", [1.2, 1.2, 1.2, 1.2, 1.7], 0.03),
             v.var_wp("MoveSpeedBonus", [1.0; 5], 0.005),
             v.dmg_cp(0, [140.0, 230.0, 320.0, 410.0, 500.0], 1.2),
-            v.var("StunDuration", [0.8; 5]),
-            v.var("GracePeriodAtStart", [0.7; 5]),
-            v.var("TrapArmDuration", [1.2; 5]),
+            v.ranked("StunDuration"),
+            v.ranked("GracePeriodAtStart"),
+            v.ranked("TrapArmDuration"),
             v.var_cp("TrapReadyDuration", [4., 5., 6., 7., 8.], 0.01),
-            v.var("TrapAOESize", [3.; 5]),
+            v.ranked("TrapAOESize"),
         )
     };
     ctx.set_stealth(

@@ -61,27 +61,12 @@ fn celeste_a_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let range = ctx.var(
-        "Ability__Celeste__A",
-        rank,
-        "Range",
-        [7.0, 7.0, 7.0, 7.0, 9.0],
-    );
+    let v = ctx.vars("Ability__Celeste__A", rank);
+    let range = v.ranked("Range");
     let pos = ctx.resolve_target_pos(target, range);
-    let radius = ctx.var("Ability__Celeste__A", rank, "Star AOE Range", [2.1; 5]);
-    let minion_mult = 1.
-        - ctx.var(
-            "Ability__Celeste__A",
-            rank,
-            "MINION_DAMAGE_REDUCTION",
-            [0.5; 5],
-        );
-    let structure_reduction = ctx.var(
-        "Ability__Celeste__A",
-        rank,
-        "OutOfRange Structure Reduction",
-        [0.33; 5],
-    );
+    let radius = v.ranked("Star AOE Range");
+    let minion_mult = 1. - v.ranked("MINION_DAMAGE_REDUCTION");
+    let structure_reduction = v.ranked("OutOfRange Structure Reduction");
     let star = |nova| Blast::Star {
         nova,
         minion_mult,
@@ -117,8 +102,9 @@ fn celeste_a_cast(
             [80.0, 145.0, 210.0, 275.0, 340.0],
             1.75,
         ) * ctx.talent_mod("NOVA_DAMAGE_MODIFIER").unwrap_or(1.0);
-        let delay = ctx.var("Ability__Celeste__A", rank, "Nova Damage Delay", [0.4; 5]);
-        let nova_radius = ctx.var("Ability__Celeste__A", rank, "Nova AOE Range", [3.5; 5]);
+        let v = ctx.vars("Ability__Celeste__A", rank);
+        let delay = v.ranked("Nova Damage Delay");
+        let nova_radius = v.ranked("Nova AOE Range");
         for det_pos in stars {
             ctx.spawn_effect(
                 KitEffectKind::CelesteBlast {
@@ -144,14 +130,10 @@ fn celeste_a_cast(
         } else {
             base_dmg
         };
-        let impact_tick = ctx.tick
-            + seconds_to_ticks(ctx.var("Ability__Celeste__A", rank, "Star Damage Delay", [0.6; 5]));
-        let star_dur = ctx.var(
-            "Ability__Celeste__A",
-            rank,
-            "Celeste Star Duration",
-            [10.; 5],
-        ) + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.0);
+        let v = ctx.vars("Ability__Celeste__A", rank);
+        let impact_tick = ctx.tick + seconds_to_ticks(v.ranked("Star Damage Delay"));
+        let star_dur =
+            v.ranked("Celeste Star Duration") + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.0);
         // ARAL 01 #3493..3497: the ten-second lifetime starts at
         // placement. The forming star is visible but cannot detonate.
         let expiry = ctx.tick + seconds_to_ticks(star_dur);
@@ -807,7 +789,7 @@ fn magnus_c_cast(
         target,
         super::eval_native_range(ctx, "Ability__Magnus__C", rank),
     );
-    let delay = v.var3("CAST_DELAY", [1.; 3]);
+    let delay = v.ranked("CAST_DELAY");
     // #14862..14956. The cast's first frame counts toward the delay.
     let delay = if ctx.room.is_aral_lane() {
         delay - 0.1
@@ -838,7 +820,7 @@ fn magnus_b_cast(
     let v = ctx.vars("Ability__Magnus__B", rank);
     let range = super::eval_native_range(ctx, "Ability__Magnus__B", rank);
     let dmg = v.dmg_cp(0, [60.0, 100.0, 140.0, 180.0, 220.0], 0.5);
-    let stun = v.var("STUN_DURATION", [0.4, 0.5, 0.6, 0.7, 1.0]);
+    let stun = v.ranked("STUN_DURATION");
     let (origin, _, end) = ctx.aim_ray(target, range);
     ctx.spawn_effect(
         KitEffectKind::projectile(
@@ -1916,7 +1898,7 @@ fn skye_barrage_tick(ctx: &mut HeroKitContext<'_, '_>) {
                 0.0
             } else {
                 ctx.vars("Ability__Skye__C", rank)
-                    .var3("LockOnMaxDistanceBonus", [2.0, 3.0, 4.0])
+                    .ranked("LockOnMaxDistanceBonus")
             };
         let locked = ctx.room.index(id);
         let lost = match locked {
@@ -2061,12 +2043,12 @@ fn skye_b_cast(
     let lock_pos = ctx.room.entities.position(locked);
     let v = ctx.vars("Ability__Skye__B", rank);
     let dmg = v.dmg_cp(0, [90.0, 150.0, 210.0, 270.0, 330.0], 1.0);
-    let aoe_r = v.var("MissileAOERadius", [2.2; 5]);
-    let reset_pct = v.var("AbilityAreset", [0.4, 0.55, 0.7, 0.85, 1.0]);
-    let dash_speed = v.var("DashSpeed", [18.0; 5]);
-    let count = v.var("NumberOfShots", [4.0; 5]).round().max(1.0) as u8;
-    let flight = v.var("ShotTravelTime", [0.7; 5]);
-    let lock_extension = v.var("LockOnDurationBonus", [1., 1.5, 2., 2.5, 4.]);
+    let aoe_r = v.ranked("MissileAOERadius");
+    let reset_pct = v.ranked("AbilityAreset");
+    let dash_speed = v.ranked("DashSpeed");
+    let count = v.ranked("NumberOfShots").round().max(1.0) as u8;
+    let flight = v.ranked("ShotTravelTime");
+    let lock_extension = v.ranked("LockOnDurationBonus");
     let from_rest = ctx
         .room
         .entities
@@ -2132,20 +2114,17 @@ fn skye_c_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Skye__C", rank);
-    let center = ctx.resolve_target_pos(
-        target,
-        10.0 + v.var3("LockOnMaxDistanceBonus", [2.0, 3.0, 4.0]),
-    );
-    let delay = v.var3("DELAY", [1.3; 3]);
-    let dur = v.var3("Duration", [2.0, 3.0, 4.0]);
-    let slow = v.var3("SlowMagnitude", [0.55, 0.6, 0.65]);
-    let stun = v.var3("STUN_DURATION", [0.5; 3]);
+    let center = ctx.resolve_target_pos(target, 10.0 + v.ranked("LockOnMaxDistanceBonus"));
+    let delay = v.ranked("DELAY");
+    let dur = v.ranked("Duration");
+    let slow = v.ranked("SlowMagnitude");
+    let stun = v.ranked("STUN_DURATION");
     let damage = v.dmg3_cp(0, [250.0, 300.0, 350.0], 0.5);
     let locked = ctx
         .kit()
         .and_then(|k| ctx.room.index(k.lock_target_id))
         .map_or(center, |i| ctx.room.entities.position(i));
-    let cluster_range = v.var3("Cluster Missile Range", [2.0; 3]);
+    let cluster_range = v.ranked("Cluster Missile Range");
     let (center, shape) = if locked.dist(center) <= cluster_range {
         (locked, crate::SkyeVolleyShape::Cluster)
     } else {
@@ -2432,12 +2411,8 @@ fn varya_a_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let range = ctx.var(
-        "Ability__Varya__A",
-        rank,
-        "Range",
-        [12.0, 12.0, 12.0, 12.0, 14.0],
-    ) + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
+    let range = ctx.vars("Ability__Varya__A", rank).ranked("Range")
+        + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
     let (origin, _, end) = ctx.aim_ray(target, range);
     let impact_dmg = ctx.dmg_cp(
         "Ability__Varya__A",
@@ -2719,7 +2694,7 @@ fn warhawk_a_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let range = ctx.var("Ability__Warhawk__A", rank, "RANGE", [9.0; 5]);
+    let range = ctx.vars("Ability__Warhawk__A", rank).ranked("RANGE");
     let (origin, (dx, dy), end) = ctx.aim_ray(target, range);
     let dmg = ctx.dmg(
         "Warhawk_A_Damage",
@@ -2742,17 +2717,14 @@ fn warhawk_a_cast(
         origin,
         end,
     );
+    let v = ctx.vars("Ability__Warhawk__A", rank);
     let (back, dash_dur) = if ctx.talent_special() == TalentSpecial::WarhawkRocketMoreKnockback {
         let kb_str = ctx.talent_mod("KNOCKBACK_STRING");
         let kb_raw = ctx.talent_mod("KNOCKBACK").map(f32::abs);
         let dur = ctx.talent_mod("DASH_DURATION").unwrap_or(0.3).max(0.05);
         (kb_raw.or(kb_str).unwrap_or(6.0), dur)
     } else {
-        (
-            ctx.var("Ability__Warhawk__A", rank, "DASH_DISTANCE", [-4.0; 5])
-                .abs(),
-            ctx.var("Ability__Warhawk__A", rank, "DASH_DURATION", [0.2; 5]),
-        )
+        (v.ranked("DASH_DISTANCE").abs(), v.ranked("DASH_DURATION"))
     };
     let dest = clamp_pos(Position {
         x: origin.x - dx * back,
@@ -2782,9 +2754,9 @@ fn warhawk_b_cast(
         (
             v.dmg_cp(0, [150.0, 225.0, 300.0, 375.0, 525.0], 0.4)
                 * ctx.talent_dmg_mult(AbilitySlot::B),
-            v.var("STUN_DURATION", [0.5, 0.5, 0.5, 0.5, 1.0]),
-            v.var("RANGE", [9.0; 5]),
-            v.var("DURATION", [5.0; 5]),
+            v.ranked("STUN_DURATION"),
+            v.ranked("RANGE"),
+            v.ranked("DURATION"),
         )
     };
     if is_detonate {
@@ -2800,7 +2772,7 @@ fn warhawk_b_cast(
                     }
                 )
             })
-            .map_or_else(|| ctx.resolve_target_pos(target, 9.0), |e| e.position);
+            .map_or_else(|| ctx.resolve_target_pos(target, range), |e| e.position);
         for j in ctx.enemies_in_radius(center, 3.6, false) {
             ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
             ctx.apply_stun(j, stun);
@@ -2844,9 +2816,7 @@ fn warhawk_c_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let range = ctx
-        .vars("Ability__Warhawk__C", rank)
-        .var3("RANGE", [18.; 3]);
+    let range = ctx.vars("Ability__Warhawk__C", rank).ranked("RANGE");
     let pos = ctx.resolve_target_pos(target, range);
     let previous =
         ctx.pop_owned_effect(|effect| matches!(effect.kind, KitEffectKind::WarhawkAim { .. }));
@@ -2902,9 +2872,9 @@ pub(crate) fn warhawk_fire_barrage(
     ) * ctx.talent_mod("IMPACT_DAMAGE_MODIFIER").unwrap_or(1.0);
     let burn = ctx.dmg3_cp("Ability__Warhawk__C", rank, 1, [180.0, 240.0, 300.0], 1.0)
         * ctx.talent_mod("BURN_DAMAGE_MODIFIER").unwrap_or(1.0);
-    let dur = v.var3("DURATION", [8.0; 3]);
-    let slow = v.var3("SLOW_STRENGTH", [0.25, 0.35, 0.45]);
-    let repeat = v.var3("DAMAGE_REDUCTION", [0.33; 3]);
+    let dur = v.ranked("DURATION");
+    let slow = v.ranked("SLOW_STRENGTH");
+    let repeat = v.ranked("DAMAGE_REDUCTION");
     let slot = AbilitySlot::C;
     for (idx, &pos) in positions.iter().enumerate() {
         let arrival = ctx.tick + seconds_to_ticks(0.8 + 0.1 * idx as f32);
