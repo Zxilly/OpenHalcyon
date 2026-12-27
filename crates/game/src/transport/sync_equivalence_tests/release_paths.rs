@@ -1096,3 +1096,6 @@ async fn fold_intervention_retires_the_remaining_benediction_guard() {
 
 #[path = "release_windows.rs"]
 mod release_windows;
+
+#[path = "cast_delivery.rs"]
+mod cast_delivery;
