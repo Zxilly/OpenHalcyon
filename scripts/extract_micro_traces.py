@@ -49,6 +49,7 @@ FIRE_PROJECTILE = 0x040D
 FIRE_POINT_PROJECTILE = 0x040E
 FIRE_DIRECTED_PROJECTILE = 0x040F
 DETONATE_PROJECTILE = 0x0410
+REQUEST_POINT_ABILITY = 0x0412
 PLAY_TARGET_ABILITY = 0x0415
 PLAY_POINT_ABILITY = 0x0416
 OVERRIDE_ABILITY = 0x041A
@@ -436,25 +437,9 @@ def component_upgrade(name: str, capture: str, rows: tuple[int, int], actor: int
                  resources=frozenset({(GOLD, -1)}), check_resource_mode=True, check_delta_bits=True)
 
 
-# Wave 35 CX1 repros outside SLICES. Use anchored_cast, no purchases, enemy
-# view and the captured 0416 aim and 042E origin. Coordinates below are XYZ
-# binary32 words. The original request may differ from the accepted point.
-# 8033dd36 #23739..42, Celeste 1502 L6 A3. Request #23737 and retail play
-# 42263ed5/3c2df482/40fca1c4 become 42263ed2/3c2df4aa/40fca1c3 locally.
-# ff8a37e1 #97911..14, Lance 1505 L12 A5 STAMINA. Replaying the accepted
-# point yields Y 3c963f6d instead of 3c963f72. Check clamping from #97910.
-# ff8a37e1 Varya 1504 A5, double=True, grants=(965,), talent slot 0 level 1.
-# L11 #87495..87502 has 041D then two 0416/042E/043E groups and 043E 965.
-# Local plays 0416 twice without the intervening correction and Reveal.
-# L12 #98981..88 both retail plays c28045b5/0/414f1d84 become
-# c28689e9/0/41727dfb locally. Recheck talent level and range before fixes.
-# 8454884c #17558..61 Blackfeather 1505 L6 C1 STAMINA pays -2.25,
-# local -45 with matching aim. Check remaining Focus before inferring cost.
-
-
 def anchored_cast(name: str, capture: str, row: int, actor: int, hero: str, level: int, viewer: str,
                   slot: int, rank: int, *, resource: int = ENERGY, grants: tuple[int, ...] = (),
-                  launch: int | None = None, double: bool = False, **setup) -> Slice:
+                  launch: int | None = None, double: bool = False, request_row: int | None = None, **setup) -> Slice:
     """Stationary casts carry an absolute aim and a separate correction for the caster."""
     ops = (MODIFY_RESOURCE, PLAY_POINT_ABILITY, MOVE_TO_CORRECTION, APPLY_BUFF_COMPACT)
     if launch is not None:
@@ -462,7 +447,7 @@ def anchored_cast(name: str, capture: str, row: int, actor: int, hero: str, leve
     definitions = frozenset((REVEALED, *grants))
     last = row + 3 + 3 * double + len(grants) + int(launch is not None)
     return Slice(name, capture, (row, last), actor, ops, "aral", hero, level, state(**setup),
-                 {"kind": "cast_point_ability", "slot": slot, "rank": rank, "absolute": True},
+                 {"kind": "cast_point_ability", "slot": slot, "rank": rank, "absolute": True, "request_row": request_row},
                  20, viewer=viewer, buffs=definitions, bind_instances=definitions,
                  check_grant_durations=True, check_origins=True, check_cast_fields=True,
                  resources=frozenset({(resource, -1)}), exact_resources=(resource,),
@@ -4268,6 +4253,18 @@ SLICES = (
     anchored_cast("aral_baptiste_c_origin_19656", ARAL_36D9, 19656, 1500, "Baptiste", 6, "enemy", 2, 1),
     anchored_cast("aral_magnus_b_origin_7312", ARAL_36D9, 7312, 1502, "Magnus", 4, "enemy", 1, 2),
     anchored_cast("aral_vox_c_origin_17781", ARAL_36D9, 17781, 1503, "Vox", 6, "enemy", 2, 1),
+    anchored_cast("aral_celeste_heliogenesis_23739", ARAL_8033, 23739, 1502, "Celeste", 6, "enemy", 0, 3,
+                  talent_slot=0, talent_level=20, request_row=23737),
+    anchored_cast("aral_lance_impale_97911", ARAL, 97911, 1505, "Lance", 12, "enemy", 0, 5,
+                  resource=STAMINA, talent_slot=0, talent_level=20, request_row=97910),
+    # Keep the witness on the visible side of the brush through both spear plays.
+    anchored_cast("aral_varya_spear_87495", ARAL, 87495, 1504, "Varya", 11, "enemy", 0, 5,
+                  double=True, grants=(965,), talent_slot=0, talent_level=20,
+                  target_position=[21.0193157, -3.3024180]),
+    anchored_cast("aral_varya_spear_98981", ARAL, 98981, 1504, "Varya", 12, "enemy", 0, 5,
+                  double=True, grants=(965,), talent_slot=0, talent_level=20),
+    anchored_cast("aral_blackfeather_elusiveness_17558", ARAL_8454, 17558, 1505, "Blackfeather", 6, "enemy", 2, 1,
+                  resource=STAMINA, talent_slot=2, talent_level=1),
 )
 
 
@@ -4754,10 +4751,18 @@ def build(path: Path, spec: Slice, names: dict[int, str]) -> dict:
                 or struct.unpack_from(">HI", correction) != (MOVE_TO_CORRECTION, spec.actor)):
             raise CaptureError(f"{spec.id}: expected point play followed by its origin")
         x, height, z = struct.unpack_from(">fIf", play, OPCODE_WIDTH + POINT_PLAY_COORDINATES_OFFSET)
+        # Project the raw request once. The independent 0416 remains the expected output.
+        if (row := action.pop("request_row", None)) is not None:
+            request = next(read_rows(path, row, row), (None, b""))[1]
+            if len(request) != struct.calcsize(">HfIfBx"):
+                raise CaptureError(f"{spec.id}: missing padded point request at {row}")
+            opcode, x, height, z, selector = struct.unpack(">HfIfBx", request)
+            if opcode != REQUEST_POINT_ABILITY or selector != action["slot"]:
+                raise CaptureError(f"{spec.id}: unexpected point request at {row}")
         action.update(x=x, y_bits=height, z=z)
         origin = struct.unpack_from(">ff", correction, OPCODE_WIDTH + CORRECTION_COORDINATES_OFFSET)
         pre_state = dict(pre_state, position=list(origin))
-        if spec.viewer == "enemy":
+        if spec.viewer == "enemy" and pre_state["target_position"] is None:
             # Keep the stationary caster inside the recording team's sight.
             pre_state["target_position"] = [origin[0] + 2., origin[1]]
     if action["kind"] == "fish_food_interrupt":

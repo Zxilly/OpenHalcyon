@@ -1,0 +1,90 @@
+{
+  "id": "aral_celeste_heliogenesis_23739",
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    23739,
+    23742
+  ],
+  "mode": "aral",
+  "subject_hero": "Celeste",
+  "viewer": "enemy",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      34.57884216308594,
+      7.400919437408447
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      36.57884216308594,
+      7.400919437408447
+    ],
+    "target_hp": null,
+    "talent_slot": 0,
+    "talent_level": 20
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 0,
+    "rank": 3,
+    "absolute": true,
+    "x": 41.56135940551758,
+    "y_bits": 1009644674,
+    "z": 7.894746780395508
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -40.0
+      },
+      "delta_bits": 3256877056,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 0,
+        "y_bits": 1009644674,
+        "xz_bits": [
+          1109802709,
+          1090298308
+        ]
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1107972284,
+          1089262677
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 7030
+    }
+  ],
+  "forbidden_opcodes": []
+}

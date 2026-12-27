@@ -14139,3 +14139,28 @@ async fn micro_trace_aral_magnus_b_origin_7312() {
 async fn micro_trace_aral_vox_c_origin_17781() {
     assert_trace_group("aral_vox_c_origin_17781");
 }
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_heliogenesis_23739() {
+    assert_trace_group("aral_celeste_heliogenesis_23739");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_impale_97911() {
+    assert_trace_group("aral_lance_impale_97911");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_spear_87495() {
+    assert_trace_group("aral_varya_spear_87495");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_spear_98981() {
+    assert_trace_group("aral_varya_spear_98981");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_elusiveness_17558() {
+    assert_trace_group("aral_blackfeather_elusiveness_17558");
+}
