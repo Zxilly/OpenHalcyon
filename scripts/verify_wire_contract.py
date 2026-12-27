@@ -109,7 +109,7 @@ from rise_entities import (
     RISE_BASE_SHOPS, RISE_RIVER_OPEN_S, RISE_RIVER_SHOPS, RISE_STATIC_ACTORS, spawn_problem,
 )
 from wire_landings import (
-    GUST, ISHTAR, KARAS, KARAS_BASICS, MAGNUS, SAMUEL, SAMUEL_BASIC, SAMUEL_BOLT,
+    GUST, ISHTAR, KARAS, KARAS_BASICS, KESTREL_BASIC, GLIMMER_MUZZLE, MAGNUS, SAMUEL, SAMUEL_BASIC, SAMUEL_BOLT,
     END, LAUNCH, SAMUEL_MUZZLE, SAMUEL_SPEED, GUST_MUZZLE, GUST_SPEED, GUST_REACH,
     LandingEvidence, first_gust_contact, ground_gust, moving_tendril, paired_bolts,
     samuel_rays, second_wand_contact, twin_bolt_contacts,
@@ -402,6 +402,7 @@ METAL_JACKET = 471
 FOLD_BASE_TURRET, FOLD_BASE_WEAPON = 369, 300.
 FOLD_MIDDLE_TURRET, FOLD_MIDDLE_WEAPON = 370, 250.
 FOLD_OUTER_TURRET, FOLD_OUTER_WEAPON = 371, 200.
+FOLD_VAIN_TURRET, FOLD_VAIN_WEAPON = 372, 300.
 BLITZ_TURRET, BLITZ_TURRET_WEAPON = 300, 300.
 LIVING_ARMOR_FULL = .70
 JACKET_REDUCTION = .15
@@ -1438,6 +1439,67 @@ class TurretEvidence:
             if not math.isclose(value, expected, abs_tol=.001):
                 return None
         return BLITZ_TURRET_WEAPON * 100 / (100 + self.armor_at(hero, first))
+
+    def plated_guard_switch(self, tower, hero, burst, shots, hits, resets, templates):
+        """Account for every HF_VainTurret launch across Viola, Joule and Grace."""
+        # units_full 372, ff8a37e1 #83706/84116/86328. The ramp follows
+        # the tower. Two shots spend only barrier. The last two reach
+        # plated HP under independently witnessed Divine Intervention.
+        if len(burst) != 3:
+            return None
+        start, end = burst[0][0], burst[-1][0]
+        chain = [s for s in shots if s[0] < start][-2:] + [s for s in shots if start <= s[0] < end]
+        if len(chain) != 6 or len({pid for _, pid, _ in chain if pid}) != 6:
+            return None
+        viola, grace = chain[0][2], chain[2][2]
+        if (templates.get(viola) != VIOLA_TEMPLATE or grace not in self.grace
+                or [s[2] for s in chain] != [viola, hero, grace, hero, hero, hero]
+                or any(chain[0][0] <= t <= end for t in resets)
+                or any(chain[0][0] - 1 <= tick / REPLAY_TICK_HZ <= end
+                       for tick, _ in self.weapon_changes[tower])):
+            return None
+        ticks = [simulation_tick(s[0]) for s in chain]
+        if (None in ticks or any(not REPLAY_TICK_HZ <= b-a <= 2*REPLAY_TICK_HZ
+                                 for a, b in zip(ticks, ticks[1:]))
+                or any(self.windups[tower].get(tick - BLITZ_TURRET_WINDUP_TICKS) != s[2]
+                       for tick, s in zip(ticks, chain))):
+            return None
+        paid = [(t, a, d) for t, a, d in hits if chain[0][0] <= t <= end]
+        if (len(paid) != 4 or paid[1][1] != grace
+                or [(t, d) for t, a, d in paid if a == hero] != burst):
+            return None
+        payments = iter(paid)
+        for n, (fired, _, target) in enumerate(chain):
+            limit = chain[n+1][0] if n+1 < len(chain) else end
+            # The projectile carries launch armor. Fold d0f36fff has
+            # 0434 one tick before the final impact, after the release.
+            armor = self.armor_at(target, fired)
+            if armor is None:
+                return None
+            full = FOLD_VAIN_WEAPON * (1., 1.625, 2.25)[min(n, 2)] * 100 / (100 + armor)
+            if n in (0, 3):
+                # Viola also takes a smaller loss before the next
+                # launch. Exactly one debit must pay the whole shot.
+                losses = [t for t, d in self.shield_losses[target] if fired < t < limit
+                          and t <= fired + 1. and math.isclose(d, full, abs_tol=.001)]
+                if len(losses) != 1:
+                    return None
+                continue
+            when, recipient, amount = next(payments)
+            if (recipient != target or not fired < when <= min(fired + 1., limit)
+                    or (tower, target, when) not in self.weapon_impacts
+                    or self.barrier_at_impact.get((tower, target, when), 0.)):
+                return None
+            guard = self.reduction(target, when)
+            if n >= 4 and not any(source == grace and start < left <= when < right
+                                  for source, (left, right) in self.allied_guards[hero]):
+                return None
+            if guard != (GRACE_PASSIVE_REDUCTION if n == 2 else GRACE_GUARD_REDUCTION if n >= 4 else 0.):
+                return None
+            retained = (1. - guard) * (JOULE_REAR_SIDE if target == hero else 1.)
+            if not math.isclose(amount, full * retained, abs_tol=.001):
+                return None
+        return FOLD_VAIN_WEAPON * JOULE_REAR_SIDE * 100 / (100 + self.armor_at(hero, chain[1][0]))
 
     def plated_lethal_peak(self, rows, tower, hero, burst, shots, hits, resets):
         """Reconstruct a partially absorbed opener and an HP-limited last shot."""
@@ -2863,6 +2925,7 @@ class WeaponAbilityEvidence:
     DASH_HIT_TICKS = 6
     SWEEP_HIT_TICKS = 4
     SHIMMER_STRIKE = 0x5DB5E8D7
+    SHIMMER_CONTACT_WORD = 0x004A
 
     def __init__(self):
         self.orbits = {}
@@ -2910,6 +2973,65 @@ class WeaponAbilityEvidence:
 
     def detached(self, actor):
         self.orbits.pop(actor, None)
+
+    @classmethod
+    def fallen_host_anchor(cls, rows, index, actor, previous, heroes):
+        """The first correction after the host dies repeats the orbit end exactly."""
+        # ff8a37e1 #38480..87, #38569..77: 0407 carries the orbit centre,
+        # including X/Z from 042E. Match Kindred 831, 834, 27 and 818
+        # by handle. This does not establish a voluntary leap or sweep hit.
+        ci, t, _, fix = rows[index]
+        if not zero_padded(fix, 12) or not 0 < t - previous <= .6:
+            return False
+        attached = ended = None
+        for j in range(index-1, -1, -1):
+            chunk, when, op, b = rows[j]
+            if chunk != ci or when < previous:
+                break
+            if b[:4] != fix[:4]:
+                continue
+            if op == OP_ORBIT_END:
+                if ended is not None or not zero_padded(b, 16) or b[4:8]+b[12:16] != fix[4:12]:
+                    return False
+                ended = j
+            elif op == OP_ORBIT_START:
+                if when != previous or not zero_padded(b, 32) or any(b[4:12]+b[16:20]):
+                    return False
+                attached, host = j, aral_actor(b[12:])
+                break
+            elif op in (OP_ACTOR_DEATH, OP_ACTOR_RESPAWN, OP_TELEPORT_TO, OP_PLAY_PT_ABILITY):
+                return False
+        if (attached is None or attached < 4 or host == actor or host not in heroes
+                or ended is None or attached+3 >= ended-3 or ended+8 >= index
+                or rows[attached+1][:3] != (ci, previous, OP_MOVE_CORR)
+                or rows[attached+1][3][:4] != fix[:4]):
+            return False
+        at = rows[ended][1]
+        timer = rows[ended-2]
+        death = rows[ended+8]
+        payment = rows[ended+6]
+        if (not previous < at < t or timer[:3] != (ci, at, OP_MOD_COOLDOWN)
+                or not zero_padded(timer[3], 13) or timer[3][:8] != struct.pack(">II", actor, cls.SHIMMER_STRIKE)
+                or timer[3][12] != 1 or not 0 < struct.unpack_from(">f", timer[3], 8)[0] <= 110.
+                or payment[:3] != (ci, at, OP_HEALTH_IMPACT) or not zero_padded(payment[3], ARAL_IMPACT.size)
+                or payment[3][:8] != struct.pack(">II", host, actor)
+                or ARAL_IMPACT.unpack_from(payment[3])[3:] != (cls.SHIMMER_CONTACT_WORD, 1, 0)
+                or not -math.inf < struct.unpack_from(">f", payment[3], 8)[0] < 0
+                or death[:3] != (ci, at, OP_ACTOR_DEATH) or not zero_padded(death[3], 8)
+                or death[3][:8] != struct.pack(">II", host, actor)):
+            return False
+        handles = set()
+        for offset, cancel, kind, bits in ((-4, -3, 831, 0x3d99), (-2, -1, 834, 0xbc00),
+                                           (2, 1, 27, 0xbc00), (3, 2, 818, 0xbc00)):
+            grant, removal = rows[attached+offset], rows[ended+cancel]
+            g = aral_grant(grant[3])
+            if (grant[:3] != (ci, previous, OP_APPLY_BUFF_COMPACT) or not g
+                    or g[:3] != (actor, actor, bits) or g[4] != kind or not g[3] or g[3] in handles
+                    or removal[:3] != (ci, at, OP_CANCEL_BUFF) or not zero_padded(removal[3], 8)
+                    or removal[3][:8] != struct.pack(">II", actor, g[3])):
+                return False
+            handles.add(g[3])
+        return True
 
     def exit_anchor(self, records, index, actor):
         # All eight ARAL 00 releases (#25553..25560 etc.) show the
@@ -3847,6 +3969,7 @@ ARAL_ALPHA_SLOW, ARAL_POLITE_COMPANY = 691, 632
 ARAL_ALPHA_CHARGE = 693
 ARAL_DISPLACEMENT_LOCK, ARAL_DELAYED_STUN = 34, 23
 GLIMMERSHOT_PROJECTILE = 52
+GLIMMERSHOT_RELOAD = 0x648CC878
 GLIMMERSHOT_SPEED, SPLASH_REACH, SPLASH_RADIUS = 30., 3., 1.
 ARAL_BARON, ION_WARNING_CHILD, ION_WARNING_GRANT = 261, 264, 594
 ION_DELAY, ION_WARNING_SECONDS, ION_INNER_RADIUS = 3., 1.3, 2.8
@@ -3884,6 +4007,7 @@ RISE_GHOSTWING, RISE_CAPTURED_BLACKCLAW = 331, 333
 MAX_TIMER_ROUNDING = 2**-9  # Half a binary16 ULP for timers below eight seconds.
 ARAL_DISPLACEMENT_INTERRUPTION = 19
 ARAL_MALENE, RIBBON_ROOT = 281, 36
+LEO_TEMPLATE = 913
 MALENE_LIGHT_BASIC, LIGHT_RIBBON, RIBBON_MUZZLE = 68, 76, 0x3E3270A0
 RIBBON_SPEED, RIBBON_RADIUS, ROOTED = 12., .9, 97
 PROJECTILE_HIT_PADDING = .55  # heroes/engine/effects.rs
@@ -4042,7 +4166,61 @@ def ribbon_across_seek(rows, i, victim, caster, slot, correction):
     return origin, casts[0]
 
 
-def ribbon_landing(rows, i, slot, templates=None):
+def ribbon_hero_contact(rows, i, victim, caster, slot, position, launch):
+    """Bind a rank-three Light Ribbon to a stationary Leo on the edge of the ray."""
+    # Ability__Malene__A1 +1496/1808/2080/2152. Require both the
+    # correction preceding the cast and the victim's next weapon fix.
+    ci, t = rows[i][:2]
+    tick = simulation_tick(t)
+    owner = recent_declaration(rows, i, caster)
+    enemy = recent_declaration(rows, i, victim)
+    if (not owner or not enemy or aral_actor(owner) != ARAL_MALENE or aral_actor(enemy) != LEO_TEMPLATE
+            or aral_actor(owner[12:]) not in (1, 2) or aral_actor(enemy[12:]) != 3-aral_actor(owner[12:])
+            or owner[HERO_SLOT_OFFSET] != slot or aral_actor(owner[HERO_RANKS_OFFSET:]) != 3
+            or struct.unpack_from(">3f", owner, HERO_CRYSTAL_OFFSET) != (130., 0., 0.)
+            or i < 9 or i+4 >= len(rows)):
+        return False
+    base, bonus, pct = struct.unpack_from(">3f", enemy, HERO_SHIELD_OFFSET)
+    expected = (150 + 1.1 * 130) * 100 / (100 + base + bonus) if base > 0 and bonus >= 0 else None
+    if not expected or pct or not math.isclose(-ARAL_IMPACT.unpack_from(rows[i][3])[2], expected, abs_tol=.001):
+        return False
+    debit, energy, shot, play, fix, reveal, basic = rows[i-8:i-1]
+    if (any(r[:3] != (ci, shot[1], op) for r, op in zip((debit, energy, shot),
+            (OP_MOD_COOLDOWN, OP_MOD_RES, OP_FIRE_DIR_PROJ)))
+            or debit[3] != struct.pack(">IIfBx", caster, RIBBON_COOLDOWN, binary32(12.6), 1)
+            or not zero_padded(energy[3], 12) or aral_actor(energy[3]) != caster
+            or energy[3][8:12] != bytes((2, 1, 1, 0))
+            or shot[3][:4] != rows[i+1][3][:4]
+            or any(r[:3] != (ci, t, op) for r, op in zip((play, fix, reveal, basic),
+                   (OP_PLAY_TGT_ABILITY, OP_MOVE_CORR, OP_APPLY_BUFF_COMPACT, OP_FIRE_PROJ)))
+            or play[3] != struct.pack(">IIB", caster, victim, 16)
+            or fix[3] != struct.pack(">Iff", caster, *launch[:2])
+            or not zero_padded(basic[3], 17) or not aral_actor(basic[3]) or basic[3][:4] == shot[3][:4]
+            or basic[3][12:17] != struct.pack(">HBBB", MALENE_LIGHT_BASIC, slot, slot, enemy[HERO_SLOT_OFFSET])):
+        return False
+    marker = aral_grant(reveal[3])
+    if not marker or marker[:3] != (caster, caster, ATTACK_REVEAL_DURATION_BITS) or not marker[3] or marker[4] != 61:
+        return False
+    confirmed = False
+    paid = False
+    for j in range(i+2, len(rows)):
+        chunk, when, op, body = rows[j]
+        if chunk != ci or when > t + .2:
+            break
+        if op == OP_MOVE_CORR and aral_actor(body) == victim:
+            confirmed = simulation_tick(when) == tick+2 and body == struct.pack(">Iff", victim, *position)
+        if op == OP_FIRE_PROJ and (body[:4] == basic[3][:4] or body[14:15] == bytes([slot])):
+            return False
+        if op == OP_HEALTH_IMPACT and body[:8] == struct.pack(">II", victim, caster):
+            if (paid or not confirmed or simulation_tick(when) != tick+3 or not zero_padded(body, ARAL_IMPACT.size)
+                    or ARAL_IMPACT.unpack_from(body)[3:] != (BASIC_ATTACK_IMPACT_WORD, 1, 0)
+                    or not -math.inf < ARAL_IMPACT.unpack_from(body)[2] < 0.):
+                return False
+            paid = True
+    return paid and math.dist(position, END.unpack_from(rows[i+1][3])[1:4:2]) <= RIBBON_RADIUS + PROJECTILE_HIT_PADDING
+
+
+def ribbon_landing(rows, i, slot, templates=None, *, hero=False):
     """Prove a first-step Light Ribbon contact independently of the new basic.
 
     Retail 8454884c #18244 and #18302..03 pair a directional launch
@@ -4125,7 +4303,10 @@ def ribbon_landing(rows, i, slot, templates=None):
         return False
     # A stopped miner's centre is known exactly. Prove first contact
     # across its edge using the projectile's 0.55 unit collision padding.
-    if exchange:
+    if hero:
+        if not ribbon_hero_contact(rows, i, victim, caster, slot, position, launch):
+            return False
+    elif exchange:
         reach = RIBBON_RADIUS + PROJECTILE_HIT_PADDING
         if not (reach < distance and math.dist(position, END.unpack_from(end)[1:4:2]) <= reach):
             return False
@@ -4255,6 +4436,121 @@ BROKEN_MYTH = 496
 PIERCING_SHARD = 510
 HERO_CRYSTAL_OFFSET = 158
 SAMUEL_A_COOLDOWN = 0x81077EDD
+
+
+def ghostwing_reward(rows, i, born, owner, victim, team, templates):
+    # Rise 1511.90: 0430 Ghostwing, self 61, then five consecutive
+    # 160-gold shares, including the field owner. Kindred 232 is the
+    # team bonus. Verify the 5/4 ratio independently on each impact.
+    for j in range(i-1, -1, -1):
+        ci, when, op, b = rows[j]
+        if rows[i][1] - when >= 90:
+            return False
+        if op == OP_ACTOR_DEATH and templates.get(aral_actor(b)) == RISE_GHOSTWING:
+            break
+    else:
+        return False
+    if not zero_padded(b, 8):
+        return False
+    dragon, killer = struct.unpack_from(">II", b)
+    marker = aral_grant(rows[j+1][3])
+    if (rows[j+1][:3] != (ci, when, OP_APPLY_BUFF_COMPACT) or not marker
+            or marker[:2] != (dragon, dragon) or marker[4] != 61 or not marker[3]
+            or when * REPLAY_TICK_HZ >= born):
+        return False
+    rewards = rows[j+2:j+7]
+    recipients = {aral_actor(b) for c, t, op, b in rewards
+                  if (c, t, op) == (ci, when, OP_MOD_RES) and zero_padded(b, 12)
+                  and b[4:12] == struct.pack(">f4B", 160., 6, 0, 1, 0)}
+    if (team not in (1, 2) or len(recipients) != 5 or owner not in recipients
+            or killer not in recipients or victim in recipients):
+        return False
+    return True
+
+
+def rise_glimmershot(rows, i, actor, target, damage, followup, templates):
+    """A paid Glimmershot reaches Samuel as Kestrel fires a separate basic."""
+    # Ability__Kestrel__A +1816/2104/2240/2472/2552. Rise spends
+    # energy at cast, then starts the reload with the directional shot.
+    ci, t, _, basic = rows[i]
+    tick = simulation_tick(t)
+    caster = recent_declaration(rows, i, actor)
+    enemy = recent_declaration(rows, i, target)
+    if (tick is None or rows[i][2] != OP_FIRE_PROJ or not caster or not enemy or aral_actor(caster) != ARAL_KESTREL
+            or aral_actor(enemy) != SAMUEL or simulation_tick(followup) != tick + 3
+            or aral_actor(caster[HERO_RANKS_OFFSET:]) != 5
+            or aral_actor(enemy[12:]) != 3-aral_actor(caster[12:])
+            or any(struct.unpack_from(">3f", caster, HERO_CRYSTAL_OFFSET))):
+        return False
+    slot = caster[HERO_SLOT_OFFSET]
+    if (not zero_padded(basic, 17) or not aral_actor(basic)
+            or basic[12:17] != struct.pack(">HBBB", KESTREL_BASIC, slot, slot, enemy[HERO_SLOT_OFFSET])):
+        return False
+    left = i
+    while left and rows[left-1][0] == ci and rows[left-1][1] >= t-1:
+        left -= 1
+    casts, launches, hits, ends, attacks = [], [], [], [], []
+    for j in range(left, len(rows)):
+        chunk, when, op, body = rows[j]
+        if chunk != ci or when > followup:
+            break
+        if op == OP_PLAY_PT_ABILITY and aral_actor(body) == actor:
+            casts.append(j)
+        elif op == OP_PLAY_TGT_ABILITY and aral_actor(body) == actor and when == t:
+            if not zero_padded(body, 9) or body[:9] != struct.pack(">IIB", actor, target, 8):
+                return False
+            attacks.append(j)
+        elif op == OP_FIRE_PROJ and j != i and body[:4] == basic[:4]:
+            return False
+        elif op == OP_FIRE_DIR_PROJ and body[42:43] == bytes([slot]):
+            launches.append(j)
+        elif op == OP_HEALTH_IMPACT and body[:8] == struct.pack(">II", target, actor) and when >= t:
+            if not zero_padded(body, ARAL_IMPACT.size):
+                return False
+            hits.append(j)
+        elif op == OP_DETONATE_PROJ and launches and body[:4] == rows[launches[0]][3][:4]:
+            ends.append(j)
+    if (len(casts) != 1 or len(launches) != 1 or len(ends) != 1 or len(hits) != 3 or len(attacks) != 1
+            or not 0 < casts[0] < launches[0] < attacks[0] < i < hits[0] < hits[1] < ends[0] < hits[2]):
+        return False
+    cost, (_, at, _, play) = rows[casts[0]-1:casts[0]+1]
+    debit, (_, fired, _, shot) = rows[launches[0]-1:launches[0]+1]
+    _, end_time, _, end = rows[ends[0]]
+    if (simulation_tick(at) != tick-10 or simulation_tick(fired) != tick-1 or end_time != t
+            or cost != (ci, at, OP_MOD_RES, struct.pack(">If4B2x", actor, -50., 2, 0, 1, 0))
+            or not zero_padded(play, 17) or play[16]
+            or debit != (ci, fired, OP_MOD_COOLDOWN, struct.pack(">IIfBx", actor, GLIMMERSHOT_RELOAD, 2.4, 1))
+            or not zero_padded(shot, LAUNCH.size) or not zero_padded(end, END.size) or end[16] != 1
+            or not ghostwing_reward(rows, i, tick-10, actor, target, aral_actor(caster[12:]), templates)):
+        return False
+    pid, muzzle, x, _, z, dx, dz, ax, az, speed, definition, owner, source = LAUNCH.unpack_from(shot)
+    aim = struct.unpack_from(">f4xf", play, 4)
+    length = math.dist((x, z), aim)
+    hx, hz = END.unpack_from(end)[1:4:2]
+    along = (hx-x)*dx + (hz-z)*dz
+    front = min(along, GLIMMERSHOT_SPEED / REPLAY_TICK_HZ)
+    if (not pid or pid == aral_actor(basic) or (muzzle, definition, owner, source) != (
+            GLIMMER_MUZZLE, GLIMMERSHOT_PROJECTILE, slot, slot)
+            or speed or (dx, dz) != (ax, az) or not 0 < length <= 10.
+            or not math.dist((dx, dz), ((aim[0]-x)/length, (aim[1]-z)/length)) < 1e-5
+            or not (along > 0 and math.dist((x, z), (hx, hz)) > HERO_CONTACT_RADIUS
+                    and math.dist((x+dx*front, z+dz*front), (hx, hz)) <= HERO_CONTACT_RADIUS)):
+        return False
+    weapon, bonus, amp = struct.unpack_from(">3f", caster, HERO_WEAPON_OFFSET)
+    armor, flat, pct = struct.unpack_from(">3f", enemy, HERO_ARMOR_OFFSET)
+    shield, extra, scale = struct.unpack_from(">3f", enemy, HERO_SHIELD_OFFSET)
+    if not (weapon > 0 and bonus >= 0 and armor > 0 and shield > 0 and amp == flat == pct == extra == scale == 0):
+        return False
+    # Only the basic and crystal component carry Ghostwing's 25% bonus.
+    base = (weapon + bonus) * 100 / (100 + armor)
+    for j, stamp, word, school, expected in zip(hits, (t, t, followup),
+            (BASIC_ATTACK_IMPACT_WORD, CRYSTAL_IMPACT_WORD, BASIC_ATTACK_IMPACT_WORD),
+            (0, 1, 0), (base * 1.3, 200 * 1.25 * 100 / (100 + shield), base * 1.25)):
+        _, _, value, kind, ty, flags = ARAL_IMPACT.unpack_from(rows[j][3])
+        if (rows[j][1] != stamp or (kind, ty, flags) != (word, school, 0)
+                or not math.isclose(-value, expected, abs_tol=.001)):
+            return False
+    return damage == ARAL_IMPACT.unpack_from(rows[hits[1]][3])[2]
 
 
 def recent_declaration(rows, i, actor):
@@ -6184,7 +6480,9 @@ def fold_hero_gust_hit(rows, i, actor, target, damage, landings, followup):
             return False
         caster, victim, position = crossing
         rank, base_damage, cooldown = 4, 200, GUST_RANK_FOUR_HASTED_BITS
-    elif (position is not None and contact[1] is None and caster
+    elif (position is not None and caster and (contact[1] is None
+          or (contact[1] == 2.25 and landings.templates.get(target) == PHINN_TEMPLATE
+              and simulation_tick(followup) == tick + 6))
           and aral_actor(caster[HERO_RANKS_OFFSET:]) == 4):
         # Fold R7 488.95. Kensei's own minion kill separates the slow
         # from the payment. Item_PiercingShard +840 is a non-stacking
@@ -6257,13 +6555,25 @@ def fold_hero_gust_hit(rows, i, actor, target, damage, landings, followup):
             or NOTE_COOLDOWN.unpack_from(debit[3]) != (actor, GUST_COOLDOWN_KEY, cooldown, 1)
             or struct.unpack_from(">e", rows[slow_at][3], 8)[0] != slow):
         return False
-    origin = fold_gust_origin(rows, cast, actor, target, basic)
+    phinn_pulse = rank == 4 and contact[1] == 2.25 and aral_actor(victim) == PHINN_TEMPLATE
+    if phinn_pulse:
+        # Phinn's 0.95 unit radius (units_full) meets the second pulse.
+        # The basic's own 042E confirms the launch origin independently.
+        if (i < 3 or tick != start + 2*pulse or not zero_padded(rows[i-2][3], 12)
+                or rows[i-2][:3] != (ci, t, OP_MOVE_CORR) or aral_actor(rows[i-2][3]) != actor
+                or rows[i-3][:3] != (ci, t, OP_PLAY_TGT_ABILITY)
+                or rows[i-3][3] != struct.pack(">IIB", actor, target, 9)
+                or position != struct.unpack_from(">f4xf", play, 4)):
+            return False
+        origin = struct.unpack_from(">ff", rows[i-2][3], 4)
+    else:
+        origin = fold_gust_origin(rows, cast, actor, target, basic)
     if origin is None:
         return False
     shot = ground_gust(rows[launch][3], start, origin, struct.unpack_from(">f4xf", play, 4), slow)
     return (shot is not None and shot.pid not in landings.ends and shot.pid != aral_actor(basic)
             and first_gust_contact(shot, tick, position, slow, REPLAY_TICK_HZ,
-                                   victim_template=PHINN_TEMPLATE if across_seek else None))
+                                   victim_template=PHINN_TEMPLATE if across_seek or phinn_pulse else None))
 
 
 def fold_gust_origin(rows, cast, actor, target, basic):
@@ -6712,31 +7022,7 @@ class SigilEvidence:
                 or any(struct.unpack_from(">3f", caster, HERO_CRYSTAL_OFFSET))):
             return False
         team = aral_actor(caster[12:])
-        # Rise 1511.90: 0430 Ghostwing, self 61, then five consecutive
-        # 160-gold shares, including the field owner. Kindred 232 is the
-        # team bonus. Verify the 5/4 ratio independently on each impact.
-        for j in range(i-1, -1, -1):
-            ci, when, op, b = rows[j]
-            if rows[i][1] - when >= 90:
-                return False
-            if op == OP_ACTOR_DEATH and templates.get(aral_actor(b)) == RISE_GHOSTWING:
-                break
-        else:
-            return False
-        if not zero_padded(b, 8):
-            return False
-        dragon, killer = struct.unpack_from(">II", b)
-        marker = aral_grant(rows[j+1][3])
-        if (rows[j+1][:3] != (ci, when, OP_APPLY_BUFF_COMPACT) or not marker
-                or marker[:2] != (dragon, dragon) or marker[4] != 61 or not marker[3]
-                or when * REPLAY_TICK_HZ >= self.born):
-            return False
-        rewards = rows[j+2:j+7]
-        recipients = {aral_actor(b) for c, t, op, b in rewards
-                      if (c, t, op) == (ci, when, OP_MOD_RES) and zero_padded(b, 12)
-                      and b[4:12] == struct.pack(">f4B", 160., 6, 0, 1, 0)}
-        if (team not in (1, 2) or len(recipients) != 5 or self.owner not in recipients
-                or killer not in recipients or victim in recipients):
+        if not ghostwing_reward(rows, i, self.born, self.owner, victim, team, templates):
             return False
         # The wire adds the health loss to the difference of two f32
         # fortified balances. Preserve that subtraction for each pulse.
@@ -11146,6 +11432,10 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                         or (dt <= 10.0 and dist > walk_budget + 5.0)
                         or (dt > 10.0 and dist > 20.0 and psrc == "03F3" and not any(pt <= mt < t - 2.0 for mt, _, _, _ in moves[a]))
                     )
+                    if (unexplained and aral.enabled and psrc == "042E" and entity_tpl[a] == IDRIS_TEMPLATE
+                            and weapon_actions.fallen_host_anchor(records, record_index, a, pt, hero_set)):
+                        weapon_actions.exit_corrections += 1
+                        unexplained = False
                     if unexplained and not (fold and psrc == "03F3"
                                             and fold_platform_return(records, record_index, a)):
                         jumps = aral_reveal_jumps if reveal else corr_large_jumps
@@ -11354,8 +11644,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             elif val < 0.0:
                 position = walking_position(tgt, t) if word == CRYSTAL_IMPACT_WORD and src in hero_set else None
                 if (fold and entity_tpl.get(src) == ARAL_MALENE and src in hero_meta
-                        and tgt not in hero_set and val <= -50.0
-                        and ribbon_landing(records, record_index, hero_meta[src]["slot"], entity_tpl)):
+                        and val <= -50.0 and (tgt not in hero_set or entity_tpl.get(tgt) == LEO_TEMPLATE)
+                        and ribbon_landing(records, record_index, hero_meta[src]["slot"], entity_tpl,
+                                           hero=tgt in hero_set)):
                     ribbon_landings.add((ci, round(t, 4), src, tgt))
                 if (fold and entity_tpl.get(src) == MAGNUS and tgt in hero_sim
                         and hero_sim[tgt][2] <= tick_start(t) and binding_payment(records, record_index)):
@@ -11989,6 +12280,13 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             if absorbed and not absorbed.already_capped:
                 first_d = absorbed.equivalent_opener or absorbed.damage
             armored_opener = None
+            if (absorbed is None and fold and entity_tpl.get(turret_a) == FOLD_VAIN_TURRET
+                    and entity_tpl.get(hero_a) == JouleBeam.TEMPLATE):
+                armored_opener = turret_evidence.plated_guard_switch(
+                    turret_a, hero_a, b, shots, all_t_hits, resets, entity_tpl
+                )
+                if armored_opener is not None:
+                    first_d = armored_opener
             if (absorbed is None and standard_blitz and entity_tpl.get(turret_a) == BLITZ_TURRET):
                 armored_opener = turret_evidence.blitz_return_fire(
                     turret_a, hero_a, b, shots, all_t_hits, resets, hero_barriers
@@ -12158,6 +12456,10 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         if (not has_intervening_fire and not piercing.confirms(sh, tg, tp, *bonuses[0])
                 and not (len(bonuses) == 1 and landings.confirms(sh, tg, tp, cur_opd, bonuses[0][1]))):
             if len(bonuses) == 1 and bonuses[0][1] == 1:
+                if (source_kind == "manifest:5v5_bots_solo" and entity_tpl[sh] == ARAL_KESTREL
+                        and cur_opd == KESTREL_BASIC and entity_tpl.get(tg) == SAMUEL
+                        and rise_glimmershot(records, fire_index, sh, tg, bonuses[0][0], tf_first, entity_tpl)):
+                    continue
                 if (source_kind == "manifest:5v5_bots_solo" and entity_tpl[sh] == SAW_TEMPLATE
                         and tg in hero_set and cur_opd == 101
                         and rise_mad_cannon(records, fire_index, sh, tg, bonuses[0][0], tf_first)):

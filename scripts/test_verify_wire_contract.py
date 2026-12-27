@@ -287,6 +287,188 @@ class CrossingPaymentTests(unittest.TestCase):
     def packets(*rows):
         return [(int(t // 10), wire.binary32(t), op, bytes.fromhex(b)) for t, op, b in rows]
 
+    def test_fold_ribbon_edge_requires_matching_aim_root_and_later_basic(self):
+        # Fold R9 +1513, chunk 55. The first tip is 1.379 units from Leo.
+        caster = bytearray(hero(281, 1505, 2, 22))
+        target = bytearray(hero(913, 1504, 1, 21))
+        struct.pack_into(">I", caster, 566, 3)
+        struct.pack_into(">f", caster, 158, 130.)
+        struct.pack_into(">ff", target, 202, 45.459007, 16.363636)
+        rows = [(55, 550., 0x03F3, bytes(b)) for b in (caster, target)] + self.packets(
+            (551.30, 0x042E, "000005e042478038402a767e"),
+            (551.55, 0x0416, "000005e1424780383be7a8f8402a767e00"),
+            (551.80, 0x0428, "000005e1b66b221b4149999a0100"),
+            (551.80, 0x041D, "000005e1442f0000020101000000"),
+            (551.80, 0x040F, "0000123f3e3270a0424b6c2200000000408c3e80befda2c9bf5e617bbefda2c9bf5e617b41400000004c1616"),
+            (551.85, 0x0415, "000005e1000005e010"),
+            (551.85, 0x042E, "000005e1424b6c22408c3e80"),
+            (551.85, 0x043E, "000005e1000005e140660000372d003d000000000000"),
+            (551.85, 0x040D, "000012402bd51ff70000000000441616150000000000"),
+            (551.85, 0x043E, "000005e0000005e13c000000372e0061"),
+            (551.85, 0x041E, "000005e0000005e1c3350ffb000a0100000000000000"),
+            (551.85, 0x0410, "0000123f424a3bc53f0000004077219401"),
+            (551.95, 0x03F8, "16425149f840afc9fc"),
+            (551.95, 0x042E, "000005e042478038402a767e"),
+            (552.00, 0x040D, "000012411813fa9a0000000000700d0d380000000000"),
+            (552.00, 0x041E, "000005e0000005e1c2d357ad00050100000000000000"),
+        )
+
+        def check(sample):
+            return wire.ribbon_landing(sample, 12, 22, {1504: 913, 1505: 281}, hero=True)
+
+        self.check_mutations(rows, check, [
+            (0, [158, 569]), (1, [202]), (2, [4]), (3, [6, 16]), (4, [7, 11]),
+            (6, [3, 20, 41]), (7, [7]), (8, [4]), (9, [15]), (10, [3, 16]),
+            (11, [7, 9, 15]), (12, [9, 14]), (13, [3, 7, 16]), (15, [4]), (17, [13]),
+        ])
+        self.assertFalse(check(rows[:-1]))
+
+    def test_rise_glimmershot_requires_ghostwing_and_three_separate_payments(self):
+        # Rise f277ef7f, chunk 100. Native Kestrel A +1816/2104/2240/2552.
+        caster = bytearray(hero(267, 1504, 1, 16))
+        enemy = bytearray(hero(276, 1505, 2, 21))
+        struct.pack_into(">I", caster, 566, 5)
+        struct.pack_into(">ff", caster, 214, 130., 165.)
+        struct.pack_into(">f", enemy, 190, 70.46)
+        struct.pack_into(">f", enemy, 202, 51.819992)
+        rows = [(100, 1000., 0x03F3, bytes(b)) for b in (caster, enemy)] + self.packets(
+            (1005.75, 0x0430, "0000280b000005e0000000000000"),
+            (1005.75, 0x043E, "0000280b0000280b40660000be1f003d000000000000"),
+            (1005.75, 0x041D, "000005dc43200000060001000000"),
+            (1005.75, 0x041D, "000005de43200000060001000000"),
+            (1005.75, 0x041D, "000005e043200000060001000000"),
+            (1005.75, 0x041D, "000005e243200000060001000000"),
+            (1005.75, 0x041D, "000005e443200000060001000000"),
+            (1007.30, 0x041D, "000005e0c2480000020001000000"),
+            (1007.30, 0x0416, "000005e0401840ae0000000041f82dc4000000000000"),
+            (1007.75, 0x0428, "000005e0648cc8784019999a0100"),
+            (1007.75, 0x040F, "00002a2f3e3270a040442eb80000000042012724bef40e16bf610b8bbef40e16bf610b8b00000000003410100000"),
+            (1007.80, 0x0415, "000005e0000005e1080000000000"),
+            (1007.80, 0x040D, "00002a30005dd10c42b5d168004f7a7a6d0000000000"),
+            (1007.80, 0x040D, "00002a31bf31a0f80000000000321010150000000000"),
+            (1007.80, 0x043E, "000005e1ffffffff45000000bed500bb000000000000"),
+            (1007.80, 0x041E, "000005e1000005e0c360fabf00050000000000000000"),
+            (1007.80, 0x043E, "000005e1ffffffff45000000bed600bb000000000000"),
+            (1007.80, 0x041E, "000005e1000005e0c324ab30000a0100000000000000"),
+            (1007.80, 0x0410, "00002a2f4005cbc53f00000041f5ae6a010000000000"),
+            (1007.95, 0x041E, "000005e1000005e0c358539000050000000000000000"),
+        )
+
+        def check(sample):
+            return wire.rise_glimmershot(sample, 15, 1504, 1505, -164.668701171875,
+                                         wire.binary32(1007.95), {0x280b: 331})
+
+        self.check_mutations(rows, check, [
+            (0, [569, 214]), (1, [190, 202]), (2, [3]), (3, [15]), (6, [4]),
+            (9, [7]), (10, [5, 16]), (11, [7, 11]), (12, [3, 7, 20, 41, 43]),
+            (15, [3, 13, 16]), (17, [9, 14]), (19, [10, 14]), (20, [3, 4, 16]), (21, [9, 14]),
+        ])
+        self.assertFalse(check(rows + rows[-1:]))
+        self.assertFalse(check(rows[:20] + rows[20:21] + rows[20:]))
+
+    def test_vain_turret_needs_both_barrier_debits_and_guarded_capped_payments(self):
+        # Fold d0f36fff, chunk 95. Two shots hit only shield. The
+        # last projectile is already in flight when Joule levels.
+        def opener(change):
+            e = wire.TurretEvidence()
+            e.grace.add(1504)
+            for actor, base, extra in [(1500, 47.300018, 144.090912), (1502, 94.100006, 55.),
+                                       (1504, 88.190033, 65.)]:
+                e.armor[actor].append((950., 11, base, extra, 0.))
+            e.levels[1502].append(958. if change == "level" else 959.)
+            e.armor[1502].append((960., 12, 100.01, 55., 0.))
+            e.shield_losses[1500] = [(953., 102.954468 + (change == "first")), (953.5, 13.727234)]
+            e.shield_losses[1502] = [(956.65, 270.975494 + (change == "fourth"))]
+            e.guards[1502] = [(956.55, 958.35), (958.30, 958.9 if change == "guard" else 960.10)]
+            e.allied_guards[1502] = [(1504, window) for window in e.guards[1502]]
+            shots = [(wire.binary32(t), pid, target) for t, pid, target in [
+                (952.8, 6927, 1500), (953.8, 6936, 1502), (954.8, 6943, 1504),
+                (956.35, 6947, 1502), (957.35, 6949, 1502), (958.35, 6955, 1502)]]
+            for t, _, actor in shots:
+                e.windups[2012][round(t*20)-6] = actor
+            hits = [(954., 1502, 146.778397), (955.1, 1504, 245.270325 + (change == "grace")),
+                    (957.85, 1502, 121.938972), (959.05, 1502, 121.938972 + (change == "peak"))]
+            e.weapon_impacts = {(2012, actor, t) for t, actor, _ in hits}
+            return e.plated_guard_switch(
+                2012, 1502, [(t, v) for t, a, v in hits if a == 1502],
+                shots[1:] if change == "shot" else shots, hits, [955.] if change == "reset" else [],
+                {1500: 924, 1502: 253, 1504: 406},
+            )
+
+        self.assertAlmostEqual(opener(None), 90.32517, places=4)
+        for change in ("first", "fourth", "guard", "level", "grace", "peak", "shot", "reset"):
+            self.assertIsNone(opener(change), change)
+
+    def test_fold_rank_four_gust_against_phinn_binds_origin_and_second_pulse(self):
+        # Fold 7ffb6f76, chunk 52. Kindred 35 and Karas A +1504/+1808.
+        caster = bytearray(hero(926, 1501, 2, 18))
+        enemy = bytearray(hero(279, 1500, 1, 17))
+        struct.pack_into(">f", caster, 158, 226.363632)
+        struct.pack_into(">5I", caster, 350, 4, 465, 490, 510, 462)
+        struct.pack_into(">I", caster, 566, 4)
+        struct.pack_into(">ff", enemy, 202, 52.275993, 40.)
+        rows = [(52, 520., 0x03F3, bytes(b)) for b in (caster, enemy)] + self.packets(
+            (528.70, 0x0416, "000005ddc0ab20ca3be7a8f84087781000"),
+            (528.70, 0x0428, "000005dd6caed08840e1999a0100"),
+            (528.80, 0x042E, "000005dcc0ab20ca40877810"),
+            (529.00, 0x040F, "00001128b3858017bf3b430a3be7a8f8407da9a5bf7f90403d6f18dabf7f90403d6f18da0000000000e21212"),
+            (529.20, 0x0415, "000005dd000005dc09"),
+            (529.20, 0x042E, "000005ddbf3b430a407da9a5"),
+            (529.20, 0x043E, "000005dd000005dd40660000360e003d000000000000"),
+            (529.20, 0x040D, "0000112933a4ce950000000000de1212110000000000"),
+            (529.20, 0x043E, "000005dc000005dd40800000360f0023"),
+            (529.20, 0x041E, "000005dc000005ddc385f682000a0100000000000000"),
+            (529.50, 0x041E, "000005dc000005ddc3095f1300050100000000000000"),
+        )
+
+        def check(sample):
+            data = b"".join(frame(t, op, b) for _, t, op, b in sample)
+            result = replay_chunks(data, source="manifest:standard_bots_solo")
+            return result["checks"]["no_premature_0ms_ranged_bonus"]["pass"]
+
+        self.check_mutations(rows, check, [
+            (0, [158, 365, 569]), (1, [202]), (2, [4]), (3, [7, 11]), (4, [4]),
+            (5, [20, 41]), (7, [4]), (10, [9, 15]), (11, [9]), (12, [14]),
+        ])
+
+    def test_shimmer_host_death_requires_the_four_grants_and_exact_orbit_end(self):
+        # ARAL ff8a37e1 +1513. Compare retail #38480..87 and #38569..77.
+        rows = self.packets(
+            (260.70, 0x043E, "000005dc000005dc3d9900005156033f"),
+            (260.70, 0x040D, "00000b9a3e3270a000000000007e101012"),
+            (260.70, 0x043E, "000005dc000005dcbc00000051570342"),
+            (260.70, 0x041E, "000005dc000005dc44a0fa2e00050000000000000000"),
+            (260.70, 0x0406, "000005dc0000000000000000000005de00000000c1c394373d192e1f40534064"),
+            (260.70, 0x042E, "000005dcc1fb2df0407e5748"),
+            (260.70, 0x043E, "000005dc000005dcbc0000005158001b"),
+            (260.70, 0x043E, "000005dc000005dcbc00000051590332"),
+            (260.70, 0x043E, "000005dc000005dc40660000515a0334"),
+            (260.85, 0x0445, "000005dc00005156"),
+            (260.85, 0x0428, "000005dc5db5e8d7420400000100"),
+            (260.85, 0x0445, "000005dc00005157"),
+            (260.85, 0x0407, "000005dcc1bf33303d192e1f40591e80"),
+            (260.85, 0x0445, "000005dc00005158"),
+            (260.85, 0x0445, "000005dc00005159"),
+            (260.85, 0x043E, "000005dc000005dc4066000051640334"),
+            (260.85, 0x043E, "000005dc000005de3e0000005165003e000000000000"),
+            (260.85, 0x043E, "000005de000005dc3e0000005166003e000000000000"),
+            (260.85, 0x041E, "000005de000005dcc30c7951004a0100000000000000"),
+            (260.85, 0x043E, "000005de000005dc3c0000005167033e"),
+            (260.85, 0x0430, "000005de000005dc000000000000"),
+            (261.25, 0x042E, "000005dcc1bf333040591e80"),
+        )
+
+        def check(sample):
+            return wire.WeaponAbilityEvidence.fallen_host_anchor(
+                sample, len(sample)-1, 1500, wire.binary32(260.7), {1500, 1502})
+
+        self.check_mutations(rows, check, [
+            (0, [13, 15]), (2, [13, 15]), (4, [15]), (6, [15]), (7, [15]),
+            (9, [7]), (10, [7, 12]), (11, [7]), (12, [4, 15]), (13, [7]), (14, [7]),
+            (18, [3, 7, 13]), (20, [3, 7]), (21, [4, 11]),
+        ])
+        self.assertFalse(check(rows[:20] + rows[21:]))
+
     def test_spitfire_burn_after_goop_explosion(self):
         # Blitz 20261526. Skaarf A +1888/+2096, B +3000/+3064.
         caster = bytearray(hero(255, 1503, 2, 20))
