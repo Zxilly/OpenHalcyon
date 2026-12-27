@@ -493,6 +493,7 @@ impl Room {
         } else if self.world.is_5v5_enabled() {
             for (view, frame) in self.scene_views.iter().zip(&mut seat_frames) {
                 publish_lingering_heals(&self.world, &events, |id| view.knows(id), frame);
+                route_fractional_self_heals(frame);
                 face_idle_bot_on_arrival(&self.world, frame);
             }
         } else if self.world.halcyon_fold_state().is_some() {
@@ -1711,6 +1712,32 @@ fn anchor_suri_strike(events: &[Event], frames: &mut [crate::replication::SeatTi
     }
 }
 
+/// Rise keeps small Core Overload impacts visible (c65272bb #10516,
+/// #11334). A top-off clipped below one HP still needs its exact delta
+/// at the original point in the damage sequence.
+fn route_fractional_self_heals(frame: &mut crate::replication::SeatTickFrame) {
+    use crate::replication::messages::MIN_HEAL_IMPACT_AMOUNT;
+    use halcyon_protocol::{ActorResource, ImpactBody, Opcode, ResourceChange};
+
+    for message in &mut frame.phase4_impacts_health {
+        if message.is(Opcode::HealthImpact)
+            && let Ok(impact) = ImpactBody::read_body(&message.body)
+            && impact.target == impact.source
+            && impact.operand > 0.
+            && impact.operand < MIN_HEAL_IMPACT_AMOUNT
+        {
+            *message = ResourceChange {
+                actor: impact.target,
+                value: impact.operand,
+                index: ActorResource::Hp.raw(),
+                set_mode: 0,
+                flags: [1, 0],
+            }
+            .message();
+        }
+    }
+}
+
 /// Rise broadcasts living actors and actors killed this tick. A field such
 /// as Imperial Sigil can still heal after its caster leaves both sets.
 fn publish_lingering_heals(
@@ -2806,6 +2833,40 @@ mod surrender_tail_tests {
             discard_defeated_charge_indicators(&mut events);
             assert_eq!(events, expected);
         }
+    }
+
+    #[test]
+    fn rise_fractional_top_off_preserves_amount_and_impact_order() {
+        use crate::replication::messages::STANDARD_PRESENTATION;
+        use halcyon_protocol::{ActorResource, HealthImpactType, ResourceChange};
+        let hit = |source, amount| {
+            crate::Message::health_impact(
+                1503,
+                source,
+                amount,
+                STANDARD_PRESENTATION,
+                HealthImpactType::Weapon.raw(),
+                0,
+            )
+        };
+        let mut frame = crate::replication::SeatTickFrame::default();
+        let amount = 0.396_484_38;
+        frame.phase4_impacts_health.extend([
+            hit(1503, -0.5),
+            hit(1503, amount),
+            hit(1503, 1.),
+            hit(1502, amount),
+        ]);
+        route_fractional_self_heals(&mut frame);
+        let rows = &frame.phase4_impacts_health;
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0], hit(1503, -0.5));
+        let delta = ResourceChange::read(&rows[1]).unwrap();
+        assert_eq!(delta.resource(), ActorResource::Hp);
+        assert_eq!((delta.actor, delta.value), (1503, amount));
+        assert_eq!((delta.set_mode, delta.flags), (0, [1, 0]));
+        assert_eq!(rows[2], hit(1503, 1.));
+        assert_eq!(rows[3], hit(1502, amount));
     }
 
     #[test]
