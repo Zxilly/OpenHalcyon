@@ -4489,6 +4489,146 @@ mod encounters {
             .unwrap();
     }
 
+    // ARAL +877 1102a102/1104a104: follow the actor and original
+    // instance through repeated hits, including the first 0443.
+    fn stacked_target(
+        hero: &str,
+        kind: halcyon_sim::SimBuffKind,
+        minion: bool,
+    ) -> (NonHeroLedger, u32, u32) {
+        use halcyon_sim::{ARAL_FIRST_STATIC_ACTOR, ARAL_SIDE_SLOTS};
+        let mut w = lane_duel(hero, [1; 3]);
+        w.tick = ARAL_PREP_TICKS - 1;
+        w.step();
+        let target = if minion {
+            w.entities
+                .iter()
+                .find(|e| e.kind == Kind::Minion && e.team == 1)
+                .unwrap()
+                .id
+        } else {
+            ARAL_FIRST_STATIC_ACTOR + ARAL_SIDE_SLOTS as u32 + 7
+        };
+        let index = w.entities.gameplay_index(target).unwrap();
+        let center = Position { x: 0., y: 4. };
+        w.entities.set_position(index, center);
+        w.entities.set_position(0, Position { x: 1., y: 4. });
+        let mut ledger = NonHeroLedger::observe(w, hero, false);
+        let mut roster = ledger::Roster::observe(&ledger.world, Arena::Aral, hero);
+        let start = ledger.actors[&target].hp;
+        ledger.world.command(1, Command::Attack(target)).unwrap();
+        let mut handle = None;
+        for _ in 0..4 * TICK_HZ {
+            if minion {
+                ledger.world.entities.set_position(index, center);
+            }
+            let events = checked_step(&mut ledger);
+            roster.check(&ledger.world, &events);
+            for event in events {
+                match event {
+                    Event::Combat(CombatEvent::BuffApplied { buff, .. })
+                        if buff.target == target && buff.kind == kind =>
+                    {
+                        assert_eq!((buff.source, buff.stacks), (1, 1));
+                        assert!(handle.replace(buff.instance).is_none());
+                    }
+                    Event::Combat(CombatEvent::BuffUpdated {
+                        target: id,
+                        instance,
+                        stacks: Some(count),
+                        ..
+                    }) if id == target && Some(instance) == handle => {
+                        assert_eq!(count, 2);
+                        assert!(ledger.actors[&target].hp < start);
+                        let buffs = ledger.world.active_actor_buffs(target);
+                        assert!(
+                            buffs
+                                .iter()
+                                .any(|b| b.instance == instance && b.kind == kind && b.stacks == 2)
+                        );
+                        ledger.world.command(1, Command::Stop).unwrap();
+                        return (ledger, target, instance);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        panic!("no second {hero} stack on {target}, grant {handle:?}");
+    }
+
+    #[test]
+    fn turret_weakness_refreshes_in_place_then_times_out_once() {
+        let (mut ledger, target, handle) = stacked_target(
+            "Hero009",
+            halcyon_sim::SimBuffKind::KrulSpectralSmiteDebuff,
+            false,
+        );
+        let mut removals = Vec::new();
+        for _ in 0..5 * TICK_HZ {
+            for e in checked_step(&mut ledger) {
+                if let Event::Combat(CombatEvent::BuffRemoved {
+                    target: id,
+                    instance,
+                    timed_out,
+                }) = e
+                    && id == target
+                    && instance == handle
+                {
+                    removals.push(timed_out);
+                }
+            }
+        }
+        assert_eq!(removals, [true]);
+        assert!(
+            !ledger
+                .world
+                .active_actor_buffs(target)
+                .iter()
+                .any(|b| b.instance == handle)
+        );
+    }
+
+    #[test]
+    fn heartthrob_retires_with_the_lane_minion() {
+        let (mut ledger, target, _) = stacked_target(
+            "Blackfeather",
+            halcyon_sim::SimBuffKind::BlackfeatherHeartthrob,
+            true,
+        );
+        let hp = ledger.actors[&target].hp;
+        let death = ledger.apply_direct_damage(target, hp);
+        assert!(ledger.mismatches.is_empty(), "{:?}", ledger.mismatches);
+        assert!(death.iter().any(
+            |e| matches!(e, Event::Lifecycle(LifecycleEvent::Death { id, .. }) if *id == target)
+        ));
+        assert!(!ledger.actors[&target].alive);
+        assert!(ledger.world.active_actor_buffs(target).is_empty());
+    }
+
+    #[test]
+    fn turret_heartthrob_continues_past_the_minion_cap() {
+        let (mut ledger, target, handle) = stacked_target(
+            "Blackfeather",
+            halcyon_sim::SimBuffKind::BlackfeatherHeartthrob,
+            false,
+        );
+        let before = ledger.actors[&target].hp;
+        ledger.world.command(1, Command::Attack(target)).unwrap();
+        for _ in 0..2 * TICK_HZ {
+            if checked_step(&mut ledger).iter().any(|e| {
+                matches!(
+                    e, Event::Combat(CombatEvent::BuffUpdated {
+                        target: id, instance, stacks: Some(3), ..
+                    }) if *id == target && *instance == handle
+                )
+            }) {
+                assert!(ledger.actors[&target].hp < before);
+                return;
+            }
+        }
+        panic!("no third stack on {target}");
+    }
+
     #[test]
     fn armed_trap_retains_ownership_after_the_caster_dies() {
         let mut w = Arena::Aral.world();
@@ -5242,11 +5382,73 @@ mod lane_credits {
                 .collect();
             if !credits.is_empty() {
                 assert_eq!(credits, expected);
+                // ff8a37e1 #86505 and 8033dd36 #37973: compare the
+                // nominal 048D balance, rounded stack count and credited
+                // 041D wallet independently for every recipient.
+                let mut totals = BTreeMap::<u32, (f32, u16, f32)>::new();
+                for &(actor, credit, stacks) in expected {
+                    let nominal = match stacks {
+                        53 => 52.5,
+                        120 => 120.,
+                        _ => panic!("unexpected lane award"),
+                    };
+                    let entry = totals.entry(actor).or_default();
+                    entry.0 += nominal;
+                    entry.1 += stacks;
+                    entry.2 += credit;
+                }
+                for (actor, (nominal, stacks, credited)) in totals {
+                    let account = w.ambient_gold(actor).unwrap();
+                    assert_eq!(account.total(), nominal);
+                    assert_eq!(account.stacks, stacks);
+                    assert_eq!(account.half_coin, credited.fract() != 0.);
+                    assert_eq!(
+                        w.player_score(actor)
+                            .unwrap()
+                            .gold_income
+                            .lane_proximity_awards,
+                        credited as u64
+                    );
+                    let awards: Vec<_> = account.active(w.tick).collect();
+                    assert_eq!(awards[0].stack_instance, account.first_instance);
+                    assert_eq!(awards.iter().map(|p| p.gold()).sum::<f32>(), nominal);
+                    let expiry = w.tick + TICK_HZ / 4;
+                    assert_eq!(account.active(expiry - 1).count(), awards.len());
+                    assert_eq!(account.active(expiry).count(), 0);
+                }
                 assert_eq!(credits.len(), wave.len());
                 return;
             }
         }
         panic!("no shared lane credits");
+    }
+
+    #[test]
+    fn two_sieges_after_a_tank_carry_half_a_credited_coin() {
+        collapse(
+            &[Tank, Siege, Siege],
+            &[2],
+            &[(3, 52.5, 53), (3, 52.5, 120), (3, 52.5, 120)],
+        );
+    }
+
+    #[test]
+    fn tank_after_siege_contributes_half_a_nominal_coin_only() {
+        collapse(&[Siege, Tank], &[4], &[(5, 120., 120), (5, 120., 53)]);
+    }
+
+    #[test]
+    fn equal_tank_credits_round_each_stack_before_adding() {
+        collapse(&[Tank, Tank], &[4], &[(5, 52.5, 53), (5, 52.5, 53)]);
+    }
+
+    #[test]
+    fn siege_first_reselects_the_poorer_wallet_even_after_two_half_shares() {
+        collapse(
+            &[Siege, Tank, Siege, Tank],
+            &[2, 4],
+            &[(5, 120., 120), (3, 52.5, 53), (3, 52.5, 120), (3, 52.5, 53)],
+        );
     }
 
     #[test]
@@ -5678,6 +5880,80 @@ mod cast_accounting {
             events.extend(d.step());
         }
         events
+    }
+
+    #[test]
+    fn bad_mojo_splash_does_not_rebill_the_primary_hit() {
+        let mut d = face_enemy(lane_duel("Baptiste", [2, 1, 1]), "Baptiste");
+        let events = through_impact(&mut d, AbilitySlot::A, 5.);
+        assert_payment(&events, 45.);
+        assert_eq!(impacts(&events).len(), 1);
+    }
+
+    #[test]
+    fn troublemaker_charges_once_for_the_dash_and_empowerment() {
+        let mut d = face_enemy(lane_duel("Reza", [1, 2, 1]), "Reza");
+        let events = through_impact(&mut d, AbilitySlot::B, 6.);
+        assert_payment(&events, 75.);
+        assert_eq!(impacts(&events).len(), 1);
+        assert_eq!(d.world.entities.position(0).x, 6.);
+    }
+
+    #[test]
+    fn bloodsong_pays_one_rank_two_cost_for_three_unequal_swings() {
+        let mut d = face_enemy(lane_duel("Glaive", [1, 1, 2]), "Glaive");
+        let mut events = cast(&mut d, AbilitySlot::C, CastTarget::SelfCast);
+        events.extend((0..TICK_HZ).flat_map(|_| d.step()));
+        assert_payment(&events, 25.);
+        let hits = impacts(&events);
+        assert_eq!(hits.len(), 3);
+        assert!(hits[0] > hits[1] && hits[1] > hits[2]);
+    }
+
+    #[test]
+    fn forward_barrage_spends_only_on_opening_even_when_every_shot_misses() {
+        let mut d = face_enemy(lane_duel("Skye", [2, 1, 1]), "Skye");
+        let mut events = cast(&mut d, AbilitySlot::A, point(-7.));
+        events.extend((0..4 * TICK_HZ).flat_map(|_| d.step()));
+        assert_payment(&events, 50.);
+        assert!(impacts(&events).is_empty());
+        assert_eq!(d.world.actor_ability_recast_stage(1, AbilitySlot::A), None);
+    }
+
+    #[test]
+    fn dead_mans_rush_debits_once_before_the_barrier_absorbs_a_hit() {
+        let mut d = face_enemy(lane_duel("Hero009", [2, 1, 1]), "Hero009");
+        d.cast(AbilitySlot::A, CastTarget::Entity(2));
+        let events = d.world.step();
+        assert!(released_slot(&events, AbilitySlot::A));
+        assert_payment(&events, 50.);
+        // The rank-two grant is implicit in the release, with no separate shield event.
+        d.heroes[0].barrier += 200.;
+        d.check(&events);
+        let hp = d.heroes[0].hp;
+        assert_eq!(d.heroes[0].barrier, 200.);
+        let hit = d.world.apply_true_damage(1, 75.);
+        d.check(&hit);
+        assert_eq!((d.heroes[0].hp, d.heroes[0].barrier), (hp, 125.));
+        assert_eq!(d.paid[0].barrier_absorbed, 75.);
+    }
+
+    #[test]
+    fn three_ring_circus_pays_for_the_opening_hit_and_heals_once() {
+        let mut w = lane_duel("Ozo", [2, 1, 1]);
+        w.entities.set_hp(0, 200.);
+        let mut d = face_enemy(w, "Ozo");
+        let events = cast(&mut d, AbilitySlot::A, CastTarget::Entity(2));
+        assert_payment(&events, 55.);
+        assert_eq!(impacts(&events).len(), 1);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Combat(CombatEvent::Heal { target: 1, .. })))
+                .count(),
+            1
+        );
+        assert!(d.paid[0].hp_gained > 0.);
     }
 
     #[test]

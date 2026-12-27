@@ -3401,4 +3401,108 @@ mod dead_inventory {
         d.check(&[]);
         respawn(&mut d);
     }
+
+    // ff8a37e1 #11807..12592. A reboot is a temporary health pool.
+    // Recharging and a normal respawn have separate receipts.
+    fn reboot() -> (Duel, u32) {
+        let mut w = aral_accounting_world("Alpha");
+        w.tick = 60 * TICK_HZ;
+        w.entities.set_position(0, Position { x: 0., y: 4. });
+        let mut d = Duel::new(w, Arena::Aral, "Alpha");
+        let hit = d.world.apply_true_damage(1, 100_000.);
+        d.check(&hit);
+        assert_eq!((d.paid[0].reboots_started, d.paid[0].deaths), (1, 0));
+        let Some(halcyon_sim::AlphaRebootTimer::Rebooting {
+            instance,
+            remaining: 3.5,
+        }) = d.world.alpha_reboot_timer(1)
+        else {
+            panic!("no full reboot timer")
+        };
+        (d, instance)
+    }
+
+    #[test]
+    fn reboot_destroyed_on_the_last_tick_never_pays_recovery() {
+        let (mut d, instance) = reboot();
+        for _ in 1..7 * TICK_HZ / 2 {
+            d.step();
+        }
+        assert!(d.heroes[0].rebooting);
+        let hit = d.world.apply_true_damage(1, d.heroes[0].hp);
+        d.check(&hit);
+        assert_eq!(d.paid[0].deaths, 1);
+        assert!(matches!(d.world.alpha_reboot_timer(1),
+                Some(halcyon_sim::AlphaRebootTimer::Recharging { instance: id, .. })
+                    if id == instance + 1));
+        d.step();
+        assert_eq!(d.paid[0].reboots_recovered, 0);
+        assert_eq!(d.heroes[0].hp, 0.);
+    }
+
+    #[test]
+    fn one_point_reboot_recovers_without_a_respawn_credit() {
+        let (mut d, instance) = reboot();
+        let hit = d.world.apply_true_damage(1, d.heroes[0].hp - 1.);
+        d.check(&hit);
+        for _ in 1..7 * TICK_HZ / 2 {
+            d.step();
+            assert_eq!(d.heroes[0].hp, 1.);
+        }
+        d.step();
+        assert_eq!((d.paid[0].reboots_recovered, d.paid[0].respawns), (1, 0));
+        assert!(!d.heroes[0].rebooting);
+        assert!(d.heroes[0].hp > 1.);
+        assert!(matches!(d.world.alpha_reboot_timer(1),
+                Some(halcyon_sim::AlphaRebootTimer::Recharging { instance: id, .. })
+                    if id == instance + 1));
+    }
+
+    #[test]
+    fn lethal_on_the_recovery_frame_cannot_start_a_second_reboot() {
+        let (mut d, _) = reboot();
+        for _ in 0..7 * TICK_HZ / 2 {
+            d.step();
+        }
+        assert_eq!(d.paid[0].reboots_recovered, 1);
+        let hit = d.world.apply_true_damage(1, 100_000.);
+        d.check(&hit);
+        assert_eq!((d.paid[0].reboots_started, d.paid[0].deaths), (1, 1));
+        assert_eq!(d.heroes[0].hp, 0.);
+        assert!(d.world.entities.respawn_tick(0) > d.world.tick);
+    }
+
+    #[test]
+    fn dead_upgrade_then_sale_removes_both_battery_tiers_before_refill() {
+        let mut d = fallen("Skye", &[BasicItem::EnergyBattery]);
+        let energy = d.heroes[0].max_energy;
+        upgrade(&mut d, BasicItem::VoidBattery, BasicItem::EnergyBattery);
+        upgrade(&mut d, BasicItem::Clockwork, BasicItem::VoidBattery);
+        sell(&mut d, BasicItem::Clockwork);
+        assert_eq!(d.heroes[0].max_energy, energy - 100.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn dead_split_upgrades_preserve_both_refill_pools_on_the_same_tick() {
+        let mut d = fallen("Baptiste", &[BasicItem::EnergyBattery, BasicItem::Oakheart]);
+        let before = d.heroes[0];
+        upgrade(&mut d, BasicItem::VoidBattery, BasicItem::EnergyBattery);
+        upgrade(&mut d, BasicItem::Dragonheart, BasicItem::Oakheart);
+        assert_eq!(d.heroes[0].max_energy, before.max_energy + 150.);
+        assert_eq!(d.heroes[0].max_hp, before.max_hp + 200.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn lethal_overkill_on_a_corpse_does_not_restart_the_respawn_clock() {
+        let mut d = fallen("Glaive", &[BasicItem::Oakheart]);
+        let deadline = d.world.entities.respawn_tick(0);
+        d.step();
+        let hit = d.world.apply_true_damage(1, 100_000.);
+        d.check(&hit);
+        assert_eq!(d.paid[0].deaths, 1);
+        assert_eq!(d.world.entities.respawn_tick(0), deadline);
+        respawn(&mut d);
+    }
 }
