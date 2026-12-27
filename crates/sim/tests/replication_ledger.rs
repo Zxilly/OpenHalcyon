@@ -5212,6 +5212,158 @@ mod cast_accounting {
             .collect()
     }
 
+    fn assert_payment(events: &[Event], expected: f32) {
+        let costs: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Combat(
+                    CombatEvent::CastStarted {
+                        source: 1,
+                        energy_spent: Some(cost),
+                        ..
+                    }
+                    | CombatEvent::CastReleased {
+                        source: 1,
+                        energy_spent: Some(cost),
+                        ..
+                    },
+                ) => Some(*cost),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(costs, [expected]);
+    }
+
+    #[test]
+    fn suppressing_fire_miss_spends_rank_two_energy_once_for_the_entire_channel() {
+        let mut d = face_enemy(lane_duel("SAW", [1, 2, 1]), "SAW");
+        let mut events = cast(&mut d, AbilitySlot::B, point(-6.));
+        for _ in 0..2 * TICK_HZ {
+            events.extend(d.step());
+        }
+        assert_payment(&events, 50.);
+        assert!(impacts(&events).is_empty());
+        assert_eq!(d.heroes[1].hp, d.heroes[1].max_hp);
+    }
+
+    #[test]
+    fn gythian_wall_spends_stamina_on_a_miss_without_spending_energy() {
+        let mut d = duel("Lance");
+        let events = cast(&mut d, AbilitySlot::B, point(-4.));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    Event::Progression(ProgressionEvent::SecondaryResource {
+                        id: 1,
+                        delta: -30.,
+                        ..
+                    })
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(d.heroes[0].energy, d.heroes[0].max_energy);
+        assert!(impacts(&events).is_empty());
+    }
+
+    #[test]
+    fn lotus_strike_recast_does_not_repeat_the_opener_debit() {
+        let mut d = duel("Kensei");
+        let first = cast(&mut d, AbilitySlot::A, point(3.));
+        assert_payment(&first, 25.);
+        assert_eq!(impacts(&first).len(), 1);
+        for _ in 0..TICK_HZ / 2 {
+            d.step();
+        }
+        let next = cast(&mut d, AbilitySlot::A, point(0.));
+        assert!(impacts(&next).is_empty());
+        let mut sequence = first;
+        sequence.extend(next);
+        assert_payment(&sequence, 25.);
+    }
+
+    #[test]
+    fn leo_landing_pays_equal_energy_on_contact_and_on_a_miss() {
+        for (x, hits) in [(3., 1), (-4., 0)] {
+            let mut d = duel("Leo");
+            let events = cast(&mut d, AbilitySlot::B, point(x));
+            assert_payment(&events, 40.);
+            assert_eq!(impacts(&events).len(), hits);
+        }
+    }
+
+    #[test]
+    fn tony_taunt_hits_once_after_a_single_rank_two_charge() {
+        let mut d = face_enemy(lane_duel("Tony", [1, 2, 1]), "Tony");
+        let mut events = cast(&mut d, AbilitySlot::B, point(3.));
+        // The forced counterattack triggers Come At Me after damage.
+        // c65272bb: 60 + 22 per additional level without bonus HP.
+        let mut grants = 0;
+        for _ in 0..TICK_HZ {
+            let frame = d.world.step();
+            d.world.verify_shield_states_synced().unwrap();
+            let mut errors = Vec::new();
+            for (hero, coverage) in d.heroes.iter_mut().zip(&mut d.paid) {
+                for event in &frame {
+                    hero.apply(&d.world, event, "Trash Talk", coverage, &mut errors);
+                    if hero.actor_id == 1
+                        && matches!(event,
+                        Event::Combat(CombatEvent::BuffApplied { buff, .. })
+                        if buff.target == 1 && buff.kind == halcyon_sim::SimBuffKind::Barrier)
+                    {
+                        grants += 1;
+                        hero.barrier = 60. + 22. * f32::from(hero.level - 1);
+                    }
+                }
+                hero.compare(&d.world, "Trash Talk", true, &mut errors);
+            }
+            assert!(errors.is_empty(), "{errors:?}");
+            events.extend(frame);
+        }
+        assert_eq!(grants, 1);
+        assert_payment(&events, 90.);
+        assert_eq!(impacts(&events).len(), 1);
+        assert!(d.heroes[1].hp < d.heroes[1].max_hp);
+    }
+
+    #[test]
+    fn grumpjaw_eats_once_without_a_second_charge_while_holding_the_victim() {
+        let mut d = duel("Grumpjaw");
+        let mut events = cast(&mut d, AbilitySlot::C, CastTarget::Entity(2));
+        for _ in 0..TICK_HZ {
+            events.extend(d.step());
+        }
+        assert_payment(&events, 50.);
+        assert_eq!(impacts(&events).len(), 1);
+        assert_eq!(d.paid[1].deaths, 0);
+    }
+
+    #[test]
+    fn x_retsu_credits_one_burst_and_three_wound_pulses() {
+        let mut d = duel("Sayoc");
+        let mut events = cast(&mut d, AbilitySlot::C, CastTarget::Entity(2));
+        for _ in 0..3 * TICK_HZ + 1 {
+            events.extend(d.step());
+        }
+        assert_payment(&events, 80.);
+        let hits = impacts(&events);
+        assert_eq!(hits.len(), 4);
+        assert!(hits[0] > hits[1]);
+        assert_eq!(hits[1..], [hits[1]; 3]);
+    }
+
+    #[test]
+    fn shin_unempowered_cast_charges_once_and_only_damages_near_the_destination() {
+        for (x, hits) in [(3., 1), (-5., 0)] {
+            let mut d = duel("Shin");
+            let events = cast(&mut d, AbilitySlot::C, point(x));
+            assert_payment(&events, 100.);
+            assert_eq!(impacts(&events).len(), hits);
+        }
+    }
+
     #[test]
     fn rocket_leap_outer_ring_pays_half_the_center_hit() {
         let hit = |x| {

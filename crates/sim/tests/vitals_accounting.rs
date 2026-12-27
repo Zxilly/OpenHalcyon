@@ -2937,6 +2937,98 @@ mod dead_inventory {
     }
 
     #[test]
+    fn spent_gold_on_lucky_strike_cannot_rearm_a_dead_ringo() {
+        let mut d = fallen("Ringo", &[BasicItem::MinionsFoot]);
+        let before = d.heroes[0];
+        upgrade(&mut d, BasicItem::LuckyStrike, BasicItem::MinionsFoot);
+        assert!(!d.world.minions_foot_active(1));
+        assert_eq!(
+            (d.heroes[0].max_hp, d.heroes[0].max_energy),
+            (before.max_hp, before.max_energy)
+        );
+        respawn(&mut d);
+        assert!(!d.world.minions_foot_active(1));
+    }
+
+    #[test]
+    fn crucible_replaces_both_health_components_before_refill() {
+        let mut d = fallen(
+            "Catherine",
+            &[BasicItem::ReflexBlock, BasicItem::Dragonheart],
+        );
+        let hp = d.heroes[0].max_hp;
+        upgrade(&mut d, BasicItem::Crucible, BasicItem::Dragonheart);
+        assert_eq!(d.heroes[0].max_hp, hp + 50.);
+        assert_eq!(d.heroes[0].barrier, 0.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn two_battery_upgrades_contribute_only_the_net_energy_per_tier() {
+        let mut d = fallen("Celeste", &[BasicItem::EnergyBattery]);
+        let max = d.heroes[0].max_energy;
+        upgrade(&mut d, BasicItem::VoidBattery, BasicItem::EnergyBattery);
+        assert_eq!(d.heroes[0].max_energy, max + 150.);
+        upgrade(&mut d, BasicItem::Clockwork, BasicItem::VoidBattery);
+        assert_eq!(d.heroes[0].max_energy, max + 300.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn pulseweave_replaces_lifespring_without_a_dead_heal() {
+        let mut d = fallen("Phinn", &[BasicItem::Dragonheart, BasicItem::Lifespring]);
+        let hp = d.heroes[0].max_hp;
+        upgrade(&mut d, BasicItem::Pulseweave, BasicItem::Lifespring);
+        assert_eq!(d.heroes[0].max_hp, hp + 50.);
+        assert_eq!(d.paid[0].hp_gained, 0.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn unavailable_aegis_preserves_both_components_and_respawn_deadline() {
+        let mut d = fallen("Gwen", &[BasicItem::Warmail, BasicItem::ReflexBlock]);
+        let hp = d.heroes[0].max_hp;
+        let inventory = d.world.entities[0].inventory.clone();
+        let deadline = d.world.entities.respawn_tick(0);
+        assert_eq!(
+            d.world.purchase(1, BasicItem::Aegis).unwrap_err(),
+            "item unavailable"
+        );
+        assert_eq!(d.world.entities[0].inventory, inventory);
+        assert_eq!(d.world.entities.respawn_tick(0), deadline);
+        d.check(&[]);
+        assert_eq!(d.heroes[0].max_hp, hp);
+        assert_eq!(d.heroes[0].barrier, 0.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn selling_dragonheart_while_dead_reduces_the_next_refill() {
+        let mut d = fallen("Lance", &[BasicItem::Dragonheart]);
+        let hp = d.heroes[0].max_hp;
+        let item = d.world.entities[0]
+            .inventory
+            .iter()
+            .find(|h| h.kind == BasicItem::Dragonheart)
+            .unwrap()
+            .instance;
+        d.world.sell_item(1, item).unwrap();
+        d.step();
+        assert_eq!(d.heroes[0].max_hp, hp - 350.);
+        assert_eq!(d.heroes[0].hp, 0.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn capacitor_plate_does_not_scale_the_respawn_heal() {
+        let mut d = fallen("Grace", &[BasicItem::Dragonheart, BasicItem::Warmail]);
+        let hp = d.heroes[0].max_hp;
+        upgrade(&mut d, BasicItem::CapacitorPlate, BasicItem::Dragonheart);
+        assert_eq!(d.heroes[0].max_hp, hp + 100.);
+        respawn(&mut d);
+    }
+
+    #[test]
     fn war_treads_replace_travel_health_before_respawn() {
         let mut d = fallen("Ardan", &[BasicItem::TravelBoots]);
         let max = d.heroes[0].max_hp;
