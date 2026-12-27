@@ -921,3 +921,9 @@ mod curve_windows;
 
 #[path = "ranked_flights.rs"]
 mod ranked_flights;
+
+#[path = "release_curves.rs"]
+mod release_curves;
+
+#[path = "native_windows.rs"]
+mod native_windows;
