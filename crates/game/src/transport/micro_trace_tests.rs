@@ -445,6 +445,7 @@ enum MicroAction {
         damage: f32,
     },
     AdvanceToRespawn,
+    IncomeTick,
     GrantXp {
         amount: f32,
         learn: Option<u8>,
@@ -458,6 +459,8 @@ enum MicroAction {
     /// The subject lands the last hit on a minion of the first enemy wave.
     KillLaneMinion,
     KillLeadMinion,
+    TripleTapWave,
+    ChainWave,
     KillTankMinion,
     KillRangedMinion,
     KillSiegeMinion,
@@ -678,6 +681,10 @@ enum PacketConstraint {
         value: f32,
         mode: u8,
     },
+    Dash {
+        speed: u32,
+        destination: [u32; 3],
+    },
     Coordinates {
         bits: [u32; 2],
     },
@@ -726,6 +733,7 @@ struct ExpectedPacket {
     capture_instance: Option<u32>,
     delta_bits: Option<u32>,
     item_instance: Option<u32>,
+    resource_flags: Option<[u8; 2]>,
     resource_mode: Option<u8>,
     duration_bits: Option<u16>,
     grant_stacks: Option<u16>,
@@ -798,6 +806,10 @@ enum PacketDetail {
         value: f32,
         mode: u8,
     },
+    Dash {
+        speed: u32,
+        destination: [u32; 3],
+    },
     Coordinates {
         bits: [u32; 2],
     },
@@ -843,6 +855,7 @@ struct ActualPacket {
     detail: PacketDetail,
     buff_source: Option<u32>,
     item_instance: Option<u32>,
+    resource_flags: Option<[u8; 2]>,
     resource_mode: Option<u8>,
     duration_bits: Option<u16>,
     grant_stacks: Option<u16>,
@@ -882,6 +895,13 @@ impl PacketConstraint {
             (Self::Respawn { bits }, PacketDetail::Respawn { bits: actual }) => bits == actual,
             (Self::UntargetedActivation, PacketDetail::UntargetedActivation) => true,
             (Self::Any, _) => true,
+            (
+                Self::Dash { speed, destination },
+                PacketDetail::Dash {
+                    speed: actual,
+                    destination: end,
+                },
+            ) => speed == actual && destination == end,
             (Self::Coordinates { bits }, PacketDetail::Coordinates { bits: actual }) => {
                 bits == actual
             }
@@ -1047,6 +1067,9 @@ impl ExpectedPacket {
         actor
             && self.opcode == packet.opcode
             && self.matcher.accepts(packet.detail)
+            && self
+                .resource_flags
+                .is_none_or(|flags| packet.resource_flags == Some(flags))
             && self
                 .resource_mode
                 .is_none_or(|mode| packet.resource_mode == Some(mode))
@@ -1919,6 +1942,8 @@ impl Replay {
                         | MicroAction::CastStunOnAttackingTarget { .. }
                         | MicroAction::KillLaneMinion
                         | MicroAction::KillTankMinion
+                        | MicroAction::TripleTapWave
+                        | MicroAction::ChainWave
                         | MicroAction::KillLeadMinion
                         | MicroAction::KillRangedMinion
                         | MicroAction::KillSiegeMinion
@@ -2434,7 +2459,12 @@ impl Replay {
             }
             _ => {}
         }
-        if !state.lane_allies.is_empty() {
+        if matches!(
+            fixture.action,
+            MicroAction::TripleTapWave | MicroAction::ChainWave
+        ) {
+            self.prepare_overlap(state, matches!(fixture.action, MicroAction::ChainWave));
+        } else if !state.lane_allies.is_empty() {
             self.prepare_lane_assists(state);
         }
         if matches!(
@@ -2950,6 +2980,10 @@ impl Replay {
                 // Match the observed wave geometry at release, after the walk.
                 self.place_lane_pair(pair);
             }
+        }
+        if matches!(fixture.action, MicroAction::IncomeTick) {
+            self.client.room.lock().unwrap().world.tick = 40 * TICK_HZ - 2;
+            self.client.step(&[]);
         }
         self.packets_since(0);
         for definition in &state.active_buffs {
@@ -3644,6 +3678,77 @@ impl Replay {
         self.target = saved;
     }
 
+    // The aim and sharing radii are part of the setup. Keep the wave in
+    // place while projectiles fly. Only live creeps can still be targeted.
+    fn position_overlap(&self) {
+        let mut room = self.client.room.lock().unwrap();
+        let e = &mut room.world.entities;
+        let targets = [Some(self.target), Some(self.target2), self.next_target];
+        let xs = if self.next_target.is_some() {
+            [0., 1., 3.]
+        } else {
+            [2.5, 0., 0.]
+        };
+        for (id, x) in targets.into_iter().flatten().zip(xs) {
+            if let Some(i) = (0..e.len()).find(|&j| e[j].id == id && e.hp(j) > 0.) {
+                e.set_position(i, Position { x, y: 0. });
+            }
+        }
+    }
+
+    fn prepare_overlap(&mut self, state: &MicroPreState, chain: bool) {
+        // Tag every victim before releasing the lethal shots. Isolate previous
+        // contacts so Lance's cleave cannot kill the next target prematurely.
+        let mut victims = Vec::new();
+        let templates = if chain {
+            &[
+                EntityTemplate::LeadMinion,
+                EntityTemplate::RangedMinion,
+                EntityTemplate::TankMinion,
+            ][..]
+        } else {
+            &[EntityTemplate::LeadMinion, EntityTemplate::TankMinion][..]
+        };
+        for &template in templates {
+            self.await_enemy_wave(Some(template));
+            self.prepare_lane_assists(state);
+            victims.push(self.target);
+            self.place_target(Position { x: 6., y: 0. });
+        }
+        self.target = victims[0];
+        self.target2 = victims[1];
+        let mut room = self.client.room.lock().unwrap();
+        let respawn = room.world.tick + 5 * TICK_HZ;
+        let e = &mut room.world.entities;
+        e.set_position(SUBJECT_SEAT, Position { x: -2., y: 0. });
+        e.set_position(ENEMY_SEAT, Position { x: -5., y: 4. });
+        if chain {
+            self.next_target = Some(victims[2]);
+            // A fallen hero shares XP but cannot take Lance's payout.
+            // Only the tank is within ten units of Lyra.
+            e.set_position(TEAMMATE_SEAT, Position { x: 12., y: 0. });
+            e.set_hp(TEAMMATE_SEAT, 0.);
+            e.set_respawn(TEAMMATE_SEAT, respawn);
+            e.set_position(TEAMMATE2_SEAT, Position { x: 0., y: -2. });
+        } else {
+            e.set_ability_ranks(SUBJECT_SEAT, [4, 2, 1]);
+        }
+        for (i, id) in victims.into_iter().enumerate() {
+            let index = (0..e.len()).find(|&j| e[j].id == id).unwrap();
+            // The 110-point basic must leave the primary alive for the chain.
+            e.set_hp(
+                index,
+                if chain && i == 0 {
+                    111.
+                } else {
+                    state.target_hp.unwrap()
+                },
+            );
+        }
+        drop(room);
+        self.position_overlap();
+    }
+
     fn prepare_lane_assists(&mut self, state: &MicroPreState) {
         if state.prior_last_hit {
             assert_eq!(state.lane_allies.len(), 2);
@@ -4188,6 +4293,7 @@ impl Replay {
             MicroAction::StartRecall => self.command(Command::Recall),
             MicroAction::CompleteRecall => return self.complete_recall(),
             MicroAction::DealLethalDamage { damage } => self.kill(damage),
+            MicroAction::IncomeTick => self.client.step(&[]),
             MicroAction::GrantXp { amount, learn } => {
                 let events = self
                     .client
@@ -4217,6 +4323,10 @@ impl Replay {
             MicroAction::KillHeroWithTwoAssists | MicroAction::KillHeroWithOneAssist => {
                 self.command(Command::Attack(self.target))
             }
+            MicroAction::TripleTapWave => {
+                self.request_point_cast(AbilitySlot::A, Position { x: 6., y: 0. })
+            }
+            MicroAction::ChainWave => self.command(Command::Attack(self.target)),
             MicroAction::CrossFog => self.cross_fog(false),
             MicroAction::ReenterSight => self.cross_fog(true),
             MicroAction::KillLaneMinion
@@ -4604,12 +4714,14 @@ impl Replay {
                     Fields::BuffApplication(b) => Some(b),
                     _ => None,
                 });
+                let change = ResourceChange::read(message);
                 packets.push(ActualPacket {
                     opcode,
                     actor,
                     detail,
                     buff_source,
-                    resource_mode: ResourceChange::read(message).map(|r| r.set_mode),
+                    resource_flags: change.map(|r| r.flags),
+                    resource_mode: change.map(|r| r.set_mode),
                     item_instance: match opcode {
                         Opcode::ItemGrant => ItemGrantBody::read_exact_or_padded(&message.body)
                             .ok()
@@ -4659,6 +4771,13 @@ fn decode(message: &Message, definitions: &mut BTreeMap<u32, u16>) -> PacketDeta
     let body = &message.body;
     let detail =
         match message.known_opcode() {
+            Some(Opcode::AutoMoveTo) => message
+                .forced_move()
+                .filter(|m| m.mode == halcyon_protocol::ForcedMoveMode::Dash)
+                .map(|m| PacketDetail::Dash {
+                    speed: m.speed.to_bits(),
+                    destination: m.destination.map(f32::to_bits),
+                }),
             Some(Opcode::ActorRespawn) => halcyon_protocol::ActorRespawnBody::read_body(body)
                 .ok()
                 .map(|r| PacketDetail::Respawn {
@@ -4896,6 +5015,12 @@ fn run_action(fixture: &MicroTraceFixture) -> (Replay, usize) {
                 }
                 _ => replay.client.step(&[]),
             }
+        } else if matches!(
+            fixture.action,
+            MicroAction::ChainWave | MicroAction::TripleTapWave
+        ) {
+            replay.position_overlap();
+            replay.client.step(&[]);
         } else if fixture.pre_state.attack_after_ticks == Some(tick) {
             replay.command(Command::Attack(replay.target));
         } else if let Some(turn) = fixture
@@ -8839,6 +8964,7 @@ async fn micro_trace_rejects_a_forbidden_cancel() {
         },
         buff_source: None,
         item_instance: None,
+        resource_flags: None,
         resource_mode: None,
         duration_bits: None,
         grant_stacks: None,
@@ -14629,5 +14755,362 @@ mod skill_purchases {
         aral_idris_learn_a2_23481,
         aral_idris_learn_c1_23801,
         aral_idris_learn_b4_31201,
+    );
+}
+
+#[tokio::test]
+async fn aral_caine_celeste_overlap_37968() {
+    assert_shared_wave("aral_caine_celeste_overlap_37968");
+}
+
+#[tokio::test]
+async fn aral_varya_lance_overlap_86489() {
+    let fixture = load("aral_varya_lance_overlap_86489");
+    let packets = replay(&fixture);
+    check(&fixture, &packets).unwrap();
+    // Each death starts an uninterrupted payment group. Health impacts
+    // between deaths may precede the next group.
+    let starts: Vec<_> = packets
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| (p.opcode == Opcode::ActorDeath).then_some(i))
+        .collect();
+    assert_eq!(starts.len(), 3);
+    for (start, (offset, count)) in starts.into_iter().zip([(0, 11), (11, 11), (22, 12)]) {
+        for (i, expected) in fixture.expected_sequence[offset..offset + count]
+            .iter()
+            .enumerate()
+        {
+            let p = packets[start + i];
+            assert!(expected.accepts(p), "{i}: {p:?}");
+            if p.opcode == Opcode::ApplyBuffExtended {
+                assert_eq!(
+                    p.buff_source,
+                    Some(u32::from(wire_id(TEAMMATE2_SEAT as u32 + 1)))
+                );
+            }
+        }
+    }
+}
+
+fn assert_income_tick(id: &str) {
+    let fixture = load(id);
+    let (mut replay, start) = run_action(&fixture);
+    let payments: Vec<_> = replay.client.history[start..]
+        .iter()
+        .filter_map(|(t, b)| {
+            let actor = u32::from(wire_id(replay.subject));
+            for change in b
+                .iter()
+                .filter_map(AttributeChange::read)
+                .filter(|a| a.actor == actor)
+            {
+                assert_eq!(
+                    (change.source, change.index, change.layer, change.set_mode),
+                    (u32::MAX, 39, 0, 1)
+                );
+            }
+            b.iter()
+                .any(|m| {
+                    ResourceChange::read(m).is_some_and(|r| {
+                        r.actor == actor && r.resource() == ActorResource::SpendableGold
+                    })
+                })
+                .then_some(*t)
+        })
+        .collect();
+    let first = 40 * TICK_HZ;
+    match fixture.mode {
+        MicroMode::Aral => assert_eq!(payments, [first]),
+        MicroMode::Rise5v5Solo => assert_eq!(
+            payments,
+            [
+                first,
+                first
+                    + if fixture.subject_hero == "Varya" {
+                        TICK_HZ / 10
+                    } else {
+                        TICK_HZ
+                    }
+            ]
+        ),
+    }
+    let packets = replay.packets_since(start);
+    check(&fixture, &packets).unwrap();
+    let income: Vec<_> = packets
+        .iter()
+        .filter(|m| {
+            m.actor == ActorRoleOnWire::Subject
+                && matches!(
+                    m.opcode,
+                    Opcode::ModifyActorResource | Opcode::LevelUp | Opcode::ModifyActorAttribute
+                )
+        })
+        .collect();
+    assert_eq!(
+        income.len(),
+        fixture.expected_sequence.len(),
+        "{id} {income:?}"
+    );
+    for (p, expected) in income.into_iter().zip(&fixture.expected_sequence) {
+        assert!(expected.accepts(*p), "{id} {p:?}");
+    }
+}
+
+mod passive_payments {
+    use super::*;
+    traces!(
+        assert_income_tick,
+        aral_varya_recovery_7384,
+        aral_lyra_recovery_7767,
+        aral_lyra_growth_11855,
+        aral_lyra_recovery_12315,
+        aral_varya_growth_12422,
+        aral_varya_recovery_12455,
+        aral_lyra_growth_21908,
+        aral_varya_growth_21974,
+        aral_varya_recovery_22003,
+        aral_lyra_recovery_22161,
+        aral_lyra_growth_31437,
+        aral_lyra_recovery_31596,
+        aral_varya_growth_32141,
+        aral_varya_recovery_32158,
+        aral_lyra_growth_43278,
+        aral_lorelai_growth_44054,
+        aral_varya_growth_46540,
+        aral_varya_recovery_48270,
+        aral_lyra_recovery_53252,
+        aral_lyra_growth_56249,
+        aral_varya_growth_56548,
+        aral_varya_recovery_56567,
+        aral_lorelai_growth_60686,
+        aral_lyra_recovery_66012,
+        aral_lyra_growth_67201,
+        aral_lyra_recovery_67406,
+        aral_varya_growth_68536,
+        aral_varya_recovery_71364,
+        aral_lyra_growth_76324,
+        aral_lyra_recovery_76538,
+        aral_varya_recovery_85227,
+        aral_lyra_growth_91190,
+        aral_varya_growth_92832,
+        aral_reim_recovery_4441,
+        aral_ylva_recovery_4448,
+        aral_celeste_recovery_4452,
+        aral_amael_recovery_4635,
+        aral_reim_growth_9058,
+        aral_reim_recovery_9208,
+        aral_celeste_growth_9916,
+        aral_celeste_recovery_10121,
+        aral_amael_growth_10400,
+        aral_amael_recovery_10620,
+        aral_caine_growth_11165,
+        aral_ylva_recovery_13371,
+        aral_reim_growth_15533,
+        aral_reim_recovery_15642,
+        aral_celeste_growth_16729,
+        aral_amael_growth_17052,
+        aral_celeste_recovery_17058,
+        aral_amael_recovery_17286,
+        aral_caine_growth_17894,
+        aral_ylva_growth_19184,
+        aral_reim_growth_22493,
+        aral_ylva_recovery_22726,
+        aral_reim_recovery_22750,
+        aral_celeste_growth_23972,
+        aral_celeste_recovery_24083,
+        aral_caine_growth_24747,
+        aral_amael_growth_24998,
+        aral_amael_recovery_25130,
+        aral_ylva_growth_25496,
+        aral_reim_growth_29473,
+        aral_reim_recovery_29604,
+        aral_ylva_recovery_30617,
+        aral_celeste_growth_30621,
+        aral_celeste_recovery_30826,
+        aral_caine_growth_31621,
+        aral_amael_growth_32669,
+        aral_amael_recovery_32905,
+        aral_ylva_growth_36202,
+        aral_reim_growth_36236,
+        aral_ylva_recovery_36423,
+        aral_reim_recovery_36454,
+        aral_celeste_growth_38191,
+        aral_celeste_recovery_38299,
+        aral_caine_growth_40157,
+        aral_reim_growth_44264,
+        aral_reim_recovery_44425,
+        aral_ylva_growth_45006,
+        aral_glaive_recovery_5920,
+        aral_amael_recovery_6644,
+        aral_ringo_recovery_6793,
+        aral_inara_recovery_7002,
+        aral_ringo_growth_8235,
+        aral_inara_growth_8945,
+        aral_inara_recovery_9983,
+        aral_amael_growth_10156,
+        aral_glaive_growth_10441,
+        aral_ringo_recovery_11943,
+        aral_glaive_recovery_12365,
+        aral_glaive_growth_14338,
+        aral_glaive_recovery_14455,
+        aral_ringo_growth_15314,
+        aral_ringo_recovery_15414,
+        aral_inara_growth_15784,
+        aral_inara_recovery_16737,
+        aral_amael_recovery_20667,
+        aral_ringo_growth_21882,
+        aral_glaive_growth_21888,
+        aral_ringo_recovery_22027,
+        aral_amael_growth_23877,
+        aral_amael_recovery_24012,
+        aral_inara_recovery_27770,
+        aral_glaive_recovery_28545,
+        aral_ringo_recovery_4213,
+        aral_karas_recovery_5942,
+        aral_ringo_growth_8402,
+        aral_hero016_growth_8410,
+        aral_karas_growth_8607,
+        aral_ringo_recovery_8613,
+        aral_ardan_growth_8622,
+        aral_karas_recovery_8827,
+        aral_lorelai_growth_11091,
+        aral_ringo_growth_13503,
+        aral_ringo_recovery_13647,
+        aral_hero016_growth_15424,
+        aral_ardan_growth_17116,
+        aral_karas_recovery_18633,
+        aral_lorelai_growth_20834,
+        aral_ringo_growth_21369,
+        aral_ringo_recovery_21538,
+        aral_hero016_growth_21777,
+        aral_lorelai_recovery_22210,
+        aral_ardan_growth_24768,
+        aral_karas_growth_25135,
+        aral_karas_recovery_25399,
+        aral_hero016_growth_30051,
+        aral_ringo_growth_31005,
+        aral_ringo_recovery_31170,
+        aral_ardan_growth_32263,
+        aral_karas_growth_33289,
+        aral_karas_recovery_34393,
+        aral_lorelai_recovery_34401,
+        aral_hero016_growth_39175,
+        aral_ringo_growth_39333,
+        aral_ringo_recovery_39594,
+        aral_ardan_growth_41024,
+        aral_karas_growth_41813,
+        aral_karas_recovery_41961,
+        aral_ardan_growth_45578,
+        aral_hero016_growth_45835,
+        aral_ringo_growth_46997,
+        aral_karas_growth_47668,
+        aral_karas_recovery_47774,
+        aral_ringo_recovery_49538,
+        aral_hero016_growth_52859,
+        aral_ringo_growth_56469,
+        aral_ringo_recovery_56619,
+        aral_karas_growth_57432,
+        aral_karas_recovery_57742,
+        aral_hero016_growth_59445,
+        aral_karas_growth_61185,
+        aral_lorelai_recovery_65404,
+        aral_lorelai_growth_65670,
+        aral_lorelai_recovery_65918,
+        aral_lorelai_growth_76418,
+        aral_magnus_recovery_4705,
+        aral_vox_recovery_5716,
+        aral_baptiste_recovery_7736,
+        aral_vox_growth_8614,
+        aral_magnus_growth_8619,
+        aral_saw_growth_8939,
+        aral_vox_recovery_8946,
+        aral_baptiste_growth_8957,
+        aral_baptiste_recovery_9123,
+        aral_magnus_recovery_9704,
+        aral_hero009_growth_10317,
+        aral_vox_growth_13919,
+        aral_baptiste_growth_13931,
+        aral_vox_recovery_14242,
+        aral_baptiste_recovery_14254,
+        aral_magnus_growth_14590,
+        aral_magnus_recovery_14698,
+        aral_vox_growth_20418,
+        aral_vox_recovery_20562,
+        aral_baptiste_growth_20919,
+        aral_baptiste_recovery_21027,
+        aral_saw_recovery_21706,
+        aral_magnus_growth_22057,
+        aral_magnus_recovery_22301,
+        aral_hero010_recovery_5847,
+        aral_caine_growth_6338,
+        aral_hero010_growth_7340,
+        aral_hero010_recovery_7530,
+        aral_varya_recovery_7607,
+        aral_varya_growth_9062,
+        aral_varya_recovery_9090,
+        aral_ylva_recovery_10110,
+        aral_caine_growth_13675,
+        aral_ylva_growth_15954,
+        aral_ylva_recovery_16142,
+        aral_hero010_growth_16692,
+        aral_hero010_recovery_16905,
+        aral_varya_growth_17974,
+        aral_varya_recovery_18135,
+        aral_yates_growth_20739,
+        aral_ylva_growth_24386,
+        aral_ylva_recovery_24602,
+        aral_hero010_growth_25255,
+        aral_hero010_recovery_25475,
+        aral_varya_growth_29981,
+        aral_varya_recovery_30004,
+        aral_hero010_growth_31737,
+        aral_hero010_recovery_31935,
+        aral_caine_growth_36314,
+        aral_ylva_growth_38995,
+        aral_ylva_recovery_39784,
+        aral_hero010_growth_42144,
+        aral_hero010_recovery_42471,
+        aral_caine_growth_44382,
+        aral_varya_recovery_45264,
+        aral_ylva_growth_46065,
+        aral_ylva_recovery_46234,
+        aral_yates_growth_49127,
+        aral_hero010_growth_51872,
+        aral_hero010_recovery_52077,
+        aral_varya_growth_53218,
+        aral_varya_recovery_53237,
+        aral_gwen_recovery_7787,
+        aral_skye_recovery_8038,
+        aral_ylva_recovery_8491,
+        aral_skye_growth_9369,
+        aral_ylva_growth_10525,
+        aral_gwen_growth_10531,
+        aral_ylva_recovery_10725,
+        aral_gwen_recovery_10729,
+        aral_skye_recovery_13063,
+        aral_skye_growth_17179,
+        aral_skye_recovery_17869,
+        aral_ylva_growth_18135,
+        aral_ylva_recovery_18365,
+        aral_gwen_growth_19096,
+        aral_gwen_recovery_19460,
+        aral_ylva_growth_25692,
+        aral_ylva_recovery_25845,
+        aral_skye_growth_26248,
+        aral_skye_recovery_26459,
+        aral_gwen_growth_26865,
+        aral_gwen_recovery_27102,
+        aral_skye_growth_35438,
+        aral_ylva_growth_37059,
+        aral_skye_recovery_38415,
+        aral_ylva_recovery_39386,
+        aral_gwen_growth_40784,
+        aral_gwen_recovery_41298,
+        rise_solo_varya_split_40268,
+        rise_solo_baron_payments_13995,
+        rise_solo_skye_payments_14912,
+        rise_solo_tony_payments_10597,
+        rise_solo_ardan_payments_10599,
     );
 }

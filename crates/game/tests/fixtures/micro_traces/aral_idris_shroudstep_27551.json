@@ -3,7 +3,7 @@
   "source_capture": "20260403_150848_ff8a37e1.jsonl",
   "source_lines": [
     27551,
-    27561
+    27562
   ],
   "mode": "aral",
   "subject_hero": "Idris",
@@ -166,6 +166,19 @@
       },
       "duration_bits": 16486,
       "capture_instance": 7384
+    },
+    {
+      "opcode": "ActionAutoMoveTo",
+      "actor": "subject",
+      "matcher": {
+        "kind": "dash",
+        "speed": 1091567942,
+        "destination": [
+          3212117782,
+          1025060383,
+          1080248880
+        ]
+      }
     }
   ],
   "forbidden_opcodes": []
