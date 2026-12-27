@@ -7324,8 +7324,9 @@ mod cast_accounting {
         w.entities.set_position(0, origin);
         w.entities.set_position(foe, Position { x: 3., ..origin });
         let target = match hero {
-            "Grumpjaw" => CastTarget::Entity(w.entities[foe].id),
-            "Sayoc" => CastTarget::SelfCast,
+            "Grumpjaw" | "Koshka" => CastTarget::Entity(w.entities[foe].id),
+            "Sayoc" | "Ishtar" => CastTarget::SelfCast,
+            "Phinn" | "Lorelai" => point(3.),
             _ => point(-4.),
         };
         let mut roster = ledger::Roster::observe(&w, arena, hero);
@@ -7342,6 +7343,45 @@ mod cast_accounting {
         });
         assert_eq!(releases.count(), 1);
         assert_payment(&events, cost);
+    }
+
+    // The barrier marker carries duration, not size. Malene B1 at rank
+    // two grants 120 + 0.6 CP for three seconds (no items in these rooms).
+    fn light_barrier(arena: Arena) {
+        let mut w = arena.world_with_heroes(&[(0, "Malene")]);
+        if arena == Arena::Blitz {
+            for _ in 0..BLITZ_PREP_TICKS {
+                w.step();
+            }
+        }
+        w.entities.set_ability_ranks(0, [2; 3]);
+        w.entities.set_position(0, Position { x: 0., y: 4. });
+        let mut d = Duel::new(w, arena, "Malene");
+        d.cast(AbilitySlot::B, CastTarget::SelfCast);
+        let mut events = vec![];
+        let mut expires = None;
+        for _ in 0..4 * TICK_HZ {
+            let frame = d.world.step();
+            if expires == Some(d.world.tick) {
+                d.heroes[0].barrier = 0.;
+            }
+            for event in &frame {
+                if let Event::Combat(CombatEvent::BuffApplied { buff, .. }) = event
+                    && buff.kind == halcyon_sim::SimBuffKind::Barrier
+                {
+                    assert_eq!(
+                        (buff.target, buff.source, buff.remaining_seconds),
+                        (1, 1, 3.)
+                    );
+                    assert!(expires.replace(d.world.tick + 3 * TICK_HZ).is_none());
+                    d.heroes[0].barrier = 120.;
+                }
+            }
+            d.check(&frame);
+            events.extend(frame);
+        }
+        assert!(expires.is_some_and(|end| end < d.world.tick));
+        assert_payment(&events, 70.);
     }
 
     macro_rules! map_casts {
@@ -7363,6 +7403,38 @@ mod cast_accounting {
                 #[test]
                 fn missed_shockwave_has_no_second_debit() {
                     map_payment(Arena::$arena, "Vox", AbilitySlot::C, 100.);
+                }
+                #[test]
+                fn quibble_pays_before_the_slow() {
+                    map_payment(Arena::$arena, "Phinn", AbilitySlot::A, 45.);
+                }
+                #[test]
+                fn fish_food_pays_once_for_blast_and_pool() {
+                    map_payment(Arena::$arena, "Lorelai", AbilitySlot::A, 70.);
+                }
+                #[test]
+                fn whirl_pays_once_through_haste_and_slow_expiry() {
+                    map_payment(Arena::$arena, "Ishtar", AbilitySlot::B, 65.);
+                }
+                #[test]
+                fn light_barrier_and_haste_share_one_debit() {
+                    light_barrier(Arena::$arena);
+                }
+                #[test]
+                fn frenzy_channel_ticks_do_not_repeat_the_cost() {
+                    map_payment(Arena::$arena, "Koshka", AbilitySlot::C, 150.);
+                }
+                #[test]
+                fn plasma_dash_keeps_the_charge_window_prepaid() {
+                    map_payment(Arena::$arena, "Kinetic", AbilitySlot::B, 55.);
+                }
+                #[test]
+                fn trouble_dash_and_empowerment_share_one_debit() {
+                    map_payment(Arena::$arena, "Reza", AbilitySlot::B, 75.);
+                }
+                #[test]
+                fn trampoline_seed_and_jump_share_one_debit() {
+                    map_payment(Arena::$arena, "Petal", AbilitySlot::B, 85.);
                 }
             }
         };

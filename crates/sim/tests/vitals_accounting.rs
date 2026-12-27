@@ -4391,6 +4391,99 @@ mod lane_contacts {
     use super::*;
     use halcyon_sim::{CombatEvent, EquipmentHeal, Event, HealKind, ItemEvent, SimBuffKind};
 
+    // c65272bb #14107, #19387 and #16999. Sight starts at the play.
+    // A late tower impact can re-establish a lost grant but an ordinary
+    // impact must not extend the release timer.
+    fn rise_attack(template: EntityTemplate, clear: bool) {
+        let tower = template == EntityTemplate::OuterTurret5v5;
+        let hero = if tower { "Skye" } else { "Tony" };
+        let arena = Arena::SovereignsRise;
+        let mut w = arena.world_with_heroes(&[(0, hero)]);
+        w.set_bot_difficulty(Some(halcyon_data::BotDifficulty::VeryEasy));
+        w.configure_solo_rise_owner(0);
+        let i = (0..120 * TICK_HZ)
+            .find_map(|_| {
+                w.step();
+                (0..w.entities.len()).find(|&i| {
+                    w.entities[i].type_id == template.as_raw()
+                        && w.entities[i].team != w.entities[0].team
+                        && w.entities.hp(i) > 0.
+                })
+            })
+            .unwrap();
+        let actor = w.entities[0].id;
+        let victim = w.entities[i].id;
+        let origin = w.entities.position(i);
+        w.entities.set_position(
+            0,
+            Position {
+                x: origin.x - 1.,
+                ..origin
+            },
+        );
+        w.command(actor, Command::Attack(victim)).unwrap();
+        let mut d = Duel::new(w, arena, hero);
+        let mut releases = vec![];
+        let mut reveals = vec![];
+        for _ in 0..2 * TICK_HZ {
+            let hp = d.world.entities.hp(i);
+            let events = d.step();
+            if d.world.attack_revealed_this_tick(0) {
+                reveals.push(d.world.tick);
+            }
+            for event in events {
+                match event {
+                    Event::Combat(CombatEvent::Attack { source, target, .. })
+                        if (source, target) == (actor, victim) =>
+                    {
+                        releases.push(d.world.tick);
+                        if clear {
+                            d.world.clear_attack_reveal(actor);
+                        }
+                    }
+                    Event::Combat(CombatEvent::Damage {
+                        source,
+                        target,
+                        amount,
+                        ..
+                    }) if (source, target) == (actor, victim) => {
+                        assert_eq!(releases.len(), 1);
+                        assert!(amount > 0.);
+                        assert_eq!(d.world.entities.hp(i), hp - amount);
+                        if tower {
+                            assert_eq!(amount, 36.);
+                            assert!(d.world.tick > releases[0]);
+                        }
+                        if clear {
+                            releases.push(d.world.tick);
+                        }
+                        assert_eq!(reveals, releases);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        panic!("no {template:?} contact after releases {releases:?}");
+    }
+
+    #[test]
+    fn bear_contact_keeps_tonys_release_sight() {
+        rise_attack(EntityTemplate::BigBear, false);
+    }
+    #[test]
+    fn crystal_treant_contact_keeps_tonys_release_sight() {
+        rise_attack(EntityTemplate::CrystalTreant, false);
+    }
+    #[test]
+    fn outer_turret_hit_does_not_renew_skyes_sight() {
+        rise_attack(EntityTemplate::OuterTurret5v5, false);
+    }
+    #[test]
+    fn outer_turret_hit_reestablishes_cleared_sight() {
+        rise_attack(EntityTemplate::OuterTurret5v5, true);
+    }
+
     fn contact(
         hero: &str,
         template: EntityTemplate,
