@@ -427,7 +427,7 @@ pub(super) static ISHTAR: HeroKitSpec = HeroKitSpec::new(
         .on_cast(ishtar_on_cast),
     slot(T::Ishtar, S::A, CastTargeting::Directional).with_exec(ishtar_a_cast),
     slot(T::Ishtar, S::B, CastTargeting::InstantSelf)
-        .with_range(ValueSpec::constant(3.5))
+        .with_range(ValueSpec::var("DAMAGE_RADIUS", [3.5; 5]))
         .with_passive(
             BuffStatKind::AttackSpeed,
             ValueSpec::var("PASSIVE_ASPD_BONUS", [0.03, 0.06, 0.09, 0.12, 0.2]),

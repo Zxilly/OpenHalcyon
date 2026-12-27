@@ -27,8 +27,6 @@ use crate::{Kind, Position, TICK_HZ};
 // 2. Alpha (tid=268)
 // ============================================================================
 
-const ALPHA_OVERLOAD_LIMIT: u8 = 4;
-
 /// c65272bb: the health cost is paid before the thruster and dash. Only
 /// the negative half of Core Overload increases this cost.
 fn alpha_start_core_charge(ctx: &mut HeroKitContext<'_, '_>, cast: crate::CastPreview) {
@@ -89,13 +87,16 @@ pub(crate) fn aral_alpha_overload(
 
 /// One mark owns the full attack speed grant. A default attack renews its
 /// deadline without adding a stack. Reboot and expiry revoke the grant.
-fn alpha_overload_mark(ctx: &mut HeroKitContext<'_, '_>, mark: u8, add: u8, duration: f32) {
+fn alpha_overload_mark(ctx: &mut HeroKitContext<'_, '_>, mark: u8, add: u8, rank: u8) {
+    let vars = ctx.vars("Ability__Alpha__B", rank);
+    let duration = vars.var("Stacks Duration", [8.; 5]);
+    let limit = vars.var("Max Stacks", [4.; 5]) as u8;
     let aral = ctx.room.is_aral_lane();
     let previous = ctx.mark_stacks(ctx.caster, mark);
     let stacks = if aral && add > 0 {
-        ctx.grant_mark_stack(mark, ALPHA_OVERLOAD_LIMIT, duration)
+        ctx.grant_mark_stack(mark, limit, duration)
     } else {
-        ctx.add_mark(ctx.caster, mark, add, ALPHA_OVERLOAD_LIMIT, duration)
+        ctx.add_mark(ctx.caster, mark, add, limit, duration)
     };
     if mark == marks::CORE_OVERLOAD
         && stacks > 0
@@ -112,6 +113,34 @@ fn alpha_overload_mark(ctx: &mut HeroKitContext<'_, '_>, mark: u8, add: u8, dura
         } else {
             ctx.add_buff(ctx.caster, BuffStatKind::AttackSpeed, amount, duration);
         }
+    }
+}
+
+#[test]
+fn both_core_overload_marks_use_the_loaded_stack_cap() {
+    let mut book = crate::heroes::engine::HeroKitBook::load(halcyon_data::GameData::builtin())
+        .unwrap()
+        .unwrap();
+    let vars = &mut book
+        .heroes
+        .get_mut("Alpha")
+        .unwrap()
+        .abilities
+        .get_mut(ALPHA.b.ability_id)
+        .unwrap()
+        .vars;
+    assert_eq!(vars["Max Stacks"].ranks, [4.; 5]);
+    vars.get_mut("Max Stacks").unwrap().ranks[2] = 2.;
+    let (mut w, ..) = super::tests::prepare_hero_matchup(&ALPHA, 7);
+    std::sync::Arc::make_mut(&mut w.abilities).hero_kits = Some(book);
+    let mut events = Vec::new();
+    let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+    for mark in [marks::CORE_OVERLOAD, marks::CORE_OVERLOAD_COST] {
+        for _ in 0..4 {
+            alpha_overload_mark(&mut ctx, mark, 1, 3);
+        }
+        alpha_overload_mark(&mut ctx, mark, 0, 3);
+        assert_eq!(ctx.mark_stacks(0, mark), 2);
     }
 }
 
@@ -153,11 +182,6 @@ fn alpha_refresh_overload(
         } else {
             1.0
         };
-        let duration = ctx.eval_var(
-            "Ability__Alpha__B",
-            r,
-            ValueSpec::var("Stacks Duration", [8.0; 5]),
-        );
         // 00 #88531..34: Termination suppresses Core Overload healing.
         // Both timers still refresh and equipment lifesteal still lands.
         let amount = heal_per * f32::from(stacks) * mult;
@@ -171,9 +195,9 @@ fn alpha_refresh_overload(
             // #9000 is 2.6624999 before rounding the recipient's HP.
             ctx.heal_unit_with_kind(ctx.caster, amount, crate::HealKind::AbilityImpact);
         }
-        alpha_overload_mark(ctx, marks::CORE_OVERLOAD, 0, duration);
+        alpha_overload_mark(ctx, marks::CORE_OVERLOAD, 0, r);
         if ctx.mark_stacks(ctx.caster, marks::CORE_OVERLOAD_COST) > 0 {
-            alpha_overload_mark(ctx, marks::CORE_OVERLOAD_COST, 0, duration);
+            alpha_overload_mark(ctx, marks::CORE_OVERLOAD_COST, 0, r);
         }
     }
 }
@@ -338,11 +362,8 @@ pub(crate) fn land_core_charge(ctx: &mut HeroKitContext<'_, '_>, rank: u8, targe
                 false,
                 crate::ImpactEffect::AlphaCoreBlast,
             );
-            let duration = ctx
-                .vars("Ability__Alpha__B", rank)
-                .var("Stacks Duration", [8.; 5]);
-            alpha_overload_mark(ctx, marks::CORE_OVERLOAD, 1, duration);
-            alpha_overload_mark(ctx, marks::CORE_OVERLOAD_COST, 1, duration);
+            alpha_overload_mark(ctx, marks::CORE_OVERLOAD, 1, rank);
+            alpha_overload_mark(ctx, marks::CORE_OVERLOAD_COST, 1, rank);
             for nearby in ctx.enemies_in_radius(goal, WITNESSED_SPLASH_RADIUS, false) {
                 if nearby != j {
                     // c65272bb 51.951 s: both adjacent lane units receive
@@ -473,7 +494,7 @@ pub(super) static ALPHA: HeroKitSpec = HeroKitSpec::new(
         .with_start(alpha_start_core_charge)
         .with_exec(alpha_b_cast),
     slot(T::Alpha, S::C, CastTargeting::InstantSelf)
-        .with_range(ValueSpec::constant(4.5))
+        .with_range(ValueSpec::var3("Explosion Radius", [4.5; 3]))
         .with_gate(CastGate::RequiresRebootReady)
         .with_exec(alpha_c_cast),
 )
@@ -698,7 +719,7 @@ pub(super) static BLACKFEATHER: HeroKitSpec = HeroKitSpec::new(
     T::Blackfeather,
     HeroicPerkSpec::new("Heartthrob").on_attack(bf_on_basic_attack),
     slot(T::Blackfeather, S::A, CastTargeting::TargetEnemy)
-        .with_startup(ValueSpec::constant(0.2))
+        .with_startup(ValueSpec::var("PreparationDuration", [0.2; 5]))
         .with_range(ValueSpec::constant(6.0))
         .with_cost(ValueSpec::var("ALT_ENERGY_COST", [60.0; 5]))
         .with_exec(bf_a_cast),
@@ -790,7 +811,7 @@ pub(super) static GLAIVE: HeroKitSpec = HeroKitSpec::new(
         .with_exec(glaive_b_cast),
     slot(T::Glaive, S::C, CastTargeting::InstantSelf)
         .with_startup(ValueSpec::var3("FirstSwingDelay", [0.2; 3]))
-        .with_range(ValueSpec::constant(5.4))
+        .with_range(ValueSpec::var3("Damage_Radius", [5.4; 3]))
         .with_exec(glaive_c_cast),
 );
 
@@ -1331,7 +1352,8 @@ fn kensei_c_cast(
     if kensho {
         ctx.clear_buff_stat(ctx.caster, BuffStatKind::MoveSpeedFlat);
     }
-    let goal = ctx.resolve_target_pos(target, 10.0);
+    let range = super::eval_native_range(ctx, "Ability__Kensei__C", rank);
+    let goal = ctx.resolve_target_pos(target, range);
     ctx.move_self(goal);
     let d_mult = ctx.talent_dmg_mult(slot);
     let (dmg, stun) = {
@@ -1368,7 +1390,7 @@ pub(super) static KENSEI: HeroKitSpec = HeroKitSpec::new(
     KENSEI_A,
     slot(T::Kensei, S::B, CastTargeting::Directional).with_exec(kensei_b_cast),
     slot(T::Kensei, S::C, CastTargeting::Directional)
-        .with_startup(ValueSpec::constant(0.7))
+        .with_startup(ValueSpec::var3("DELAY_PREDASH", [0.7; 3]))
         .with_exec(kensei_c_cast),
 )
 .with_variants(KENSEI_VARIANTS);
@@ -1646,14 +1668,17 @@ fn leo_c_cast(
             ctx.deal_damage(j, total, DamageSchool::Weapon, 0.0, false);
         }
     } else {
-        let goal = ctx.resolve_target_pos(target, 6.0);
+        let range = super::eval_native_range(ctx, "Ability__Leo__C", rank);
+        let goal = ctx.resolve_target_pos(target, range);
         ctx.move_self(goal);
         let dmg = ctx.dmg3_wp("Ability__Leo__C", rank, 0, [150.0, 225.0, 300.0], 1.5) * d_mult;
         for j in ctx.enemies_in_radius(goal, 3.2, false) {
             ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, false);
         }
     }
-    let dur = ctx.talent_mod("BUFF_DURATION").unwrap_or(6.0);
+    let dur = ctx
+        .talent_mod("BUFF_DURATION")
+        .unwrap_or_else(|| ctx.var3("Ability__Leo__C", rank, "EMPOWER_DURATION", [6.; 3]));
     ctx.add_mark(ctx.caster, marks::LEO_EMPOWERED, 1, 1, dur);
     Ok(true)
 }
@@ -1671,7 +1696,7 @@ pub(super) static LEO: HeroKitSpec = HeroKitSpec::new(
         .with_startup(native_startup("Ability__Leo__B"))
         .with_exec(leo_b_cast),
     slot(T::Leo, S::C, CastTargeting::Directional)
-        .with_startup(ValueSpec::constant(0.4))
+        .with_startup(ValueSpec::var3("JUMP_DELAY", [0.4; 3]))
         .with_exec(leo_c_cast),
 );
 

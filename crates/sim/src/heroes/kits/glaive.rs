@@ -1,19 +1,28 @@
 //! Glaive's Bloodsong, ARAL 02. An incoming hero basic attack and an
 //! outgoing basic hit each grant one persistent stack, after damage.
 use crate::ecs::score::DamageSchool;
-use crate::heroes::engine::{HeroKitContext, KitEffectKind, marks, seconds_to_ticks};
+use crate::heroes::engine::{HeroKitContext, KitEffectKind, ValueSpec, marks, seconds_to_ticks};
 use crate::heroes::talents::TalentSpecial;
 use crate::{AbilitySlot, Event, HeroAbilityEvent, ImpactEffect, Kind, Room};
 use halcyon_data::EntityTemplate;
 use serde::Serialize;
 
 const ABILITY: &str = "Ability__Glaive__C";
-const STACK_LIMIT: u8 = 20;
-const LIFESTEAL: f32 = 0.012;
+
+fn lifesteal(w: &Room<'_>, seat: usize) -> f32 {
+    let rank = w.entities.ability_ranks(seat)[AbilitySlot::C as usize];
+    ValueSpec::var3("LifestealPerStack", [0.012; 3]).resolve(
+        w.abilities.hero_kits.as_ref(),
+        EntityTemplate::Glaive.as_raw(),
+        ABILITY,
+        rank,
+        Default::default(),
+    )
+}
 
 fn vamp(w: &Room<'_>, attacker: usize) -> f32 {
     let stacks = w.kit_mark_stacks(w.entities[attacker].id, marks::BLOODSONG);
-    w.entities[attacker].item_stats.attack_vamp() + f32::from(stacks) * LIFESTEAL
+    w.entities[attacker].item_stats.attack_vamp() + f32::from(stacks) * lifesteal(w, attacker)
 }
 
 fn leech(w: &mut Room<'_>, attacker: usize, amount: f32, events: &mut Vec<Event>) {
@@ -210,24 +219,26 @@ fn basic_hit(w: &mut Room<'_>, attacker: usize, victim: usize, events: &mut Vec<
     let attack_source = w.entities[attacker].id;
     let attack_target = w.entities[victim].id;
     for seat in [attacker, victim] {
-        if w.entities[seat].type_id != EntityTemplate::Glaive.as_raw()
-            || w.entities.ability_ranks(seat)[AbilitySlot::C as usize] == 0
-        {
+        if w.entities[seat].type_id != EntityTemplate::Glaive.as_raw() {
+            continue;
+        }
+        let rank = w.entities.ability_ranks(seat)[AbilitySlot::C as usize];
+        if rank == 0 {
             continue;
         }
         let mut ctx = HeroKitContext::new(w, events, seat);
-        if ctx.mark_stacks(seat, marks::BLOODSONG) >= STACK_LIMIT {
+        let limit = ctx.var3(ABILITY, rank, "Maximum_Stacks", [20.; 3]) as u8;
+        if ctx.mark_stacks(seat, marks::BLOODSONG) >= limit {
             continue;
         }
-        let stacks =
-            ctx.add_mark_ticks(seat, marks::BLOODSONG, 1, STACK_LIMIT, u64::MAX - ctx.tick);
+        let stacks = ctx.add_mark_ticks(seat, marks::BLOODSONG, 1, limit, u64::MAX - ctx.tick);
         ctx.events.push(
             HeroAbilityEvent::BloodsongStack {
                 source: ctx.caster_id(),
                 attack_source,
                 attack_target,
                 stacks,
-                lifesteal: LIFESTEAL,
+                lifesteal: lifesteal(ctx.room, ctx.caster),
             }
             .into(),
         );
@@ -293,7 +304,7 @@ impl Bloodsong {
                     HeroAbilityEvent::BloodsongSpent {
                         source: ctx.caster_id(),
                         stacks,
-                        lifesteal: LIFESTEAL,
+                        lifesteal: lifesteal(ctx.room, ctx.caster),
                     }
                     .into(),
                 );
@@ -307,5 +318,46 @@ impl Bloodsong {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::heroes::engine::HeroKitBook;
+    use halcyon_data::GameData;
+
+    #[test]
+    fn bloodsong_grants_and_vamp_share_the_loaded_rank_and_cap() {
+        let mut book = HeroKitBook::load(GameData::builtin()).unwrap().unwrap();
+        let vars = &mut book
+            .heroes
+            .get_mut("Glaive")
+            .unwrap()
+            .abilities
+            .get_mut(ABILITY)
+            .unwrap()
+            .vars;
+        assert_eq!(vars["Maximum_Stacks"].ranks, [20.; 3]);
+        assert_eq!(vars["LifestealPerStack"].ranks, [0.012; 3]);
+        vars.get_mut("Maximum_Stacks").unwrap().ranks[1] = 2.;
+        vars.get_mut("LifestealPerStack").unwrap().ranks[1] = 0.05;
+        let (mut w, ..) = super::super::tests::prepare_hero_matchup(&super::super::GLAIVE, 7);
+        std::sync::Arc::make_mut(&mut w.abilities).hero_kits = Some(book);
+        w.entities.set_ability_ranks(0, [1, 1, 2]);
+        let mut events = Vec::new();
+        for _ in 0..3 {
+            basic_hit(&mut w, 0, 1, &mut events);
+        }
+        assert_eq!(events.len(), 2);
+        assert!(matches!(
+            events[1],
+            Event::HeroAbility(HeroAbilityEvent::BloodsongStack {
+                stacks: 2,
+                lifesteal: 0.05,
+                ..
+            })
+        ));
+        assert_eq!(vamp(&w, 0), 0.1);
     }
 }

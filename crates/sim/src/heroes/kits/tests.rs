@@ -32,6 +32,89 @@ fn native_phase_delays_stay_separate_from_button_windups() {
 }
 
 #[test]
+fn self_radii_and_preparation_times_match_all_retail_ranks() {
+    use super::{
+        ALPHA, BLACKFEATHER, GLAIVE, GRACE, ISHTAR, KENSEI, KESTREL, KINETIC, KOSHKA, LEO,
+    };
+    let mut book = HeroKitBook::load(GameData::builtin()).unwrap().unwrap();
+    // Extracted variable rows, independent of the kit defaults. Exercise
+    // resolution again after changing the last rank in the loaded book only.
+    for (hero, ab, spec, key, expected) in [
+        (&ALPHA, &ALPHA.c, ALPHA.c.range, "Explosion Radius", 4.5),
+        (&GLAIVE, &GLAIVE.c, GLAIVE.c.range, "Damage_Radius", 5.4),
+        (&GRACE, &GRACE.b, GRACE.b.range, "IMPACT_RADIUS", 3.5),
+        (&ISHTAR, &ISHTAR.b, ISHTAR.b.range, "DAMAGE_RADIUS", 3.5),
+        (&KESTREL, &KESTREL.b, KESTREL.b.range, "TrapAOESize", 3.),
+        (&KOSHKA, &KOSHKA.b, KOSHKA.b.range, "DamageRadius", 3.9),
+        (
+            &BLACKFEATHER,
+            &BLACKFEATHER.a,
+            BLACKFEATHER.a.startup,
+            "PreparationDuration",
+            0.2,
+        ),
+        (&KENSEI, &KENSEI.c, KENSEI.c.startup, "DELAY_PREDASH", 0.7),
+        (
+            &KINETIC,
+            &KINETIC.c,
+            KINETIC.c.startup,
+            "CHANNEL_DURATION",
+            1.,
+        ),
+        (&LEO, &LEO.c, LEO.c.startup, "JUMP_DELAY", 0.4),
+    ] {
+        assert_eq!(spec.var_name, Some(key));
+        let loaded = &book.heroes[hero.hero_id].abilities[ab.ability_id];
+        let ranks = loaded.max_rank;
+        assert_eq!(loaded.vars[key].ranks, vec![expected; usize::from(ranks)]);
+        let resolve = |book: Option<&HeroKitBook>, rank| {
+            spec.resolve(book, hero.type_id, ab.ability_id, rank, Default::default())
+        };
+        for rank in 1..=ranks {
+            assert_eq!(resolve(Some(&book), rank), expected);
+            assert_eq!(resolve(None, rank), expected);
+        }
+        let ab = book
+            .heroes
+            .get_mut(hero.hero_id)
+            .unwrap()
+            .abilities
+            .get_mut(ab.ability_id)
+            .unwrap();
+        *ab.vars.get_mut(key).unwrap().ranks.last_mut().unwrap() = expected * 2.;
+        assert_eq!(resolve(Some(&book), ranks), expected * 2.);
+        assert_eq!(resolve(Some(&book), 1), expected);
+    }
+}
+
+#[test]
+fn kestrel_trap_uses_the_loaded_arming_time_and_both_radii() {
+    use crate::heroes::engine::{KitEffect, KitEffectKind};
+    let hero = &super::KESTREL;
+    let mut book = HeroKitBook::load(GameData::builtin()).unwrap().unwrap();
+    let vars = &mut book
+        .heroes
+        .get_mut(hero.hero_id)
+        .unwrap()
+        .abilities
+        .get_mut(hero.b.ability_id)
+        .unwrap()
+        .vars;
+    assert_eq!(vars["GracePeriodAtStart"].ranks, [0.7; 5]);
+    assert_eq!(vars["TrapArmDuration"].ranks, [1.2; 5]);
+    vars.get_mut("TrapArmDuration").unwrap().ranks[1] = 0.5;
+    vars.get_mut("TrapAOESize").unwrap().ranks[1] = 4.;
+    let (mut w, ..) = prepare_hero_matchup(hero, 7);
+    std::sync::Arc::make_mut(&mut w.abilities).hero_kits = Some(book);
+    let mut events = Vec::new();
+    let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+    hero.b.custom_exec.unwrap()(&mut ctx, AbilitySlot::B, 2, CastTarget::SelfCast).unwrap();
+    assert!(w.entities.spells::<KitEffect>().any(|e| matches!(e.kind,
+        KitEffectKind::TrapZone {armed_at, trigger_radius: 4., blast_radius: 4., ..}
+        if armed_at == w.tick + crate::TICK_HZ / 2)));
+}
+
+#[test]
 fn native_passives_and_ammo_resolve_every_bound_rank_before_fallback() {
     use crate::heroes::engine::EvalInputs;
     let book = HeroKitBook::load(GameData::builtin()).unwrap().unwrap();

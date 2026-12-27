@@ -1233,13 +1233,16 @@ fn kestrel_b_cast(
         st.charges[0] = max_c;
         st.charges_initialized[0] = true;
     }
-    let (dur, spd, trap_dmg, stun) = {
+    let (dur, spd, trap_dmg, stun, grace, arm, radius) = {
         let v = ctx.vars("Ability__Kestrel__B", rank);
         (
             v.var_cp("StealthDuration", [1.2, 1.2, 1.2, 1.2, 1.7], 0.03),
             v.var_wp("MoveSpeedBonus", [1.0; 5], 0.005),
             v.dmg_cp(0, [140.0, 230.0, 320.0, 410.0, 500.0], 1.2),
             v.var("StunDuration", [0.8; 5]),
+            v.var("GracePeriodAtStart", [0.7; 5]),
+            v.var("TrapArmDuration", [1.2; 5]),
+            v.var("TrapAOESize", [3.; 5]),
         )
     };
     ctx.set_stealth(
@@ -1247,16 +1250,16 @@ fn kestrel_b_cast(
         crate::StealthKind::KestrelCamouflage,
         dur,
         spd,
-        0.7,
+        grace,
     );
     let pos = ctx.caster_pos();
     ctx.spawn_effect(
         KitEffectKind::trap_zone(
             1,
-            ctx.tick + seconds_to_ticks(1.2),
+            ctx.tick + seconds_to_ticks(arm),
             ctx.tick + seconds_to_ticks(5.2 + f32::from(rank)),
-            3.0,
-            3.0,
+            radius,
+            radius,
             trap_dmg,
             DamageSchool::Crystal,
         )
@@ -1306,7 +1309,7 @@ pub(super) static KESTREL: HeroKitSpec = HeroKitSpec::new(
         .with_charges(ValueSpec::var("Charges", [4.0; 5]), ValueSpec::zero())
         .with_exec(kestrel_a_cast),
     slot(T::Kestrel, S::B, CastTargeting::InstantSelf)
-        .with_range(ValueSpec::constant(3.0))
+        .with_range(ValueSpec::var("TrapAOESize", [3.0; 5]))
         .with_gate(CastGate::RequiresNotRecentlyDamaged)
         .with_exec(kestrel_b_cast),
     slot(T::Kestrel, S::C, CastTargeting::Directional)
@@ -1490,7 +1493,7 @@ pub(super) static KINETIC: HeroKitSpec = HeroKitSpec::new(
     slot(T::Kinetic, S::A, CastTargeting::Directional).with_exec(kinetic_a_cast),
     slot(T::Kinetic, S::B, CastTargeting::Directional).with_exec(kinetic_b_cast),
     slot(T::Kinetic, S::C, CastTargeting::Directional)
-        .with_startup(ValueSpec::constant(1.0))
+        .with_startup(ValueSpec::var3("CHANNEL_DURATION", [1.0; 3]))
         .with_exec(kinetic_c_cast),
 );
 
@@ -1548,7 +1551,7 @@ fn koshka_b_cast(
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
     ctx.reset_attack_cd();
-    let (dmg, per_hit, emp_dmg, barrier_duration, stacks) = {
+    let (dmg, per_hit, emp_dmg, barrier_duration, stacks, duration, radius) = {
         let v = ctx.vars("Ability__Koshka__B", rank);
         (
             v.dmg_cp(0, [60.0, 100.0, 140.0, 180.0, 260.0], 0.8) * ctx.talent_dmg_mult(slot),
@@ -1556,10 +1559,12 @@ fn koshka_b_cast(
             v.dmg(1, [40.0, 70.0, 100.0, 130.0, 190.0], 1.5, 0.3, 0.0) * ctx.talent_dmg_mult(slot),
             v.var("BARRIER_DURATION", [2.0; 5]),
             v.var("Empowered_Attack_Stacks", [2.0; 5]).round().max(1.0) as u8,
+            v.var("Stack_Duration", [4.; 5]),
+            v.var("DamageRadius", [3.9; 5]),
         )
     };
     let mut hero_hits = 0u8;
-    for j in ctx.enemies_in_radius(ctx.caster_pos(), 3.9, false) {
+    for j in ctx.enemies_in_radius(ctx.caster_pos(), radius, false) {
         if ctx.room.entities[j].kind == Kind::Hero {
             hero_hits += 1;
         }
@@ -1576,7 +1581,7 @@ fn koshka_b_cast(
             None,
         );
     }
-    ctx.empower_next_attacks(stacks, emp_dmg, true, 0.0, 0.0, 0.0, 0.0, 4.0);
+    ctx.empower_next_attacks(stacks, emp_dmg, true, 0.0, 0.0, 0.0, 0.0, duration);
     Ok(true)
 }
 
@@ -1629,7 +1634,7 @@ pub(super) static KOSHKA: HeroKitSpec = HeroKitSpec::new(
         .on_ability_dmg(koshka_on_ability_damage),
     slot(T::Koshka, S::A, CastTargeting::TargetEnemy).with_exec(koshka_a_cast),
     slot(T::Koshka, S::B, CastTargeting::InstantSelf)
-        .with_range(ValueSpec::constant(3.9))
+        .with_range(ValueSpec::var("DamageRadius", [3.9; 5]))
         .with_exec(koshka_b_cast),
     slot(T::Koshka, S::C, CastTargeting::TargetEnemy).with_exec(koshka_c_cast),
 );

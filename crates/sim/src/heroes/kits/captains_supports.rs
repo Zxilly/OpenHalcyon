@@ -1122,7 +1122,7 @@ pub(super) static GRACE: HeroKitSpec = HeroKitSpec::new(
         .with_exec(grace_a_cast),
     slot(T::Grace, S::B, CastTargeting::InstantSelf)
         .with_startup(ValueSpec::constant(0.6))
-        .with_range(ValueSpec::constant(3.5))
+        .with_range(ValueSpec::var("IMPACT_RADIUS", [3.5; 5]))
         .with_effects(GRACE_B_EFFS),
     slot(T::Grace, S::C, CastTargeting::TargetAllyOrSelf)
         .with_startup(ValueSpec::var3("CHANNEL_DURATION", [1.8; 3]))
