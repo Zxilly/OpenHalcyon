@@ -704,6 +704,33 @@ mod tests {
     }
 
     #[test]
+    fn aral_bot_commits_to_a_melee_target_only_while_in_reach() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(1, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        world.select_hero(0, "Reza", data).unwrap();
+        world.tick = 30 * TICK_HZ;
+        for (i, x) in [(0, 0.), (3, 1.), (4, 1.5)] {
+            world.entities[i].team = u8::from(i != 0);
+            world.entities.set_position(i, Position { x, y: 0. });
+            world.entities[i].bot = false;
+        }
+        world.entities.set_ability_ranks(0, [0; 3]);
+        world.entities.set_hp(3, 1.);
+        world.step();
+        let first = world.entities[4].id;
+        let next = world.entities[3].id;
+        world.entities.set_order(0, Command::Attack(first));
+        assert_eq!(world.modern_hero_policy_order(0).0, Command::Attack(next));
+        let played = world.tick;
+        world.entities.combat_clock_mut(0).attempt = Some(crate::combat::Attempt::Melee { played });
+        assert_eq!(world.modern_hero_policy_order(0).0, Command::Attack(first));
+        world.entities.set_position(4, Position { x: 10., y: 0. });
+        assert_eq!(world.modern_hero_policy_order(0).0, Command::Attack(next));
+    }
+
+    #[test]
     fn rise_bot_finishes_a_live_melee_swing_before_retargeting() {
         let data = halcyon_data::GameData::builtin();
         let mut world = World::from_data(1, 10, data).unwrap();

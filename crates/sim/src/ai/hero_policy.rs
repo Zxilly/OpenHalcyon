@@ -185,15 +185,17 @@ impl Room<'_> {
             cmd = Command::Stop;
         }
 
-        // A last-hit opportunity can open on the final windup tick.
-        // Finish a committed hit on a hero before turning to farm.
+        // A last-hit opportunity on Rise or a new priority target in an
+        // ARAL melee can appear during a swing. Don't revoke a committed
+        // hit for another attack while the original target is still valid.
         if !urgent_move
-            && self.is_5v5_enabled()
             && self.entities.combat_clock(i).swinging()
             && let (Command::Attack(id), Command::Attack(next)) = (prev_order, cmd)
+            && id != next
             && let (Some(target), Some(other)) = (self.index(id), self.index(next))
             && self.entities[target].kind == Kind::Hero
-            && self.entities[other].kind != Kind::Hero
+            && ((self.is_5v5_enabled() && self.entities[other].kind != Kind::Hero)
+                || (self.is_aral_lane() && !self.attack_requires_chase(i, target)))
             && self.bot_can_target(hero_team, target)
             && !self.point_inside_undefended_enemy_turret(hero_team, self.entities.position(target))
         {
