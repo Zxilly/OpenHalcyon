@@ -89,15 +89,33 @@ impl Room<'_> {
     /// Supersede the whole route, including any pending control, even if
     /// the next motion happens to share the destination and deadline.
     pub(crate) fn replace_motion(&mut self, index: usize, ticks: u64) {
+        use crate::heroes::engine::{KitEffect, KitEffectKind};
+
         self.entities.status_mut(index).displacement = None;
+        let tick = self.tick;
         let displaced_until = if ticks > 0 {
-            self.tick.saturating_add(ticks)
+            tick.saturating_add(ticks)
         } else {
             0
         };
         let clock = self.entities.combat_clock_mut(index);
+        let replaces_dash = ticks > 0 && clock.dashing_until != 0 && clock.dashing_until >= tick;
         clock.displaced_until = displaced_until;
         clock.dashing_until = 0;
+        if replaces_dash {
+            // Native pulls also enter here, without going through the kit
+            // pull helper. Keep the timed dash's contacts and landing, but
+            // stop it writing its old path after the displacement takes over.
+            let owner = self.entities[index].id;
+            let ecs = &mut self.entities.ecs;
+            for mut effect in ecs.query::<&mut KitEffect>().iter_mut(ecs) {
+                if effect.owner_id == owner
+                    && let KitEffectKind::DashMotion { superseded, .. } = &mut effect.kind
+                {
+                    *superseded = true;
+                }
+            }
+        }
     }
 
     pub(crate) fn displace(
@@ -287,6 +305,41 @@ impl Room<'_> {
 #[cfg(test)]
 mod tests {
     use crate::{CombatEvent, Command, Event, Position, World};
+
+    #[test]
+    fn a_native_pull_supersedes_only_its_targets_timed_dash() {
+        use crate::heroes::engine::{HeroKitContext, PrimitiveEffect, ValueSpec};
+        use crate::{AbilitySlot, CastTarget};
+
+        // ARAL 1106a106 +829. Wolf's Maw ends before Anka's original
+        // dash deadline. The next tick must not return her to that route.
+        let mut world = World::new(3, 2);
+        world.enable_builtin_hero_kits();
+        for (index, y) in [0., 6.].into_iter().enumerate() {
+            world.entities[index].type_id = halcyon_data::EntityTemplate::Anka.as_raw();
+            world.entities.set_position(index, Position { x: 10., y });
+            let dash =
+                PrimitiveEffect::dash(ValueSpec::constant(4.), ValueSpec::constant(0.6), false);
+            HeroKitContext::new(&mut world, &mut Vec::new(), index).exec_primitives(
+                "Ability__Anka__C",
+                AbilitySlot::C,
+                1,
+                CastTarget::Point(Position { x: 6., y }),
+                &[dash],
+            );
+        }
+        world.step();
+        assert!(world.entities.position(0).x < 10.);
+        let other = world.entities.position(1);
+        let landing = Position { x: 9., y: 2. };
+        world.replace_motion(0, 2);
+        world.place_spell_actor(0, landing, &mut Vec::new());
+        for _ in 0..12 {
+            world.step();
+            assert_eq!(world.entities.position(0), landing);
+        }
+        assert!(world.entities.position(1).x < other.x);
+    }
 
     /// Fold R1 at 595.20 s. Fortress was flung to (0.07, 1.42) for 0.30 s but
     /// walked back at once, so its next correction was 1.54 u off the landing.
