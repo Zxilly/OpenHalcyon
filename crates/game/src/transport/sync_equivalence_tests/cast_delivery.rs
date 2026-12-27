@@ -927,3 +927,9 @@ mod release_curves;
 
 #[path = "native_windows.rs"]
 mod native_windows;
+
+#[path = "warrior_delivery.rs"]
+mod warrior_delivery;
+
+#[path = "retail_restoration.rs"]
+mod retail_restoration;

@@ -7,7 +7,7 @@ use rank_delivery::rank_two;
 use rank_transitions::{place, self_order};
 
 #[derive(Debug, PartialEq)]
-enum Step {
+pub(super) enum Step {
     Point(u8, u32, u32),
     Target(u8, u32),
     Cooldown(u32, f32),
@@ -25,7 +25,7 @@ enum Step {
 }
 use Step::*;
 
-fn actions(d: &Duel, start: usize) -> Vec<(u64, Step)> {
+pub(super) fn actions(d: &Duel, start: usize) -> Vec<(u64, Step)> {
     let victim = u32::from(wire_id(d.victim));
     let mut out = Vec::new();
     for (t, batch) in &d.seat.history[start..] {
