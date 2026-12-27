@@ -141,7 +141,9 @@ pub(crate) enum Viewer {
 struct Binding {
     subject: Subject,
     opcode: Opcode,
-    wire: u32,
+    /// An end without a corresponding application consumes its position
+    /// in the reservation but has no client-side instance to mutate.
+    wire: Option<u32>,
 }
 
 /// Filters may drop records and add unrelated ones before encoding. Keep the
@@ -171,22 +173,18 @@ impl BuffReservation {
         self.0.is_none()
     }
 
-    pub(crate) fn rewrite(&self, messages: &mut [Message]) -> Result<(), ErrorKind> {
+    pub(crate) fn rewrite(&self, messages: &mut Vec<Message>) -> Result<(), ErrorKind> {
         let mut bindings = self.0.as_deref().unwrap_or_default().iter();
-        for message in messages {
-            let Some(subject) = Subject::read(message) else {
-                continue;
-            };
-            let binding = bindings
+        rewrite_visible(messages, |message, subject| {
+            bindings
                 .find(|b| {
                     b.subject.key == subject.key
                         && b.subject.role == subject.role
                         && message.is(b.opcode)
                 })
-                .ok_or(ErrorKind::InvalidData)?;
-            write_instance(message, subject, binding.wire)?;
-        }
-        Ok(())
+                .map(|b| b.wire)
+                .ok_or(ErrorKind::InvalidData)
+        })
     }
 
     pub(crate) fn rewritten<'a>(
@@ -200,6 +198,28 @@ impl BuffReservation {
         self.rewrite(&mut copy)?;
         Ok(Cow::Owned(copy))
     }
+}
+
+fn rewrite_visible(
+    messages: &mut Vec<Message>,
+    mut resolve: impl FnMut(&Message, Subject) -> Result<Option<u32>, ErrorKind>,
+) -> Result<(), ErrorKind> {
+    let mut result = Ok(());
+    messages.retain_mut(|message| {
+        if result.is_err() {
+            return true;
+        }
+        let Some(subject) = Subject::read(message) else {
+            return true;
+        };
+        match resolve(message, subject) {
+            Ok(None) => return false,
+            Ok(Some(wire)) => result = write_instance(message, subject, wire),
+            Err(error) => result = Err(error),
+        }
+        true
+    });
+    result
 }
 
 fn write_instance(message: &mut Message, subject: Subject, wire: u32) -> Result<(), ErrorKind> {
@@ -216,9 +236,16 @@ type Slot = (Key, usize);
 struct WireBuffInstances {
     current_tick: u64,
     sequence: u64,
+    /// Offline streams without Peer::send retain the connection identified
+    /// by their opening MatchSettings for subsequent headerless deliveries.
+    #[cfg(test)]
+    direct_peer: u64,
     /// Each viewer walks this tick's replacements independently. The last
     /// grant in each history is the room's current application.
-    delivered: HashMap<(Viewer, Key), usize>,
+    cursor: HashMap<(Viewer, Key), usize>,
+    /// Unlike a history index, the sequence survives retention compaction.
+    /// A different viewer can release this grant while we still display it.
+    delivered: HashMap<(Viewer, Key), u64>,
     fallen_heroes: HashSet<u32>,
     next_sweep: u64,
     next_wire_buff_instance: u32,
@@ -236,6 +263,9 @@ impl Default for WireBuffInstances {
         Self {
             current_tick: 0,
             sequence: 0,
+            #[cfg(test)]
+            direct_peer: 0,
+            cursor: HashMap::new(),
             delivered: HashMap::new(),
             fallen_heroes: HashSet::new(),
             next_sweep: GRANT_RETENTION_TICKS,
@@ -263,7 +293,7 @@ impl WireBuffInstances {
                 }
                 self.fallen_heroes.clear();
             }
-            self.delivered.clear();
+            self.cursor.clear();
             self.current_tick = tick;
         }
         if self.current_tick < self.next_sweep {
@@ -285,6 +315,13 @@ impl WireBuffInstances {
             !grants.is_empty()
         });
         let grants = &self.grants;
+        self.delivered.retain(|(_, key), sequence| {
+            grants.get(key).is_some_and(|history| {
+                history
+                    .binary_search_by_key(sequence, |g| g.sequence)
+                    .is_ok()
+            })
+        });
         self.targets
             .retain(|&internal, &mut target| grants.contains_key(&Key { target, internal }));
     }
@@ -312,14 +349,22 @@ impl WireBuffInstances {
         let key = self.key(subject);
         let grants = self.grants.get(&key)?;
         let latest = grants.len() - 1;
-        let seen = self.delivered.get(&(viewer, key)).copied();
+        let seen = self.cursor.get(&(viewer, key)).copied();
+        let held = || {
+            let sequence = self.delivered.get(&(viewer, key))?;
+            grants.binary_search_by_key(sequence, |g| g.sequence).ok()
+        };
         let tick = self.current_tick;
         let index = match subject.role {
             Role::Application { definition } => {
                 // After this viewer ends a grant, another viewer may already
                 // have reserved its successor, even within this very tick.
                 let index = match seen {
-                    Some(i) if grants[i].released == Some(tick) || i < latest => i + 1,
+                    Some(i) if grants[i].released.is_some() || i < latest => {
+                        // A viewer catching up may have skipped several older
+                        // replacements. Its next apply belongs to this tick.
+                        (i + 1).max(grants.partition_point(|g| g.created < tick))
+                    }
                     // An entire apply/end/apply sequence can be fanned out
                     // seat by seat. A lone late declaration takes the latest.
                     None if latest > 0 && grants[latest].created == tick => {
@@ -358,13 +403,8 @@ impl WireBuffInstances {
                 }
                 index
             }
-            Role::End => seen.unwrap_or_else(|| {
-                grants
-                    .iter()
-                    .position(|g| g.released == Some(tick))
-                    .unwrap_or(latest)
-            }),
-            Role::Duration | Role::Reference => seen.unwrap_or(latest),
+            Role::End => held()?,
+            Role::Duration | Role::Reference => seen.or_else(held).unwrap_or(latest),
         };
         Some((key, index))
     }
@@ -384,6 +424,19 @@ impl WireBuffInstances {
             .rposition(|g| g.sequence <= boundary && matches(g))
             .or_else(|| grants.iter().position(matches))
             .map(|index| (key, index))
+    }
+
+    fn lookup(&self, subject: Subject) -> Result<Option<u32>, ErrorKind> {
+        if let Some((key, index)) = self.snapshot_slot(subject, self.sequence) {
+            Ok(Some(self.grants[&key][index].wire))
+        } else if subject.key.internal < FIRST_DYNAMIC_INSTANCE {
+            // Built-in structures have fixed, client-known instances.
+            Ok(Some(subject.key.internal))
+        } else if subject.role == Role::End {
+            Ok(None)
+        } else {
+            Err(ErrorKind::InvalidData)
+        }
     }
 
     fn grant(&mut self, subject: Subject, message: &Message) -> Option<Slot> {
@@ -497,6 +550,15 @@ impl WireBuffInstances {
                 Some(viewer) => self.live_slot(viewer, subject, &messages[position + 1..]),
                 None => self.snapshot_slot(subject, boundary),
             };
+            let opcode = message.known_opcode().unwrap();
+            if viewer.is_some() && subject.role == Role::End && known.is_none() {
+                bindings.push(Binding {
+                    subject,
+                    opcode,
+                    wire: None,
+                });
+                continue;
+            }
             let slot = known.or_else(|| self.grant(subject, message));
             let wire = match slot {
                 Some((key, index)) => self.grants[&key][index].wire,
@@ -509,13 +571,19 @@ impl WireBuffInstances {
             };
             bindings.push(Binding {
                 subject,
-                opcode: message.known_opcode().unwrap(),
-                wire,
+                opcode,
+                wire: Some(wire),
             });
             let Some((key, index)) = slot else { continue };
             if let Some(viewer) = viewer {
                 if matches!(subject.role, Role::Application { .. } | Role::End) {
-                    self.delivered.insert((viewer, key), index);
+                    self.cursor.insert((viewer, key), index);
+                    // Lance's loss of stance sends the same end twice
+                    // (ff8a37e1 #6865..66). Both refer to the same grant.
+                    if matches!(subject.role, Role::Application { .. }) {
+                        self.delivered
+                            .insert((viewer, key), self.grants[&key][index].sequence);
+                    }
                 }
             } else if known.is_some() {
                 continue;
@@ -623,7 +691,24 @@ impl SharedWireBuffInstances {
 
     #[cfg(test)]
     pub(crate) fn reserve(&self, messages: &[Message]) -> BuffReservation {
-        self.reserve_for(Viewer::Peer(0), messages)
+        // The offline campaign attaches the seats in roster order. Its direct
+        // tick-zero replies bypass Peer::send, but the following deliveries
+        // still belong to those same connections.
+        let mut table = self.lock();
+        if let Some(generation) = messages
+            .first()
+            .filter(|m| m.is(Opcode::MatchSettings))
+            .and_then(|m| halcyon_protocol::MatchSettingsBody::read_prefix(&m.body).ok())
+            .and_then(|settings| {
+                settings
+                    .local_actor
+                    .checked_sub(u32::from(super::messages::wire_id(0)))
+            })
+        {
+            table.direct_peer = generation.into();
+        }
+        let viewer = Viewer::Peer(table.direct_peer);
+        table.reserve(messages, Some(viewer), 0)
     }
 
     pub(crate) fn reserve_checkpoint(
@@ -641,13 +726,8 @@ impl SharedWireBuffInstances {
             let Some(subject) = Subject::read(message) else {
                 continue;
             };
-            let Some((key, index)) = table.snapshot_slot(subject, table.sequence) else {
-                if subject.key.internal < FIRST_DYNAMIC_INSTANCE {
-                    continue;
-                }
-                return Err(ErrorKind::InvalidData);
-            };
-            write_instance(message, subject, table.grants[&key][index].wire)?;
+            let wire = table.lookup(subject)?.ok_or(ErrorKind::InvalidData)?;
+            write_instance(message, subject, wire)?;
         }
         Ok(())
     }
@@ -660,7 +740,8 @@ impl SharedWireBuffInstances {
             return Ok(Cow::Borrowed(messages));
         }
         let mut messages = messages.to_vec();
-        self.rewrite(&mut messages)?;
+        let table = self.lock();
+        rewrite_visible(&mut messages, |_, subject| table.lookup(subject))?;
         Ok(Cow::Owned(messages))
     }
 }
@@ -724,6 +805,104 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn direct_opening_and_subsequent_tick_use_the_same_viewer() {
+        use halcyon_protocol::{MatchSettingsBody, ce::KnownQueue};
+        let table = SharedWireBuffInstances::default();
+        let key = periodic_instance(BuffDefinition::ShopCanShopIcon, 4);
+        let opening = [
+            MatchSettingsBody::world(1503, KnownQueue::CasualAral.asset()).encode(),
+            application(
+                1503,
+                key,
+                BuffDefinition::ShopCanShopIcon.as_raw(),
+                PERMANENT,
+            ),
+        ];
+        let direct = table.reserve(&opening);
+        let granted = wire(&direct.rewritten(&opening).unwrap()[1..]);
+        assert_eq!(granted, [FIRST_DYNAMIC_INSTANCE]);
+        table.set_tick(300);
+        let end = [reference(Opcode::CancelBuff, 1503, key)];
+        assert_eq!(send(&table, &end), granted);
+        let peer = table.reserve_for(Viewer::Peer(4), &end);
+        assert_eq!(wire(&peer.rewritten(&end).unwrap()), granted);
+        let other = table.reserve_for(Viewer::Peer(5), &end);
+        assert!(other.rewritten(&end).unwrap().is_empty());
+    }
+
+    #[test]
+    fn gwen_partial_replacement_ends_each_viewers_timer_after_compaction() {
+        // ARAL 1104a104 +743, 166.90 / 167.10 / 167.90. Run the
+        // final fan-out in both orders, with a retention sweep in between.
+        for first in [0, 1] {
+            let table = SharedWireBuffInstances::default();
+            let key = periodic_instance(BuffDefinition::GwenPerkTimer, 4);
+            let timer = |bits| {
+                let mut m = application(1503, key, BuffDefinition::GwenPerkTimer.as_raw(), bits);
+                m.body[4..8].copy_from_slice(&1503u32.to_be_bytes());
+                m
+            };
+            let end = reference(Opcode::CancelBuff, 1503, key);
+            let deliver = |seat, batch: &[Message]| {
+                wire(
+                    &table
+                        .reserve_for(Viewer::Peer(seat), batch)
+                        .rewritten(batch)
+                        .unwrap(),
+                )
+            };
+            deliver(1500, &[timer(THREE_SECONDS)]);
+            table.set_tick(GRANT_RETENTION_TICKS);
+            let sweep = GRANT_RETENTION_TICKS * 2;
+            table.set_tick(sweep - 10);
+            table.lock().next_wire_buff_instance = 0x38a5;
+            for seat in 1500..1506 {
+                assert_eq!(deliver(seat, &[timer(0x3dcd)]), [0x38a5]);
+            }
+            table.set_tick(sweep - 6);
+            table.lock().next_wire_buff_instance = 0x38ab;
+            for seat in [1500, 1502, 1504] {
+                assert_eq!(
+                    deliver(seat, &[end.clone(), timer(0x3d00)]),
+                    [0x38a5, 0x38ab]
+                );
+            }
+            table.set_tick(sweep + 10);
+            table.lock().next_wire_buff_instance = 0x38ba;
+            for n in 0..6 {
+                let seat = 1500 + (n + first) % 6;
+                let old = if seat % 2 == 0 { 0x38ab } else { 0x38a5 };
+                assert_eq!(deliver(seat, &[end.clone(), timer(0x3733)]), [old, 0x38ba]);
+            }
+            table.set_tick(sweep + 20);
+            for seat in 1500..1506 {
+                assert_eq!(deliver(seat, &[timer(THREE_SECONDS)]), [0x38bb]);
+            }
+        }
+    }
+
+    #[test]
+    fn unseen_cancel_does_not_retire_another_viewers_grant() {
+        let table = SharedWireBuffInstances::default();
+        let key = periodic_instance(BuffDefinition::GwenPerkTimer, 4);
+        let grant = application(
+            1503,
+            key,
+            BuffDefinition::GwenPerkTimer.as_raw(),
+            THREE_SECONDS,
+        );
+        let end = reference(Opcode::CancelBuff, 1503, key);
+        let unseen = Viewer::Observer(uuid::Uuid::nil());
+        let active = send(&table, std::slice::from_ref(&grant));
+        table.set_tick(1);
+        let batch = [end.clone(), grant.clone()];
+        let reservation = table.reserve_for(unseen, &batch);
+        assert_eq!(wire(&reservation.rewritten(&batch).unwrap()), active);
+        assert_eq!(send(&table, &[end]), active);
+        assert_eq!(table.boundary(), 1);
+    }
+
     fn apply(
         table: &SharedWireBuffInstances,
         target: u32,
@@ -757,6 +936,8 @@ mod tests {
                 upgrade.push(reference(Opcode::CancelBuff, 1500, internal));
             }
             table.lock().next_wire_buff_instance = 9000;
+            let ally = table.reserve_for(Viewer::Peer(1), &grants);
+            assert_eq!(wire(&ally.rewritten(&grants).unwrap()), retail);
             upgrade.extend(grants);
             table.set_tick(1);
             let boundary = table.boundary();
@@ -959,6 +1140,11 @@ mod tests {
         const KEY: u32 = 0x40_0100;
         let table = SharedWireBuffInstances::default();
         assert_eq!(apply(&table, 1504, KEY, PERMANENT), 7_000);
+        let initial = [application(1504, KEY, 0, PERMANENT)];
+        for seat in 1..=3 {
+            let opening = table.reserve_for(Viewer::Peer(seat), &initial);
+            assert_eq!(wire(&opening.rewritten(&initial).unwrap()), [7_000]);
+        }
         table.set_tick(1);
         let swap = [
             reference(Opcode::CancelBuff, 1504, KEY),
@@ -1236,7 +1422,7 @@ mod tests {
         table.set_tick(1);
         assert_eq!(apply(&table, 1500, internal, PERMANENT), 7_001);
         table.set_tick(2);
-        let mut checkpoint = [
+        let mut checkpoint = vec![
             DestroyEntityBody { actor: 1500 }.encode(),
             cancel,
             application(1500, internal + 1, 0, PERMANENT),
@@ -1339,6 +1525,7 @@ mod tests {
 
         let table = SharedWireBuffInstances::default();
         let cancel = [reference(Opcode::CancelBuff, 1500, 0x50_0001)];
+        assert_eq!(apply(&table, 1500, 0x50_0001, PERMANENT), 7_000);
         let reserved = table.reserve(&cancel);
         table.set_tick(2 * GRANT_RETENTION_TICKS);
         assert_eq!(wire(&reserved.rewritten(&cancel).unwrap()), [7_000]);

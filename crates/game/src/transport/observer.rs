@@ -1715,6 +1715,113 @@ mod aral_snapshot_tests {
 
     const TOWER: u32 = 2015;
 
+    // ff8a37e1 #29589..29601. A peer joining immediately before the
+    // transaction learns Idris's path from the direct scene response.
+    #[tokio::test]
+    async fn direct_ally_snapshot_binds_the_idris_path_before_the_upgrade() {
+        use crate::transport::sync_equivalence_tests::Client;
+        use halcyon_protocol::{BuyItemBody, ConfirmSceneOwnerBody, ItemAction, ce::KnownQueue};
+
+        let (rooms, room) = aral_room_with_heroes(
+            0x5eed_0000,
+            ["Idris", "Alpha", "Lyra", "Lorelai", "Varya", "Lance"],
+        );
+        let mut client = Client::from_room(KnownQueue::CasualAral, rooms, room.clone());
+        let direct = |r: &mut Room, seat: usize, channel, request| {
+            let generation = r.seats[seat].peers[0].as_ref().unwrap().generation;
+            let batch = r.receive(seat, channel, request).unwrap();
+            r.wire_buff_instances
+                .reserve_for(Viewer::Peer(generation), &batch)
+                .rewritten(&batch)
+                .unwrap()
+                .into_owned()
+        };
+        let buy = |item| BuyItemBody { actor: 1500, item }.encode();
+        room.lock().unwrap().world.entities.set_gold(0, 50000);
+        for item in [477, 459, 459, 459, 459, 494, 512] {
+            direct(&mut room.lock().unwrap(), 0, 1, buy(item));
+            client.step(&[]);
+        }
+        room.lock()
+            .unwrap()
+            .world
+            .practice_add_levels(1, 1)
+            .unwrap();
+        direct(
+            &mut room.lock().unwrap(),
+            0,
+            1,
+            ItemAction::Activate {
+                instance: 2007,
+                suffix: &[],
+            }
+            .to_message()
+            .unwrap(),
+        );
+        client.step(&[]);
+        let mut r = room.lock().unwrap();
+        let player = r.players[2];
+        let (tx, mut rx) = mpsc::channel(64);
+        let (seat, channel, generation, initial) =
+            r.attach(player, tx, watch::channel(false).0).unwrap();
+        r.wire_buff_instances
+            .reserve_for(Viewer::Peer(generation), &initial);
+        direct(
+            &mut r,
+            seat,
+            channel,
+            Message::known(Opcode::RequestSceneSnapshot, [0; 6]),
+        );
+        let scene = direct(
+            &mut r,
+            seat,
+            channel,
+            ConfirmSceneOwnerBody {
+                actor: 1502,
+                flag: 1,
+            }
+            .encode_padded(),
+        );
+        let path = |batch: &[Message]| {
+            batch
+                .iter()
+                .find_map(|m| match m.fields().ok()? {
+                    Fields::BuffApplication(b)
+                        if b.prefix.target == 1500
+                            && b.prefix.definition
+                                == BuffDefinition::IdrisPerkCrystalPath.as_raw() =>
+                    {
+                        Some(b.prefix.instance)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let old = path(&scene);
+        direct(
+            &mut r,
+            seat,
+            channel,
+            Message::known(Opcode::SceneReadyConfirm, [0; 6]),
+        );
+        r.seats[seat].world_actor_written = true;
+        r.world_connected(seat, channel);
+        while rx.try_recv().is_ok() {}
+        r.world.practice_add_levels(1, 2).unwrap();
+        let owner = direct(&mut r, 0, 1, buy(509));
+        let delivery = rx.try_recv().unwrap();
+        let ally = delivery
+            .reservation()
+            .unwrap()
+            .rewritten(delivery.messages())
+            .unwrap();
+        assert_eq!(ally.as_ref(), owner);
+        assert_eq!(owner.len(), 12);
+        assert!(owner[3].is(Opcode::CancelBuff));
+        assert_eq!(owner[3].buff_mutation().unwrap().instance, old);
+        assert_ne!(path(&owner), old);
+    }
+
     #[test]
     fn observer_update_does_not_cross_a_new_grant_or_an_unrelated_death() {
         use crate::abilities::hero_wire::packets::apply_buff;
