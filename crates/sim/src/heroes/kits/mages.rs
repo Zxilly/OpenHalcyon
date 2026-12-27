@@ -1466,6 +1466,7 @@ fn samuel_b_cast(
     let dps = v.var_cp("Dark Field DPS", [20.0, 30.0, 40.0, 50.0, 60.0], 0.1);
     let drift = v.var("Dark Field Speed", [2.8; 5]);
     let form_delay = v.var("Dark Field Formation Time", [0.4; 5]);
+    let minion_mult = 1. - v.var("MINION_DAMAGE_REDUCTION", [0.5; 5]);
     let mut dur = 6.0;
     let mut slow = 0.0;
     let mut drift_speed = 1.0;
@@ -1497,7 +1498,7 @@ fn samuel_b_cast(
             ),
         )
         .with_slow(slow, 0)
-        .with_minion_mult(0.5),
+        .with_minion_mult(minion_mult),
         origin,
         origin,
         Child::SamuelDarkField,
@@ -1673,7 +1674,7 @@ fn skaarf_c_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let flash = ctx.talent_special() == TalentSpecial::SkaarfFastFlashFire;
-    let (dur, ms) = {
+    let (dur, ms, rate, minion_mult) = {
         let v = ctx.vars("Ability__Skaarf__C", rank);
         (
             if flash {
@@ -1682,13 +1683,19 @@ fn skaarf_c_cast(
                 v.var3("CHANNEL_DUR", [3.0; 3])
             },
             v.var3("SPEED_BOOST", [1.0; 3]),
+            if flash {
+                10.
+            } else {
+                v.var3("TICKS_PER_SECOND", [6.; 3])
+            },
+            1. - v.var3("Nonhero_Damage_Reduction", [0.5; 3]),
         )
     };
     ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, ms, dur + 1.0);
     ctx.grant_fortified(ctx.caster, 220.0, dur + 1.0);
     let eff = PrimitiveEffect::channel_beam(
         ValueSpec::constant(dur),
-        if flash { 10.0 } else { 6.0 },
+        rate,
         ValueSpec::constant(7.5),
         2.6,
         ValueSpec::var_cp(
@@ -1706,7 +1713,7 @@ fn skaarf_c_cast(
         ValueSpec::constant(0.25),
         crate::heroes::engine::BeamStructureDamage::Multiplier(0.2),
     )
-    .with_minion_mult(0.5);
+    .with_minion_mult(minion_mult);
     ctx.exec_primitives("Ability__Skaarf__C", slot, rank, target, &[eff]);
     Ok(true)
 }

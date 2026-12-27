@@ -10351,12 +10351,14 @@ fn check_grumpjaw_swallow(mut world: World, index: usize) {
 }
 
 mod hydrated_casts {
+    use super::super::{ALPHA, AMAEL, BLACKFEATHER, LORELAI, SAMUEL, SKAARF, VIOLA};
     use super::super::{
         CATHERINE, GRACE, GRUMPJAW, IDRIS, JOULE, KENSEI, KRUL, LANCE, LEO, PHINN, REZA, SHIN,
         TAKA, TONY, YATES,
     };
     use super::*;
     use crate::heroes::engine::BuffStatKind;
+    use crate::heroes::engine::{KitEffect, KitEffectKind};
     use AbilitySlot::{A, B, C};
 
     // Change only rank two in the loaded data. All other ranks must
@@ -10412,6 +10414,106 @@ mod hydrated_casts {
         let friend = w.entities.gameplay_index(ally).unwrap();
         let victim = w.entities.gameplay_index(enemy).unwrap();
         (w, friend, victim)
+    }
+
+    const EAST: Position = Position { x: 32., y: 0. };
+
+    #[test]
+    fn amael_super_kick_lands_at_loaded_range() {
+        let (w, ..) = release_at(&AMAEL, C, &[("Range", 7., 2.)], Some(EAST));
+        assert_eq!(w.entities.position(0), Position { x: 26., y: 0. });
+    }
+
+    #[test]
+    fn discord_projectile_ends_at_loaded_range() {
+        let (w, ..) = release_at(&VIOLA, B, &[("Range", 11., 4.)], Some(EAST));
+        let bolt = w
+            .entities
+            .spells::<KitEffect>()
+            .find(|e| matches!(e.kind, KitEffectKind::Projectile { .. }))
+            .unwrap();
+        assert_eq!(bolt.goal, Position { x: 28., y: 0. });
+    }
+
+    #[test]
+    fn shin_shortens_the_fire_shot_before_checking_victims() {
+        for (range, hit) in [(2.5, true), (6., false)] {
+            let (w, _, victim) = release_at(&SHIN, B, &[("Range", 6., range)], Some(EAST));
+            assert_eq!(w.entities.hp(victim) < 4000., hit);
+        }
+    }
+
+    #[test]
+    fn on_point_reads_barrier_ratio_and_duration_on_a_hero_hit() {
+        let (w, _, victim) = release_at(
+            &BLACKFEATHER,
+            B,
+            &[
+                ("BarrierHealthRatio", 0.05, 0.25),
+                ("BARRIER_DURATION", 2., 1.5),
+            ],
+            Some(EAST),
+        );
+        assert!(w.entities.hp(victim) < 4000.);
+        assert_eq!(w.entities.status(0).barrier, 200. + 400. * 0.25);
+        assert_eq!(
+            w.entities.status(0).barrier_until,
+            w.tick + 3 * crate::TICK_HZ / 2
+        );
+    }
+
+    #[test]
+    fn prime_directive_uses_the_loaded_slow_duration_after_landing() {
+        let (w, _, victim) = release_at(&ALPHA, A, &[("Slow Duration", 1.5, 2.25)], Some(EAST));
+        assert_eq!(
+            w.entities.status(victim).generic_slow_until(),
+            w.tick + 9 * crate::TICK_HZ / 4
+        );
+    }
+
+    #[test]
+    fn fish_food_caps_the_scaled_stun_before_impact() {
+        for (cap, ticks) in [(0.75, 15), (1.5, 25)] {
+            let (w, ..) = release(
+                &LORELAI,
+                A,
+                &[
+                    ("STUN_DURATION_RATIO", 0.0002, 0.005),
+                    ("STUN_DURATION_CAP", 1., cap),
+                ],
+            );
+            assert!(w.entities.spells::<KitEffect>().any(|e| matches!(e.kind, KitEffectKind::DelayedBlast { stun_ticks, .. } if stun_ticks == ticks)));
+        }
+    }
+
+    #[test]
+    fn drifting_dark_converts_the_loaded_reduction_to_damage_retained() {
+        let (w, ..) = release(&SAMUEL, B, &[("MINION_DAMAGE_REDUCTION", 0.5, 0.25)]);
+        assert!(w.entities.spells::<KitEffect>().any(|e| matches!(
+            e.kind,
+            KitEffectKind::GroundZone {
+                minion_mult: 0.75,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn dragon_breath_keeps_structure_and_nonhero_scaling_separate() {
+        let (w, ..) = release_at(
+            &SKAARF,
+            C,
+            &[("Nonhero_Damage_Reduction", 0.5, 0.125)],
+            Some(EAST),
+        );
+        assert!(w.entities.spells::<KitEffect>().any(|e| matches!(
+            e.kind,
+            KitEffectKind::ChannelBeam {
+                minion_mult: 0.875,
+                structure_mult: 0.2,
+                ..
+            }
+        )));
     }
 
     #[test]

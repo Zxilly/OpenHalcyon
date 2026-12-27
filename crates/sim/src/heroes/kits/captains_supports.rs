@@ -1551,11 +1551,13 @@ fn lorelai_a_cast(
     };
     let (dmg, stun, delay) = {
         let v = ctx.vars("Ability__Lorelai__A", rank);
-        let base_stun = (v.var("STUN_DURATION", [0.5; 5]) + cp * 0.0002).min(1.0);
+        let base_stun = (v.var("STUN_DURATION", [0.5; 5])
+            + cp * v.var("STUN_DURATION_RATIO", [0.0002; 5]))
+        .min(v.var("STUN_DURATION_CAP", [1.; 5]));
         (
             v.dmg_cp(0, [40.0, 75.0, 110.0, 145.0, 215.0], 0.8) * d_mult,
             (if empowered {
-                base_stun * 2.0
+                base_stun * v.var("EMP_STUN_MULTIPLIER", [2.; 5])
             } else {
                 base_stun
             }) + extra_stun,
@@ -2172,14 +2174,15 @@ fn viola_b_cast(
         [60.0, 100.0, 140.0, 180.0, 260.0],
         1.15,
     ) * ctx.talent_dmg_mult(slot);
-    let (slow, slow_dur) = {
+    let (range, slow, slow_dur) = {
         let v = ctx.vars("Ability__Viola__B", rank);
         (
+            v.var("Range", [11.; 5]),
             v.var("SLOW_STRENGTH", [0.25, 0.3, 0.35, 0.4, 0.45]),
             v.var("SLOW_DURATION", [1.0, 1.0, 1.0, 1.0, 1.5]),
         )
     };
-    let (origin, _, end) = ctx.aim_ray(target, 11.0);
+    let (origin, _, end) = ctx.aim_ray(target, range);
     ctx.spawn_effect(
         KitEffectKind::projectile(
             slot.idx() as u8,

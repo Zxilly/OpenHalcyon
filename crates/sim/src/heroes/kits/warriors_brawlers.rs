@@ -213,7 +213,7 @@ fn alpha_a_cast(
         return Ok(true);
     }
     let d_mult = ctx.talent_dmg_mult(AbilitySlot::A);
-    let (range, base_dmg, per_stack, slow) = {
+    let (range, base_dmg, per_stack, slow, radius, slow_duration) = {
         let v = ctx.vars("Ability__Alpha__A", rank);
         (
             v.var("Range", [10.0, 10.0, 10.0, 10.0, 12.0]),
@@ -227,6 +227,8 @@ fn alpha_a_cast(
                 0.0,
             ),
             v.var("Slow", [0.4, 0.5, 0.6, 0.7, 0.8]),
+            v.var("AOE Radius", [4.5; 5]),
+            v.var("Slow Duration", [1.5; 5]),
         )
     };
     // Other modes retain the immediate ray and leap.
@@ -277,14 +279,14 @@ fn alpha_a_cast(
     let stacks = ctx.mark_stacks(ctx.caster, marks::CORE_OVERLOAD);
     ctx.consume_mark(ctx.caster, marks::CORE_OVERLOAD_COST);
     let total = (base_dmg + per_stack * f32::from(stacks)) * d_mult;
-    for j in ctx.enemies_in_radius(ctx.caster_pos(), 4.5, false) {
+    for j in ctx.enemies_in_radius(ctx.caster_pos(), radius, false) {
         let m = if ctx.room.entities[j].kind == Kind::Hero {
             1.0
         } else {
             0.5
         };
         ctx.deal_damage(j, total * m, DamageSchool::Crystal, 0.0, false);
-        ctx.apply_slow(j, slow, 1.5);
+        ctx.apply_slow(j, slow, slow_duration);
     }
     prime_fortification(ctx, stacks);
     Ok(true)
@@ -672,13 +674,16 @@ fn bf_b_cast(
     let d_mult = ctx.talent_dmg_mult(AbilitySlot::B);
     let b_mult = ctx.talent_barrier_mult(AbilitySlot::B);
     let bonus_hp = ctx.room.entities.bonus_hp(ctx.caster);
-    let (range, dmg, bar) = {
+    let (range, dmg, bar, focus, duration) = {
         let v = ctx.vars("Ability__Blackfeather__B", rank);
         (
             v.var("Range", [7.0, 7.0, 7.0, 7.0, 9.0]),
             v.dmg(0, [80.0, 120.0, 160.0, 200.0, 240.0], 1.8, 0.0, 1.2) * d_mult,
-            (v.var("BarrierGainOnHitHero", [125.0, 200.0, 275.0, 350.0, 425.0]) + bonus_hp * 0.05)
+            (v.var("BarrierGainOnHitHero", [125.0, 200.0, 275.0, 350.0, 425.0])
+                + bonus_hp * v.var("BarrierHealthRatio", [0.05; 5]))
                 * b_mult,
+            v.var("FocusGainOnHitHero", [40.; 5]),
+            v.var("BARRIER_DURATION", [2.; 5]),
         )
     };
     let (origin, _, end) = ctx.aim_ray(target, range);
@@ -697,12 +702,12 @@ fn bf_b_cast(
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
     }
     if hit_hero {
-        ctx.add_resource(40.0);
-        ctx.grant_barrier(ctx.caster, bar, 2.0, None);
+        ctx.add_resource(focus);
+        ctx.grant_barrier(ctx.caster, bar, duration, None);
         if ctx.talent_special() == TalentSpecial::BlackfeatherPointGuardAllies {
             let rad = ctx.talent_mod("RADIUS").unwrap_or(9.0);
             for aj in ctx.allies_in_radius(ctx.caster_pos(), rad, false, true) {
-                ctx.grant_barrier(aj, bar, 2.0, None);
+                ctx.grant_barrier(aj, bar, duration, None);
             }
         }
     }
@@ -3041,14 +3046,20 @@ fn shin_b_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let range = 6.0 + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
-    let pos = ctx.resolve_target_pos(target, range);
-    let d_mult = ctx.talent_dmg_mult(AbilitySlot::B);
-    if slot == AbilitySlot::B
+    let recast = slot == AbilitySlot::B
         && ctx
             .kit()
-            .is_some_and(|k| k.step_stage[1] == 1 && ctx.tick < k.recast_until[1])
-    {
+            .is_some_and(|k| k.step_stage[1] == 1 && ctx.tick < k.recast_until[1]);
+    let ability = if recast {
+        "Ability__Shin__B1"
+    } else {
+        "Ability__Shin__B"
+    };
+    let range =
+        ctx.var(ability, rank, "Range", [6.; 5]) + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
+    let pos = ctx.resolve_target_pos(target, range);
+    let d_mult = ctx.talent_dmg_mult(AbilitySlot::B);
+    if recast {
         ctx.clear_recast(AbilitySlot::B);
         let root_dur = ctx.var(
             "Ability__Shin__B1",

@@ -530,7 +530,8 @@ fn amael_c_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let goal = ctx.resolve_target_pos(target, 7.0);
+    let range = ctx.var3("Ability__Amael__C", rank, "Range", [7.; 3]);
+    let goal = ctx.resolve_target_pos(target, range);
     ctx.move_self(goal);
     let tj = ctx.resolve_target_idx(target).or_else(|| {
         ctx.enemies_in_radius(ctx.caster_pos(), 3.0, true)
