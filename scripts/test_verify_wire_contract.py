@@ -12,6 +12,7 @@ from unittest.mock import patch
 if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import verify_wire_contract as wire
 from verify_wire_contract import (
     SlowStats, binding_payment,
     BUFF_DEFS_CLEARED_BY_DEATH,
@@ -4405,6 +4406,177 @@ class TurretBarrierTests(unittest.TestCase):
         self.audit(stale, False)
         self.audit(rows | {518.0: self.shield(101.4848)}, False)
         self.audit(rows | {517.3: self.shot(8515, 14)}, False)
+
+
+class ConcurrentContactTests(unittest.TestCase):
+    @staticmethod
+    def row(tick, op, body):
+        return 0, wire.binary32(tick/20), op, body
+
+    @classmethod
+    def hit(cls, tick, victim, source, value, word=10, school=1):
+        return cls.row(tick, 0x41e, struct.pack(">IIfHBB", victim, source, value, word, school, 0))
+
+    @classmethod
+    def basic(cls, tick, pid, definition, *slots):
+        return cls.row(tick, 0x40d, struct.pack(">I8xHBBB", pid, definition, slots[0], *slots))
+
+    def rejects_mutations(self, check, rows, mutations):
+        self.assertTrue(check(rows))
+        for index, replacement in mutations:
+            with self.subTest(index=index, replacement=replacement):
+                changed = rows.copy()
+                changed[index] = replacement
+                self.assertFalse(check(changed))
+
+    def test_warmail_requires_equipped_holder_reverse_payment_and_vamp(self):
+        owner = bytearray(hero(243, 1505, 2, 21))
+        struct.pack_into(">III", owner, wire.HERO_ITEM_COUNT_OFFSET, 2, 538, 534)
+        victim = bytearray(hero(391, 1500, 1, 16))
+        struct.pack_into(">f", victim, wire.HERO_BASE_HP_OFFSET, 2000)
+        struct.pack_into(">f", victim, wire.HERO_SHIELD_OFFSET, 50)
+        rows = [self.row(0, 0x3f3, bytes(owner)), self.row(0, 0x3f3, bytes(victim)),
+                self.hit(10, 1505, 1500, -41, 5, 0), self.hit(10, 1500, 1505, -160, 5),
+                self.hit(10, 1505, 1505, 92, 5, 0)]
+        self.rejects_mutations(lambda rs: wire.blitz_retaliation(rs, 3), rows, [
+            (0, self.row(0, 0x3f3, hero(243, 1505, 2, 21))),
+            (2, self.hit(10, 1505, 1501, -41, 5, 0)),
+            (3, self.hit(10, 1500, 1505, -159, 5)),
+            (4, self.hit(10, 1505, 1505, 80, 5, 0)),
+            (4, self.hit(11, 1505, 1505, 92, 5, 0))])
+
+        self.assertFalse(wire.blitz_retaliation(rows + rows[2:], 6))
+
+    def test_fold_pool_requires_live_arm_rank_and_independent_pulse(self):
+        caster = bytearray(hero(409, 1505, 2, 22))
+        struct.pack_into(">I", caster, wire.HERO_RANKS_OFFSET, 4)
+        child = bytearray(wire.ENTITY_SLOT_OFFSET+1)
+        struct.pack_into(">III", child, 0, 410, 0, 40050)
+        struct.pack_into(">I", child, wire.ENTITY_OWNER_OFFSET, 1505)
+        rows = [self.row(0, 0x3f3, bytes(caster)), self.row(4, 0x416, struct.pack(">I13x", 1505)),
+                self.row(4, 0x3f2, bytes(child)),
+                self.row(4, 0x43e, struct.pack(">IIHIH", 40050, 40050, 0x4066, 91, 61)),
+                self.row(4, 0x43e, struct.pack(">IIHIH", 40050, 1505, 0x3a66, 92, 949)),
+                self.row(20, 0x43e, struct.pack(">IIHIH", 40050, 1505, 0x4800, 93, 950)),
+                self.hit(70, 5626, 1505, -87.5), self.basic(90, 100, 127, 22, 56),
+                self.hit(90, 5632, 1505, -87.5)]
+
+        def check(rs):
+            fields = wire.FieldContacts({1505: 409, 5626: 287, 5632: 289})
+            for i in range(len(rs)-1):
+                fields.observe(rs, i)
+            return fields.fold_pool_tick(rs, len(rs)-1)
+
+        self.rejects_mutations(check, rows, [
+            (0, self.row(0, 0x3f3, hero(409, 1505, 2, 22))),
+            (5, self.row(21, 0x43e, rows[5][3])),
+            (6, self.hit(70, 5632, 1505, -87.5)),
+            (7, self.basic(90, 100, 126, 22, 56)),
+            (8, self.hit(91, 5632, 1505, -87.5)),
+            (8, self.hit(90, 5632, 1505, -87))])
+
+        rows.insert(7, self.row(80, 0x445, struct.pack(">II", 40050, 93)))
+        self.assertFalse(check(rows))
+
+    def test_empowered_bolts_require_both_detonations_splash_and_weapon_hit(self):
+        caster = bytearray(hero(276, 1502, 1, 19))
+        struct.pack_into(">I", caster, wire.HERO_RANKS_OFFSET, 5)
+
+        def launch(tick, pid, speed=30):
+            return self.row(tick, 0x40f, struct.pack(">II8fHBB", pid, 0x3e3270a0,
+                                                    5, 0, 3, 1, 0, 1, 0, speed, 99, 19, 19))
+
+        def end(tick, pid, x=6.5):
+            return self.row(tick, 0x410, struct.pack(">I3fB", pid, x, .5, 3, 1))
+
+        rows = [self.row(0, 0x3f3, bytes(caster)),
+                self.row(9, 0x428, struct.pack(">IIfB", 1502, 0x81077edd, 1.5, 1)),
+                self.row(9, 0x41d, struct.pack(">IfBBB", 1502, 300., 2, 1, 1)),
+                launch(9, 41), self.hit(10, 3817, 1502, -157.5), self.hit(10, 1505, 1502, -135),
+                self.hit(10, 3824, 1502, -225), end(10, 41), launch(29, 42),
+                self.basic(30, 43, 95, 19, 56), self.hit(30, 1505, 1502, -135),
+                self.hit(30, 3817, 1502, -225), end(30, 42), self.hit(34, 3817, 1502, -4, 5, 0)]
+        self.rejects_mutations(lambda rs: wire.fold_empowered_bolt(
+            rs, 9, 1502, 3817, -225, wire.binary32(1.7)), rows, [
+                (3, launch(9, 41, 29)), (4, self.hit(10, 3817, 1502, -157)),
+                (7, end(10, 42)), (8, launch(28, 42)), (8, launch(29, 41)),
+                (10, self.hit(30, 1504, 1502, -135)), (12, end(30, 42, 7)),
+                (13, self.hit(34, 3817, 1502, -4, 10, 1))])
+
+    def gust(self, template, distance, tick, delay):
+        self.actor = 1501
+        self.target = 5966 if template == 363 else 1504
+        self.template = template
+        self.followup = wire.binary32((tick+delay)/20)
+        return [self.row(10, 0x416, struct.pack(">I3fB", self.actor, distance, 0, 0, 0)),
+                self.row(10, 0x428, struct.pack(">IIfB", self.actor, 0x6caed088, 7.2, 1)),
+                self.row(16, 0x40f, struct.pack(">II8fHBB", 121, 0xb3858017, 0, 0, 0, 1, 0, 1, 0, 0, 226, 18, 18))]
+
+    def contact(self, rows):
+        evidence = wire.LandingEvidence({self.actor: {"template": 926}}, wire.simulation_tick, 20)
+        aral = self.template == 924
+        for i, (_, t, op, b) in enumerate(rows):
+            if op == 0x416:
+                evidence.gust_cast(self.actor, t, b[16], (0, 0), struct.unpack_from(">3f", b, 4),
+                                   expected_slow=None if aral else 2.5)
+            if op == 0x40f:
+                evidence.sweep(self.actor, t, b)
+            if op == 0x40d and b[14] == 18:
+                fire = i
+            if aral and op == 0x41e and b[13] == 10:
+                proof = wire.AralEvidence([], {})
+                proof.enabled = True
+                evidence.hit(self.actor, self.target, t, 10, 1, (20, 0), proof.gust_slow(rows, i))
+        return wire.crossing_gust(rows, fire, self.actor, self.target, self.template, -300,
+                                  self.followup, evidence)
+
+    def test_gust_dash_needs_both_anchors_and_matching_slow(self):
+        rows = self.gust(250, 10, 20, 3)
+        rows += [self.row(17, 0x42e, struct.pack(">Iff", 1504, 10, 0)),
+                 self.row(20, 0x403, struct.pack(">I4fB", 1504, 18, 3, 0, 0, 1)),
+                 self.basic(20, 122, 222, 18, 21),
+                 self.row(20, 0x43e, struct.pack(">IIHIH", 1504, 1501, 0x4100, 100, 35)),
+                 self.hit(20, 1504, 1501, -300), self.hit(23, 1504, 1501, -150, 5)]
+        self.rejects_mutations(self.contact, rows, [
+            (2, self.row(15, 0x40f, rows[2][3])),
+            (3, self.row(17, 0x42e, struct.pack(">Iff", 1504, 3, 0))),
+            (4, self.row(20, 0x403, struct.pack(">I4fB", 1504, 18, 8, 0, 0, 1))),
+            (6, self.row(20, 0x43e, struct.pack(">IIHIH", 1504, 1501, 0x4080, 100, 35))),
+            (8, self.hit(23, 1504, 1501, -150, 10))])
+
+    def test_gust_jungle_requires_stationary_origin_and_two_timed_payments(self):
+        def attack(tick, pid):
+            return [self.row(tick, 0x415, struct.pack(">IIB", 1501, 5966, 8)),
+                    self.row(tick, 0x42e, struct.pack(">Iff", 1501, 0, 0)),
+                    self.basic(tick, pid, 222, 18, 53)]
+        cast = self.gust(363, 5, 20, 6)
+        rows = (attack(7, 120) + cast[:2] + [self.hit(13, 5966, 1501, -203, 5)]
+                + cast[2:] + attack(20, 122)
+                + [self.hit(20, 5966, 1501, -300), self.hit(26, 5966, 1501, -203, 5)])
+        self.rejects_mutations(self.contact, rows, [
+            (1, self.row(7, 0x42e, struct.pack(">Iff", 1501, 1, 0))),
+            (3, self.row(10, 0x416, struct.pack(">I3fB", 1501, 2, 0, 0, 0))),
+            (5, self.hit(12, 5966, 1501, -203, 5)),
+            (9, self.basic(20, 121, 222, 18, 53)),
+            (11, self.hit(26, 5966, 1501, -202, 5))])
+
+    def test_gust_reciprocal_face_needs_matching_fix_and_reveal_pair(self):
+        rows = self.gust(924, 10, 22, 8)
+        rows += [self.basic(22, 122, 222, 18, 21),
+                 self.row(22, 0x43e, struct.pack(">IIHIH", 1504, 1501, 0x4100, 80, 1352)),
+                 self.row(22, 0x43e, struct.pack(">IIHIH", 1501, 1504, 0x3e00, 81, 62)),
+                 self.row(22, 0x43e, struct.pack(">IIHIH", 1504, 1501, 0x3e00, 82, 62)),
+                 self.hit(22, 1504, 1501, -300),
+                 self.row(23, 0x3fa, struct.pack(">II3f", 1504, 1501, 7, 0, 0)),
+                 self.row(23, 0x42e, struct.pack(">Iff", 1504, 7, 0)),
+                 self.row(23, 0x415, struct.pack(">IIB", 1504, 1501, 11)),
+                 self.row(23, 0x43e, struct.pack(">IIHIH", 1504, 1504, 0x4066, 83, 61)),
+                 self.row(23, 0x43e, struct.pack(">IIHIH", 1504, 1504, 0x4066, 84, 66)),
+                 self.basic(23, 123, 207, 21, 18), self.hit(30, 1504, 1501, -150, 5)]
+        self.rejects_mutations(self.contact, rows, [
+            (5, rows[6]), (8, self.row(24, 0x3fa, rows[8][3])),
+            (9, self.row(23, 0x42e, struct.pack(">Iff", 1504, 7.1, 0))),
+            (13, self.basic(23, 123, 207, 21, 19))])
 
 
 class RangedBonusTests(unittest.TestCase):
