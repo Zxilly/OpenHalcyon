@@ -89,10 +89,7 @@ fn amael_a_cast(
     let chg_mult = ctx.talent_mod("CHARGE_TIME").unwrap_or(1.0);
     let (chg, dur) = {
         let v = ctx.vars("Ability__Amael__A", rank);
-        (
-            v.var("Chargetime", [1.4; 5]) * chg_mult,
-            v.var("Duration", [5.0; 5]),
-        )
+        (v.ranked("Chargetime") * chg_mult, v.ranked("Duration"))
     };
     let ticks = seconds_to_ticks(chg).max(1);
     let start = ctx.tick;
@@ -127,11 +124,11 @@ fn amael_a_release(
     let (max_range, dash_time, punch) = {
         let v = ctx.vars("Ability__Amael__A", rank);
         (
-            v.var("FORWARD_DASH_DISTANCE", [10.0, 10.0, 10.0, 10.0, 11.0]),
-            v.var("FORWARD_DASH_TIME", [0.3; 5]),
+            v.ranked("FORWARD_DASH_DISTANCE"),
+            v.ranked("FORWARD_DASH_TIME"),
             Punch {
-                distance: v.var("KNOCKAWAY_DISTANCE", [8.; 5]),
-                speed: v.var("KNOCKAWAY_SPEED", [24.; 5]),
+                distance: v.ranked("KNOCKAWAY_DISTANCE"),
+                speed: v.ranked("KNOCKAWAY_SPEED"),
             },
         )
     };
@@ -453,9 +450,9 @@ fn amael_b_cast(
         let v = ctx.vars("Ability__Amael__B", rank);
         (
             v.var("BACKWARDS_DASH_DISTANCE", [-2.; 5]),
-            v.var("BACKWARDS_DASH_TIME", [0.1; 5]),
-            v.var("FORWARD_DASH_DISTANCE", [9.0; 5]) + extra_dist,
-            v.var("FORWARD_DASH_TIME", [0.2; 5]),
+            v.ranked("BACKWARDS_DASH_TIME"),
+            v.ranked("FORWARD_DASH_DISTANCE") + extra_dist,
+            v.ranked("FORWARD_DASH_TIME"),
         )
     };
     // The aim gives direction only. In all 13 observed casts, the second
@@ -530,7 +527,7 @@ fn amael_c_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let range = ctx.var3("Ability__Amael__C", rank, "Range", [7.; 3]);
+    let range = ctx.vars("Ability__Amael__C", rank).ranked("Range");
     let goal = ctx.resolve_target_pos(target, range);
     ctx.move_self(goal);
     let tj = ctx.resolve_target_idx(target).or_else(|| {

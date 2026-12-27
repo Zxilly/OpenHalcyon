@@ -102,9 +102,9 @@ pub(crate) fn on_impact(
 pub(crate) fn land(ctx: &mut HeroKitContext<'_, '_>) {
     let rank = ctx.room.entities.ability_ranks(ctx.caster)[AbilitySlot::A as usize].max(1);
     let v = ctx.vars("Ability__Glaive__A", rank);
-    let duration = v.var("AfterburnBuffDuration", [5.; 5]);
-    let stun = v.var("StunDuration", [0.8; 5]);
-    let distance = v.var("Knockback_Distance", [5.5; 5]);
+    let duration = v.ranked("AfterburnBuffDuration");
+    let stun = v.ranked("StunDuration");
+    let distance = v.ranked("Knockback_Distance");
     ctx.empower_next_attacks(1, 0., false, stun, 0., 0., distance, duration);
 }
 

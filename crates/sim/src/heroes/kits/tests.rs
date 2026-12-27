@@ -10366,6 +10366,62 @@ mod hydrated_casts {
     mod projectiles;
     mod reach;
     mod releases;
+
+    // Each unscaled CE parameter must follow the loaded rank (including
+    // overdrive), and recover the same curve if a partial book omits the row.
+
+    fn check_ranked_curve(hero: &HeroKitSpec, slot: AbilitySlot, key: &'static str, ranks: &[f32]) {
+        let (mut world, ..) = matchup(hero, slot, &[]);
+        let ability = match slot {
+            A => hero.a.ability_id,
+            B => hero.b.ability_id,
+            C => hero.c.ability_id,
+        };
+        let read = |world: &mut World, expected: &[f32]| {
+            let mut events = Vec::new();
+            let ctx = HeroKitContext::new(world, &mut events, 0);
+            for (i, &value) in expected.iter().enumerate() {
+                let rank = u8::try_from(i + 1).unwrap();
+                assert_eq!(
+                    ctx.vars(ability, rank).ranked(key),
+                    value,
+                    "{ability} {key} rank {rank}"
+                );
+            }
+        };
+        read(&mut world, ranks);
+        let mut edited = ranks.to_vec();
+        edited[1] += 0.125;
+        change_curve(&mut world, hero, slot, key, ranks, edited[1]);
+        read(&mut world, &edited);
+        std::sync::Arc::make_mut(&mut world.abilities)
+            .hero_kits
+            .as_mut()
+            .unwrap()
+            .heroes
+            .get_mut(hero.hero_id)
+            .unwrap()
+            .abilities
+            .get_mut(ability)
+            .unwrap()
+            .vars
+            .remove(key)
+            .unwrap();
+        read(&mut world, ranks);
+    }
+
+    macro_rules! curves {
+    ($hero:ident, $slot:ident, $($test:ident, $key:literal, $ranks:expr;)+) => {
+        $(
+            #[test]
+            fn $test() {
+                check_ranked_curve(&$hero, $slot, $key, &$ranks);
+            }
+        )+
+    };
+}
+
+    mod supports;
     mod warriors;
 
     use super::super::{ADAGIO, CHURNWALKER, HERO057, KESTREL, KOSHKA, OZO, SILVERNAIL};

@@ -43,13 +43,13 @@ fn adagio_a_cast(
     let bonus_hp = ctx.room.entities.bonus_hp(ctx.caster).max(0.0);
     let (burst, hot_per_sec, heal_dur, rate, burn_dur, burn_rad, burn_tick, slow, slow_dur) = {
         let v = ctx.vars("Ability__Adagio__A", rank);
-        let hp_ratio = v.var("Burst_Heal_Health_Ratio", [0.09; 5]);
+        let hp_ratio = v.ranked("Burst_Heal_Health_Ratio");
         (
             (v.var_cp("BurstHealStrength", [40.0, 60.0, 80.0, 100.0, 140.0], 0.3)
                 + bonus_hp * hp_ratio)
                 * heal_mult,
             v.var_cp("HealPerSecond", [10.0, 20.0, 30.0, 40.0, 50.0], 0.1) * heal_mult,
-            v.var("HealDuration", [3.; 5]),
+            v.ranked("HealDuration"),
             v.frequency("TicksPerSecond", 2.),
             v.ranked("BurnDuration"),
             v.ranked("BurnRadius"),
@@ -141,7 +141,7 @@ fn adagio_c_cast(
             v.ranked("FortifiedHealthStrength"),
             v.ranked("EffectRadius"),
             v.dmg3_cp(0, [800.0, 1000.0, 1200.0], 1.0) * dmg_mult,
-            v.var3("Stun_Duration", [1.6, 2.3, 3.0]),
+            v.ranked("Stun_Duration"),
         )
     };
     ctx.grant_fortified(ctx.caster, fort, 2.5);
@@ -478,9 +478,9 @@ fn catherine_c_cast(
     let (range, dmg, sil) = {
         let v = ctx.vars("Ability__Catherine__C", rank);
         (
-            v.var3("Range", [11.0; 3]),
+            v.ranked("Range"),
             v.dmg3_cp(0, [400.0, 550.0, 700.0], 1.5) * d_mult,
-            v.var3("SilenceDuration", [1.5, 2.0, 2.5]),
+            v.ranked("SilenceDuration"),
         )
     };
     let shockwave = ctx.talent_special() == TalentSpecial::CatherineShockwaveKnockbackStun;
@@ -628,8 +628,8 @@ fn churnwalker_b_cast(
         let v = ctx.vars("Ability__Churnwalker__B", rank);
         (
             v.dmg_cp(0, [80.0, 140.0, 200.0, 260.0, 380.0], 0.8) * d_mult,
-            v.var("PullInDistance", [4.0, 4.0, 4.0, 4.0, 5.0]),
-            v.var("PullInSpeed", [12.; 5]),
+            v.ranked("PullInDistance"),
+            v.ranked("PullInSpeed"),
         )
     };
     let origin = ctx.caster_pos();
@@ -676,14 +676,16 @@ fn churnwalker_c_cast(
     // outside the leash before the pull is applied.
     let targets = churnwalker_targets(ctx);
     let goal = ctx.resolve_target_pos(target, 12.0);
-    let travel = ctx.var3("Ability__Churnwalker__C", rank, "TravelTime", [0.3; 3]);
+    let travel = ctx
+        .vars("Ability__Churnwalker__C", rank)
+        .ranked("TravelTime");
     super::dash_over_time(ctx, goal, travel);
     let d_mult = ctx.talent_dmg_mult(AbilitySlot::C);
     let (dmg, stun) = {
         let v = ctx.vars("Ability__Churnwalker__C", rank);
         (
             v.dmg3_cp(0, [300.0, 400.0, 500.0], 1.0) * d_mult,
-            v.var3("Stun Duration", [1.2, 1.4, 1.6]),
+            v.ranked("Stun Duration"),
         )
     };
     while ctx
@@ -855,20 +857,22 @@ pub(crate) fn fortress_apply_bleed_stack(
 ) -> f32 {
     let r = ctx.room.entities.ability_ranks(ctx.caster)[AbilitySlot::B.idx()].max(1);
     let v = ctx.vars("Ability__Fortress__B", r);
-    let limit = v.var("NUMBER_OF_ATTACKS_TO_PROC", [6.; 5]).round().max(1.) as u8;
-    let duration = v.var("BLEED_DURATION", [5.; 5]);
+    let limit = v.ranked("NUMBER_OF_ATTACKS_TO_PROC").round().max(1.) as u8;
+    let duration = v.ranked("BLEED_DURATION");
     let stacks = ctx.add_mark(target_idx, marks::FORTRESS_MARK, 1, limit, duration);
     if stacks >= limit {
         ctx.consume_mark(target_idx, marks::FORTRESS_MARK);
         ctx.consume_mark(target_idx, marks::LAW_OF_THE_CLAW);
         let max_hp = ctx.room.entities.max_hp(target_idx);
         let burst = max_hp * if r >= 5 { 0.20 } else { 0.10 };
-        let wound = ctx.var("Ability__Fortress__B", r, "MORTAL_WOUND_DURATION", [5.; 5]);
+        let wound = ctx
+            .vars("Ability__Fortress__B", r)
+            .ranked("MORTAL_WOUND_DURATION");
         ctx.apply_mortal_wound(target_idx, wound);
         if r >= 5 {
             let v = ctx.vars("Ability__Fortress__B", r);
-            let slow = v.var("BLEED_SLOW_AT_MAX_STACKS", [0.4; 5]);
-            let seconds = v.var("SLOW_DURATION", [2.5; 5]);
+            let slow = v.ranked("BLEED_SLOW_AT_MAX_STACKS");
+            let seconds = v.ranked("SLOW_DURATION");
             ctx.apply_slow(target_idx, slow, seconds);
         }
         ctx.deal_damage(target_idx, burst, DamageSchool::Crystal, 0.0, false);
@@ -984,7 +988,9 @@ fn fortress_b_cast(
 ) -> Result<bool, &'static str> {
     ctx.exec_primitives("Ability__Fortress__B", slot, rank, target, FORTRESS_B_EFFS);
     if let Some(victim) = ctx.resolve_target_idx(target) {
-        let duration = ctx.var("Ability__Fortress__B", rank, "BLEED_DURATION", [5.; 5]);
+        let duration = ctx
+            .vars("Ability__Fortress__B", rank)
+            .ranked("BLEED_DURATION");
         ctx.add_mark(victim, marks::LAW_OF_THE_CLAW, 1, 1, duration);
     }
     fortress_maybe_spawn_flank_wolf(ctx, slot);
@@ -1056,9 +1062,9 @@ fn grace_a_cast(
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
     }
     let v = ctx.vars("Ability__Grace__A", rank);
-    let self_duration = v.var("SELF_DURATION", [3.; 5]);
+    let self_duration = v.ranked("SELF_DURATION");
     let ally_duration = v.var_cp("ALLY_DURATION", [2.; 5], 0.006);
-    let radius = v.var("NEARBY_ALLY_RADIUS", [12.; 5]);
+    let radius = v.ranked("NEARBY_ALLY_RADIUS");
     // PASSIVE_DR already contributes the capped crystal scaling while the guard is up.
     let active_base = ctx.eval_with_inputs(
         "Ability__Grace__A",
@@ -1098,7 +1104,9 @@ fn grace_c_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let duration = ctx.var3("Ability__Grace__C", rank, "CHANNEL_DURATION", [1.8; 3]);
+    let duration = ctx
+        .vars("Ability__Grace__C", rank)
+        .ranked("CHANNEL_DURATION");
     let ally = ctx.resolve_target_idx(target).unwrap_or(ctx.caster);
     ctx.add_buff(ctx.caster, BuffStatKind::DamageReduction, 0.4, duration);
     ctx.add_buff(ally, BuffStatKind::DamageReduction, 0.4, duration);
@@ -1222,7 +1230,7 @@ fn lance_a_cast(
     let damage = v.dmg(0, [220.0, 290.0, 360.0, 430.0, 500.0], 0.8, 0.8, 0.0) * d_mult * imp;
     let root = v
         .var_cp("Immobilize Duration", [1.0, 1.0, 1.0, 1.0, 1.2], 0.003)
-        .min(v.var("Immobilize Duration Cap", [1.6; 5]));
+        .min(v.ranked("Immobilize Duration Cap"));
     let travel = v.var("Travel Time", [LANCE_IMPALE_SECONDS; 5]);
     lance_dash(
         ctx,
@@ -1337,11 +1345,14 @@ fn land_impale(
             ctx.events.push(reset.into());
         }
         let v = ctx.vars("Ability__Lance__A", rank);
-        seconds_to_ticks(v.var("Recovery Time (Hit)", [0.1; 5]))
+        seconds_to_ticks(v.ranked("Recovery Time (Hit)"))
     } else {
         let effect = crate::FeedbackEffect::LanceRecovery;
         ctx.room.feedback_effect(ctx.caster, effect, ctx.events);
-        seconds_to_ticks(ctx.var("Ability__Lance__A", rank, "Recovery Time (Whiff)", [0.7; 5]))
+        seconds_to_ticks(
+            ctx.vars("Ability__Lance__A", rank)
+                .ranked("Recovery Time (Whiff)"),
+        )
     };
     ctx.kit_or_insert().forced_move_lock_until = ctx.tick + recovery;
 }
@@ -1352,7 +1363,7 @@ fn lance_b_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let guard_time = ctx.var("Ability__Lance__B", rank, "GuardTime", [2.; 5]);
+    let guard_time = ctx.vars("Ability__Lance__B", rank).ranked("GuardTime");
     if rank >= 5 {
         ctx.set_unstoppable(ctx.caster, guard_time);
     }
@@ -1373,7 +1384,7 @@ fn lance_b_cast(
         let guard = ctx.vars("Ability__Lance__B", rank);
         let dr = guard
             .var_cp("Active Damage Reduction", [0.6; 5], 0.0015)
-            .min(guard.var("Active Damage Reduction Cap", [0.9; 5]));
+            .min(guard.ranked("Active Damage Reduction Cap"));
         ctx.add_buff(ctx.caster, BuffStatKind::LanceGuard, dr, guard_time);
     }
     if ctx.talent_special() == TalentSpecial::LanceWallGrantsAllyBarrier {
@@ -1396,9 +1407,9 @@ fn lance_b_cast(
     let wall = super::lance::Wall {
         stun: v
             .var_cp("WallStunDuration", [0.6, 0.7, 0.8, 0.9, 1.2], 0.002)
-            .min(v.var("WallStunDurationCap", [1.6; 5])),
-        distance: v.var("KnockbackDistance", [4.2; 5]),
-        speed: v.var("KnockbackSpeed", [15.0; 5]),
+            .min(v.ranked("WallStunDurationCap")),
+        distance: v.ranked("KnockbackDistance"),
+        speed: v.ranked("KnockbackSpeed"),
     };
     if aral {
         wall.sweep(ctx, rank, d_mult, (dx, dy));
@@ -1428,7 +1439,7 @@ fn lance_c_cast(
     let dist = v.var3("Roll Distance", [LANCE_ROLL_DISTANCE; 3])
         + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
     let travel = v.var3("Roll Duration", [LANCE_ROLL_SECONDS; 3]);
-    let window = v.var3("Empowered Attack Window", [2.; 3]);
+    let window = v.ranked("Empowered Attack Window");
     // CBASE, CR, BWR. In ARAL the bonus weapon portion is a separate
     // physical hit. In particular, a naked Lance never adds base WP.
     let mut inputs = ctx.eval_inputs();
@@ -1566,7 +1577,7 @@ fn lorelai_a_cast(
         (
             v.dmg_cp(0, [40.0, 75.0, 110.0, 145.0, 215.0], 0.8) * d_mult,
             (if empowered {
-                base_stun * v.var("EMP_STUN_MULTIPLIER", [2.; 5])
+                base_stun * v.ranked("EMP_STUN_MULTIPLIER")
             } else {
                 base_stun
             }) + extra_stun,
@@ -1621,9 +1632,9 @@ fn lorelai_b_cast(
     let empowered = lorelai_consume_pool(ctx);
     let v = ctx.vars("Ability__Lorelai__B", rank);
     let delay = if empowered {
-        v.var("SHOT_SPEED_EMPOWERED", [0.2; 5])
+        v.ranked("SHOT_SPEED_EMPOWERED")
     } else {
-        v.var("SHOT_SPEED", [0.8; 5])
+        v.ranked("SHOT_SPEED")
     };
     lorelai_spawn_splash(
         ctx,
@@ -1644,9 +1655,8 @@ pub(crate) fn lorelai_spawn_splash(
 ) {
     let bonus_hp = ctx.room.entities.bonus_hp(ctx.caster);
     let v = ctx.vars("Ability__Lorelai__B", rank);
-    let speed = v.var("SPEED_BOOST", [1., 1.2, 1.4, 1.6, 2.]);
-    let slow = (v.var("SLOW", [0.2; 5]) + bonus_hp * v.var("SLOW_RATIO", [0.0002; 5]))
-        .min(v.var("SLOW_CAP", [0.5; 5]));
+    let speed = v.ranked("SPEED_BOOST");
+    let slow = (v.ranked("SLOW") + bonus_hp * v.ranked("SLOW_RATIO")).min(v.ranked("SLOW_CAP"));
     let radius = if empowered { 4.2 } else { 3.2 };
     let starts = ctx.tick + seconds_to_ticks(delay);
     let expiry = starts + seconds_to_ticks(8.0);
@@ -1683,7 +1693,7 @@ fn lorelai_c_cast(
     let (hp_ratio, base_bar, dur) = {
         let v = ctx.vars("Ability__Lorelai__C", rank);
         (
-            v.var3("BARRIER_RATIO", [0.15; 3]),
+            v.ranked("BARRIER_RATIO"),
             if empowered {
                 v.var_cp(
                     "E_BARRIER_AMOUNT",
@@ -1698,9 +1708,9 @@ fn lorelai_c_cast(
                 )
             },
             if empowered {
-                v.var3("E_DURATION", [6.0; 3])
+                v.ranked("E_DURATION")
             } else {
-                v.var3("DURATION", [4.0; 3])
+                v.ranked("DURATION")
             },
         )
     };
@@ -2497,7 +2507,7 @@ fn yates_c_cast(
             [250.0, 375.0, 500.0, 500.0, 500.0],
             1.25,
         );
-        let b_ratio = v.var3("BARRIER_HEALTHRATIO", [0.08; 3]);
+        let b_ratio = v.ranked("BARRIER_HEALTHRATIO");
         (
             v.dmg3_cp(0, [350.0, 525.0, 700.0], 1.5) * d_mult,
             v.ranked("IMPACT_RADIUS"),
@@ -2557,7 +2567,7 @@ fn hero057_a_cast(
     let (range, dmg, heal, speed) = {
         let v = ctx.vars("Ability__Hero057__A", rank);
         (
-            v.var("RANGE", [9.5; 5]),
+            v.ranked("RANGE"),
             v.var_scaled(
                 "DAMAGE",
                 [30.0, 50.0, 70.0, 90.0, 130.0],
@@ -2567,7 +2577,7 @@ fn hero057_a_cast(
                 0.0,
             ),
             v.var_cp("Heal", [25.0, 50.0, 75.0, 100.0, 150.0], 0.4),
-            v.var("SHOT_SPEED", [24.0; 5]),
+            v.ranked("SHOT_SPEED"),
         )
     };
     if let Some(j) = ctx.resolve_target_idx(target)
@@ -2804,8 +2814,8 @@ fn lanceball_a_cast(
     }
 
     let v = ctx.vars("Ability__LanceBall_Lance__A", rank);
-    let range = v.var("RANGE", [4.5; 5]);
-    let travel = v.var("TRAVEL_TIME", [0.7; 5]);
+    let range = v.ranked("RANGE");
+    let travel = v.ranked("TRAVEL_TIME");
     let dest = ctx.resolve_target_pos(target, range);
     super::dash_over_time(ctx, dest, travel);
     for j in ctx.enemies_in_radius(dest, 2.0, false) {
@@ -2824,9 +2834,9 @@ fn lanceball_b_cast(
     let (range, kb, speed) = {
         let v = ctx.vars("Ability__LanceBall_Lance__B", rank);
         (
-            v.var("RANGE", [4.5; 5]),
-            v.var("KNOCKBACK_DISTANCE", [10.0; 5]),
-            v.var("KNOCKBACK_SPEED", [28.; 5]),
+            v.ranked("RANGE"),
+            v.ranked("KNOCKBACK_DISTANCE"),
+            v.ranked("KNOCKBACK_SPEED"),
         )
     };
     let pos = ctx.resolve_target_pos(target, range);
@@ -2843,8 +2853,8 @@ fn lanceball_c_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__LanceBall_Lance__C", rank);
-    let range = v.var3("RANGE", [5.0; 3]);
-    let travel = v.var3("TRAVEL_TIME", [0.6; 3]);
+    let range = v.ranked("RANGE");
+    let travel = v.ranked("TRAVEL_TIME");
     let dest = ctx.resolve_target_pos(target, range);
     super::dash_over_time(ctx, dest, travel);
     Ok(true)
