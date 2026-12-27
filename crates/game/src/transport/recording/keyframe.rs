@@ -503,14 +503,8 @@ impl Snapshot {
         }
         if aral {
             // Keeper-sourced shop icons need their public source declared on seek.
-            for message in aral::spawn::scenery() {
-                if let Ok(body) = EntitySpawnBody::read_body(&message.body)
-                    && body.template
-                        == u32::from(
-                            halcyon_data::EntityTemplate::NeutralJungleMinionStore.as_raw(),
-                        )
-                    && visible.insert(body.actor)
-                {
+            for (actor, message) in aral::shop::keepers() {
+                if visible.insert(actor) {
                     actors.push(message);
                 }
             }

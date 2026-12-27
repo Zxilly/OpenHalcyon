@@ -70,6 +70,14 @@ struct Visit {
 }
 
 impl Visit {
+    fn is_opening(self, actor: u32) -> bool {
+        self.opening_pad.is_some() && self.icon == opening_icon(actor)
+    }
+
+    fn notification(self, actor: u32) -> Message {
+        shop_icon(actor, self.source, self.icon, self.is_opening(actor))
+    }
+
     fn cancel(self, actor: u32) -> Message {
         BuffMutation {
             target: actor,
@@ -119,20 +127,18 @@ impl State {
         self.visits[index].filter(|visit| tick < visit.expires)
     }
 
-    fn witnessed_respawn(&self, index: usize, tick: u64) -> Option<Visit> {
+    // Opening grants and respawn visits are public. Later walk-ins
+    // are private under fog, even if they use the same pad.
+    fn public_visit(&self, index: usize, actor: u32, tick: u64) -> Option<Visit> {
         self.witnessed(index, tick)
-            .filter(|visit| visit.kind != VisitKind::Ordinary)
+            .filter(|visit| visit.kind != VisitKind::Ordinary || visit.is_opening(actor))
     }
 
     /// Use the seat's last public grant, never the masked roster position.
     /// The icon outlasts departure until the final permission lapses.
     pub(crate) fn checkpoint_icon(&self, index: usize, actor: u32, tick: u64) -> Option<Message> {
-        let visit = self.witnessed(index, tick)?;
-        // The six opening 043F grants are public, including the two
-        // keeper sources. Later walk-ins are private under fog.
-        let opening = visit.opening_pad.is_some() && visit.icon == opening_icon(actor);
-        (opening || visit.kind != VisitKind::Ordinary)
-            .then(|| shop_icon(actor, visit.source, visit.icon, opening))
+        self.public_visit(index, actor, tick)
+            .map(|visit| visit.notification(actor))
     }
 
     /// All fifteen 0445s name the first observed 253, including two
@@ -704,7 +710,7 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
         }
     }
     if !room.observers.is_empty() {
-        let icons = RespawnIcons::capture(room);
+        let icons = PublicIcons::capture(room);
         room.project_observer_scenes(|view| {
             let mut batch = Batch::new();
             icons.sync(view, &mut batch);
@@ -713,9 +719,19 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
     }
 }
 
+/// Keepers are fixed scenery, outside the world entity iteration. Both
+/// snapshot paths must declare them before replaying their opening icons.
+pub(crate) fn keepers() -> impl Iterator<Item = (u32, Message)> {
+    super::spawn::scenery().filter_map(|message| {
+        let body = EntitySpawnBody::read_body(&message.body).ok()?;
+        (body.template == u32::from(EntityTemplate::NeutralJungleMinionStore.as_raw()))
+            .then_some((body.actor, message))
+    })
+}
+
 /// A public respawn has one internal grant per receiving seat. Use one
 /// witnessed handle for spectators, both at attachment and on later ticks.
-pub(crate) struct RespawnIcons([Recipient; super::SEATS]);
+pub(crate) struct PublicIcons([Recipient; super::SEATS]);
 
 #[derive(Clone, Copy)]
 enum Recipient {
@@ -723,21 +739,35 @@ enum Recipient {
     Living(Option<Visit>),
 }
 
-impl RespawnIcons {
+impl PublicIcons {
     pub(crate) fn capture(room: &Room) -> Self {
         Self(std::array::from_fn(|index| {
             if room.world.entities.hp(index) <= 0. {
                 return Recipient::Dead;
             }
+            let actor = u32::from(wire_id(room.world.entities[index].id));
             let visit = room
                 .scene_views
                 .iter()
-                .find_map(|view| view.aral_shop.witnessed_respawn(index, room.world.tick));
+                .find_map(|view| view.aral_shop.public_visit(index, actor, room.world.tick));
             Recipient::Living(visit)
         }))
     }
 
-    pub(crate) fn sync(&self, view: &mut View, out: &mut Batch) {
+    pub(crate) fn attach(&self, view: &mut View, out: &mut Batch) {
+        // Opening 043F rows follow the descending hero declaration order.
+        for (index, &recipient) in self.0.iter().enumerate().rev() {
+            let id = index as u32 + 1;
+            if let Recipient::Living(Some(visit)) = recipient
+                && view.knows(id)
+            {
+                view.aral_shop.visits[index] = Some(visit);
+                out.push(visit.notification(u32::from(wire_id(id))));
+            }
+        }
+    }
+
+    fn sync(&self, view: &mut View, out: &mut Batch) {
         for (index, &recipient) in self.0.iter().enumerate() {
             let id = index as u32 + 1;
             let prior = view.aral_shop.visits[index].take();
@@ -748,6 +778,9 @@ impl RespawnIcons {
             if !view.knows(id) {
                 continue;
             }
+            // Only a scene opening declares the keepers. A permission
+            // pulse cannot introduce an opening icon to a partial view.
+            let next = next.filter(|v| v.kind != VisitKind::Ordinary || prior.is_some());
             view.aral_shop.visits[index] = next;
             if prior.map(|v| v.icon) == next.map(|v| v.icon) {
                 continue;
@@ -757,7 +790,7 @@ impl RespawnIcons {
                 out.push(visit.cancel(actor));
             }
             if let Some(visit) = next {
-                out.push(shop_icon(actor, visit.source, visit.icon, false));
+                out.push(visit.notification(actor));
             }
         }
     }

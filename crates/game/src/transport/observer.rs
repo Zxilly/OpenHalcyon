@@ -483,6 +483,9 @@ async fn client(
         }
         let (declarations, statuses) = r.spawn_declarations(None);
         b.extend(declarations);
+        if matches!(scene, Some(tower_aggro::ObserverScene::Aral(_))) {
+            b.extend(aral::shop::keepers().map(|(_, message)| message));
+        }
         b.extend(r.absent_players());
         let mut view = tower_aggro::View::default();
         if let Some(scene) = &mut scene {
@@ -503,7 +506,7 @@ async fn client(
         r.ability_wire.resume_sight(&r.world, &view, None, &mut b);
         if matches!(scene, Some(tower_aggro::ObserverScene::Aral(_))) {
             view.observer_guard_links(&r.world, &mut b);
-            aral::shop::RespawnIcons::capture(&r).sync(&mut view, &mut b);
+            aral::shop::PublicIcons::capture(&r).attach(&mut view, &mut b);
         } else {
             r.solo_structure_snapshot.append(&mut b);
         }
@@ -1665,7 +1668,7 @@ impl Room {
 mod tests;
 
 #[cfg(test)]
-mod aral_ramp_tests {
+mod aral_snapshot_tests {
     use super::*;
     use crate::replication::aral_towers::tests::ramp_changes;
     use crate::transport::sync_equivalence_tests::aral_room_with_heroes;
@@ -1677,6 +1680,63 @@ mod aral_ramp_tests {
     async fn opening(rooms: &Rooms, id: Uuid) -> Batch {
         let (_socket, history) = rooms.attach_test_spectator(id).await;
         history.lock().unwrap().frames[0].batch.clone()
+    }
+
+    #[tokio::test]
+    async fn late_spectator_gets_the_six_opening_icons_in_declaration_order() {
+        use crate::transport::sync_equivalence_tests::Client;
+        let (rooms, room) = aral_room_with_heroes(
+            0x5eed_0000,
+            ["Idris", "Alpha", "Lyra", "Lorelai", "Varya", "Lance"],
+        );
+        let mut seat = Client::from_room(
+            halcyon_protocol::ce::KnownQueue::CasualAral,
+            rooms.clone(),
+            room,
+        );
+        for _ in 0..200 {
+            seat.step(&[]);
+        }
+        let id = {
+            let mut room = seat.room.lock().unwrap();
+            room.tutorial_paused = true;
+            assert_eq!(room.world.tick, 200);
+            room.id
+        };
+        let batch = opening(&rooms, id).await;
+        let mut icons = Vec::new();
+        for (i, message) in batch.iter().enumerate() {
+            if let Ok(Fields::BuffApplication(app)) = message.fields()
+                && app.prefix.definition == BuffDefinition::ShopCanShopIcon.as_raw()
+            {
+                let p = app.prefix;
+                assert!(message.is(Opcode::ApplyBuffExtended));
+                assert_eq!(p.duration_bits, 0xbc00);
+                let extra = app.extras.unwrap();
+                assert_eq!((extra.stacks, extra.words), (1, [0; 4]));
+                if p.source != p.target {
+                    assert!(batch[..i].iter().any(|row| {
+                        row.is(Opcode::EntitySpawn)
+                            && EntitySpawnBody::read_body(&row.body)
+                                .is_ok_and(|b| b.actor == p.source)
+                    }));
+                }
+                icons.push((p.target, p.source, p.instance));
+            }
+        }
+        // ff8a37e1 server rows 633..685. The keeper recipients depend
+        // on team placement (8033dd36 #794..842 has this pad layout).
+        assert_eq!(
+            icons,
+            [
+                (1505, 2008, 7005),
+                (1504, 1504, 7017),
+                (1503, 1503, 7026),
+                (1502, 2000, 7032),
+                (1501, 1501, 7045),
+                (1500, 1500, 7056),
+            ]
+        );
     }
 
     fn ramps(batch: &[Message]) -> Vec<(usize, u32, f32, u16)> {
