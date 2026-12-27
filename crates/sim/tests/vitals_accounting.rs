@@ -4534,10 +4534,44 @@ mod lane_contacts {
     fn rise_attack(template: EntityTemplate, clear: bool) {
         let tower = template == EntityTemplate::OuterTurret5v5;
         let hero = if tower { "Skye" } else { "Tony" };
+        rise_contact(template, clear, hero, 1, &[], 36.);
+    }
+
+    fn rise_contact(
+        template: EntityTemplate,
+        clear: bool,
+        hero: &str,
+        level: u8,
+        items: &[u32],
+        damage: f32,
+    ) {
+        let tower = template == EntityTemplate::OuterTurret5v5;
         let arena = Arena::SovereignsRise;
         let mut w = arena.world_with_heroes(&[(0, hero)]);
         w.set_bot_difficulty(Some(halcyon_data::BotDifficulty::VeryEasy));
         w.configure_solo_rise_owner(0);
+        let owner = w.entities[0].id;
+        if level > 1 {
+            w.practice_add_levels(owner, level - w.entities.level(0))
+                .unwrap();
+        }
+        if !items.is_empty() {
+            w.entities.set_gold(0, 20_000);
+            for &item in items {
+                w.purchase(owner, BasicItem::from_template(item).unwrap())
+                    .unwrap();
+            }
+        }
+        // Inara and Varya release after Solo's initial assistance pulse.
+        // The early Alpha and Skye contacts precede that pulse.
+        let stationary_ticks = if matches!(hero, "Inara" | "Varya") {
+            25
+        } else {
+            1
+        };
+        for _ in 1..stationary_ticks {
+            w.step();
+        }
         let opponent = 1 - w.entities[0].team;
         let i = (0..120 * TICK_HZ)
             .find_map(|_| {
@@ -4596,7 +4630,7 @@ mod lane_contacts {
                         assert!(amount > 0.);
                         assert_eq!(d.world.entities.hp(i), hp - amount);
                         if tower {
-                            assert_eq!(amount, 36.);
+                            assert_eq!(amount, damage);
                             assert!(d.world.tick > releases[0]);
                         }
                         if clear {
@@ -4610,6 +4644,57 @@ mod lane_contacts {
             }
         }
         panic!("no {template:?} contact after releases {releases:?}");
+    }
+
+    // c65272bb outer turret contacts. Each payment uses the original
+    // loadout and impact value, independently of the release sight clock.
+    #[test]
+    fn inara_level_two_outer_26170() {
+        rise_contact(
+            EntityTemplate::OuterTurret5v5,
+            false,
+            "Inara",
+            2,
+            &[513],
+            46.53,
+        );
+    }
+    #[test]
+    fn alpha_outer_28416() {
+        rise_contact(EntityTemplate::OuterTurret5v5, false, "Alpha", 1, &[], 41.5);
+    }
+    #[test]
+    fn skye_level_two_outer_27394() {
+        rise_contact(
+            EntityTemplate::OuterTurret5v5,
+            false,
+            "Skye",
+            2,
+            &[],
+            37.815,
+        );
+    }
+    #[test]
+    fn varya_two_items_outer_19254() {
+        rise_contact(
+            EntityTemplate::OuterTurret5v5,
+            false,
+            "Varya",
+            1,
+            &[459, 459],
+            58.125,
+        );
+    }
+    #[test]
+    fn varya_level_two_outer_29205() {
+        rise_contact(
+            EntityTemplate::OuterTurret5v5,
+            false,
+            "Varya",
+            2,
+            &[459, 459],
+            61.125,
+        );
     }
 
     #[test]

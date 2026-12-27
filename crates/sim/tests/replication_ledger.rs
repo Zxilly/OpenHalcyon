@@ -5921,6 +5921,50 @@ mod cast_accounting {
                         harmony(MODE, 3, 30., 120., true);
                     }
                     #[test]
+                    fn ylva_rank_two() {
+                        self_cast(MODE, "Ylva", 2, 30.);
+                    }
+                    #[test]
+                    fn ylva_rank_four() {
+                        self_cast(MODE, "Ylva", 4, 40.);
+                    }
+                    #[test]
+                    fn tony_rank_two() {
+                        self_cast(MODE, "Tony", 2, 45.);
+                    }
+                    #[test]
+                    fn tony_rank_four() {
+                        self_cast(MODE, "Tony", 4, 55.);
+                    }
+                    #[test]
+                    fn harmony_rank_one_shared() {
+                        harmony(MODE, 1, 20., 50., true);
+                    }
+                    #[test]
+                    fn harmony_rank_two_self_only() {
+                        harmony(MODE, 2, 25., 85., false);
+                    }
+                    #[test]
+                    fn harmony_rank_two_shared() {
+                        harmony(MODE, 2, 25., 85., true);
+                    }
+                    #[test]
+                    fn harmony_rank_three_self_only() {
+                        harmony(MODE, 3, 30., 120., false);
+                    }
+                    #[test]
+                    fn harmony_rank_four_self_only() {
+                        harmony(MODE, 4, 35., 155., false);
+                    }
+                    #[test]
+                    fn harmony_rank_four_shared() {
+                        harmony(MODE, 4, 35., 155., true);
+                    }
+                    #[test]
+                    fn harmony_rank_five_self_only() {
+                        harmony(MODE, 5, 40., 225., false);
+                    }
+                    #[test]
                     fn harmony_overdrive() {
                         harmony(MODE, 5, 40., 225., true);
                     }
