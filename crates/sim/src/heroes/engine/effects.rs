@@ -355,13 +355,14 @@ impl KitEffect {
                         } => contact.apply(&mut ctx, victim, effect, slow),
                         HomingImpact::Brew(flight) => flight.arrive(&mut ctx, victim),
                         HomingImpact::RingoHellfire {
+                            interval,
                             impact,
                             burn,
                             radius,
                             duration,
                         } => {
                             crate::heroes::kits::ringo_hellfire_impact(
-                                &mut ctx, victim, impact, burn, radius, duration,
+                                &mut ctx, victim, impact, burn, radius, duration, interval,
                             );
                         }
                         HomingImpact::RingoSpikedBrew { damage } => {
@@ -1846,8 +1847,10 @@ impl KitEffect {
                                     tether_range,
                                 );
                             }
-                            ProjectileImpact::YatesHook { stun } => {
-                                crate::heroes::kits::yates_hook_impact(&mut ctx, j, stun);
+                            ProjectileImpact::YatesHook { stun, pull_speed } => {
+                                crate::heroes::kits::yates_hook_impact(
+                                    &mut ctx, j, stun, pull_speed,
+                                );
                             }
                             _ => {}
                         }
@@ -2059,6 +2062,7 @@ impl KitEffect {
                 next.dist(self.goal) > 0.15
             }
             KitEffectKind::PhinnHook {
+                pull_duration,
                 speed_per_tick,
                 radius,
                 damage,
@@ -2096,7 +2100,12 @@ impl KitEffect {
                     pulled_any = true;
                     ctx.deal_damage(j, *damage, DamageSchool::Crystal, 0.0, false);
                     let dist = ctx.room.entities.position(j).dist(caster_pos);
-                    ctx.pull_toward(j, caster_pos, (dist - 1.5).max(0.0));
+                    ctx.pull_with_timing(
+                        j,
+                        caster_pos,
+                        (dist - 1.5).max(0.0),
+                        super::context::PullTiming::Duration(*pull_duration),
+                    );
                 }
                 if !pulled_any && ctx.room.entities.ability_ranks(ctx.caster)[2] >= 3 {
                     ctx.reduce_slot_cd(AbilitySlot::C, 10.0);
@@ -3252,7 +3261,14 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 } else {
                     raw_goal
                 };
-                let dur = self.eval_var(ability_id, rank, duration);
+                // Afterburn travels at the same speed advertised by its
+                // forced move, even when terrain clips the dash.
+                let afterburn_speed =
+                    afterburn.then(|| self.var(ability_id, rank, "DashSpeed", [30.; 5]).max(0.01));
+                let dur = afterburn_speed.map_or_else(
+                    || self.eval_var(ability_id, rank, duration),
+                    |speed| r / speed,
+                );
                 if self.room.bulwark_blocks_leap(self.caster, goal) {
                     return;
                 }
@@ -3304,9 +3320,9 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                     let end_tick = self.tick + dur_ticks;
                     let dist = origin.dist(goal);
                     let dur_sec = dur_ticks as f32 / TICK_HZ as f32;
-                    let speed = if afterburn {
+                    let speed = if let Some(speed) = afterburn_speed {
                         self.kit_or_insert().forced_move_lock_until = end_tick;
-                        self.var(ability_id, rank, "DashSpeed", [30.; 5])
+                        speed
                     } else if tracked.is_some() {
                         let height = self
                             .room

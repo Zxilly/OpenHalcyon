@@ -18,7 +18,13 @@ pub(crate) struct Flight {
     burn_radius: f32,
     burn: f32,
     duration: f32,
+    interval: u64,
     from: Option<u32>,
+}
+
+pub(super) fn interval(ctx: &HeroKitContext<'_, '_>, rank: u8) -> u64 {
+    let frequency = ctx.var3(ABILITY, rank, "TicksPerSecond", [1.; 3]);
+    (TICK_HZ as f32 / frequency.max(0.01)).round().max(1.) as u64
 }
 
 pub(super) fn cast(ctx: &mut HeroKitContext<'_, '_>, rank: u8, target: usize) {
@@ -30,6 +36,7 @@ pub(super) fn cast(ctx: &mut HeroKitContext<'_, '_>, rank: u8, target: usize) {
         burn_radius: vars.var3("BurnRadius", [3.; 3]),
         burn: vars.dmg3_cp(1, [55., 90., 125.], 0.4),
         duration: vars.var3("Burn_Duration", [4.; 3]),
+        interval: interval(ctx, rank),
         from: None,
     };
     ctx.room
@@ -118,6 +125,7 @@ impl Flight {
                 burn,
                 Tail::FullOnly,
             )
+            .every(self.interval)
             .attach(ctx, target, self.duration);
         }
         if self.from.is_some() || ctx.talent_special() != TalentSpecial::RingoSpikedBrewBounce {

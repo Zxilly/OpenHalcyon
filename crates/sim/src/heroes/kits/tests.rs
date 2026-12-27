@@ -10358,8 +10358,10 @@ mod hydrated_casts {
         CATHERINE, GRACE, GRUMPJAW, IDRIS, JOULE, KENSEI, KRUL, LANCE, LEO, PHINN, REZA, SHIN,
         TAKA, TONY, YATES,
     };
+    use super::super::{GLAIVE, INARA, RINGO};
     use super::*;
     use crate::heroes::engine::BuffStatKind;
+    use crate::heroes::engine::{HomingImpact, LanceLanding, ProjectileImpact};
     use crate::heroes::engine::{KitEffect, KitEffectKind};
     use AbilitySlot::{A, B, C};
 
@@ -11601,6 +11603,216 @@ mod hydrated_casts {
     #[test]
     fn crimson_fang_uses_loaded_dash_time() {
         dash(&YLVA, B, ("DashTravelTime", 0.3, 0.5));
+    }
+
+    #[test]
+    fn stormguard_resolves_threshold_range_and_proc_cost_from_the_bubble_rank() {
+        let (mut w, _, enemy) = release(
+            &CATHERINE,
+            B,
+            &[
+                ("Base_Health_Threshold", 0.075, 0.125),
+                ("DamageReflectRange", 10., 2.),
+                ("Duration_Loss_Per_Proc", 0.2, 0.5),
+            ],
+        );
+        let source = w.entities[enemy].id;
+        let team = w.entities[enemy].team;
+        let mut events = Vec::new();
+        // 4000 - 400 bonus = 3600 base HP. Exactly 450 does not trigger.
+        w.hurt(
+            source,
+            team,
+            0,
+            450.,
+            crate::DamageSchool::Crystal,
+            &mut events,
+        );
+        assert_eq!(w.entities.hero_kit(0).unwrap().timers[0], w.tick + 80);
+        w.hurt(
+            source,
+            team,
+            0,
+            600.,
+            crate::DamageSchool::Crystal,
+            &mut events,
+        );
+        assert_eq!(w.entities.hp(0), 3100.);
+        assert_eq!(w.entities.hero_kit(0).unwrap().timers[0], w.tick + 70);
+        assert_eq!(w.entities.hp(enemy), 4000.);
+    }
+
+    fn displacement(hero: &HeroKitSpec, slot: AbilitySlot, key: &str, native: f32) {
+        let (mut w, _, enemy) = matchup(hero, slot, &[(key, native, 10.)]);
+        let victim = w.entities.gameplay_index(enemy).unwrap();
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        if hero.hero_id == "Churnwalker" {
+            super::super::churnwalker_hook_impact(&mut ctx, victim, 0.2, 10.);
+        }
+        let ab = match slot {
+            A => &hero.a,
+            B => &hero.b,
+            C => &hero.c,
+        };
+        let aim = CastTarget::Point(ctx.caster_pos());
+        assert!(ab.custom_exec.unwrap()(&mut ctx, slot, 2, aim).unwrap());
+        let speeds: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Combat(CombatEvent::ForcedMove { actor, speed, .. }) if *actor == enemy => {
+                    Some(*speed)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(speeds, [10.]);
+    }
+
+    #[test]
+    fn torment_pulls_the_hooked_target_at_the_loaded_speed() {
+        displacement(&CHURNWALKER, B, "PullInSpeed", 12.);
+    }
+
+    #[test]
+    fn polite_company_uses_ranked_pull_speed() {
+        displacement(&PHINN, B, "PullInSpeed", 12.);
+    }
+
+    #[test]
+    fn rocket_leap_outer_ring_uses_loaded_knockaway_speed() {
+        displacement(&JOULE, A, "Knockaway Speed", 8.);
+    }
+
+    #[test]
+    fn badaboom_uses_loaded_knockaway_speed() {
+        displacement(&TONY, C, "KNOCKAWAY_SPEED", 15.);
+    }
+
+    #[test]
+    fn wolfs_maw_carries_pull_speed_independently_of_shot_speed() {
+        let (w, ..) = release_at(&YATES, A, &[("PULL_SPEED", 35., 22.)], Some(EAST));
+        assert!(w.entities.spells::<KitEffect>().any(|e| matches!(
+            e.kind,
+            KitEffectKind::Projectile {
+                impact: ProjectileImpact::YatesHook {
+                    pull_speed: 22.,
+                    ..
+                },
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn forced_accord_retains_the_loaded_return_duration() {
+        let (w, ..) = release_at(&PHINN, C, &[("PullDuration", 0.41, 0.75)], Some(EAST));
+        assert!(w.entities.spells::<KitEffect>().any(|e| matches!(
+            e.kind,
+            KitEffectKind::PhinnHook {
+                pull_duration: 0.75,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn caustic_blessing_bursts_at_the_loaded_flight_deadline() {
+        let (w, ..) = release_at(
+            &SILVERNAIL,
+            B,
+            &[("SHOT_TRAVEL_TIME", 0.6, 0.75)],
+            Some(EAST),
+        );
+        assert!(w.entities.spells::<KitEffect>().any(|e| matches!(e.kind,
+            KitEffectKind::DelayedBlast {release_tick,..} if release_tick == w.tick + 15)));
+    }
+
+    #[test]
+    fn one_shot_one_kill_uses_ranked_collision_radius() {
+        let (w, ..) = release_at(&KESTREL, C, &[("ShotRadius", 1., 0.75)], Some(EAST));
+        assert!(
+            w.entities
+                .spells::<KitEffect>()
+                .any(|e| matches!(e.kind, KitEffectKind::Projectile { radius: 0.75, .. }))
+        );
+    }
+
+    #[test]
+    fn dance_of_leaves_expires_the_slow_on_the_loaded_tick() {
+        let (w, _, victim) = release(&INARA, A, &[("SLOW_DURATION", 1.5, 0.75)]);
+        assert_eq!(
+            w.entities.status(victim).ability_slows[0].until,
+            w.tick + 15
+        );
+    }
+
+    #[test]
+    fn afterburn_scales_the_motion_lock_with_dash_speed() {
+        let (mut w, ..) = matchup(&GLAIVE, A, &[("DashSpeed", 30., 16.)]);
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        ctx.exec_primitives(
+            GLAIVE.a.ability_id,
+            A,
+            2,
+            CastTarget::Point(EAST),
+            GLAIVE.a.effects,
+        );
+        assert_eq!(
+            w.entities.hero_kit(0).unwrap().forced_move_lock_until,
+            w.tick + 10
+        );
+    }
+
+    #[test]
+    fn guard_applies_loaded_turret_mitigation_after_the_active_cap() {
+        let (mut w, _, enemy) = matchup(
+            &LANCE,
+            B,
+            &[
+                ("Turret Mitigation", 0.5, 0.25),
+                ("Active Damage Reduction Cap", 0.9, 0.5),
+            ],
+        );
+        let victim = w.entities.gameplay_index(enemy).unwrap();
+        w.entities[victim].kind = Kind::Tower;
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        super::super::lance::raise_guard(&mut ctx, 1., 0., 2.);
+        assert_eq!(w.lance_guard_multiplier(0, enemy, &mut events), 0.875);
+    }
+
+    #[test]
+    fn impale_uses_loaded_recovery_only_on_whiff() {
+        let (mut w, ..) = matchup(&LANCE, A, &[("Recovery Time (Whiff)", 0.7, 0.5)]);
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        super::super::land_lance_dash(
+            &mut ctx,
+            Position { x: 22., y: 0. },
+            LanceLanding::Impale {
+                rank: 2,
+                damage: 50.,
+                root_ticks: 10,
+            },
+        );
+        assert_eq!(
+            w.entities.hero_kit(0).unwrap().forced_move_lock_until,
+            w.tick + 10
+        );
+    }
+
+    #[test]
+    fn hellfire_snapshots_the_loaded_burn_frequency() {
+        let (w, ..) = release(&RINGO, C, &[("TicksPerSecond", 1., 4.)]);
+        assert!(w.entities.spells::<KitEffect>().any(|e| matches!(
+            e.kind,
+            KitEffectKind::Homing {
+                impact: HomingImpact::RingoHellfire { interval: 5, .. },
+                ..
+            }
+        )));
     }
 
     fn hook_speed(hero: &HeroKitSpec, key: &str, native: f32) {

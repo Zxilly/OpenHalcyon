@@ -256,11 +256,20 @@ impl Room<'_> {
         }
         let turret = self.entities[src].kind == Kind::Tower;
         let source = self.entities[lance].id;
-        let cp = HeroKitContext::new(self, events, lance).eval_inputs().cp;
+        let rank = self.entities.ability_ranks(lance)[1].max(1);
+        let ctx = HeroKitContext::new(self, events, lance);
+        let v = ctx.vars("Ability__Lance__B", rank);
         let reduction = if active {
-            (0.6 + cp * 0.0015).min(0.9)
+            v.var_cp("Active Damage Reduction", [0.6; 5], 0.0015)
+                .min(v.var("Active Damage Reduction Cap", [0.9; 5]))
         } else {
-            (0.2 + cp * 0.0012).min(0.5)
+            v.var_cp("Passive Damage Reduction", [0.2; 5], 0.0012)
+                .min(v.var("Passive Damage Reduction Cap", [0.5; 5]))
+        };
+        let factor = if turret {
+            v.var("Turret Mitigation", [0.5; 5])
+        } else {
+            1.
         };
         // The first extended operand of 743 is the incoming direction,
         // not the facing. 62 stationary origins agree within 0.0001 rad.
@@ -272,6 +281,6 @@ impl Room<'_> {
             }
             .into(),
         );
-        1. - reduction * if turret { 0.5 } else { 1. }
+        1. - reduction * factor
     }
 }

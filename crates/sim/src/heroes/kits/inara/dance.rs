@@ -6,7 +6,6 @@ use crate::{AbilitySlot, CastTarget, DamageSchool, HealKind, ImpactEffect, Kind}
 
 const INARA_A: &str = "Ability__Inara__A";
 const DANCE_RANKS: [f32; 5] = [80., 140., 200., 260., 440.];
-const SLOW_SECONDS: f32 = 1.5;
 
 fn split_damage(ctx: &HeroKitContext<'_, '_>, rank: u8) -> (f32, f32) {
     if !ctx.room.is_5v5_enabled() {
@@ -41,6 +40,7 @@ fn split_damage(ctx: &HeroKitContext<'_, '_>, rank: u8) -> (f32, f32) {
 struct Dance {
     radius: f32,
     slow: f32,
+    duration: f32,
     heal: Option<f32>,
 }
 
@@ -49,6 +49,7 @@ impl Dance {
         let v = ctx.vars(INARA_A, rank);
         Self {
             radius: v.var("RANGE", [5.; 5]),
+            duration: v.var("SLOW_DURATION", [1.5; 5]),
             slow: v.var("SLOW_STRENGTH", [0.3, 0.35, 0.4, 0.45, 0.5]),
             heal: (ctx.talent_special() == TalentSpecial::InaraDanceHealAllies)
                 .then(|| ctx.talent_mod("HEAL_AMOUNT").unwrap_or(125.0)),
@@ -73,7 +74,7 @@ impl Dance {
             ImpactEffect::InaraDanceOfLeaves,
             |ctx, hits| {
                 for victim in hits {
-                    AbilitySlow::Dance.apply(ctx, victim, self.slow, SLOW_SECONDS);
+                    AbilitySlow::Dance.apply(ctx, victim, self.slow, self.duration);
                 }
                 if let Some((amount, allies)) = heals {
                     for ally in allies {
@@ -98,7 +99,12 @@ pub(super) fn cast(
         return Ok(true);
     }
     let center = ctx.caster_pos();
-    let Dance { radius, slow, heal } = dance;
+    let Dance {
+        radius,
+        slow,
+        duration,
+        heal,
+    } = dance;
     if let Some(h) = heal {
         for aj in ctx.allies_in_radius(ctx.caster_pos(), 5.0, true, true) {
             ctx.heal_unit(aj, h);
@@ -143,7 +149,7 @@ pub(super) fn cast(
                 ImpactEffect::InaraDanceOfLeaves,
             );
         }
-        AbilitySlow::Dance.apply(ctx, j, slow, SLOW_SECONDS);
+        AbilitySlow::Dance.apply(ctx, j, slow, duration);
     }
     Ok(true)
 }

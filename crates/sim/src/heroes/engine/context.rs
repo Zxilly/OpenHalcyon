@@ -66,7 +66,11 @@ pub(crate) struct HeroKitContext<'a, 'w> {
 }
 
 /// How long a pull slides its target.
-const PULL_SECONDS: f32 = 0.31;
+pub(crate) enum PullTiming {
+    Speed(f32),
+    Duration(f32),
+    Default,
+}
 
 impl<'a, 'w> HeroKitContext<'a, 'w> {
     pub(crate) fn new(room: &'a mut Room<'w>, events: &'a mut Vec<Event>, caster: usize) -> Self {
@@ -1392,6 +1396,16 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     }
 
     pub(crate) fn pull_toward(&mut self, target_idx: usize, toward: Position, distance: f32) {
+        self.pull_with_timing(target_idx, toward, distance, PullTiming::Default);
+    }
+
+    pub(crate) fn pull_with_timing(
+        &mut self,
+        target_idx: usize,
+        toward: Position,
+        distance: f32,
+        timing: PullTiming,
+    ) {
         if distance <= 0.0 || target_idx >= self.room.entities.len() {
             return;
         }
@@ -1408,14 +1422,19 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             let moved_dist = tpos.dist(next);
             if moved_dist > 0.01 {
                 let target_id = self.room.entities[target_idx].id;
+                let (speed, duration) = match timing {
+                    PullTiming::Speed(s) if s > 0. && s.is_finite() => (s, moved_dist / s),
+                    PullTiming::Duration(t) if t > 0. && t.is_finite() => (moved_dist / t, t),
+                    _ => ((moved_dist / 0.31).max(15.), 0.31),
+                };
                 self.emit_forced_move(
                     target_id,
                     crate::ForcedMoveKind::Pull,
                     tpos,
                     next,
-                    (moved_dist / PULL_SECONDS).max(15.0),
-                    0.0,
-                    PULL_SECONDS,
+                    speed,
+                    0.,
+                    duration,
                 );
             }
         }
@@ -3942,7 +3961,7 @@ impl Room<'_> {
         // Catherine Stormguard (B): HeroKit bubble caps burst damage > 7.5% max HP and reflects to nearby enemies.
         let tick_now = self.tick;
         if self.hero_kit_enabled()
-            && self.entities[target_idx].type_id == 242
+            && self.entities[target_idx].type_id == halcyon_data::EntityTemplate::Catherine.as_raw()
             && self
                 .entities
                 .hero_kit(target_idx)
@@ -3954,16 +3973,20 @@ impl Room<'_> {
             let base_max_hp = (self.entities.max_hp(target_idx)
                 - self.entities.bonus_hp(target_idx).max(0.0))
             .max(0.0);
-            let thresh = base_max_hp * 0.075;
+            let rank = self.entities.ability_ranks(target_idx)[1].clamp(1, 5);
+            let ctx = HeroKitContext::new(self, events, target_idx);
+            let bubble = ctx.vars("Ability__Catherine__B", rank);
+            let thresh = base_max_hp * bubble.var("Base_Health_Threshold", [0.075; 5]);
             if amount > thresh {
                 let excess = amount - thresh;
-                let rank_b =
-                    usize::from(self.entities.ability_ranks(target_idx)[1].clamp(1, 5) - 1);
-                let refl_mult = 1.0 + [0.0, 0.05, 0.1, 0.15, 0.25][rank_b];
+                let loss = seconds_to_ticks(bubble.var("Duration_Loss_Per_Proc", [0.2; 5]));
+                let radius = bubble.var("DamageReflectRange", [10.; 5]);
+                let refl_mult =
+                    1.0 + bubble.var("ReflectDamageMultiplier", [0.0, 0.05, 0.1, 0.15, 0.25]);
                 let reflected = excess * refl_mult;
                 amount = thresh;
                 if let Some(k) = self.entities.hero_kit_mut(target_idx) {
-                    k.timers[0] = k.timers[0].saturating_sub(4);
+                    k.timers[0] = k.timers[0].saturating_sub(loss);
                     k.counters[2] = 1;
                 }
                 let cpos = self.entities.position(target_idx);
@@ -3978,7 +4001,7 @@ impl Room<'_> {
                         (e.team != cteam
                             && self.entities.hp(j) > 0.0
                             && matches!(e.kind, Kind::Hero | Kind::Neutral | Kind::Minion)
-                            && self.entities.position(j).dist(cpos) <= 10.0)
+                            && self.entities.position(j).dist(cpos) <= radius)
                             .then_some(j)
                     })
                     .take(3)

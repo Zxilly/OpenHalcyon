@@ -772,7 +772,7 @@ pub(super) static BLACKFEATHER: HeroKitSpec = HeroKitSpec::new(
 
 static GLAIVE_A_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::dash(
     native_range("Ability__Glaive__A"),
-    ValueSpec::constant(8. / 30.),
+    ValueSpec::zero(), // Duration follows the ranked DashSpeed and range.
     false,
 )
 .with_school(DamageKind::Crystal)
@@ -1200,7 +1200,7 @@ fn joule_a_cast(
     let goal = ctx.resolve_target_pos(target, 10.0);
     ctx.move_self_forced(goal, crate::ForcedMoveKind::Bounce, 18.0, 3.0);
     let d_mult = ctx.talent_dmg_mult(slot);
-    let (dmg, stun, slow, outer, inner, knock_damage) = {
+    let (dmg, stun, slow, outer, inner, knock_damage, knock_speed) = {
         let v = ctx.vars("Ability__Joule__A", rank);
         (
             v.dmg_cp(0, [150.0, 200.0, 250.0, 300.0, 350.0], 1.0) * d_mult,
@@ -1209,6 +1209,7 @@ fn joule_a_cast(
             v.var("KNOCK_AWAY_RANGE", [3.9; 5]),
             v.var("Pop Up Range", [2.3; 5]),
             v.var("KNOCK_AWAY_DAMAGE", [0.5; 5]),
+            v.var("Knockaway Speed", [8.; 5]),
         )
     };
     let no_stun = ctx.talent_special() == TalentSpecial::JouleLeapResetNoStun;
@@ -1226,7 +1227,7 @@ fn joule_a_cast(
         } else {
             ctx.deal_damage(j, dmg * knock_damage, DamageSchool::Crystal, 0.0, false);
             ctx.apply_slow(j, slow, 1.5);
-            ctx.knockback(j, goal, 3.0, 0.0);
+            ctx.knockback_with_speed(j, goal, 3.0, 0.0, Some(knock_speed));
         }
     }
     if no_stun && hit_hero {
@@ -3560,7 +3561,7 @@ fn tony_c_cast(
     let dest = ctx.resolve_target_pos(target, 7.5);
     move_toward_or_dash(ctx, dest);
     let d_mult = ctx.talent_dmg_mult(slot);
-    let (dmg, rad, dist, stun, ms, aspd, bdur) = {
+    let (dmg, rad, dist, stun, ms, aspd, bdur, speed) = {
         let v = ctx.vars("Ability__Tony__C", rank);
         (
             v.dmg3(0, [300.0, 450.0, 600.0], 1.0, 1.5, 0.0) * d_mult,
@@ -3570,6 +3571,7 @@ fn tony_c_cast(
             v.var3("MOVEMENTSPEED_AMOUNT", [2.0, 2.25, 2.5]),
             v.var3("ATTACKSPEED_AMOUNT", [0.5, 0.6, 0.7]),
             v.var3("SELFBUFF_DURATION", [4.0; 3]),
+            v.var3("KNOCKAWAY_SPEED", [15.; 3]),
         )
     };
     ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, ms, bdur);
@@ -3577,7 +3579,7 @@ fn tony_c_cast(
     for j in ctx.enemies_in_radius(dest, rad, false) {
         ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, false);
         ctx.apply_stun(j, stun);
-        ctx.knockback(j, dest, dist, stun);
+        ctx.knockback_with_speed(j, dest, dist, stun, Some(speed));
     }
     Ok(true)
 }

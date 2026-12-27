@@ -1372,7 +1372,7 @@ fn kestrel_c_cast(
         DamageKind::Weapon,
         ValueSpec::constant(200.0),
         ValueSpec::constant(45.0),
-        ValueSpec::constant(1.2),
+        ValueSpec::var3("ShotRadius", [1.; 3]),
     )
     .with_minion_mult(0.5);
     if ctx.talent_special() == TalentSpecial::KestrelUltPierces {
@@ -2169,6 +2169,7 @@ fn ringo_c_cast(
         ProjectileDefinition::RingoHellfire,
         7.5,
         HomingImpact::RingoHellfire {
+            interval: super::hellfire::interval(ctx, rank),
             impact,
             burn: burn_tick,
             radius: splash_r,
@@ -2185,6 +2186,7 @@ pub(crate) fn ringo_hellfire_impact(
     burn: f32,
     radius: f32,
     duration: f32,
+    interval: u64,
 ) {
     let pos = ctx.room.entities.position(target);
     for victim in ctx.enemies_in_radius(pos, radius, false) {
@@ -2196,6 +2198,7 @@ pub(crate) fn ringo_hellfire_impact(
             Damage::new(DamageSchool::True),
             Tail::FullOnly,
         )
+        .every(interval)
         .attach(ctx, victim, duration);
     }
     ringo_spiked_brew_bounce(ctx, target, impact);
@@ -2684,6 +2687,7 @@ fn silvernail_b_cast(
     let v = ctx.vars("Ability__Silvernail__B", rank);
     let range = v.var("RANGE", [9.0, 9.0, 9.0, 9.0, 11.0]);
     let radius = v.var("IMPACT_RADIUS", [3.0; 5]);
+    let flight = seconds_to_ticks(v.var("SHOT_TRAVEL_TIME", [0.6; 5]));
     let dur = v.var("DAMAGE_DURATION", [4.0; 5]);
     let burst = v.dmg_cp(0, [50.0, 90.0, 130.0, 170.0, 250.0], 1.0);
     let dot_tick = v.dmg_cp(1, [5.0, 10.0, 15.0, 20.0, 30.0], 0.2) * ctx.talent_dmg_mult(slot);
@@ -2714,7 +2718,6 @@ fn silvernail_b_cast(
     };
     ctx.add_mark(ctx.caster, marks::DOUBLE_SHOT_READY, 1, 1, 8.0);
     for c in centers {
-        let flight = seconds_to_ticks(ctx.caster_pos().dist(c) / 18.0);
         ctx.spawn_effect_with_projectile(
             KitEffectKind::delayed_blast(
                 slot.idx() as u8,

@@ -2496,6 +2496,7 @@ pub(crate) enum HomingImpact {
     },
     Brew(crate::heroes::kits::hellfire::Flight),
     RingoHellfire {
+        interval: u64,
         impact: f32,
         burn: f32,
         radius: f32,
@@ -2607,6 +2608,7 @@ pub(crate) enum ProjectileImpact {
         tether_range: f32,
     },
     YatesHook {
+        pull_speed: f32,
         stun: f32,
     },
 }
@@ -2866,6 +2868,7 @@ pub(crate) enum KitEffectKind {
         dir: [f32; 2],
     },
     PhinnHook {
+        pull_duration: f32,
         speed_per_tick: f32,
         radius: f32,
         damage: f32,

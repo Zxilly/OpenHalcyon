@@ -17,7 +17,7 @@ use crate::heroes::engine::{
     HeroKitContext, HeroKitSpec, HeroSlot, HeroicPerkSpec, KitEffect, KitEffectKind, MarkKind,
     PrimitiveEffect, ResourceKind, ValueSpec, marks, seconds_to_ticks,
 };
-use crate::heroes::engine::{LanceLanding, ProjectileImpact};
+use crate::heroes::engine::{LanceLanding, ProjectileImpact, context::PullTiming};
 #[allow(unused_imports)]
 use crate::heroes::talents::TalentSpecial;
 #[allow(unused_imports)]
@@ -626,16 +626,17 @@ fn churnwalker_b_cast(
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
     let d_mult = ctx.talent_dmg_mult(AbilitySlot::B);
-    let (dmg, pull) = {
+    let (dmg, pull, speed) = {
         let v = ctx.vars("Ability__Churnwalker__B", rank);
         (
             v.dmg_cp(0, [80.0, 140.0, 200.0, 260.0, 380.0], 0.8) * d_mult,
             v.var("PullInDistance", [4.0, 4.0, 4.0, 4.0, 5.0]),
+            v.var("PullInSpeed", [12.; 5]),
         )
     };
     let origin = ctx.caster_pos();
     for j in churnwalker_targets(ctx) {
-        ctx.pull_toward(j, origin, pull);
+        ctx.pull_with_timing(j, origin, pull, PullTiming::Speed(speed));
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
     }
     if ctx.talent_special() == TalentSpecial::ChurnwalkerTormentCloud {
@@ -1341,7 +1342,7 @@ fn land_impale(
     } else {
         let effect = crate::FeedbackEffect::LanceRecovery;
         ctx.room.feedback_effect(ctx.caster, effect, ctx.events);
-        effect.duration_ticks()
+        seconds_to_ticks(ctx.var("Ability__Lance__A", rank, "Recovery Time (Whiff)", [0.7; 5]))
     };
     ctx.kit_or_insert().forced_move_lock_until = ctx.tick + recovery;
 }
@@ -1947,6 +1948,7 @@ fn phinn_b_cast(
     let b_mult = ctx.talent_barrier_mult(slot);
     let v = ctx.vars("Ability__Phinn__B", rank);
     let e = &ctx.room.entities[ctx.caster];
+    let speed = v.var("PullInSpeed", [12.; 5]);
     let hp_scale = ctx.room.entities.max_hp(ctx.caster) * v.var("MaxHealthScaling", [0.05; 5]);
     let res_scale = (e.stats.armor + e.stats.shield) * v.var("DefenseFinnStatScaling", [0.18; 5]);
     let (rad, dmg, fort, dur) = (
@@ -1960,7 +1962,7 @@ fn phinn_b_cast(
     );
     for j in ctx.enemies_in_radius(origin, rad, false) {
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
-        ctx.pull_toward(j, origin, 3.0);
+        ctx.pull_with_timing(j, origin, 3.0, PullTiming::Speed(speed));
     }
     let grant_spd = ctx.talent_special() == TalentSpecial::PhinnBGrantsSpeed;
     let fort_mult = ctx.talent_mod("FORTIFIED_HEALTH_MODIFIER").unwrap_or(1.0);
@@ -1994,6 +1996,7 @@ fn phinn_c_cast(
     });
     ctx.spawn_effect(
         KitEffectKind::PhinnHook {
+            pull_duration: ctx.var3("Ability__Phinn__C", rank, "PullDuration", [0.41; 3]),
             speed_per_tick: 27.0 / crate::TICK_HZ as f32,
             radius: 1.5,
             damage: dmg,
@@ -2396,11 +2399,16 @@ fn yates_perk_attack(
     (cleave, DamageSchool::Crystal)
 }
 
-pub(crate) fn yates_hook_impact(ctx: &mut HeroKitContext<'_, '_>, j: usize, stun: f32) {
+pub(crate) fn yates_hook_impact(
+    ctx: &mut HeroKitContext<'_, '_>,
+    j: usize,
+    stun: f32,
+    pull_speed: f32,
+) {
     let origin = ctx.caster_pos();
     let dist = origin.dist(ctx.room.entities.position(j));
     if dist > 1.5 {
-        ctx.pull_toward(j, origin, dist - 1.5);
+        ctx.pull_with_timing(j, origin, dist - 1.5, PullTiming::Speed(pull_speed));
     }
     if stun > 0.0 {
         ctx.apply_stun(j, stun);
@@ -2441,7 +2449,10 @@ fn yates_a_cast(
             dmg,
             DamageSchool::Crystal,
         )
-        .with_impact(crate::heroes::engine::ProjectileImpact::YatesHook { stun: 0.4 }),
+        .with_impact(crate::heroes::engine::ProjectileImpact::YatesHook {
+            stun: 0.4,
+            pull_speed: ctx.var("Ability__Yates__A", rank, "PULL_SPEED", [35.; 5]),
+        }),
         origin,
         end,
         Some(crate::ProjectileDefinition::YatesWolfHands),
