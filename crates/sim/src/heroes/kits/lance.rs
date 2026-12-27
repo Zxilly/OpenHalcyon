@@ -6,8 +6,7 @@ use crate::heroes::engine::{BuffStatKind, HeroKitContext, KitEffectKind, ValueSp
 use crate::{DamageSchool, Event, HeroAbilityEvent, ImpactEffect, Kind, Position, Room, TICK_HZ};
 
 pub(super) const WALL_REACH: f32 = 4.5;
-pub(crate) const STRAFE_TICKS: u64 = TICK_HZ * 44 / 10;
-const LOCK_RANGE: f32 = 7.;
+
 const GUARD_X: usize = 0;
 const GUARD_Y: usize = 1;
 
@@ -182,6 +181,24 @@ impl Wall {
 }
 
 impl Room<'_> {
+    fn lance_lock_value(&self, i: usize, spec: ValueSpec) -> f32 {
+        spec.resolve(
+            self.abilities.hero_kits.as_ref(),
+            self.entities[i].type_id,
+            "Ability__Lance__B",
+            self.entities.ability_ranks(i)[1].max(1),
+            Default::default(),
+        )
+    }
+    pub(crate) fn lance_lock_ticks(&self, i: usize) -> u64 {
+        crate::heroes::engine::seconds_to_ticks(
+            self.lance_lock_value(i, ValueSpec::var("Passive Lock On Duration", [4.4; 5])),
+        )
+    }
+    fn lance_lock_range(&self, i: usize) -> f32 {
+        self.lance_lock_value(i, ValueSpec::var("Passive Lock On Max Distance", [7.; 5]))
+    }
+
     pub(crate) fn clear_lance_lock(&mut self, index: usize) {
         if let Some(k) = self.entities.hero_kit_mut(index) {
             k.lock_target_id = 0;
@@ -204,7 +221,7 @@ impl Room<'_> {
                     .entities
                     .position(i)
                     .dist(self.entities.position(target))
-                    > LOCK_RANGE
+                    > self.lance_lock_range(i)
         }) {
             self.clear_lance_lock(i);
             events.push(
@@ -242,7 +259,7 @@ impl Room<'_> {
         } else if self.tick < k.lock_target_until
             && let Some(i) = self.index(k.lock_target_id)
             && self.entities.hp(i) > 0.
-            && self.entities.position(i).dist(origin) <= LOCK_RANGE
+            && self.entities.position(i).dist(origin) <= self.lance_lock_range(lance)
         {
             unit_dir(origin, self.entities.position(i))
         } else {

@@ -516,7 +516,7 @@ pub(crate) enum PrimitiveEffect {
     },
     ChannelBeam {
         duration: ValueSpec,
-        ticks_per_sec: f32,
+        ticks_per_sec: ValueSpec,
         range: ValueSpec,
         width: f32,
         dps: ValueSpec,
@@ -808,7 +808,7 @@ impl PrimitiveEffect {
 
     pub(crate) const fn channel_beam(
         duration: ValueSpec,
-        ticks_per_sec: f32,
+        ticks_per_sec: ValueSpec,
         range: ValueSpec,
         width: f32,
         dps: ValueSpec,

@@ -1,7 +1,7 @@
 use super::{
     BuffStatKind, DamageKind, HeroKitContext, HomingImpact, KitEffect, KitEffectKind,
-    PrimitiveEffect, ProjectileImpact, RONA_WHIRLWIND_ZONE, clamp_map_pos, dir_between, marks,
-    point_to_segment_dist, seconds_to_ticks, slot_from_idx,
+    PrimitiveEffect, ProjectileImpact, RONA_WHIRLWIND_ZONE, ValueSpec, clamp_map_pos, dir_between,
+    marks, point_to_segment_dist, seconds_to_ticks, slot_from_idx,
 };
 use crate::combat::persistent_spells::{Phase, TimedSpell};
 use crate::combat::{AbilitySlot, CastTarget};
@@ -2893,7 +2893,30 @@ impl KitEffect {
 }
 
 impl<'a, 'w> HeroKitContext<'a, 'w> {
-    /// Execute a slice of declarative `PrimitiveEffect`s for `ability_id`.
+    // A positive authored value is already in world units or seconds. The
+    // generic primitive defaults only apply to unparameterized effects or
+    // missing/invalid measurements.
+    pub(super) fn effect_measure(
+        &self,
+        ability: &str,
+        rank: u8,
+        spec: ValueSpec,
+        default_min: f32,
+    ) -> f32 {
+        // Only eval_fallback applies clamp_min. Hydrated ranks bypass it.
+        let fallback = ValueSpec {
+            clamp_min: spec.clamp_min.max(default_min),
+            ..spec
+        };
+        let value = self.eval_var(ability, rank, fallback);
+        if value.is_finite() && value > 0. {
+            value
+        } else {
+            default_min
+        }
+    }
+
+    /// Execute a slice of declarative effects for this ability.
     pub(crate) fn exec_primitives(
         &mut self,
         ability_id: &str,
@@ -2995,7 +3018,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                         y: origin.y + dy * r,
                     })
                 };
-                let spd = self.eval_var(ability_id, rank, speed).max(5.0) / TICK_HZ as f32;
+                let spd = self.effect_measure(ability_id, rank, speed, 5.0) / TICK_HZ as f32;
                 let rad = self
                     .eval_var(ability_id, rank, radius)
                     .max(if mojo { 0. } else { 0.6 });
@@ -3054,7 +3077,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 applies_mark,
                 zone_kind,
             } => {
-                let rad = self.eval_var(ability_id, rank, radius).max(1.0);
+                let rad = self.effect_measure(ability_id, rank, radius, 1.0);
                 let dur = self.eval_var(ability_id, rank, duration).max(0.2);
                 let center = self.resolve_target_pos(target, 20.0);
                 let interval = (TICK_HZ as f32 / ticks_per_sec.max(1.0)).round().max(1.0) as u64;
@@ -3128,7 +3151,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                     KitEffectKind::DelayedBlast {
                         ability_slot: slot.idx() as u8,
                         release_tick: self.tick + d_ticks,
-                        radius: self.eval_var(ability_id, rank, radius).max(1.0),
+                        radius: self.effect_measure(ability_id, rank, radius, 1.0),
                         inner_radius,
                         damage: self.eval_var(ability_id, rank, damage),
                         outer_mult,
@@ -3430,7 +3453,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                     self.reset_attack_cd();
                 }
                 let amt = self.eval_var(ability_id, rank, amount);
-                let dur = self.eval_var(ability_id, rank, duration).max(0.5);
+                let dur = self.effect_measure(ability_id, rank, duration, 0.5);
                 if amt != 0.0 {
                     if decaying {
                         self.add_decaying_buff(self.caster, stat, amt, dur);
@@ -3483,7 +3506,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 let bar = self.eval_var(ability_id, rank, barrier) * barrier_mult;
                 let bar_dur = self.eval_var(ability_id, rank, barrier_duration).max(1.0);
                 let fort = self.eval_var(ability_id, rank, fortified);
-                let fort_dur = self.eval_var(ability_id, rank, fortified_duration).max(1.0);
+                let fort_dur = self.effect_measure(ability_id, rank, fortified_duration, 1.0);
                 let grant_bonus_dmg = if grants_attack_buff_stacks > 0 {
                     self.eval_var(ability_id, rank, grants_attack_bonus_dmg)
                 } else {
@@ -3543,6 +3566,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 } else {
                     0
                 };
+                let ticks_per_sec = self.eval_var(ability_id, rank, ticks_per_sec);
                 let pulses = (dur * ticks_per_sec).round() as u64;
                 if lock_caster {
                     self.room
@@ -3700,7 +3724,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 break_on_attack: _,
                 re_stealth_delay: _,
             } => {
-                let dur = self.eval_var(ability_id, rank, duration).max(1.0);
+                let dur = self.effect_measure(ability_id, rank, duration, 1.0);
                 let spd = self.eval_var(ability_id, rank, speed_bonus);
                 if affect_allies {
                     let allies = self.allies_in_radius(origin, MOONCLOAK_RADIUS, true, true);

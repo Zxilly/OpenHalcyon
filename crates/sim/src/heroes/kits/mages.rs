@@ -1707,7 +1707,7 @@ fn skaarf_c_cast(
     ctx.grant_fortified(ctx.caster, 220.0, dur + 1.0);
     let eff = PrimitiveEffect::channel_beam(
         ValueSpec::constant(dur),
-        rate,
+        ValueSpec::constant(rate),
         ValueSpec::constant(7.5),
         2.6,
         ValueSpec::var_cp(

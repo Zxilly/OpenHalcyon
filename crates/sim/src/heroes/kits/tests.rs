@@ -10358,7 +10358,7 @@ mod hydrated_casts {
         CATHERINE, GRACE, GRUMPJAW, IDRIS, JOULE, KENSEI, KRUL, LANCE, LEO, PHINN, REZA, SHIN,
         TAKA, TONY, YATES,
     };
-    use super::super::{GLAIVE, INARA, RINGO};
+    use super::super::{FLICKER, GLAIVE, INARA, ISHTAR, PETAL, REIM, RINGO};
     use super::super::{GWEN, LANCEBALL_LANCE};
     use super::*;
     use crate::heroes::engine::BuffStatKind;
@@ -10437,6 +10437,233 @@ mod hydrated_casts {
     }
 
     const EAST: Position = Position { x: 32., y: 0. };
+
+    fn measured_cast(
+        hero: &HeroKitSpec,
+        slot: AbilitySlot,
+        key: &str,
+        ranks: &[f32],
+        value: f32,
+    ) -> World {
+        let (mut w, ..) = matchup(hero, slot, &[]);
+        change_curve(&mut w, hero, slot, key, ranks, value);
+        let target = match slot {
+            A => hero.a.targeting,
+            B => hero.b.targeting,
+            C => hero.c.targeting,
+        };
+        let aim = if matches!(target, CastTargeting::InstantSelf) {
+            CastTarget::SelfCast
+        } else {
+            CastTarget::Point(EAST)
+        };
+        w.kit_execute_release(0, slot, 2, aim, &mut vec![]).unwrap();
+        w
+    }
+
+    fn blast_radius(hero: &HeroKitSpec, slot: AbilitySlot, key: &str, ranks: &[f32]) {
+        let w = measured_cast(hero, slot, key, ranks, 0.75);
+        assert!(
+            w.entities
+                .spells::<KitEffect>()
+                .any(|e| matches!(e.kind, KitEffectKind::DelayedBlast { radius: 0.75, .. }))
+        );
+    }
+
+    #[test]
+    fn porcupine_mortar_preserves_a_subunit_blast() {
+        blast_radius(&BARON, A, "AOE Radius", &[3.; 5]);
+    }
+    #[test]
+    fn orbital_strike_uses_ranked_outer_radius() {
+        blast_radius(&BARON, C, "Damage Radius", &[5.; 3]);
+    }
+    #[test]
+    fn chill_winds_uses_the_loaded_range_for_impact() {
+        blast_radius(&REIM, B, "Range", &[4.5; 5]);
+    }
+    #[test]
+    fn holy_nova_respects_the_loaded_stun_area() {
+        blast_radius(&GRACE, B, "IMPACT_RADIUS", &[3.5; 5]);
+    }
+    #[test]
+    fn binding_light_preserves_a_subunit_field() {
+        let w = measured_cast(&FLICKER, A, "FieldRadius", &[2.; 5], 0.5);
+        assert!(
+            w.entities
+                .spells::<KitEffect>()
+                .any(|e| matches!(e.kind, KitEffectKind::GroundZone { radius: 0.5, .. }))
+        );
+    }
+    #[test]
+    fn overwhelm_uses_independent_zone_and_haste_rows() {
+        let (mut w, ..) = matchup(
+            &YATES,
+            B,
+            &[("RADIUS", 3.5, 0.75), ("EFFECT_DURATION", 1.5, 0.25)],
+        );
+        w.kit_execute_release(0, B, 2, CastTarget::Point(EAST), &mut vec![])
+            .unwrap();
+        assert!(
+            w.entities
+                .spells::<KitEffect>()
+                .any(|e| matches!(e.kind, KitEffectKind::GroundZone { radius: 0.75, .. }))
+        );
+        short_buffs(&w, &[BuffStatKind::MoveSpeedFlat]);
+    }
+
+    fn short_buffs(w: &World, stats: &[BuffStatKind]) {
+        let buffs = &w.entities.hero_kit(0).unwrap().buffs;
+        for stat in stats {
+            assert!(
+                buffs
+                    .iter()
+                    .any(|b| b.stat == *stat && b.until == w.tick + 5),
+                "{stat:?}: {buffs:?}"
+            );
+        }
+    }
+    #[test]
+    fn twirling_silver_expires_both_speed_bonuses_together() {
+        let w = measured_cast(&RINGO, B, "SpeedBuffDuration", &[4.; 5], 0.25);
+        short_buffs(
+            &w,
+            &[BuffStatKind::AttackSpeed, BuffStatKind::MoveSpeedFlat],
+        );
+    }
+    #[test]
+    fn demonic_judgment_expires_lifesteal_and_speed_on_the_ranked_tick() {
+        let w = measured_cast(&ISHTAR, C, "C_DURATION", &[8., 10., 12.], 0.25);
+        short_buffs(&w, &[BuffStatKind::Lifesteal, BuffStatKind::MoveSpeedFlat]);
+    }
+    #[test]
+    fn trampoline_uses_one_ranked_window_for_all_three_bonuses() {
+        let w = measured_cast(&PETAL, B, "DURATION", &[5.; 5], 0.25);
+        short_buffs(
+            &w,
+            &[
+                BuffStatKind::AttackRange,
+                BuffStatKind::CrystalPowerPct,
+                BuffStatKind::WeaponPowerPct,
+            ],
+        );
+    }
+    #[test]
+    fn attack_of_the_pack_preserves_fractional_duration() {
+        let w = measured_cast(&FORTRESS, C, "Duration", &[10., 12., 14.], 0.25);
+        short_buffs(&w, &[BuffStatKind::AttackSpeed]);
+    }
+    #[test]
+    fn mooncloak_uses_the_loaded_window_for_the_whole_team() {
+        let w = measured_cast(&FLICKER, C, "StealthDuration", &[8., 10., 12.], 0.75);
+        for i in 0..10 {
+            if w.entities[i].team == w.entities[0].team {
+                assert_eq!(w.entities.hero_kit(i).unwrap().stealth_until, w.tick + 15);
+            }
+        }
+    }
+    #[test]
+    fn scorcher_preserves_a_slow_projectile() {
+        let w = measured_cast(&REZA, A, "SHOT_SPEED", &[15.; 5], 4.);
+        assert!(w.entities.spells::<KitEffect>().any(|e| matches!(
+            e.kind,
+            KitEffectKind::Projectile {
+                speed_per_tick: 0.2,
+                ..
+            }
+        )));
+    }
+    #[test]
+    fn big_red_button_splits_damage_over_the_loaded_pulse_count() {
+        let mut w = measured_cast(&JOULE, C, "TICKS_PER_SECOND", &[6.; 3], 2.);
+        let i = w
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Hero && e.team != w.entities[0].team)
+            .unwrap();
+        w.entities[i].stats.shield = 0.;
+        let mut hits = vec![];
+        for t in 1..=31 {
+            w.tick += 1;
+            let mut events = vec![];
+            w.advance_spell_family::<KitEffect>(&mut events);
+            for e in events {
+                if let Event::Combat(CombatEvent::Damage { target, amount, .. }) = e
+                    && target == w.entities[i].id
+                {
+                    hits.push((t, amount));
+                }
+            }
+        }
+        // Rank two DPS is 900 + 2.2 * 150 CP, spread over two pulses/s.
+        assert_eq!(hits, [(1, 615.), (11, 615.), (21, 615.)]);
+    }
+    #[test]
+    fn gythian_wall_stance_uses_ranked_lock_distance_and_time() {
+        let (mut w, _, enemy) = matchup(
+            &LANCE,
+            B,
+            &[
+                ("Passive Lock On Duration", 4.4, 1.25),
+                ("Passive Lock On Max Distance", 7., 3.),
+            ],
+        );
+        let until = w.tick + w.lance_lock_ticks(0);
+        assert_eq!(until, w.tick + 25);
+        let k = w.entities.hero_kit_or_insert(0);
+        k.lock_target_id = enemy;
+        k.lock_target_until = until;
+        w.update_lance_lock(0, &mut vec![]);
+        assert_eq!(w.entities.hero_kit(0).unwrap().lock_target_id, enemy);
+        let i = w.entities.gameplay_index(enemy).unwrap();
+        w.entities.set_position(i, Position { x: 27.25, y: 0. });
+        w.update_lance_lock(0, &mut vec![]);
+        assert_eq!(w.entities.hero_kit(0).unwrap().lock_target_id, 0);
+    }
+    #[test]
+    fn inara_rally_second_cast_travels_only_its_loaded_range() {
+        let (mut w, ..) = matchup(&INARA, C, &[]);
+        let ab = &INARA.variants[1].spec;
+        let book = std::sync::Arc::make_mut(&mut w.abilities)
+            .hero_kits
+            .as_mut()
+            .unwrap();
+        let row = book
+            .heroes
+            .get_mut(INARA.hero_id)
+            .unwrap()
+            .abilities
+            .get_mut(ab.ability_id)
+            .unwrap()
+            .vars
+            .get_mut("RANGE")
+            .unwrap();
+        assert_eq!(row.ranks, [8.; 5]);
+        row.ranks[1] = 2.;
+        w.kit_execute_release(0, C, 2, CastTarget::SelfCast, &mut vec![])
+            .unwrap();
+        w.tick += 2 * crate::TICK_HZ;
+        let mut events = Vec::new();
+        w.kit_execute_release(0, C, 2, CastTarget::Point(EAST), &mut events)
+            .unwrap();
+        let dash = horizontal_dashes(&events, w.entities[0].id);
+        assert_eq!(dash, [(24., 26., 10., 0.2)]);
+        for _ in 0..4 {
+            w.tick += 1;
+            w.advance_spell_family::<KitEffect>(&mut events);
+        }
+        assert_eq!(w.entities.position(0), Position { x: 26., y: 0. });
+    }
+    #[test]
+    fn acrobounce_excludes_bystanders_outside_the_loaded_first_hop() {
+        let (mut w, ally, enemy) = matchup(&OZO, B, &[("BounceRadius", 2., 0.75)]);
+        let i = w.entities.gameplay_index(enemy).unwrap();
+        let hp = w.entities.hp(i);
+        w.kit_execute_release(0, B, 2, CastTarget::Entity(ally), &mut vec![])
+            .unwrap();
+        assert_eq!(w.entities.hp(i), hp);
+        assert_eq!(w.entities.status(i).generic_slow_until(), 0);
+    }
 
     #[test]
     fn lanceball_thrust_locks_until_loaded_arrival() {

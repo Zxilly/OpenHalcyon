@@ -4716,6 +4716,11 @@ impl Room<'_> {
         let tick = self.tick;
         self.break_stealth(attacker, false);
         let lance = type_id == halcyon_data::EntityTemplate::Lance.as_raw() && self.is_aral_lane();
+        let lock_ticks = if lance {
+            self.lance_lock_ticks(attacker)
+        } else {
+            TICK_HZ * 4
+        };
         if type_id == halcyon_data::EntityTemplate::Ishtar.as_raw() || lance {
             self.entities.hero_kit_or_insert(attacker);
         }
@@ -4728,12 +4733,7 @@ impl Room<'_> {
             {
                 k.lock_target_id = target_id;
             }
-            k.lock_target_until = tick
-                + if lance {
-                    crate::heroes::kits::lance::STRAFE_TICKS
-                } else {
-                    TICK_HZ * 4
-                };
+            k.lock_target_until = tick + lock_ticks;
         }
     }
 

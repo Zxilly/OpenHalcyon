@@ -1248,7 +1248,7 @@ static JOULE_B_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::skillshot(
 
 static JOULE_C_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::channel_beam(
     ValueSpec::var3("CHANNEL_TIME", [1.5; 3]),
-    6.0,
+    ValueSpec::var3("TICKS_PER_SECOND", [6.; 3]),
     ValueSpec::constant(14.0),
     1.8,
     ValueSpec::var3_scaled("DAMAGE_PER_SEC", [600.0, 900.0, 1200.0], 2.2),
@@ -1896,7 +1896,7 @@ fn ozo_b_bounce_hop(
     ctx.grant_fortified(ctx.caster, fort * fort_mult, fort_dur);
 
     if stage < 2 {
-        for j in ctx.enemies_in_radius(dest, rad.max(2.0), false) {
+        for j in ctx.enemies_in_radius(dest, rad.max(0.), false) {
             ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
             ctx.apply_slow(j, slow, slow_dur);
         }

@@ -2455,7 +2455,7 @@ fn saw_b_cast(
     let effects = [
         PrimitiveEffect::channel_beam(
             ValueSpec::constant(duration),
-            pulses / duration,
+            ValueSpec::constant(pulses / duration),
             ValueSpec::constant(10.5),
             1.8,
             ValueSpec::var_cp(

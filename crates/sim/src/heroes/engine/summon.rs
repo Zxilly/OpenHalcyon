@@ -279,7 +279,7 @@ impl Spec {
         let attack_health = (self.species == Species::Wolf)
             .then(|| AttackHealth::for_wolf(ctx, ability, rank, &mut stats));
         let end_tick =
-            ctx.tick + seconds_to_ticks(ctx.eval_var(ability, rank, self.duration).max(1.));
+            ctx.tick + seconds_to_ticks(ctx.effect_measure(ability, rank, self.duration, 1.));
         for n in 0..count {
             let position = match self.formation {
                 Formation::Point => {

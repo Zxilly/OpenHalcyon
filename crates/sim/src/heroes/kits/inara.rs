@@ -155,7 +155,7 @@ pub(super) static INARA: HeroKitSpec = HeroKitSpec::new(
             .with_range(native_range("Ability__Inara__C2"))
             .with_cd(native_cd("Ability__Inara__C"))
             .with_effects(&[PrimitiveEffect::dash(
-                ValueSpec::constant(8.0),
+                native_range("Ability__Inara__C2"),
                 // ARAL b98d3255, 0403 at 17615 and the following 042E.
                 ValueSpec::constant(0.2),
                 false,
