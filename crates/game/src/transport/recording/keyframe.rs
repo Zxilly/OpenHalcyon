@@ -2333,6 +2333,151 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn solo_contact_checkpoints_keep_the_release_sight_without_an_impact_refresh() {
+        use crate::protocol_invariants_tests::confirm_solo_roster;
+        use crate::transport::sync_equivalence_tests::Client;
+        use halcyon_protocol::{ImpactBody, ce::KnownQueue};
+        use halcyon_sim::{BasicItem, Command, Position};
+
+        // The named opponent, assistance and both levels must be fixed
+        // before playing the swing. Solo freezes the assisted side at join.
+        for (opening, level, alternate) in [
+            (8671, 1, false),
+            (9641, 1, true),
+            (27438, 2, false),
+            (29412, 2, true),
+            (23108, 1, false),
+        ] {
+            let chain = opening == 23108;
+            let (hero, enemy) = if chain {
+                ("Varya", "Baron")
+            } else {
+                ("Inara", "Idris")
+            };
+            let queue = KnownQueue::SoloBots;
+            let (rooms, _, room, _, _) = confirm_solo_roster(
+                queue.as_str(),
+                Some(&[hero, "Tony", "Skye", "Alpha", "Lance", enemy]),
+                Some(halcyon_data::BotDifficulty::VeryEasy),
+                None,
+            );
+            let mut client = Client::from_room(queue, rooms, room);
+            {
+                let mut room = client.room.lock().unwrap();
+                for seat in 1..10 {
+                    room.world.entities[seat].bot = false;
+                }
+            }
+            client.step(&[]);
+            if chain {
+                for _ in 0..2 {
+                    client.step(&[(1, Command::Buy(BasicItem::CrystalBit))]);
+                }
+            } else {
+                // #8479 shows Idris already knows Shroudstep. This is
+                // the prerequisite for his seven-second 826 lockout.
+                client.step(&[
+                    (1, Command::Buy(BasicItem::StormguardBanner)),
+                    (6, Command::Learn(halcyon_sim::AbilitySlot::A)),
+                ]);
+            }
+            for _ in 0..25 {
+                client.step(&[]);
+            }
+            let (source, target) = {
+                let mut room = client.room.lock().unwrap();
+                room.attack_swing_parity.insert(1, alternate);
+                let world = &mut room.world;
+                for seat in [0, 5] {
+                    world
+                        .practice_add_levels(world.entities[seat].id, level - 1)
+                        .unwrap();
+                }
+                world.entities.set_position(0, Position::default());
+                world.entities.set_position(5, Position { x: 1., y: 0. });
+                (
+                    u32::from(messages::wire_id(1)),
+                    u32::from(messages::wire_id(6)),
+                )
+            };
+            let start = client.history.len();
+            client.step(&[(1, Command::Attack(6))]);
+            for _ in 0..17 {
+                client.step(&[]);
+            }
+            let mut sights = vec![];
+            let mut plays = vec![];
+            let mut hits = vec![];
+            let mut lockouts = 0;
+            for (_, batch) in &client.history[start..] {
+                for m in batch {
+                    if m.is(Opcode::PlayTargetAbility) {
+                        let play =
+                            halcyon_protocol::PlayTargetAbilityBody::read_exact_or_padded(&m.body)
+                                .unwrap();
+                        if (play.actor, play.target) == (source, target) {
+                            plays.push(play.selector);
+                        }
+                    }
+                    if m.is(Opcode::HealthImpact) {
+                        let hit = ImpactBody::read_body(&m.body).unwrap();
+                        if (hit.source, hit.target) == (source, target) {
+                            hits.push((hit.operand.to_bits(), hit.word, hit.byte, hit.flag));
+                        }
+                    }
+                    if let Ok(Fields::BuffApplication(b)) = m.fields() {
+                        let p = b.prefix;
+                        if p.target == source
+                            && p.source == source
+                            && matches!(
+                                BuffDefinition::from_raw(p.definition),
+                                Some(BuffDefinition::Revealed | BuffDefinition::GloballyVisible)
+                            )
+                        {
+                            sights.push((p.definition, p.instance));
+                        }
+                        if p.target == target
+                            && p.definition == BuffDefinition::IdrisABarrierLockout.as_raw()
+                        {
+                            assert_eq!(hits.len(), 1);
+                            lockouts += 1;
+                        }
+                    }
+                }
+            }
+            let expected = if chain {
+                vec![
+                    (0xc2c0_2614, 5, 1, 0),
+                    (0xc280_ecf6, 1, 1, 0),
+                    (0xbf4b_2cb3, 5, 0, 0),
+                ]
+            } else {
+                vec![(if level == 1 { 0xc284_0000 } else { 0xc28a_54f5 }, 5, 0, 0)]
+            };
+            assert_eq!(hits, expected, "{opening} level {level}, sights {sights:?}");
+            assert_eq!(
+                plays,
+                [if chain {
+                    13
+                } else if alternate {
+                    10
+                } else {
+                    9
+                }]
+            );
+            assert_eq!(lockouts, usize::from(!chain));
+            assert_eq!(sights.iter().map(|s| s.0).collect::<Vec<_>>(), [61, 66]);
+            let room = client.room.lock().unwrap();
+            let frame =
+                Snapshot::capture(&room, 0, room.world.tick).render_timeline(&client.history);
+            for (definition, instance) in sights {
+                assert!(frame.iter().any(|m| matches!(m.fields(), Ok(Fields::BuffApplication(b))
+                    if b.prefix.target == source && b.prefix.definition == definition && b.prefix.instance == instance)), "{opening}: {definition} / {instance}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn aral_seek_expires_both_spitfire_burns_on_the_last_pulse() {
         use crate::transport::micro_trace_tests::replay_client;
         use halcyon_protocol::ImpactBody;

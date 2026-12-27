@@ -45,7 +45,37 @@ impl Room<'_> {
             match self.impact_trigger(effect) {
                 ImpactTrigger::Contact(_) | ImpactTrigger::Marker { .. } => {}
                 ImpactTrigger::Health(ImpactSight::Attack) => {
-                    self.reveal_attacker_to_team(src_idx, victim_team);
+                    // Solo c65272bb: all 67 Inara self-reveals follow a
+                    // play, never the delayed hit. Keep the release timer
+                    // through the basic and its chain instead of starting
+                    // another 61. An unwitnessed or late hit can still
+                    // establish sight if that timer has already elapsed.
+                    let released = post_kind == Kind::Hero
+                        && self.entities[src_idx].kind == Kind::Hero
+                        && self.is_solo_rise()
+                        && (hit.contact.origin == crate::DamageOrigin::BasicAttack
+                            || matches!(
+                                effect,
+                                crate::ImpactEffect::VaryaChainPrimary
+                                    | crate::ImpactEffect::VaryaChainSecondary
+                            )
+                            || (effect == crate::ImpactEffect::Standard
+                                && self.active_mark_stacks(
+                                    i,
+                                    crate::heroes::engine::marks::VARYA_CHAIN_PRIMARY,
+                                    Some(src),
+                                ) > 0))
+                        && self
+                            .entities
+                            .status(src_idx)
+                            .attack_reveal_until
+                            .get(usize::from(victim_team))
+                            .is_some_and(|&end| end > self.tick);
+                    if released {
+                        self.break_stealth(src_idx, false);
+                    } else {
+                        self.reveal_attacker_to_team(src_idx, victim_team);
+                    }
                 }
                 ImpactTrigger::Health(sight) => {
                     self.grant_impact_sight(src_idx, &hit.contact, sight, ImpactSight::SHORT_TICKS);

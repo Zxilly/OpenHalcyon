@@ -277,7 +277,11 @@ pub(crate) fn beam_schedule(ctx: &HeroKitContext<'_, '_>) -> (u64, u64) {
 // At level 5: 101, 99, 99 (#19768). ARAL 07 #11299 gives 97.25/91.5.
 pub(crate) fn chain_damage(ctx: &HeroKitContext<'_, '_>) -> (f32, f32) {
     let cp = ctx.eval_inputs().cp;
-    if ctx.room.is_aral_lane() {
+    // Rise c65272bb, two Crystal Bits. Before the Very Easy multiplier,
+    // both contacts are 52 at level one (#12845..52) and 60 at level
+    // two (#25593..99, #27662). Baron takes the same mitigated primary
+    // and secondary (#23297, #22203).
+    if ctx.room.is_aral_lane() || ctx.room.is_5v5_enabled() {
         let level = ctx.room.entities.level(ctx.caster).saturating_sub(1);
         let damage = 37. + 8. * f32::from(level) + cp * 0.5;
         (damage, damage)
@@ -450,6 +454,24 @@ mod tests {
                     .count(),
                 1
             );
+        }
+    }
+
+    #[test]
+    fn rise_chain_uses_both_crystal_bits_and_gains_eight_per_level() {
+        let data = GameData::builtin();
+        let mut world = World::from_data(77, 10, data).unwrap();
+        world.select_hero(0, "Varya", data).unwrap();
+        world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        for _ in 0..2 {
+            world.purchase(1, crate::BasicItem::CrystalBit).unwrap();
+        }
+        for (level, raw) in [(1, 52_f32), (2, 60.)] {
+            world.entities.set_level(0, level);
+            let mut events = Vec::new();
+            let ctx = HeroKitContext::new(&mut world, &mut events, 0);
+            assert_eq!(ctx.eval_inputs().cp, 30.);
+            assert_eq!(chain_damage(&ctx), (raw, raw));
         }
     }
 

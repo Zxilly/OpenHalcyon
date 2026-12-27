@@ -901,6 +901,35 @@ mod tests {
     }
 
     #[test]
+    fn rise_banner_stays_ready_until_a_jungle_contact() {
+        let (mut world, neutral) = rise_banner_encounter(Some("Inara"));
+        let mut events = Vec::new();
+        for kind in [Kind::Hero, Kind::Minion, Kind::Tower] {
+            world.entities[5].kind = kind;
+            world.basic_hit(1, 0, 5, 80., DamageSchool::Weapon, &mut events);
+            assert_eq!(world.hero_item_wire_slots(0)[2].cooldown_remaining, 0.);
+        }
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            Event::Combat(CombatEvent::Damage {
+                effect: crate::ImpactEffect::StormguardHit,
+                ..
+            }) | Event::Item(ItemEvent::ItemCooldownUpdated {
+                key: super::super::actives::STORMGUARD_COOLDOWN_KEY,
+                ..
+            })
+        )));
+        let victim = world.index(neutral).unwrap();
+        world.entities.set_hp(victim, 1000.);
+        world.basic_hit(1, 0, victim, 80., DamageSchool::Weapon, &mut events);
+        assert!(
+            neutral_hits(&events, neutral)
+                .any(|hit| hit == (crate::ImpactEffect::StormguardHit, 250.))
+        );
+        assert_eq!(world.hero_item_wire_slots(0)[2].cooldown_remaining, 6.);
+    }
+
+    #[test]
     fn rise_first_basic_on_untouched_neutral_triggers_banner_without_prior_combat() {
         let (mut world, neutral) = rise_banner_encounter(None);
         let victim = world.index(neutral).unwrap();

@@ -141,9 +141,10 @@ fn stormguard(
     hit: &BasicHit,
     output: &mut ImpactSpan<'_>,
 ) {
-    // ARAL 04 #1975..61991. Banner never procs on lane units,
-    // heroes or structures. Crown resolves on the primary contact.
-    if !room.is_aral_lane() || hit.victim_kind == Kind::Neutral {
+    // Only Stormcrown has DAMAGE_HEROES. Rise c65272bb #7677..8976
+    // keeps Banner ready through five hero hits, and #13252..15417
+    // through lane hits. ARAL resolves Crown on the primary contact.
+    if hit.victim_kind == Kind::Neutral || (item == BasicItem::Stormcrown && !room.is_aral_lane()) {
         room.stormguard_component(attacker_idx, hit.target_idx, item, output);
     }
 }
