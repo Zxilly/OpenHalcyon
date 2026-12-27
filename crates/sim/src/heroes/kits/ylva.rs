@@ -125,7 +125,9 @@ pub(super) fn launch(
     Ok(true)
 }
 
-fn shattered_fang(ctx: &mut HeroKitContext<'_, '_>, victim: usize) {
+// Ordinary Crimson Fang places one revealing trap at departure. ARAL
+// places a trap at landing for each damage component. Both use the C rank.
+pub(super) fn shattered_fang(ctx: &mut HeroKitContext<'_, '_>, goal: crate::Position) {
     if ctx.talent_special() != TalentSpecial::YlvaDropMineOnB {
         return;
     }
@@ -138,7 +140,8 @@ fn shattered_fang(ctx: &mut HeroKitContext<'_, '_>, victim: usize) {
     let damage = vars.dmg3_cp(0, [300., 450., 600.], 1.5);
     let root = vars.var3("RootDuration", [1.6, 1.8, 2.]);
     let expires = ctx.tick + seconds_to_ticks(lifetime);
-    let landing = ctx.caster_pos();
+    let origin = ctx.caster_pos();
+    let reveal = u64::from(!ctx.room.is_aral_lane());
     ctx.spawn_child_effect(
         KitEffectKind::trap_zone(
             AbilitySlot::C.idx() as u8,
@@ -149,9 +152,10 @@ fn shattered_fang(ctx: &mut HeroKitContext<'_, '_>, victim: usize) {
             damage,
             DamageSchool::Crystal,
         )
-        .with_cc(0, seconds_to_ticks(root), 0),
-        landing,
-        ctx.room.entities.position(victim),
+        .with_cc(0, seconds_to_ticks(root), 0)
+        .with_reveal(reveal),
+        origin,
+        goal,
         CombatChildTemplate::YlvaShatteredFangTrap,
         ctx.tick,
         expires,
@@ -202,7 +206,7 @@ pub(super) fn land(ctx: &mut HeroKitContext<'_, '_>, rank: u8, victim: usize) {
             });
     }
     if weapon > 0. {
-        shattered_fang(ctx, victim);
+        shattered_fang(ctx, ctx.room.entities.position(victim));
         ctx.deal_scaled_damage_with_effect(
             victim,
             (weapon, scale),
@@ -213,7 +217,7 @@ pub(super) fn land(ctx: &mut HeroKitContext<'_, '_>, rank: u8, victim: usize) {
         );
     }
     if ctx.room.entities.hp(victim) > 0. {
-        shattered_fang(ctx, victim);
+        shattered_fang(ctx, ctx.room.entities.position(victim));
         ctx.deal_scaled_damage_with_effect(
             victim,
             (crystal, scale),

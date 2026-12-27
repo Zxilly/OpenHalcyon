@@ -898,17 +898,14 @@ static FORTRESS_A_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::targeted_strike(
 )
 .with_triggers_basic()];
 
-static FORTRESS_B_EFFS: &[PrimitiveEffect] = &[
-    PrimitiveEffect::targeted_strike(
-        ValueSpec::dmg(0, [70.0, 100.0, 130.0, 160.0, 190.0], 0.7, 0.0, 0.0),
-        DamageKind::Crystal,
-    )
-    .with_slow(
-        ValueSpec::var("SLOW_MAGNITUDE", [0.3; 5]),
-        ValueSpec::var("SLOW_DURATION", [2.5; 5]),
-    ),
-    PrimitiveEffect::mark(MarkKind::Custom(marks::LAW_OF_THE_CLAW), false, 1, 1, 5.0),
-];
+static FORTRESS_B_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::targeted_strike(
+    ValueSpec::dmg(0, [70.0, 100.0, 130.0, 160.0, 190.0], 0.7, 0.0, 0.0),
+    DamageKind::Crystal,
+)
+.with_slow(
+    ValueSpec::var("SLOW_MAGNITUDE", [0.3; 5]),
+    ValueSpec::var("SLOW_DURATION", [2.5; 5]),
+)];
 
 static FORTRESS_C_EFFS: &[PrimitiveEffect] = &[
     PrimitiveEffect::ally_heal(
@@ -988,6 +985,10 @@ fn fortress_b_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     ctx.exec_primitives("Ability__Fortress__B", slot, rank, target, FORTRESS_B_EFFS);
+    if let Some(victim) = ctx.resolve_target_idx(target) {
+        let duration = ctx.var("Ability__Fortress__B", rank, "BLEED_DURATION", [5.; 5]);
+        ctx.add_mark(victim, marks::LAW_OF_THE_CLAW, 1, 1, duration);
+    }
     fortress_maybe_spawn_flank_wolf(ctx, slot);
     Ok(true)
 }
@@ -2813,9 +2814,11 @@ fn lanceball_a_cast(
         return Ok(true);
     }
 
-    let range = ctx.var("Ability__LanceBall_Lance__A", rank, "RANGE", [4.5; 5]);
+    let v = ctx.vars("Ability__LanceBall_Lance__A", rank);
+    let range = v.var("RANGE", [4.5; 5]);
+    let travel = v.var("TRAVEL_TIME", [0.7; 5]);
     let dest = ctx.resolve_target_pos(target, range);
-    move_toward_or_dash(ctx, dest);
+    super::dash_over_time(ctx, dest, travel);
     for j in ctx.enemies_in_radius(dest, 2.0, false) {
         ctx.deal_damage(j, 250.0, DamageSchool::Weapon, 0.0, false);
         ctx.apply_stun(j, 0.5);
@@ -2829,16 +2832,17 @@ fn lanceball_b_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let (range, kb) = {
+    let (range, kb, speed) = {
         let v = ctx.vars("Ability__LanceBall_Lance__B", rank);
         (
             v.var("RANGE", [4.5; 5]),
             v.var("KNOCKBACK_DISTANCE", [10.0; 5]),
+            v.var("KNOCKBACK_SPEED", [28.; 5]),
         )
     };
     let pos = ctx.resolve_target_pos(target, range);
     for j in ctx.enemies_in_radius(pos, 3.0, false) {
-        ctx.knockback(j, ctx.caster_pos(), kb, 0.5);
+        ctx.knockback_with_speed(j, ctx.caster_pos(), kb, 0.5, Some(speed));
     }
     Ok(true)
 }
@@ -2849,9 +2853,11 @@ fn lanceball_c_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let range = ctx.var3("Ability__LanceBall_Lance__C", rank, "RANGE", [5.0; 3]);
+    let v = ctx.vars("Ability__LanceBall_Lance__C", rank);
+    let range = v.var3("RANGE", [5.0; 3]);
+    let travel = v.var3("TRAVEL_TIME", [0.6; 3]);
     let dest = ctx.resolve_target_pos(target, range);
-    move_toward_or_dash(ctx, dest);
+    super::dash_over_time(ctx, dest, travel);
     Ok(true)
 }
 

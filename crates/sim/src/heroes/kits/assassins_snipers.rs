@@ -578,9 +578,13 @@ pub(super) static CAINE: HeroKitSpec = HeroKitSpec::new(
 // ============================================================================
 
 fn gwen_on_tick(ctx: &mut HeroKitContext<'_, '_>) {
-    if !ctx.room.is_aral_lane() && ctx.room.entities.ability_ranks(ctx.caster)[1] > 0 {
+    let rank = ctx.room.entities.ability_ranks(ctx.caster)[1];
+    if !ctx.room.is_aral_lane() && rank > 0 {
+        let v = ctx.vars("Ability__Gwen__B", rank);
+        let recovery = seconds_to_ticks(v.var("No Travel Duration", [5.; 5]));
         let last_dmg = ctx.kit().map_or(0, |k| k.last_damaged_tick);
-        if last_dmg == 0 || ctx.tick >= last_dmg + TICK_HZ * 5 {
+        if last_dmg == 0 || ctx.tick >= last_dmg + recovery {
+            let speed = v.var("Passive Speed Boost", [0.6; 5]);
             // In these scenes the permanent controller (812) owns the
             // travel bonus. Its refresh must not create a flat boost (21).
             let controller = ctx.room.is_5v5_enabled()
@@ -589,9 +593,9 @@ fn gwen_on_tick(ctx: &mut HeroKitContext<'_, '_>) {
                 });
             if controller {
                 ctx.add_mark_ticks(ctx.caster, marks::GWEN_TRAVEL, 1, 1, 3);
-                ctx.bind_mark_stats(marks::GWEN_TRAVEL, &[(BuffStatKind::MoveSpeedFlat, 0.6)]);
+                ctx.bind_mark_stats(marks::GWEN_TRAVEL, &[(BuffStatKind::MoveSpeedFlat, speed)]);
             } else {
-                ctx.add_buff_ticks(ctx.caster, BuffStatKind::MoveSpeedFlat, 0.6, 3);
+                ctx.add_buff_ticks(ctx.caster, BuffStatKind::MoveSpeedFlat, speed, 3);
             }
         }
     }
@@ -3503,32 +3507,7 @@ fn ylva_b_cast(
     let bonus = ctx
         .vars("Ability__Ylva__B", rank)
         .var("DamageMultiplier", [0.5; 5]);
-    if ctx.talent_special() == TalentSpecial::YlvaDropMineOnB {
-        let c_rank = ctx.room.entities.ability_ranks(ctx.caster)[2].max(1);
-        let c_dmg = ctx.dmg3_cp("Ability__Ylva__C", c_rank, 0, [300.0, 450.0, 600.0], 1.5);
-        let arm = ctx
-            .vars("Ability__Ylva__C", c_rank)
-            .var3("ArmDuration", [2.0; 3]);
-        let expires = ctx.tick + seconds_to_ticks(45.0);
-        ctx.spawn_child_effect(
-            KitEffectKind::trap_zone(
-                2,
-                ctx.tick + seconds_to_ticks(arm),
-                expires,
-                2.5,
-                6.0,
-                c_dmg,
-                DamageSchool::Crystal,
-            )
-            .with_cc(0, seconds_to_ticks(1.6), 0)
-            .with_reveal(1),
-            origin,
-            origin,
-            halcyon_data::CombatChildTemplate::YlvaShatteredFangTrap,
-            ctx.tick,
-            expires,
-        );
-    }
+    super::ylva::shattered_fang(ctx, origin);
     let travel = ctx.var("Ability__Ylva__B", rank, "DashTravelTime", [0.3; 5]);
     super::dash_over_time(ctx, dest, travel);
     ctx.deal_damage(

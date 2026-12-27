@@ -2,13 +2,26 @@
 //! on a hero basic attack. Both paths shorten the same trap lifetime.
 
 use crate::ecs::world::{BASIC_ATTACK_WINDUP_TICKS, basic_attack_travel_ticks};
-use crate::heroes::engine::{KitEffect, KitEffectKind};
-use crate::{Event, HeroAbilityEvent, Kind, Position, Room, TICK_HZ};
+use crate::heroes::engine::{EvalInputs, KitEffect, KitEffectKind, ValueSpec, seconds_to_ticks};
+use crate::{Event, HeroAbilityEvent, Kind, Position, Room};
 use bevy_ecs::entity::Entity;
 
-const HIT_TICKS: u64 = 20 * TICK_HZ;
-
 impl Room<'_> {
+    /// A mine has one HP per second of lifetime. Its hit packet and its
+    /// expiration deadline must debit the same number of simulation ticks.
+    pub fn ylva_mine_hit_ticks(&self, owner: u32) -> u64 {
+        let rank = self.entities.gameplay_index(owner).map_or(1, |i| {
+            self.entities.ability_ranks(i)[crate::AbilitySlot::C.idx()].max(1)
+        });
+        seconds_to_ticks(ValueSpec::var3("TrapDurationLostPerHit", [20.; 3]).resolve(
+            self.abilities.hero_kits.as_ref(),
+            halcyon_data::EntityTemplate::Ylva.as_raw(),
+            super::MINE,
+            rank,
+            EvalInputs::default(),
+        ))
+    }
+
     pub fn skye_locks_mine(&self, index: usize, mine: u32) -> bool {
         self.entities
             .hero_kit(index)
@@ -33,7 +46,7 @@ impl Room<'_> {
             || self.has_scout_cam_sight(team, point)
     }
 
-    fn mine_target(&self, i: usize, id: u32, committed: bool) -> Option<(Entity, Position)> {
+    fn mine_target(&self, i: usize, id: u32, committed: bool) -> Option<(Entity, Position, u32)> {
         let hero = &self.entities[i];
         if !self.is_aral_lane() || hero.kind != Kind::Hero {
             return None;
@@ -55,12 +68,12 @@ impl Room<'_> {
                 };
                 (committed
                     || self.sees_ylva_mine(hero.team, effect.team, effect.position, armed_at))
-                .then_some((handle, effect.position))
+                .then_some((handle, effect.position, effect.owner_id))
             })
     }
 
     pub(crate) fn attackable_ylva_mine(&self, i: usize, id: u32) -> Option<Position> {
-        self.mine_target(i, id, false).map(|(_, point)| point)
+        self.mine_target(i, id, false).map(|(_, point, _)| point)
     }
 
     pub(crate) fn advance_ylva_mine_attack(
@@ -73,7 +86,7 @@ impl Room<'_> {
         // still kills the mine, even though team 1 lacks true sight.
         let clock = self.entities.combat_clock(i);
         let committed = clock.winding.is_some_and(|(_, target)| target == id);
-        let Some((handle, point)) = self.mine_target(i, id, committed) else {
+        let Some((handle, point, owner)) = self.mine_target(i, id, committed) else {
             return false;
         };
         let distance = self.entities.position(i).dist(point);
@@ -110,6 +123,7 @@ impl Room<'_> {
         clock.winding = None;
         clock.next_attack = next;
         let tick = self.tick;
+        let lost = self.ylva_mine_hit_ticks(owner);
         let mut effect = self
             .entities
             .ecs
@@ -118,7 +132,7 @@ impl Room<'_> {
         let KitEffectKind::TrapZone { end_tick, .. } = &mut effect.kind else {
             unreachable!("only a live mine can be attacked")
         };
-        let until = end_tick.saturating_sub(HIT_TICKS);
+        let until = end_tick.saturating_sub(lost);
         *end_tick = until;
         let killed = until <= tick;
         if killed {

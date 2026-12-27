@@ -1611,6 +1611,7 @@ fn krul_c_cast(
         .with_impact(crate::heroes::engine::ProjectileImpact::KrulHellrazor {
             base_damage: dmg,
             base_stun: stun,
+            slow_magnitude: ctx.var3("Ability__Krul__C", rank, "Slow Magnitude", [0.45; 3]),
             slow_duration: slow_dur,
             apply_stacks,
             traveled: 0.0,
@@ -1656,12 +1657,21 @@ fn leo_on_ability_cast(
     ctx.add_mark(ctx.caster, marks::LEO_PERK_SPEED, 1, 1, 3.0);
 }
 
-fn leo_consume_empowered(ctx: &mut HeroKitContext<'_, '_>) -> bool {
-    if ctx.talent_special() == TalentSpecial::LeoUltEmpowersBoth {
+// Both empowered attacks use Lion's Might's rank, not the follow-up's.
+fn leo_consume_empowered(ctx: &mut HeroKitContext<'_, '_>) -> Option<(f32, f32)> {
+    let empowered = if ctx.talent_special() == TalentSpecial::LeoUltEmpowersBoth {
         ctx.mark_stacks(ctx.caster, marks::LEO_EMPOWERED) > 0
     } else {
         ctx.consume_mark(ctx.caster, marks::LEO_EMPOWERED) > 0
-    }
+    };
+    empowered.then(|| {
+        let rank = ctx.room.entities.ability_ranks(ctx.caster)[AbilitySlot::C.idx()].max(1);
+        let v = ctx.vars("Ability__Leo__C", rank);
+        (
+            1. + v.var3("EMPOWERED_BOOST", [0.1, 0.15, 0.2]),
+            v.var3("A_BLEED_DURATION", [3.; 3]),
+        )
+    })
 }
 
 fn leo_a_cast(
@@ -1678,18 +1688,18 @@ fn leo_a_cast(
         [80.0, 160.0, 240.0, 320.0, 480.0],
         2.8,
     ) * ctx.talent_dmg_mult(slot)
-        * if emp { 1.2 } else { 1.0 };
+        * emp.map_or(1., |(scale, _)| scale);
     let aim = ctx.resolve_target_pos(target, 3.8);
     for j in ctx.enemies_in_radius(aim, 2.8, false) {
         ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, false);
-        if emp {
+        if let Some((_, bleed)) = emp {
             Repeating::damage(
                 slot,
                 dmg * 0.15,
                 Damage::new(DamageSchool::Weapon).non_hero(0.7),
                 Tail::BeforeExpiry,
             )
-            .attach(ctx, j, 3.);
+            .attach(ctx, j, bleed);
         }
     }
     Ok(true)
@@ -1712,7 +1722,7 @@ fn leo_b_cast(
         (
             v.dmg_wp(0, [60.0, 100.0, 140.0, 180.0, 220.0], 2.0)
                 * d_mult
-                * if emp { 1.2 } else { 1.0 },
+                * emp.map_or(1., |(scale, _)| scale),
             v.var_scaled("SLOW_STRENGTH", [0.1; 5], 0.0, 0.003, 0.0, 0.0)
                 .min(0.75),
             v.var("SLOW_DURATION", [1.5, 1.5, 1.5, 1.5, 2.0]),
@@ -1721,7 +1731,7 @@ fn leo_b_cast(
     let taunt = ctx.talent_special() == TalentSpecial::LeoCycloneTaunt;
     for j in ctx.enemies_in_radius(goal, 3.2, false) {
         ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, false);
-        if emp {
+        if emp.is_some() {
             ctx.apply_root(j, slow_dur);
         } else {
             ctx.apply_slow(j, slow, slow_dur);
@@ -2809,7 +2819,7 @@ pub(super) static RONA: HeroKitSpec = HeroKitSpec::new(
         .with_startup(ValueSpec::constant(0.1))
         .with_exec(rona_b_cast),
     slot(T::Rona, S::C, CastTargeting::InstantSelf)
-        .with_gate(CastGate::RequiresMinimumResource(50))
+        .with_gate(CastGate::RequiresMinimumResource("Minimum_Rage_Needed", 50))
         .with_startup(ValueSpec::constant(0.1))
         .with_range(ValueSpec::var3("DamageRadius", [1.9; 3]))
         .with_exec(rona_c_cast),

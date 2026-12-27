@@ -251,10 +251,11 @@ impl Room<'_> {
         i: usize,
         slot: AbilitySlot,
         target: CastTarget,
-        gate: CastGate,
+        values: &CastValues<'_>,
     ) -> Result<Option<u32>, &'static str> {
         let e = &self.entities[i];
         let kit = self.entities.hero_kit(i);
+        let gate = values.ability.gate;
         match gate {
             CastGate::None => {}
             CastGate::RequiresFullResource => {
@@ -262,8 +263,9 @@ impl Room<'_> {
                     return Err("insufficient resource");
                 }
             }
-            CastGate::RequiresMinimumResource(minimum) => {
-                if self.kit_resource_value(i) < f32::from(minimum) {
+            CastGate::RequiresMinimumResource(name, fallback) => {
+                let minimum = values.eval(ValueSpec::var(name, [f32::from(fallback); 5]));
+                if self.kit_resource_value(i) < minimum {
                     return Err("insufficient resource");
                 }
             }
@@ -319,9 +321,14 @@ impl Room<'_> {
             }
             CastGate::RequiresNotRecentlyDamaged => {
                 let last_dmg = kit.map_or(0, |k| k.last_damaged_tick);
-                let lock_ticks = (seconds_to_ticks(3.5))
-                    .saturating_sub(((e.item_stats.bonus_weapon * 0.015) * TICK_HZ as f32) as u64);
-                if last_dmg > 0 && self.tick < last_dmg + lock_ticks {
+                // Active Camo scales the damage lock with bonus weapon
+                // power. Ignore a short lock entirely, before tick rounding.
+                let mut camo = *values;
+                camo.inputs.wp = values.inputs.bonus_wp;
+                let lock = camo.eval(ValueSpec::var_wp("DisableOnTakeDamage", [2.5; 5], -0.01));
+                let minimum = camo.eval(ValueSpec::var("IgnoreDisablesLessThan", [0.5; 5]));
+                if last_dmg > 0 && lock >= minimum && self.tick < last_dmg + seconds_to_ticks(lock)
+                {
                     return Err("recently damaged");
                 }
             }
@@ -411,12 +418,12 @@ impl Room<'_> {
             }
         };
 
-        let marked_target = self.check_gate(i, slot, target, ab.gate)?;
+        let values = self.cast_values(i, ab, eval_rank, &self.kit_bonus_stats(i));
+        let marked_target = self.check_gate(i, slot, target, &values)?;
         if let Some(check_target) = ab.check_target {
             check_target(self, i, target)?;
         }
 
-        let values = self.cast_values(i, ab, eval_rank, &self.kit_bonus_stats(i));
         let inputs = values.inputs;
 
         let mut cost = if is_recast || check.prepaid() {

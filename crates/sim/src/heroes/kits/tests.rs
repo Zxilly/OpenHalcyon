@@ -10359,10 +10359,12 @@ mod hydrated_casts {
         TAKA, TONY, YATES,
     };
     use super::super::{GLAIVE, INARA, RINGO};
+    use super::super::{GWEN, LANCEBALL_LANCE};
     use super::*;
     use crate::heroes::engine::BuffStatKind;
     use crate::heroes::engine::{HomingImpact, LanceLanding, ProjectileImpact};
     use crate::heroes::engine::{KitEffect, KitEffectKind};
+    use crate::heroes::talents::TalentSpecial;
     use AbilitySlot::{A, B, C};
 
     // Change only rank two in the loaded data. All other ranks must
@@ -10435,6 +10437,247 @@ mod hydrated_casts {
     }
 
     const EAST: Position = Position { x: 32., y: 0. };
+
+    #[test]
+    fn lanceball_thrust_locks_until_loaded_arrival() {
+        dash(&LANCEBALL_LANCE, A, ("TRAVEL_TIME", 0.7, 0.5));
+    }
+
+    #[test]
+    fn lanceball_sweep_uses_its_own_knockback_speed() {
+        displacement(&LANCEBALL_LANCE, B, "KNOCKBACK_SPEED", 28.);
+    }
+
+    #[test]
+    fn lanceball_roll_locks_until_loaded_arrival() {
+        dash(&LANCEBALL_LANCE, C, ("TRAVEL_TIME", 0.6, 0.5));
+    }
+
+    #[test]
+    fn skedaddle_resumes_the_ranked_passive_after_the_damage_lock() {
+        let (mut w, ..) = matchup(
+            &GWEN,
+            B,
+            &[
+                ("Passive Speed Boost", 0.6, 1.25),
+                ("No Travel Duration", 5., 1.),
+            ],
+        );
+        w.entities.hero_kit_or_insert(0).last_damaged_tick = 10;
+        let mut events = Vec::new();
+        for tick in [29, 30] {
+            w.tick = tick;
+            GWEN.perk.on_tick.unwrap()(&mut HeroKitContext::new(&mut w, &mut events, 0));
+            let speed = w
+                .entities
+                .hero_kit(0)
+                .unwrap()
+                .buffs
+                .iter()
+                .find(|b| b.stat == BuffStatKind::MoveSpeedFlat);
+            assert_eq!(speed.map(|b| b.amount), (tick == 30).then_some(1.25));
+        }
+    }
+
+    #[test]
+    fn guard_rejects_a_hit_outside_the_loaded_half_angle() {
+        let (mut w, _, enemy) = matchup(&LANCE, B, &[("Guard Arc Degrees", 120., 60.)]);
+        let mut events = Vec::new();
+        super::super::lance::raise_guard(
+            &mut HeroKitContext::new(&mut w, &mut events, 0),
+            1.,
+            0.,
+            2.,
+        );
+        assert!(w.lance_guard_multiplier(0, enemy, &mut events) < 1.);
+        let victim = w.entities.gameplay_index(enemy).unwrap();
+        w.entities.set_position(victim, Position { x: 26., y: 2. });
+        assert_eq!(w.lance_guard_multiplier(0, enemy, &mut events), 1.);
+    }
+
+    #[test]
+    fn red_mist_checks_minimum_rage_without_spending_the_threshold() {
+        let (mut w, ..) = matchup(&RONA, C, &[("Minimum_Rage_Needed", 50., 65.)]);
+        w.set_kit_resource(0, 64., 0., &mut Vec::new());
+        assert!(matches!(
+            w.kit_castable(0, C, CastTarget::SelfCast),
+            Err("insufficient resource")
+        ));
+        w.set_kit_resource(0, 65., 0., &mut Vec::new());
+        assert!(w.kit_castable(0, C, CastTarget::SelfCast).is_ok());
+        assert_eq!(w.kit_resource(1), 65.);
+    }
+
+    #[test]
+    fn law_of_the_claw_opens_the_loaded_bleed_window_before_the_first_basic() {
+        let (w, _, victim) = release(&FORTRESS, B, &[("BLEED_DURATION", 5., 1.25)]);
+        assert_eq!(
+            w.entities.hero_kit(victim).unwrap().marks[&marks::LAW_OF_THE_CLAW].until,
+            w.tick + 25
+        );
+    }
+
+    #[test]
+    fn hellrazor_snapshots_slow_strength_independently_of_travel() {
+        let (w, ..) = release_at(&KRUL, C, &[("Slow Magnitude", 0.45, 0.25)], Some(EAST));
+        assert!(w.entities.spells::<KitEffect>().any(|e| matches!(
+            e.kind,
+            KitEffectKind::Projectile {
+                impact: ProjectileImpact::KrulHellrazor {
+                    slow_magnitude: 0.25,
+                    slow_duration: 3.3,
+                    ..
+                },
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn active_camo_ignores_short_damage_locks_before_tick_rounding() {
+        let (mut w, ..) = matchup(
+            &KESTREL,
+            B,
+            &[
+                ("DisableOnTakeDamage", 2.5, 1.5),
+                ("IgnoreDisablesLessThan", 0.5, 1.),
+            ],
+        );
+        w.entities.hero_kit_or_insert(0).last_damaged_tick = 10;
+        w.entities[0].item_stats.bonus_weapon = 50.;
+        w.tick = 29;
+        assert!(matches!(
+            w.kit_castable(0, B, CastTarget::SelfCast),
+            Err("recently damaged")
+        ));
+        w.tick = 30;
+        assert!(w.kit_castable(0, B, CastTarget::SelfCast).is_ok());
+        w.tick = 11;
+        w.entities[0].item_stats.bonus_weapon = 51.;
+        assert!(w.kit_castable(0, B, CastTarget::SelfCast).is_ok());
+    }
+
+    #[test]
+    fn glimmershot_refunds_the_camouflage_rank_on_a_hero_hit() {
+        let (mut w, _, enemy) = matchup(&KESTREL, B, &[("CooldownRefundOnAttack", 1.5, 0.75)]);
+        w.entities.set_ability_ranks(0, [1, 2, 1]);
+        w.entities.cooldown_mut(0)[1] = 100;
+        let mut events = vec![];
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        KESTREL.a.custom_exec.unwrap()(&mut ctx, A, 1, CastTarget::Point(EAST)).unwrap();
+        assert!(step_ticks(&mut w, 4).iter().any(
+            |e| matches!(e, Event::Combat(CombatEvent::Damage { source: 1, target, .. }) if *target == enemy)
+        ));
+        assert_eq!(w.entities.cooldown(0)[1], 85);
+    }
+
+    fn empowered_leo(slot: AbilitySlot, boost: f32) -> (World, f32) {
+        let (mut w, _, enemy) = matchup(&LEO, C, &[("A_BLEED_DURATION", 3., 1.25)]);
+        change_curve(&mut w, &LEO, C, "EMPOWERED_BOOST", &[0.1, 0.15, 0.2], boost);
+        w.entities.set_ability_ranks(0, [1, 1, 2]);
+        let victim = w.entities.gameplay_index(enemy).unwrap();
+        let before = w.entities.hp(victim);
+        let mut events = vec![];
+        let aim = CastTarget::Point(w.entities.position(victim));
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        ctx.add_mark(0, marks::LEO_EMPOWERED, 1, 1, 6.);
+        let ab = if slot == A { &LEO.a } else { &LEO.b };
+        ab.custom_exec.unwrap()(&mut ctx, slot, 1, aim).unwrap();
+        let damage = before - w.entities.hp(victim);
+        (w, damage)
+    }
+
+    #[test]
+    fn crushing_strike_inherits_lions_might_bleed_and_boost() {
+        let (w, damage) = empowered_leo(A, 0.5);
+        assert!(damage > empowered_leo(A, 0.).1);
+        assert!(
+            w.entities.spells::<KitEffect>().any(
+                |e| matches!(e.kind, KitEffectKind::OverTime(dot) if dot.end() == w.tick + 25)
+            )
+        );
+    }
+
+    #[test]
+    fn jet_cyclone_inherits_lions_might_boost_without_bleed() {
+        let (w, damage) = empowered_leo(B, 0.5);
+        assert!(damage > empowered_leo(B, 0.).1);
+        assert!(
+            !w.entities
+                .spells::<KitEffect>()
+                .any(|e| matches!(e.kind, KitEffectKind::OverTime(_)))
+        );
+    }
+
+    #[test]
+    fn binding_mine_loses_the_owners_ranked_duration_on_a_basic_hit() {
+        let (loaded, ..) = matchup(&YLVA, C, &[("TrapDurationLostPerHit", 20., 7.)]);
+        let data = GameData::builtin();
+        let mut w = World::from_data(117, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.select_hero(0, "Ylva", data).unwrap();
+        w.select_hero(1, "Ringo", data).unwrap();
+        w.use_aral_lane().unwrap();
+        w.abilities = loaded.abilities.clone();
+        w.entities.set_ability_ranks(0, [1, 1, 2]);
+        w.entities.set_ability_ranks(1, [1, 1, 1]);
+        let center = Position { x: 0., y: 4. };
+        w.entities.set_position(0, center);
+        w.entities.set_position(1, Position { x: 1., ..center });
+        let mut events = vec![];
+        YLVA.c.custom_exec.unwrap()(
+            &mut HeroKitContext::new(&mut w, &mut events, 0),
+            C,
+            2,
+            CastTarget::Point(center),
+        )
+        .unwrap();
+        let mine = w
+            .entities
+            .spells::<KitEffect>()
+            .find_map(|e| e.child?.actor)
+            .unwrap();
+        w.entities.combat_clock_mut(1).winding = Some((w.tick, mine));
+        assert!(w.advance_ylva_mine_attack(1, mine, &mut events));
+        assert!(
+            w.entities
+                .spells::<KitEffect>()
+                .any(|e| matches!(e.kind, KitEffectKind::TrapZone { end_tick, .. }
+                    if end_tick == w.tick + 53 * crate::TICK_HZ && e.child.unwrap().until == end_tick))
+        );
+    }
+
+    #[test]
+    fn shattered_fang_inherits_the_mine_rank_at_departure() {
+        let (mut w, _, enemy) = matchup(
+            &YLVA,
+            C,
+            &[
+                ("TrapDuration", 60., 30.),
+                ("TrapTriggerRadius", 2.5, 1.5),
+                ("ExplosionRadius", 6., 4.),
+            ],
+        );
+        change_curve(&mut w, &YLVA, C, "RootDuration", &[1.6, 1.8, 2.], 1.25);
+        let talent = ALL_TALENTS
+            .iter()
+            .find(|t| t.special == TalentSpecial::YlvaDropMineOnB)
+            .unwrap();
+        w.entities.hero_kit_or_insert(0).talent = Some(ActiveTalentState {
+            id: talent.id.to_owned(),
+            level: NonZeroU8::new(1).unwrap(),
+        });
+        let mut events = vec![];
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        YLVA.b.custom_exec.unwrap()(&mut ctx, B, 1, CastTarget::Entity(enemy)).unwrap();
+        assert!(
+            w.entities
+                .spells::<KitEffect>()
+                .any(|e| matches!(e.kind, KitEffectKind::TrapZone {
+                    trigger_radius: 1.5, blast_radius: 4., root_ticks: 25, end_tick, reveals: true, ..
+                } if end_tick == w.tick + 600))
+        );
+    }
 
     #[test]
     fn anka_blink_takes_speed_from_the_dagger_rank() {

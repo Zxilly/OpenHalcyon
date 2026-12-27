@@ -1801,6 +1801,7 @@ impl KitEffect {
                             ProjectileImpact::KrulHellrazor {
                                 base_damage,
                                 base_stun,
+                                slow_magnitude,
                                 slow_duration,
                                 apply_stacks,
                                 traveled,
@@ -1814,7 +1815,7 @@ impl KitEffect {
                                     false,
                                 );
                                 ctx.apply_stun(j, base_stun * factor);
-                                ctx.apply_slow(j, 0.45, slow_duration);
+                                ctx.apply_slow(j, slow_magnitude, slow_duration);
                                 crate::heroes::kits::apply_weakness(&mut ctx, j, apply_stacks);
                             }
                             ProjectileImpact::BaptisteShade {
@@ -2043,7 +2044,16 @@ impl KitEffect {
                     for _ in 0..*arrows {
                         ctx.deal_damage(j, *impact_dmg, DamageSchool::Weapon, 0.0, true);
                         if ctx.room.entities[j].kind == Kind::Hero {
-                            ctx.reduce_slot_cd(AbilitySlot::B, 1.5);
+                            let rank = ctx.room.entities.ability_ranks(owner_idx)
+                                [AbilitySlot::B.idx()]
+                            .max(1);
+                            let refund = ctx.var(
+                                "Ability__Kestrel__B",
+                                rank,
+                                "CooldownRefundOnAttack",
+                                [1.5; 5],
+                            );
+                            ctx.reduce_slot_cd(AbilitySlot::B, refund);
                         }
                         ctx.deal_damage(j, *splash_dmg, DamageSchool::Crystal, 0.0, false);
                         for &sj in &targets {

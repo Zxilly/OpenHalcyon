@@ -325,7 +325,7 @@ pub(crate) enum CastGate {
     /// Any live recipient marked by this caster can be selected.
     RequiresSelectedMark(u8),
     RequiresFullResource,
-    RequiresMinimumResource(u8),
+    RequiresMinimumResource(&'static str, u8),
     RequiresRebootReady,
     RequiresNotRecentlyDamaged,
     RequiresMusicalChord3,
@@ -2594,6 +2594,7 @@ pub(crate) enum ProjectileImpact {
     KrulHellrazor {
         base_damage: f32,
         base_stun: f32,
+        slow_magnitude: f32,
         slow_duration: f32,
         apply_stacks: u8,
         traveled: f32,

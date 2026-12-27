@@ -249,16 +249,17 @@ impl Room<'_> {
             return 1.;
         };
         let (dx, dy) = unit_dir(origin, enemy);
-        // Ability__Lance__B Guard Arc Degrees = 120. Both sides include
-        // the 60-degree boundary.
-        if dx * facing.0 + dy * facing.1 < 0.5 {
-            return 1.;
-        }
         let turret = self.entities[src].kind == Kind::Tower;
         let source = self.entities[lance].id;
         let rank = self.entities.ability_ranks(lance)[1].max(1);
         let ctx = HeroKitContext::new(self, events, lance);
         let v = ctx.vars("Ability__Lance__B", rank);
+        // The guard includes both edges of the arc. Evaluate the cosine
+        // in f64 so the native 120 degree arc keeps its exact 0.5 threshold.
+        let arc = v.var("Guard Arc Degrees", [120.; 5]);
+        if dx * facing.0 + dy * facing.1 < (f64::from(arc).to_radians() * 0.5).cos() as f32 {
+            return 1.;
+        }
         let reduction = if active {
             v.var_cp("Active Damage Reduction", [0.6; 5], 0.0015)
                 .min(v.var("Active Damage Reduction Cap", [0.9; 5]))

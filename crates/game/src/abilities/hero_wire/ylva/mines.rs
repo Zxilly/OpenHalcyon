@@ -13,7 +13,6 @@ use halcyon_protocol::{
     VISIBILITY_BIT_STEALTH, VisibilityBody,
 };
 
-const HIT_HP: u64 = 20;
 const HIT_WORD: u16 = 5;
 
 pub(in super::super) fn visible(world: &World, child: &ActiveReconnectChild, team: u8) -> bool {
@@ -177,11 +176,12 @@ pub(in super::super) fn attacks(
         if let HeroAbilityEvent::YlvaMineHit { killed, .. } = *event {
             trap.last_attacker = Some(attacker);
             trap.killed = killed;
-            trap.health_until = trap.health_until.saturating_sub(HIT_HP * TICK_HZ);
+            let lost = world.ylva_mine_hit_ticks(child.owner_id);
+            trap.health_until = trap.health_until.saturating_sub(lost);
             let hit = Message::health_impact(
                 actor,
                 attacker,
-                -(HIT_HP as f32),
+                -(lost as f32 / TICK_HZ as f32),
                 HIT_WORD,
                 HealthImpactType::True.raw(),
                 0,
