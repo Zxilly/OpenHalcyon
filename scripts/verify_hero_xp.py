@@ -205,6 +205,17 @@ def check(events, *, aral):
                     or xp < 0
                 ):
                     raise ValueError(f"invalid XP declaration for actor {actor}")
+                # A seekable declaration exposes only the binary32 projection
+                # of a split payment. Keep its low bits across matching
+                # checkpoints. A new or changed baseline is authoritative.
+                prior_hero = heroes.get(actor)
+                if (
+                    template == VARYA_TEMPLATE
+                    and prior_hero is not None
+                    and prior_hero.level == level
+                    and f32(prior_hero.xp) == xp
+                ):
+                    xp = prior_hero.xp
                 heroes[actor] = Hero(template, int(level), xp)
                 if len(body) >= DEATH_STATE.size:
                     (state,) = DEATH_STATE.unpack_from(body)
@@ -272,9 +283,11 @@ def check(events, *, aral):
                     # Rounding after each fraction can put the running sum
                     # on the wrong side of a threshold (rise28 at 1027.1 s).
                     # Preserve the exact decoded deltas until a real award,
-                    # level or checkpoint updates the single-precision balance.
+                    # level or changed checkpoint updates the balance.
                     hero.xp += amount
                     continue
+                # c65272bb actor 1517 enters chunk 8 with 0x3f7ffe00:
+                # round the credit now, then subtract at the required 0434.
             elif pending and pending.expects_xp:
                 pending.payouts.append((actor, hero.level, amount))
                 result.fallen_awards += actor in fallen

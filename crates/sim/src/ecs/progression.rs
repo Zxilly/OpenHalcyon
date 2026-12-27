@@ -179,6 +179,10 @@ impl Room<'_> {
         let timed = (self.is_5v5_enabled() || matches!(self.layout, Layout::Aral { .. }))
             && reward != crate::RewardSource::Passive;
         if timed && reward == crate::RewardSource::PeriodicIncome {
+            if self.is_5v5_enabled() {
+                self.apply_levels_with_payment(i, xp, events);
+                return;
+            }
             if self.uses_aral_regen() {
                 // 02 #8088..91 pays energy at the old level after XP.
                 self.aral_energy_regen(i, 1, events);
@@ -400,6 +404,10 @@ impl Room<'_> {
     }
 
     pub(super) fn apply_earned_levels(&mut self, i: usize, events: &mut Vec<Event>) {
+        self.apply_levels_with_payment(i, 0., events);
+    }
+
+    fn apply_levels_with_payment(&mut self, i: usize, payment: f32, events: &mut Vec<Event>) {
         if self.entities[i].kind == Kind::Hero {
             let prog = self.entities.progression(i);
             let need = self
@@ -424,13 +432,18 @@ impl Room<'_> {
         let mut prog = view.progression();
         let old_level = prog.level;
         let native = layout.native_xp_required(prog.level).is_some();
+        // Rise c65272bb, actor 1517, chunks 7–8. Eligibility excludes the
+        // current payment, but 041D rounds before 0434 deducts the cost.
+        let mut eligible = prog.xp;
+        prog.xp += payment;
         while prog.level < 12 {
             let need = layout
                 .native_xp_required(prog.level)
                 .unwrap_or_else(|| 90. + 8. * f32::from(prog.level - 1));
-            if prog.xp < need {
+            if eligible < need {
                 break;
             }
+            eligible -= need;
             prog.xp -= need;
             prog.level += 1;
             prog.skill_points += 1;

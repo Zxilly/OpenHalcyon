@@ -22,6 +22,85 @@ UP = 0x0434, bytes.fromhex("000005e000000001000000000000")
 
 
 class HeroXpTests(unittest.TestCase):
+    def test_rise_varya_matching_checkpoint_preserves_fraction_until_next_pulse(self):
+        # +1219 Very Hard, 430.00 s. Reconstruct the low bits from 23
+        # wire pulses. Resetting the balance at the checkpoint would make
+        # the 433.90 s pulse eligible instead of the 434.00 s pulse.
+        def snapshot(word):
+            return 0x03F3, struct.pack(">I4xI282xf20xI", 413, 1508, 5, word)
+
+        pair = [
+            resource("000005e43e99999a060000000000"),
+            resource("000005e43d75c290080001000000"),
+        ]
+        up = 0x0434, bytes.fromhex("000005e400000001000000000000")
+        start = [(0x046F, RISE_SOLO_MODE), snapshot(0x430047AE), *(pair * 23)]
+        for checkpoint in ([], [snapshot(0x4301A8F6)]):
+            prefix = [*start, *checkpoint, *(pair * 40)]
+            result = check([*prefix, *pair, up], aral=False)
+            self.assertEqual((result.levels, result.payments), (1, 64))
+            with self.assertRaisesRegex(ValueError, "without eligible"):
+                check([*prefix, up], aral=False)
+            with self.assertRaisesRegex(ValueError, "missing payment-triggered"):
+                check([*prefix, *pair, *pair, up], aral=False)
+        # Even a one-ULP change establishes a new baseline.
+        changed = [*start, snapshot(0x4301A8F7), *(pair * 40)]
+        self.assertEqual(check([*changed, up], aral=False).levels, 1)
+        with self.assertRaisesRegex(ValueError, "missing payment-triggered"):
+            check(changed, aral=False)
+
+    def test_inara_1219_checks_the_exact_pulse_after_crossing_212(self):
+        # Easy actor 1502. With retail credit order, the 910 s word
+        # advances to exactly 209 at 920 s. The old carry is four ULP
+        # lower and would defer 0434 from 926 s to 927 s.
+        def snapshot(word):
+            return 0x03F3, struct.pack(">I4xI282xf20xI", 440, 1502, 10, word)
+
+        pair = [
+            resource("000005de40400000060000000000"),
+            resource("000005de3f19999a080001000000"),
+        ]
+        up = 0x0434, bytes.fromhex("000005de00000001000000000000")
+        start = [(0x046F, RISE_SOLO_MODE), snapshot(0x434AFFFC), *(pair * 10)]
+        for checkpoint in ([], [snapshot(0x43510000)]):
+            prefix = [*start, *checkpoint, *(pair * 5)]
+            self.assertEqual(check([*prefix, *pair, up], aral=False).levels, 1)
+            with self.assertRaisesRegex(ValueError, "without eligible"):
+                check([*prefix, up], aral=False)
+            with self.assertRaisesRegex(ValueError, "missing payment-triggered"):
+                check([*prefix, *pair, *pair, up], aral=False)
+        lower = [*start, snapshot(0x4350FFFC), *(pair * 6)]
+        with self.assertRaisesRegex(ValueError, "without eligible"):
+            check([*lower, up], aral=False)
+        self.assertEqual(check([*lower, *pair, up], aral=False).levels, 1)
+
+    def test_rise_rounds_the_credit_before_deducting_the_level_cost(self):
+        # c65272bb actor 1517, chunks 7–8. Ten passive credits, then
+        # 0434 leave 0x3f7ffe00. Two more payments and a synthetic award
+        # distinguish that carry from subtract-first at the next level.
+        pair = [
+            resource("000005ed40400000060000000000"),
+            resource("000005ed3f19999a080001000000"),
+        ]
+        up = 0x0434, bytes.fromhex("000005ed00000001000000000000")
+        start = [
+            (0x046F, RISE_SOLO_MODE),
+            (0x03F3, struct.pack(">I4xI282xf20xI", 397, 1517, 1, 0x427BFFFB)),
+            *(pair * 10),
+            up,
+        ]
+        snapshot = 0x03F3, struct.pack(">I4xI282xf20xI", 397, 1517, 2, 0x3F7FFE00)
+        for checkpoint in ([], [snapshot]):
+            prefix = [*start, *checkpoint, *pair, *pair]
+            award = resource("000005ed42a3999d080001000000")
+            larger = resource("000005ed42a3999e080001000000")
+            result = check([*prefix, award, *pair, *pair, up], aral=False)
+            self.assertEqual((result.levels, result.payments), (2, 14))
+            with self.assertRaisesRegex(ValueError, "without eligible"):
+                check([*prefix, award, *pair, up], aral=False)
+            with self.assertRaisesRegex(ValueError, "missing payment-triggered"):
+                check([*prefix, larger, *pair, *pair, up], aral=False)
+
     def test_aral_finishes_after_shatter_pay_xp_without_kill_credit(self):
         # Advance the two participants from the join level to the levels
         # observed at each 0430. The death and XP bodies are unmodified.

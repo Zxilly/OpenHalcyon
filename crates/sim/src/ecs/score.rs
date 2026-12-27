@@ -228,6 +228,9 @@ pub struct PlayerScore {
     /// Fractional XP already spent on a level before the next whole second.
     #[serde(skip)]
     spent_pulse_xp: f32,
+    /// Rise level cost paid by pulses before the regular ledger was eligible.
+    #[serde(skip)]
+    prepaid_level_xp: f32,
     /// Varya's 041D stream can straddle a level by less than a single f32
     /// unit. Preserve the decoded fractions until a bounty or level.
     #[serde(skip)]
@@ -634,13 +637,25 @@ impl Room<'_> {
             self.apply_earned_levels(i, events);
             for paid in level..self.entities.level(i) {
                 let threshold = self.native_xp_required(paid).expect("native XP");
+                if self.is_5v5_enabled() {
+                    self.state.scores[i].prepaid_level_xp += threshold;
+                }
                 balance = f64::from((balance - f64::from(threshold)) as f32);
             }
         }
         self.state.scores[i].pulse_balance = Some(balance);
         if self.tick.is_multiple_of(TICK_HZ) {
-            let remaining = rate.xp - std::mem::take(&mut self.state.scores[i].spent_pulse_xp);
-            let next_xp = self.entities.xp(i) + remaining;
+            // A borrowed fraction crosses the threshold this second. The
+            // regular ledger deducts the cost on the *following* payment.
+            // Round that credit against the balance before the early level.
+            let score = &mut self.state.scores[i];
+            let spent = std::mem::take(&mut score.spent_pulse_xp);
+            let next_xp = if spent != 0. {
+                self.entities.xp(i) + (rate.xp - spent)
+            } else {
+                let cost = std::mem::take(&mut score.prepaid_level_xp);
+                (self.entities.xp(i) + cost + rate.xp) - cost
+            };
             self.entities.set_xp_accounted(
                 i,
                 next_xp,
