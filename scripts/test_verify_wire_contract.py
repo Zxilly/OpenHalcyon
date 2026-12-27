@@ -3779,6 +3779,67 @@ class TurretBarrierTests(unittest.TestCase):
             self.assertEqual(result["checks"]["turret_damage_ramps_on_heroes"]["pass"],
                              change in ("", "barrage"), change)
 
+    def test_fold_tracer_and_base_turret_share_one_debit_before_switching_to_grace(self):
+        # d0f36fff #87910/87982/88017/88018. Independent wire values:
+        # 120.43356 from HF_BaseTurret + 33.21365 from Kinetic, then
+        # Grace takes 1.625x, 2.25x, 2.25x (ff8a37e1 #83706/84116/86328).
+        for change in ("", "map", "tower", "windup", "release", "pid", "target", "reset",
+                       "joule", "armor", "pierce", "caster", "profile", "operand", "slot",
+                       "arrival", "late", "duplicate", "loss", "expiry", "balance", "power",
+                       "prior hit", "prior pid", "prior launch", "guard", "first", "second", "third"):
+            tower = bytearray(120)
+            struct.pack_into(">III", tower, 0, 371 if change == "tower" else 369, 0, 2102)
+            tower[116] = 32
+            joule = bytearray(hero(245 if change == "joule" else 253, 1502, 1, 19))
+            grace = bytearray(hero(406, 1506, 1, 17))
+            kinetic = bytearray(hero(245 if change == "caster" else 420, 1505, 2, 22))
+            for body in (joule, grace, kinetic):
+                struct.pack_into(">f", body, 294, 10.)
+            struct.pack_into(">ff", joule, 190, 94.1, 55. + (change == "armor"))
+            struct.pack_into(">ff", grace, 190, 88.190033, 143.181824)
+            struct.pack_into(">f", grace, 158, 54.545456 + (change == "power"))
+            struct.pack_into(">I", grace, 566, 5)
+            struct.pack_into(">f", kinetic, 242, 0. if change == "pierce" else .1)
+            tracer = struct.pack(">IIIH3B", 6385, 0x52913acf + (change == "profile"), 0,
+                                 143 + (change == "operand"), 22, 22, 17 if change == "slot" else 19)
+            arrival = struct.pack(">IfffB", 6385 + (change == "arrival"), 49.9157, .5, 4.91, 1)
+            loss = -153.647217 + (change == "loss")
+            rows = [(880., 0x3f2, tower), (880., 0x3f3, joule), (880., 0x3f3, grace),
+                    (880., 0x3f3, kinetic),
+                    (884.9, 0x40d, struct.pack(">I", 6380) + tracer[4:]),
+                    (885.45, 0x40d, tracer),
+                    (885.55, 0x41e, struct.pack(">IIfHB7x", 1502, 1505, -24.910236 + (change == "prior hit"), 5, 0)),
+                    (885.55, 0x410, struct.pack(">I", 6380 + (change == "prior pid")) + arrival[4:]),
+                    (885.75, *self.shield(100. if change == "expiry" else 351., 1502)),
+                    (886.45, 0x41d, struct.pack(">IfBBB", 1502, loss, 4, int(change == "balance"), 1)),
+                    (886.5 if change == "late" else 886.45, 0x410, arrival),
+                    (886.5, 0x41d, struct.pack(">IfBBB", 1502, -167.1586, 4, 0, 1))]
+            for j in range(4):
+                t = 886.25 + j
+                if j or change != "windup":
+                    rows.append((t-.3, 0x415, struct.pack(">IIB", 2102, 1506 if j else 1502, 0)))
+                if j or change != "release":
+                    rows.append((t, *self.shot(6388 if change == "pid" else 6388+j,
+                                               17 if j or change == "target" else 19)))
+            if change == "prior launch":
+                rows = [r for r in rows if r[0] != 884.9]
+            if change == "reset":
+                rows.append((886.7, 0x415, struct.pack(">IIB", 2102, 3001, 0)))
+            if change == "duplicate":
+                rows.append((886.45, 0x410, arrival))
+            if change == "guard":
+                rows.append((888., 0x43e, AralWireTests.grant(1506, 1506, 923, 3., 455)))
+            for t, value, label in [(887.45, 131.334183, "first"), (888.55, 181.847336, "second"),
+                                    (889.95, 181.847336, "third")]:
+                rows.append((t, *self.hit(value + (change == label))))
+            data = b"".join(frame(*r) for r in sorted(rows, key=lambda r: r[0]))
+            source = "manifest:5v5_bots_solo" if change == "map" else "manifest:standard_bots_solo"
+            result = replay_chunks(data, source=source)
+            self.assertEqual(result["checks"]["turret_damage_ramps_on_heroes"]["pass"], not change, change)
+            if not change:
+                entry, = result["metrics"]["combat"]["turret_fresh_bursts"]
+                self.assertEqual((entry["shielded_opener"], entry["ratio"]), (80.821, 2.25))
+
     def test_fold_plating_requires_absorbed_opener_two_ramped_hits_and_death(self):
         # Fold +787 d0f36fff 309.30..313.15. HF_OuterTurret has 200 weapon,
         # and retail ff8a37e1 #83706/84116/86328 give the three multipliers.

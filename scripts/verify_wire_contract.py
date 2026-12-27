@@ -277,7 +277,14 @@ TALENT_BONUS_DEFENSE = 2
 INTERVENTION_GUARD_BITS = 0x3F33  # binary16 1.8 s
 INTERVENTION_RELEASE_TICKS = 35
 GRACE_PASSIVE_REDUCTION = 0.08
+GRACE_PASSIVE_CP, GRACE_PASSIVE_CAP = .0005, .2  # Ability__Grace__A PASSIVE_DR
 GRACE_GUARD_REDUCTION = 0.4
+KINETIC_TEMPLATE = 420
+KINETIC_TRACER_PROFILE, KINETIC_TRACER = 0x52913ACF, 143
+TRACER_MAX_STACKS, TRACER_DAMAGE_PER_STACK = 4, 18.
+JOULE_REAR_SIDE = .75
+HERO_ARMOR_PIERCE_OFFSET = 238
+CRYSTAL_POWER, ARMOR_PIERCE = 5, 9
 CATHERINE_STORMGUARD = 373
 STORMGUARD_THRESHOLD = .075  # Ability__Catherine__B Base_Health_Threshold
 HERO_BASE_HP_OFFSET = 46
@@ -1249,7 +1256,7 @@ class TurretEvidence:
         # Joule's directional Heavy Plating can change between shots. Require
         # the sim's exact rear-side multiplier on both nonlethal hits. Never
         # derive a multiplier from the suspect ratio or scale up the peak.
-        plated = loss * .75
+        plated = loss * JOULE_REAR_SIDE
         for i, ((fired, _, _), (t, damage)) in enumerate(zip(chain[1:], burst)):
             if (not 0 < t - fired <= 1. or (i < 2 and t >= chain[i + 2][0])
                     or (tower, hero, t) not in self.weapon_impacts
@@ -1262,12 +1269,9 @@ class TurretEvidence:
             return None
         return AbsorbedTurretShot(hero, loss, already_capped=False)
 
-    def armored_switch(self, tower, hero, burst, shots, hits, resets, barriers):
-        """Prove a blocked base-turret opener and all three hits on Grumpjaw."""
-        # HF_BaseTurret weapon = 300 (units_full), Item_MetalJacket passive
-        # at +808 = 15% (items_full), Kindred 841 Living Armor. Require
-        # the full five-stack multiplier on every hit, never infer it from
-        # the observed ratio. ff8a37e1 #83706/84116/86328 give the ramp.
+    @staticmethod
+    def base_switch_chain(hero, burst, shots, hits, resets):
+        """Four consecutive one-second launches, switching after the first."""
         if len(burst) != 3:
             return None
         start, end = burst[0][0], burst[-1][0]
@@ -1284,6 +1288,18 @@ class TurretEvidence:
                 or any(fired <= t <= end for t in resets)
                 or any(fired <= t < start for t, _, _ in hits)):
             return None
+        return chain
+
+    def armored_switch(self, tower, hero, burst, shots, hits, resets, barriers):
+        """Prove a blocked base-turret opener and all three hits on Grumpjaw."""
+        # HF_BaseTurret weapon = 300 (units_full), Item_MetalJacket passive
+        # at +808 = 15% (items_full), Kindred 841 Living Armor. Require
+        # the full five-stack multiplier on every hit, never infer it from
+        # the observed ratio. ff8a37e1 #83706/84116/86328 give the ramp.
+        chain = self.base_switch_chain(hero, burst, shots, hits, resets)
+        if not chain:
+            return None
+        start = burst[0][0]
         for when, _ in burst:
             stamp = next((s[0] for s in reversed(self.armor[hero]) if s[0] <= when), None)
             if (not self.jacket[hero].get(stamp) or self.reduction(hero, when)
@@ -1295,7 +1311,104 @@ class TurretEvidence:
             return None
         return FOLD_BASE_WEAPON * retained * 100 / (100 + self.armor_at(hero, start))
 
-    def ramp_peak(self, tower, hero, burst, chain, hits, barriers, raw, opening, *, retained=1.):
+    def tracer_opener(self, window, heroes, hero, chain):
+        """Identify the extra projectile in a Fold base turret's first barrier debit."""
+        fired, _, other = chain[0]
+        if (other not in heroes or heroes[other]["template"] != JouleBeam.TEMPLATE
+                or heroes[other]["team"] != heroes[hero]["team"]):
+            return None
+        # d0f36fff #87982/88017/88018. Require a targeted Aemit release
+        # and its unique arrival immediately following a residual shield loss.
+        spawns, launches, arrivals = {}, {}, {}
+        for i, (_, t, op, body) in enumerate(window):
+            if op == OP_HERO_SPAWN and len(body) > HERO_SLOT_OFFSET and t <= fired:
+                spawns[aral_actor(body[HERO_ACTOR_OFFSET:])] = t, body
+            elif op == OP_FIRE_PROJ and zero_padded(body, 17):
+                pid, profile, value, operand, src, owner, dst = struct.unpack_from(">IIIH3B", body)
+                if (profile, value, operand, src, dst) == (
+                        KINETIC_TRACER_PROFILE, 0, KINETIC_TRACER, owner, heroes[other]["slot"]):
+                    if not pid or pid in launches or any(pid == p for _, p, _ in chain):
+                        return None
+                    launches[pid] = t, src
+            elif op == OP_DETONATE_PROJ and aral_actor(body) in launches:
+                pid = aral_actor(body)
+                if pid in arrivals or not zero_padded(body, 17) or body[16] != 1:
+                    return None
+                arrivals[pid] = i
+        contacts = [pid for pid, i in arrivals.items() if fired < window[i][1] < chain[1][0]]
+        if len(contacts) != 1 or hero not in spawns:
+            return None
+        pid, = contacts
+        launch, slot = launches[pid]
+        i = arrivals[pid]
+        ci, when, _, _ = window[i]
+        debit = window[i - 1][3]
+        armor = self.armor_at(other, when)
+        if (not 0 < when - launch <= 1. or simulation_tick(launch) is None or armor is None
+                or window[i - 1][:3] != (ci, when, OP_MOD_RES) or not zero_padded(debit, 11)
+                or aral_actor(debit) != other or debit[8:11] != bytes((RESOURCE_BARRIER, 0, 1))):
+            return None
+        sources = [a for a, h in heroes.items() if h["slot"] == slot and h["template"] == KINETIC_TEMPLATE
+                   and h["team"] != heroes[hero]["team"] and a in spawns]
+        if len(sources) != 1:
+            return None
+        source, = sources
+        stamp, caster = spawns[source]
+        start, grace = spawns[hero]
+        if (stamp > launch or not 1 <= struct.unpack_from(">I", grace, HERO_RANKS_OFFSET)[0] <= 5
+                or any(op == OP_MOD_ATTR and len(b) >= 13
+                       and ((t > stamp and aral_actor(b) == source and b[12] == ARMOR_PIERCE)
+                            or (t > start and aral_actor(b) == hero and b[12] == CRYSTAL_POWER))
+                       for _, t, op, b in window)):
+            return None
+        base, pierce, pct = struct.unpack_from(">3f", caster, HERO_ARMOR_PIERCE_OFFSET)
+        cp_base, cp, cp_pct = struct.unpack_from(">3f", grace, HERO_CRYSTAL_OFFSET - 4)
+        if base or pct or not 0 <= pierce <= 1 or cp_base or cp_pct or not 0 < cp < math.inf:
+            return None
+        # Tracer Shots (kinetic_on_basic_attack) spends the barrier before
+        # Heavy Plating. Predict the combined 041D independently of Grace.
+        tracer = TRACER_MAX_STACKS * TRACER_DAMAGE_PER_STACK * (100 + pierce * armor) / (100 + armor)
+        # Confirm full stacks independently on the preceding tracer:
+        # #87925/87927 report the plated HP hit and the matching detonation.
+        prior = [p for p, j in arrivals.items()
+                 if launches[p][1] == slot and stamp <= launches[p][0] < launch
+                 and 0 < window[j][1] - launches[p][0] <= 1. and window[j][1] < fired]
+        if not prior:
+            return None
+        j = arrivals[max(prior, key=launches.get)]
+        chunk, previous, _, _ = window[j]
+        plated = [-struct.unpack_from(">f", b, 8)[0] for c, t, op, b in window[:j]
+                  if (c, t, op) == (chunk, previous, OP_HEALTH_IMPACT) and zero_padded(b, 15)
+                  and struct.unpack_from(">II", b) == (other, source) and b[12:15] == b"\x00\x05\x00"]
+        if (self.armor_at(other, previous) != armor or len(plated) != 1
+                or not math.isclose(plated[0], tracer * JOULE_REAR_SIDE, abs_tol=.001)):
+            return None
+        loss = -struct.unpack_from(">f", debit, 4)[0]
+        if not math.isclose(loss, tracer + FOLD_BASE_WEAPON * 100 / (100 + armor), abs_tol=.001):
+            return None
+        return when, tracer, cp
+
+    def tracer_switch(self, rows, heroes, tower, hero, burst, shots, hits, resets, barriers):
+        """Prove the switch from a shared shield impact to three unshielded Grace hits."""
+        chain = self.base_switch_chain(hero, burst, shots, hits, resets)
+        if not chain or any(self.reduction(hero, t) != GRACE_PASSIVE_REDUCTION for t, _ in burst):
+            return None
+        window = [r for r in rows if chain[0][0] - REPLAY_CHUNK_SECONDS <= r[1] <= burst[-1][0]]
+        opener = self.tracer_opener(window, heroes, hero, chain)
+        if opener is None:
+            return None
+        when, tracer, cp = opener
+        # units_full HF_BaseTurret, abilities.json PASSIVE_DR. Retail
+        # ff8a37e1 #83706/84116/86328 fixes the multipliers before defenses.
+        bonus = min(cp * GRACE_PASSIVE_CP, GRACE_PASSIVE_CAP - GRACE_PASSIVE_REDUCTION)
+        if self.ramp_peak(tower, hero, burst, chain, hits, barriers, FOLD_BASE_WEAPON, 0.,
+                          tracer=(when, tracer), extra_reduction=bonus) is None:
+            return None
+        return FOLD_BASE_WEAPON * (1 - GRACE_PASSIVE_REDUCTION - bonus) * 100 / (
+            100 + self.armor_at(hero, burst[0][0]))
+
+    def ramp_peak(self, tower, hero, burst, chain, hits, barriers, raw, opening, *,
+                  retained=1., tracer=None, extra_reduction=0.):
         """Require one windup and exactly one measured contact for every launch."""
         end = burst[-1][0]
         windups = {}
@@ -1320,13 +1433,15 @@ class TurretEvidence:
                 # A fully absorbed shot has no 041E. Require a single
                 # numerical match between adjacent positive balances.
                 rows = barriers.get(target, ())
+                extra = tracer[1] if tracer is not None and i == 0 else 0.
                 matches = [
                     t for (prev, before), (t, after) in zip(rows, rows[1:])
                     if fired < t < following and t <= end and t - fired <= 1.0
                     and 0 < t - prev <= 1.0 and 0 < after < before
                     and simulation_tick(t) is not None
                     and (defense := self.armor_at(target, t)) is not None
-                    and math.isclose(before - after, incoming * 100 / (100 + defense), abs_tol=0.001)
+                    and (not extra or t == tracer[0])
+                    and math.isclose(before - after, incoming * 100 / (100 + defense) + extra, abs_tol=0.001)
                 ]
                 if len(matches) != 1:
                     return None
@@ -1340,7 +1455,7 @@ class TurretEvidence:
                 return None
             fraction = 1 - self.reduction(target, when)
             if target == hero:
-                fraction *= retained
+                fraction = (fraction - extra_reduction) * retained
             expected = incoming * 100 / (100 + defense) * fraction
             if not math.isclose(damage, expected, abs_tol=0.001):
                 return None
@@ -8801,10 +8916,12 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     first_d = armored_opener
             if (absorbed is None and source_kind == "manifest:standard_bots_solo"
                     and entity_tpl.get(turret_a) == FOLD_BASE_TURRET
-                    and entity_tpl.get(hero_a) == GRUMPJAW_TEMPLATE):
-                armored_opener = turret_evidence.armored_switch(
-                    turret_a, hero_a, b, shots, all_t_hits, resets, hero_barriers
-                )
+                    and entity_tpl.get(hero_a) in (GRUMPJAW_TEMPLATE, GRACE_TEMPLATE)):
+                args = turret_a, hero_a, b, shots, all_t_hits, resets, hero_barriers
+                if entity_tpl[hero_a] == GRACE_TEMPLATE:
+                    armored_opener = turret_evidence.tracer_switch(records, hero_meta, *args)
+                else:
+                    armored_opener = turret_evidence.armored_switch(*args)
                 if armored_opener is not None:
                     # Compare the capped shot to the shielded opener at
                     # the new target's defenses, keeping the burst in scope.
