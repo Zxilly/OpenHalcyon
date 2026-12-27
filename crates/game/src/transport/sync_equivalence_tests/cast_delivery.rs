@@ -856,5 +856,11 @@ delivery_routes!(
 #[path = "rank_delivery.rs"]
 mod rank_delivery;
 
+#[path = "native_releases.rs"]
+mod native_releases;
 #[path = "rank_contacts.rs"]
 mod rank_contacts;
+#[path = "seat_effects.rs"]
+mod seat_effects;
+#[path = "world_stacks.rs"]
+mod world_stacks;
