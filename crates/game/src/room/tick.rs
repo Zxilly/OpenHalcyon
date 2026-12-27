@@ -359,6 +359,7 @@ impl Room {
         aral::death::publish_approaches(self, &events);
         let after_purchases = self.publish_aral_items(&events);
         self.record_combat_metrics(&events);
+        discard_defeated_charge_indicators(&mut events);
         if legacy {
             // Cast plays can be sent immediately or deferred. In both
             // cases the client has yet to receive this tick's pushes.
@@ -499,9 +500,15 @@ impl Room {
         if legacy {
             aral::resume_visible_dashes(self, &mut seat_frames);
             anchor_suri_strike(&events, &mut seat_frames);
-            for (view, frame) in self.scene_views.iter().zip(&mut seat_frames) {
+            for (seat, (view, frame)) in self.scene_views.iter().zip(&mut seat_frames).enumerate() {
+                view.mirror.resume_lane_sprints(
+                    &self.world,
+                    &self.ability_wire,
+                    self.world.entities[seat].team,
+                    frame,
+                );
                 keep_dash_on_launch(&events, frame);
-                publish_small_ace_pulses(
+                publish_small_heals(
                     &events,
                     |id| view.mirror.get(id).is_some_and(|a| a.visible),
                     frame,
@@ -1425,10 +1432,41 @@ impl Room {
     }
 }
 
-/// Ace splits the missing HP at grant into ten one-second pulses. Unlike a
-/// continuous trickle, losing even a small pulse loses that part of the
-/// award permanently. Larger pulses already go through combat replication.
-fn publish_small_ace_pulses(
+/// A windup can finish on the very tick a lethal hit interrupts it. Death
+/// clears charge effects on the client before the impact batch publishes
+/// grants. A new indefinite indicator there would survive into the next life.
+/// Keep removals so an already witnessed windup still gets its normal end.
+fn discard_defeated_charge_indicators(events: &mut Vec<Event>) {
+    use halcyon_sim::SimBuffKind;
+    let mut defeated = Vec::new();
+    for event in events.iter() {
+        if let Event::Combat(CombatEvent::BuffApplied { buff, .. }) = event
+            && matches!(
+                buff.kind,
+                SimBuffKind::YlvaCharged | SimBuffKind::AmaelCharged
+            )
+            && buff.source == buff.target
+            && events.iter().any(|e| {
+                matches!(e,
+                Event::Lifecycle(LifecycleEvent::Death { id, .. }) if *id == buff.target)
+            })
+        {
+            defeated.push((buff.target, buff.instance));
+        }
+    }
+    if !defeated.is_empty() {
+        events.retain(|e| {
+            !matches!(e, Event::Combat(CombatEvent::BuffApplied { buff, .. })
+            if defeated.contains(&(buff.target, buff.instance)))
+        });
+    }
+}
+
+/// A clipped self-heal (e.g. Churnwalker's tether at full health) or an
+/// Ace pulse has no later tick to repay the fraction. Dropping it can make
+/// the client reach zero on a nonlethal hit and reject subsequent healing.
+/// Continuous regen and lifesteal have their own replication rules.
+fn publish_small_heals(
     events: &[Event],
     known: impl Fn(u32) -> bool,
     frame: &mut crate::replication::SeatTickFrame,
@@ -1439,9 +1477,12 @@ fn publish_small_ace_pulses(
         if let Event::Combat(CombatEvent::Heal {
             target,
             amount,
-            kind: halcyon_sim::HealKind::Ace,
+            source,
+            kind,
             ..
         }) = *event
+            && (kind == halcyon_sim::HealKind::Ace
+                || (kind == halcyon_sim::HealKind::Ability && source == target))
             && amount > 0.
             && amount < MIN_HP_RESOURCE_DELTA
             && known(target)
@@ -2387,7 +2428,41 @@ mod surrender_tail_tests {
     use uuid::Uuid;
 
     #[test]
-    fn aral_ace_keeps_fractional_pulses_only_for_visible_recipients() {
+    fn lethal_charge_tick_does_not_award_an_indefinite_indicator_after_death() {
+        use halcyon_sim::{ActiveSimBuff, SimBuffKind};
+        let grant = |actor, kind, instance| {
+            Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
+                buff: ActiveSimBuff {
+                    source: actor,
+                    target: actor,
+                    kind,
+                    instance,
+                    remaining_seconds: 4.8,
+                    stacks: 1,
+                },
+            })
+        };
+        for kind in [SimBuffKind::YlvaCharged, SimBuffKind::AmaelCharged] {
+            let mut events = vec![
+                grant(3, kind, 7620),
+                grant(4, kind, 7620),
+                grant(3, SimBuffKind::Barrier, 7621),
+                Event::Combat(CombatEvent::BuffRemoved {
+                    target: 3,
+                    instance: 7620,
+                    timed_out: false,
+                }),
+                Event::Lifecycle(LifecycleEvent::Death { id: 3, killer: 6 }),
+            ];
+            let expected = events[1..].to_vec();
+            discard_defeated_charge_indicators(&mut events);
+            assert_eq!(events, expected);
+        }
+    }
+
+    #[test]
+    fn aral_keeps_fractional_self_heals_and_ace_only_for_visible_recipients() {
         use halcyon_protocol::{ActorResource, ResourceChange};
         use halcyon_sim::HealKind;
         let heal = |target, kind, amount| {
@@ -2404,10 +2479,24 @@ mod surrender_tail_tests {
             heal(1, HealKind::Ace, 0.5),
             heal(2, HealKind::Ace, 0.25),
             heal(1, HealKind::PassiveRegen, 0.25),
+            heal(1, HealKind::Ability, 0.4501953),
+            heal(2, HealKind::Ability, 0.25),
+            heal(1, HealKind::Ability, 0.5),
+            heal(1, HealKind::Lifesteal, 0.25),
         ];
         let mut frame = crate::replication::SeatTickFrame::default();
-        publish_small_ace_pulses(&events, |id| id == 1, &mut frame);
-        assert_eq!(frame.phase4_impacts_health.len(), 1);
+        publish_small_heals(&events, |id| id == 1, &mut frame);
+        assert_eq!(frame.phase4_impacts_health.len(), 2);
+        let capped = ResourceChange::read(&frame.phase4_impacts_health[1]).unwrap();
+        assert_eq!(
+            (
+                capped.actor,
+                capped.resource(),
+                capped.set_mode,
+                capped.value
+            ),
+            (1500, ActorResource::Hp, 0, 0.4501953)
+        );
         let change = ResourceChange::read(&frame.phase4_impacts_health[0]).unwrap();
         assert_eq!(
             (

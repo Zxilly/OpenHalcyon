@@ -3157,6 +3157,69 @@ impl ClientActorMirror {
         }
     }
 
+    /// ARAL lane units reappear with a visibility row alone. A War Treads
+    /// cast while the recipient was hidden can still be active at that point,
+    /// and a subsequent cast will cancel the original instance.
+    pub(crate) fn resume_lane_sprints(
+        &self,
+        world: &World,
+        wire: &crate::abilities::AbilityWireState,
+        team: u8,
+        frame: &mut super::SeatTickFrame,
+    ) {
+        let mut resumed = Batch::new();
+        for message in &frame.phase1_declare_aoi {
+            if !message.is(Opcode::ModifyVisibility) {
+                continue;
+            }
+            let Ok(row) = VisibilityBody::read_body(&message.body) else {
+                continue;
+            };
+            if row.index != team + 1
+                || row.state == 0
+                || (row.masks[0] | row.masks[1]) & row.state != row.state
+            {
+                continue;
+            }
+            let Some(id) = row.actor.checked_sub(u32::from(wire_id(0))) else {
+                continue;
+            };
+            let Some(sent) = self.get(id).filter(|a| !a.is_hero && a.visible && !a.dead) else {
+                continue;
+            };
+            for mut buff in world.active_actor_buffs(id) {
+                if buff.kind != SimBuffKind::WarTreadsSpeed
+                    || buff.remaining_seconds <= 0.
+                    || !self.get(buff.source).is_some_and(|s| s.visible)
+                {
+                    continue;
+                }
+                wire.resume_instance(world.tick, &mut buff, BuffDefinition::ItemWarTreadsSpeed);
+                if sent
+                    .active_buffs
+                    .get(&buff.instance)
+                    .is_some_and(|&end| end > world.tick)
+                    || frame
+                        .phase1_declare_aoi
+                        .iter()
+                        .chain(&frame.phase2_movement)
+                        .chain(&frame.phase3_cast_launch)
+                        .chain(&frame.phase4_impacts_health)
+                        .chain(&frame.phase5_cleanup_clock)
+                        .chain(&resumed)
+                        .any(|m| {
+                            matches!(m.fields(), Ok(Fields::BuffApplication(b))
+                            if b.prefix.target == row.actor && b.prefix.instance == buff.instance)
+                        })
+                {
+                    continue;
+                }
+                encode_active_sim_buff(&buff, &mut resumed);
+            }
+        }
+        frame.phase1_declare_aoi.extend(resumed);
+    }
+
     /// Encodes `0x042B ModifyVisibility` row messages for a hero or mobile unit.
     pub(crate) fn visibility_rows_for_actor(
         actor_id: u32,
@@ -3398,9 +3461,18 @@ impl ClientActorMirror {
                         .is_some_and(|end| *end > tick)
                 }))
             .then_some(mirrored.predicted_pos);
+            // A pursuit may run out of path before the next target update
+            // without an explicit stop. The receiver then waits at the old
+            // waypoint while the simulation continues past it.
+            let stalled = mirrored.active_move.is_some_and(|path| {
+                path.target.is_some()
+                    && path.destination == mirrored.predicted_pos
+                    && path.destination != destination
+            });
             mirrored.pursuit_restart = (target.is_some()
-                && mirrored.active_move.is_none()
-                && mirrored.last_stop_tick.is_some_and(|stop| tick > stop + 1))
+                && (stalled
+                    || (mirrored.active_move.is_none()
+                        && mirrored.last_stop_tick.is_some_and(|stop| tick > stop + 1))))
             .then_some(tick);
             mirrored.active_move = Some(MirroredMove {
                 destination,
@@ -3993,7 +4065,7 @@ mod tests {
     }
 
     #[test]
-    fn aral_pursuit_restores_an_origin_only_after_a_stop() {
+    fn aral_pursuit_restores_an_origin_after_stopping_or_exhausting_the_path() {
         let mut mirror = ClientActorMirror::default();
         let spawn = HeroSpawnBody::new(242, 0, 1500, 4, 16);
         mirror.observe_declaration(&spawn.encode(), 0, true);
@@ -4006,6 +4078,13 @@ mod tests {
         assert_eq!(mirror.get(1).unwrap().pursuit_restart, None);
         mirror.try_emit_tracked_stop(1, pos, 15);
         mirror.record_move_issued(1, goal, None, 4., 20);
+        assert_eq!(mirror.get(1).unwrap().pursuit_restart, None);
+        mirror.record_move_issued(1, goal, Some(2), 4., 21);
+        mirror.record_move_issued(1, goal, Some(2), 4., 60);
+        assert_eq!(mirror.get(1).unwrap().pursuit_restart, None);
+        mirror.record_move_issued(1, pos, Some(2), 4., 61);
+        assert_eq!(mirror.get(1).unwrap().pursuit_restart, Some(61));
+        mirror.record_move_issued(1, goal, Some(2), 4., 64);
         assert_eq!(mirror.get(1).unwrap().pursuit_restart, None);
     }
 
@@ -4382,6 +4461,94 @@ mod tests {
             }
         }
         panic!("missing Blitz lane walk");
+    }
+
+    #[test]
+    fn aral_lane_reveal_resumes_only_a_missing_sprint_from_a_visible_source() {
+        use halcyon_sim::{BasicItem, Command, ItemTarget};
+        let mut world = World::from_data(7, 6, halcyon_data::GameData::builtin()).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        world.entities.set_gold(0, 5000);
+        let instance = world
+            .purchase(1, BasicItem::WarTreads)
+            .unwrap()
+            .granted
+            .instance;
+        let team = world.entities[0].team;
+        let mut lane = None;
+        for _ in 0..60 * TICK_HZ {
+            world.step();
+            lane = world
+                .entities
+                .iter_views()
+                .position(|e| e.kind == Kind::Minion && e.team == team);
+            if lane.is_some() {
+                break;
+            }
+        }
+        let minion = world.entities.view(lane.unwrap());
+        let id = minion.id;
+        let pos = minion.position();
+        let mut spawn = EntitySpawnBody::new(
+            u32::from(minion.type_id),
+            EntitySpawnBody::MINION_SKIN,
+            u32::from(wire_id(id)),
+            40,
+            team + 1,
+        );
+        spawn.hp = minion.hp();
+        spawn.max_hp = minion.max_hp();
+        world.entities.set_position(0, pos);
+        world
+            .command(
+                1,
+                Command::ActivateItem {
+                    instance,
+                    target: ItemTarget::SelfCast,
+                },
+            )
+            .unwrap();
+        world.step();
+        world.step();
+        let tick = world.tick;
+        let wire = crate::abilities::AbilityWireState::default();
+        let mut mirror = ClientActorMirror::default();
+        mirror.observe_declaration(&spawn.encode(), tick, true);
+        mirror.observe_declaration(
+            &HeroSpawnBody::new(242, 0, 1500, 4, 16).encode(),
+            tick,
+            false,
+        );
+        let mut frame = crate::replication::SeatTickFrame::default();
+        let reveal = Message::actor_visibility(u32::from(wire_id(id)), 2 - team, 1, [1, 0]);
+        frame.phase1_declare_aoi.push(reveal.clone());
+        mirror.resume_lane_sprints(&world, &wire, 1 - team, &mut frame);
+        assert_eq!(frame.phase1_declare_aoi.len(), 1);
+        mirror.set_visible(1, true, tick);
+        mirror.resume_lane_sprints(&world, &wire, team, &mut frame);
+        assert_eq!(frame.phase1_declare_aoi.len(), 1);
+        mirror.resume_lane_sprints(&world, &wire, 1 - team, &mut frame);
+        let grant = frame.phase1_declare_aoi.pop().unwrap();
+        let Fields::BuffApplication(b) = grant.fields().unwrap() else {
+            panic!("expected sprint")
+        };
+        assert_eq!(
+            b.prefix.definition,
+            BuffDefinition::ItemWarTreadsSpeed.as_raw()
+        );
+        assert_eq!(
+            (b.prefix.target, b.prefix.source),
+            (u32::from(wire_id(id)), 1500)
+        );
+        assert!(b.prefix.duration() > 0. && b.prefix.duration() < 3.);
+        frame.phase4_impacts_health.push(grant.clone());
+        mirror.resume_lane_sprints(&world, &wire, 1 - team, &mut frame);
+        assert_eq!(frame.phase1_declare_aoi.len(), 1);
+        frame.phase4_impacts_health.clear();
+        mirror.observe_sent(&grant, tick);
+        mirror.resume_lane_sprints(&world, &wire, 1 - team, &mut frame);
+        assert_eq!(frame.phase1_declare_aoi.len(), 1);
     }
 
     #[test]
