@@ -1342,6 +1342,7 @@ fn kensei_b_cast(
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Kensei__B", rank);
     let duration = v.var("FORT_HEALTH_GEN_DURATION", [4.; 5]);
+    let empower = v.var("ABIL_EMP_DURATION", [2.5; 5]);
     let aim = ctx.resolve_target_pos(target, v.var("RANGE", [3.5; 5]));
     let d_mult = ctx.talent_dmg_mult(slot);
     let (dmg, fort, decay_spd, decay_dur) = {
@@ -1366,7 +1367,7 @@ fn kensei_b_cast(
         decay_spd,
         decay_dur,
     );
-    ctx.add_mark(ctx.caster, marks::KENSHO_STANCE, 1, 1, decay_dur);
+    ctx.add_mark(ctx.caster, marks::KENSHO_STANCE, 1, 1, empower);
     if ctx.talent_special() == TalentSpecial::KenseiEmpoweredInvuln {
         let inv = ctx.talent_mod("DURATION").unwrap_or(1.1);
         ctx.set_untargetable(ctx.caster, inv);
@@ -1807,7 +1808,7 @@ fn ozo_b_bounce_hop(
         .unwrap_or_else(|| ctx.resolve_target_pos(target, 7.0));
     ctx.move_self_forced(dest, crate::ForcedMoveKind::Bounce, 16.0, 2.2);
     let mult = ctx.talent_dmg_mult(slot);
-    let (fort, fort_dur, dmg, rad, slow, fdmg, frad, spd, sdur) = {
+    let (fort, fort_dur, dmg, rad, slow, slow_dur, fdmg, frad, spd, sdur) = {
         let v = ctx.vars("Ability__Ozo__B", rank);
         (
             v.var_cp(
@@ -1819,6 +1820,7 @@ fn ozo_b_bounce_hop(
             v.var_cp("BounceDamage", [60.0, 120.0, 180.0, 240.0, 300.0], 0.7) * mult,
             v.var("BounceRadius", [2.0; 5]),
             v.var("IntermediateBounceSlow", [0.6; 5]),
+            v.var("SlowDuration", [1.; 5]),
             v.var_cp("FinalDamage", [80.0, 160.0, 240.0, 320.0, 400.0], 0.7) * mult,
             v.var("FinalRadius", [3.9; 5]),
             v.var("FinalBounceSpeedBoost", [3.0; 5]),
@@ -1831,7 +1833,7 @@ fn ozo_b_bounce_hop(
     if stage < 2 {
         for j in ctx.enemies_in_radius(dest, rad.max(2.0), false) {
             ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
-            ctx.apply_slow(j, slow, 1.0);
+            ctx.apply_slow(j, slow, slow_dur);
         }
         let target_id = tj.map_or(0, |j| ctx.room.entities[j].id);
         ctx.open_recast(AbilitySlot::B, stage + 1, target_id, 2.5);

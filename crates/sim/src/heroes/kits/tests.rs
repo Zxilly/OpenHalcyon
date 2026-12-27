@@ -10351,6 +10351,7 @@ fn check_grumpjaw_swallow(mut world: World, index: usize) {
 }
 
 mod hydrated_casts {
+    use super::super::{ADAGIO, HERO057, KOSHKA, OZO, SILVERNAIL};
     use super::super::{ALPHA, AMAEL, BLACKFEATHER, LORELAI, SAMUEL, SKAARF, VIOLA};
     use super::super::{
         CATHERINE, GRACE, GRUMPJAW, IDRIS, JOULE, KENSEI, KRUL, LANCE, LEO, PHINN, REZA, SHIN,
@@ -10417,6 +10418,128 @@ mod hydrated_casts {
     }
 
     const EAST: Position = Position { x: 32., y: 0. };
+
+    #[test]
+    fn gift_of_fire_healing_and_burn_keep_separate_deadlines() {
+        let (w, ..) = release(&ADAGIO, A, &[("HealDuration", 3., 1.25)]);
+        let ends: BTreeSet<_> = w
+            .entities
+            .spells::<KitEffect>()
+            .filter_map(|e| match e.kind {
+                KitEffectKind::OverTime(timer) => Some(timer.end() - w.tick),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, BTreeSet::from([25, 110]));
+    }
+
+    #[test]
+    fn guard_caps_the_loaded_crystal_scaled_reduction() {
+        let scaled = 0.25_f32 + 150. * 0.0015;
+        for (cap, expected) in [(0.4, 0.4), (0.75, scaled)] {
+            let (w, ..) = release(
+                &LANCE,
+                B,
+                &[
+                    ("Active Damage Reduction", 0.6, 0.25),
+                    ("Active Damage Reduction Cap", 0.9, cap),
+                ],
+            );
+            let guard = w
+                .entities
+                .hero_kit(0)
+                .unwrap()
+                .buffs
+                .iter()
+                .find(|b| b.stat == BuffStatKind::LanceGuard)
+                .unwrap();
+            assert_eq!(guard.amount, expected);
+        }
+    }
+
+    #[test]
+    fn cloud_uses_its_own_lifetime_and_pulse_frequency() {
+        let (w, ..) = release(
+            &HERO057,
+            C,
+            &[("CLOUD_DURATION", 5., 2.), ("Ticks_Per_Second", 2., 4.)],
+        );
+        assert!(w.entities.spells::<KitEffect>().any(|e| matches!(e.kind,
+            KitEffectKind::GroundZone { ticks_interval: 5, next_tick, end_tick, .. }
+            if next_tick == w.tick + 5 && end_tick == w.tick + 40)));
+        assert!(
+            w.entities
+                .hero_kit(0)
+                .unwrap()
+                .buffs
+                .iter()
+                .any(|b| b.stat == BuffStatKind::AttackSpeed && b.until == w.tick + 100)
+        );
+    }
+
+    #[test]
+    fn kensho_empowerment_expires_independently_of_decaying_speed() {
+        let (w, ..) = release(&KENSEI, B, &[("ABIL_EMP_DURATION", 2.5, 1.)]);
+        let kit = w.entities.hero_kit(0).unwrap();
+        assert_eq!(kit.marks[&marks::KENSHO_STANCE].until, w.tick + 20);
+        assert!(
+            kit.buffs
+                .iter()
+                .any(|b| b.stat == BuffStatKind::MoveSpeedFlat && b.until == w.tick + 50)
+        );
+    }
+
+    #[test]
+    fn acrobounce_uses_loaded_slow_on_the_first_hop() {
+        let (w, _, victim) = release(&OZO, B, &[("SlowDuration", 1., 1.25)]);
+        assert_eq!(w.entities.status(victim).generic_slow_until(), w.tick + 25);
+    }
+
+    #[test]
+    fn catnip_frenzy_tracks_at_the_loaded_range() {
+        let (w, ..) = release(&KOSHKA, C, &[("Range", 6., 4.)]);
+        assert!(
+            w.entities
+                .spells::<KitEffect>()
+                .any(|e| matches!(e.kind, KitEffectKind::ChannelBeam { range: 4., .. }))
+        );
+    }
+
+    #[test]
+    fn netherform_speed_can_end_before_fortification() {
+        let (w, ..) = release(&REZA, C, &[("DECAYING_SPEED_DURATION", 6., 2.)]);
+        let kit = w.entities.hero_kit(0).unwrap();
+        assert_eq!(kit.timers[1], w.tick + 120);
+        assert!(
+            kit.buffs
+                .iter()
+                .any(|b| b.stat == BuffStatKind::MoveSpeedFlat && b.until == w.tick + 40)
+        );
+    }
+
+    #[test]
+    fn tripwire_replaces_the_oldest_stake_at_the_loaded_limit() {
+        let (mut w, ..) = release_at(
+            &SILVERNAIL,
+            A,
+            &[("TRIPWIRE_MAX_ALLOWED", 3., 1.)],
+            Some(EAST),
+        );
+        let mut events = Vec::new();
+        let next = Position { x: 25., y: 1. };
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        assert!(
+            SILVERNAIL.a.custom_exec.unwrap()(&mut ctx, A, 2, CastTarget::Point(next)).unwrap()
+        );
+        let stakes: Vec<_> = w
+            .entities
+            .spells::<KitEffect>()
+            .filter_map(|e| {
+                matches!(e.kind, KitEffectKind::SegmentBarrier { .. }).then_some(e.position)
+            })
+            .collect();
+        assert_eq!(stakes, [next]);
+    }
 
     #[test]
     fn amael_super_kick_lands_at_loaded_range() {

@@ -1602,9 +1602,9 @@ fn koshka_c_cast(
     let tid = ctx.room.entities[tj].id;
     let total_dmg = ctx.dmg3_cp("Ability__Koshka__C", rank, 0, [350.0, 575.0, 800.0], 1.2)
         * ctx.talent_dmg_mult(slot);
-    let dur = ctx
-        .vars("Ability__Koshka__C", rank)
-        .var3("Stun_Duration", [2.2; 3]);
+    let v = ctx.vars("Ability__Koshka__C", rank);
+    let dur = v.var3("Stun_Duration", [2.2; 3]);
+    let range = v.var3("Range", [6.; 3]);
     if ctx.talent_special() == TalentSpecial::KoshkaUltAoEStun {
         let rad = ctx.talent_mod("RADIUS").unwrap_or(3.0);
         for ej in ctx.enemies_in_radius(dest, rad, true) {
@@ -1621,7 +1621,7 @@ fn koshka_c_cast(
             2,
             tid,
             (4, ctx.tick, ctx.tick + seconds_to_ticks(dur)),
-            (6.0, 1.5),
+            (range, 1.5),
             total_dmg / dur,
             DamageSchool::Crystal,
         )
@@ -1888,15 +1888,23 @@ fn reza_c_cast(
     let dmg = v.dmg3_cp(0, [200.0, 300.0, 400.0], 0.8) * ctx.talent_dmg_mult(slot);
     let fort = v.var_cp("FORTIFIED_HEALTH", [50.0, 100.0, 150.0, 150.0, 150.0], 1.5);
     let speed = v.var3("DECAYING_SPEED_AFTER_CAST", [1.; 3]);
+    let speed_duration = v.var3("DECAYING_SPEED_DURATION", [6.; 3]);
     let mut dur = v.var3("DURATION", [6.0; 3]);
+    let mut extra = 0.;
     if ctx.talent_special() == TalentSpecial::RezaUltAttackSpeedDuration {
-        dur += ctx.talent_mod("BONUS_DURATION").unwrap_or(2.0);
+        extra = ctx.talent_mod("BONUS_DURATION").unwrap_or(2.0);
+        dur += extra;
         if let Some(aspd) = ctx.talent_mod("PASSIVE_ATTACK_SPEED") {
             ctx.add_buff(ctx.caster, BuffStatKind::AttackSpeed, aspd, dur);
         }
     }
     ctx.grant_fortified(ctx.caster, fort, dur);
-    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, speed, dur);
+    ctx.add_buff(
+        ctx.caster,
+        BuffStatKind::MoveSpeedFlat,
+        speed,
+        speed_duration + extra,
+    );
     ctx.kit_or_insert().timers[1] = ctx.tick + seconds_to_ticks(dur);
     for j in ctx.enemies_in_radius(ctx.caster_pos(), rad, false) {
         let bonus = if ctx.consume_mark(j, marks::FIRESTARTER) > 0 {
@@ -2474,7 +2482,12 @@ fn silvernail_a_cast(
     let dmg = v.dmg_cp(0, [80.0, 120.0, 160.0, 200.0, 240.0], 1.2) * ctx.talent_dmg_mult(slot);
     let slow = v.var("TRIPWIRE_SLOW_STRENGTH", [0.4; 5]);
     let triangle = ctx.talent_special() == TalentSpecial::SilvernailTripwireTriangle;
-    let max_barriers = if triangle { 4 } else { 3 };
+    let max_barriers = if triangle {
+        4
+    } else {
+        v.var("TRIPWIRE_MAX_ALLOWED", [3.; 5])
+            .clamp(1., u8::MAX as f32) as usize
+    };
 
     let existing_handles = ctx.owned_effect_handles(|eff| {
         matches!(

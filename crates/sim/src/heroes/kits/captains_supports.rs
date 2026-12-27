@@ -41,7 +41,7 @@ fn adagio_a_cast(
     let heal_mult = ctx.talent_heal_mult(slot);
     let dmg_mult = ctx.talent_dmg_mult(slot);
     let bonus_hp = ctx.room.entities.bonus_hp(ctx.caster).max(0.0);
-    let (burst, hot_per_sec, burn_dur, burn_rad, burn_tick, slow, slow_dur) = {
+    let (burst, hot_per_sec, heal_dur, rate, burn_dur, burn_rad, burn_tick, slow, slow_dur) = {
         let v = ctx.vars("Ability__Adagio__A", rank);
         let hp_ratio = v.var("Burst_Heal_Health_Ratio", [0.09; 5]);
         (
@@ -49,6 +49,8 @@ fn adagio_a_cast(
                 + bonus_hp * hp_ratio)
                 * heal_mult,
             v.var_cp("HealPerSecond", [10.0, 20.0, 30.0, 40.0, 50.0], 0.1) * heal_mult,
+            v.var("HealDuration", [3.; 5]),
+            v.var("TicksPerSecond", [2.; 5]).max(1.),
             v.var("BurnDuration", [5.0, 5.5, 6.0, 6.5, 7.0]),
             v.var("BurnRadius", [5.0; 5]),
             v.dmg_cp(0, [5.0, 10.0, 15.0, 20.0, 30.0], 0.15) * dmg_mult,
@@ -58,9 +60,10 @@ fn adagio_a_cast(
     };
     ctx.heal_unit(tj, burst);
     let tpos = ctx.room.entities.position(tj);
-    Repeating::heal(slot, hot_per_sec * 0.5, Tail::BeforeExpiry)
-        .every(TICK_HZ / 2)
-        .attach(ctx, tj, 3.);
+    let interval = (TICK_HZ as f32 / rate).round().max(1.) as u64;
+    Repeating::heal(slot, hot_per_sec / rate, Tail::BeforeExpiry)
+        .every(interval)
+        .attach(ctx, tj, heal_dur);
     if ctx.talent_special() == TalentSpecial::AdagioGiftFortified {
         let fort_ratio = ctx.talent_mod("HEAL_TO_FORTIFIED_RATIO").unwrap_or(0.8);
         ctx.grant_fortified(tj, burst * fort_ratio, 3.0);
@@ -76,7 +79,7 @@ fn adagio_a_cast(
             Damage::new(DamageSchool::Crystal).non_hero(0.7),
             Tail::BeforeExpiry,
         )
-        .every(TICK_HZ / 2)
+        .every(interval)
         .attach(ctx, ej, burn_dur);
     }
     Ok(true)
@@ -1358,7 +1361,10 @@ fn lance_b_cast(
     if aral {
         super::lance::raise_guard(ctx, dx, dy, guard_time);
     } else {
-        let dr = (0.6 + ctx.eval_inputs().cp * 0.0015).min(0.9);
+        let guard = ctx.vars("Ability__Lance__B", rank);
+        let dr = guard
+            .var_cp("Active Damage Reduction", [0.6; 5], 0.0015)
+            .min(guard.var("Active Damage Reduction Cap", [0.9; 5]));
         ctx.add_buff(ctx.caster, BuffStatKind::LanceGuard, dr, guard_time);
     }
     if ctx.talent_special() == TalentSpecial::LanceWallGrantsAllyBarrier {
@@ -2636,10 +2642,13 @@ fn hero057_c_cast(
     rank: u8,
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let (dur, rad, dmg, aspd, ms) = {
+    let (dur, cloud_dur, interval, rad, dmg, aspd, ms) = {
         let v = ctx.vars("Ability__Hero057__C", rank);
+        let rate = v.var3("Ticks_Per_Second", [2.; 3]).max(1.);
         (
             v.var3("DURATION", [5.0; 3]),
+            v.var3("CLOUD_DURATION", [5.; 3]),
+            (TICK_HZ as f32 / rate).round().max(1.) as u64,
             v.var3("Radius", [4.0; 3]),
             v.var_cp("DAMAGE", [50.0, 100.0, 150.0, 150.0, 150.0], 0.3),
             v.var3("ATTACKSPEED", [0.3, 0.4, 0.5]),
@@ -2655,9 +2664,9 @@ fn hero057_c_cast(
         KitEffectKind::ground_zone(
             slot.idx() as u8,
             rad,
-            TICK_HZ / 2,
-            ctx.tick + TICK_HZ / 2,
-            ctx.tick + seconds_to_ticks(dur),
+            interval,
+            ctx.tick + interval,
+            ctx.tick + seconds_to_ticks(cloud_dur),
             dmg,
             DamageSchool::Crystal,
         )
