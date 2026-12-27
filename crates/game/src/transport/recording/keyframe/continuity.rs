@@ -160,7 +160,7 @@ async fn dead_idris_keeps_one_crystal_path_and_range_before_and_after_the_upgrad
     check(&reconnect, 3150647, true);
 }
 
-fn kill_lance(client: &mut Client) {
+fn kill_second_hero(client: &mut Client) {
     let tick = {
         let mut room = client.room.lock().unwrap();
         let events = room.world.apply_true_damage(2, 100_000.);
@@ -169,6 +169,69 @@ fn kill_lance(client: &mut Client) {
         room.world.tick
     };
     client.drain(tick);
+}
+
+#[tokio::test]
+async fn aral_seek_rebuilds_bonesaw_once_and_resumes_scene_travel_after_respawn() {
+    use halcyon_sim::BasicItem;
+    let (rooms, room) = aral_room_with_heroes(
+        SEED,
+        ["Caine", "Kinetic", "Celeste", "Ylva", "Amael", "Reim"],
+    );
+    let mut client = Client::from_room(KnownQueue::CasualAral, rooms, room);
+    let controllers = |batch: &[Message]| {
+        batch
+            .iter()
+            .filter_map(|m| {
+                let Fields::BuffApplication(b) = m.fields().ok()? else {
+                    return None;
+                };
+                let p = b.prefix;
+                (p.target == 1501 && matches!(p.definition, 273 | 264 | 330 | 332))
+                    .then_some((p.definition, p.instance))
+            })
+            .collect::<Vec<_>>()
+    };
+    let original = controllers(&client.history[0].1);
+    assert_eq!(original.len(), 1);
+    assert_eq!(original[0].0, 273);
+    kill_second_hero(&mut client);
+    // ff8a37e1 #67366, #69480..87, #73435: Alpha buys 482 while
+    // dead. Exercise the same recipe on Kinetic in the 8033dd36 roster.
+    let (tick, receipt, snapshot) = {
+        let mut room = client.room.lock().unwrap();
+        room.world.entities.set_gold(1, 50_000);
+        let purchase = room.world.purchase(2, BasicItem::Bonesaw).unwrap();
+        let mut receipt = Vec::new();
+        messages::append_purchase(&mut receipt, &room.world, &purchase, true);
+        let tick = room.world.tick;
+        (tick, receipt, Snapshot::capture(&room, 0, tick))
+    };
+    assert!(!snapshot.visible.contains(&1501));
+    let mut expected = controllers(&receipt);
+    assert_eq!(
+        expected.iter().map(|p| p.0).collect::<Vec<_>>(),
+        [264, 330, 332]
+    );
+    client.history.push((tick, receipt));
+    assert_eq!(
+        controllers(&snapshot.render_timeline(&client.history)),
+        expected
+    );
+
+    // 8033dd36 #837, #44203, #45338: Travel retains its opening
+    // handle across death. It is independent of the equipped items.
+    for _ in 0..30 * TICK_HZ {
+        if client.room.lock().unwrap().world.entities.hp(1) > 0. {
+            break;
+        }
+        client.step(&[]);
+    }
+    let room = client.room.lock().unwrap();
+    assert!(room.world.entities.hp(1) > 0.);
+    let frame = Snapshot::capture(&room, 0, room.world.tick).render_timeline(&client.history);
+    expected.extend(original);
+    assert_eq!(controllers(&frame), expected);
 }
 
 fn fogged_respawn() -> (Rooms, Client) {
@@ -191,7 +254,7 @@ fn fogged_respawn() -> (Rooms, Client) {
     }
     let mut client = Client::from_room(KnownQueue::CasualAral, rooms.clone(), room);
     client.step(&[]);
-    kill_lance(&mut client);
+    kill_second_hero(&mut client);
     leave_pad(&client);
     while client.history.last().unwrap().0 < 990 {
         client.step(&[]);
@@ -373,7 +436,7 @@ async fn aral_fogged_respawn_icon_ends_on_death_in_all_openings() {
     let (_socket, history) = watch_shop(&rooms, &client).await;
     leave_pad(&client);
     client.step(&[]);
-    kill_lance(&mut client);
+    kill_second_hero(&mut client);
     assert!(
         BuffDefinition::ShopCanShopIcon
             .native_flags()
