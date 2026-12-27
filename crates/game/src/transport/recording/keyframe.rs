@@ -1067,6 +1067,7 @@ impl ActiveBuff {
                 | BuffDefinition::AdagioArcaneFire
                 | BuffDefinition::AdagioAgentOfWrath
                 | BuffDefinition::BlackfeatherHeartThrob
+                | BuffDefinition::KrulSpectralSmiteDebuff
                 | BuffDefinition::ReimFrostSlow
         )
     }
@@ -1762,17 +1763,18 @@ impl Effects {
             // ARAL 01 #640..39768 and 02 #14390..27951: public
             // counters keep their original instance through fog and death.
             // A tower's 0447 likewise consumes its opening protection.
-            // ARAL 1107a107, chunk 62. Viola's shield can be refreshed
-            // while both heroes are hidden. Require the seat's original
-            // timed grant and both declarations, even for an allied shield.
-            let shield = buff.prefix.definition == BuffDefinition::ViolaAShield.as_raw()
-                && buff.end.is_some_and(|end| end > now)
+            // ARAL can refresh a witnessed shield or Heartthrob while
+            // either hero is masked. Both roster slots must already exist.
+            let roster_timer = matches!(
+                BuffDefinition::from_raw(buff.prefix.definition),
+                Some(BuffDefinition::ViolaAShield | BuffDefinition::BlackfeatherHeartThrob)
+            ) && buff.end.is_some_and(|end| end > now)
                 && roster_hp
                     .get(&buff.prefix.target)
                     .is_some_and(|&hp| hp > 0.)
                 && roster_hp.contains_key(&buff.prefix.source);
             let masked = roster_rule
-                || shield
+                || roster_timer
                 || dead_path
                 || (masked_blitz.contains(&buff.prefix.target)
                     && buff.prefix.target == buff.prefix.source
@@ -3043,6 +3045,95 @@ mod tests {
         spawn.actor += 1;
         effects.observe(TICK_HZ, &[spawn.encode()]);
         assert!(declared(&snap.render(&effects)).is_none());
+    }
+
+    #[test]
+    fn aral_heartthrob_seek_requires_a_living_recipient_and_declared_source() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+
+        let mut effects = Effects::default();
+        effects.observe(
+            4208,
+            &[apply_buff(
+                1503,
+                1500,
+                15168,
+                BuffDefinition::BlackfeatherHeartThrob,
+                11.,
+            )
+            .unwrap()],
+        );
+        let mut target = HeroSpawnBody::new(243, 0, 1503, 2, 17);
+        target.hp = 400.;
+        let source = HeroSpawnBody::new(244, 0, 1500, 1, 18).encode();
+        let seek = |tick, declarations: Batch| {
+            let mut batch = declarations;
+            let initial = batch.len();
+            effects.append(tick, &BTreeSet::new(), &mut batch);
+            batch.split_off(initial)
+        };
+        let grant = seek(4400, vec![target.encode(), source.clone()]);
+        assert_eq!(
+            grant,
+            [apply_buff(
+                1503,
+                1500,
+                15168,
+                BuffDefinition::BlackfeatherHeartThrob,
+                1.4
+            )
+            .unwrap()]
+        );
+        assert!(seek(4400, vec![target.encode()]).is_empty());
+        assert!(seek(4400, vec![source.clone()]).is_empty());
+        assert!(seek(4428, vec![target.encode(), source.clone()]).is_empty());
+        target.hp = 0.;
+        assert!(seek(4400, vec![target.encode(), source]).is_empty());
+    }
+
+    #[test]
+    fn fold_smite_seek_restores_the_renewed_timer_on_a_witnessed_unit() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use halcyon_protocol::BuffMutation;
+        let mut effects = Effects::default();
+        let grant = |duration| {
+            apply_buff(
+                5308,
+                1500,
+                18852,
+                BuffDefinition::KrulSpectralSmiteDebuff,
+                duration,
+            )
+            .unwrap()
+        };
+        effects.observe(18600, &[grant(4.)]);
+        for tick in [18668, 18738] {
+            effects.observe(
+                tick,
+                &[BuffMutation {
+                    target: 5308,
+                    instance: 18852,
+                    change: BuffChange::Duration(4.),
+                    padding: &[],
+                }
+                .to_message()
+                .unwrap()],
+            );
+        }
+        let recipient =
+            EntitySpawnBody::new(363, EntitySpawnBody::JUNGLE_MINION_SKIN, 5308, 42, 3).encode();
+        let seek = |tick, visible: BTreeSet<u32>, mut batch: Batch| {
+            let initial = batch.len();
+            effects.append(tick, &visible, &mut batch);
+            batch.split_off(initial)
+        };
+        assert_eq!(
+            seek(18800, BTreeSet::from([1500]), vec![recipient.clone()]),
+            [grant(0.9)]
+        );
+        assert!(seek(18800, BTreeSet::new(), vec![recipient.clone()]).is_empty());
+        assert!(seek(18800, BTreeSet::from([1500]), vec![]).is_empty());
+        assert!(seek(18818, BTreeSet::from([1500]), vec![recipient]).is_empty());
     }
 
     #[tokio::test]
