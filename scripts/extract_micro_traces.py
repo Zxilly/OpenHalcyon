@@ -5998,18 +5998,20 @@ SLICES = (
                   resource=STAMINA, grants=(820,), stationary_ticks=5),
     anchored_cast("aral_idris_chakram_cast_99129", ARAL, 99129, 1500, "Idris", 12, "teammate", 1, 5,
                   resource=STAMINA, grants=(820,), stationary_ticks=5),
-    # Wave 44 CX1 repros. Each start below spans five rows with walking_cast,
-    # enemy viewer, no items. Retail pays 041D before 03FB, 0416, 042E and
-    # 043E/61. Compare the subject's release, excluding ambient grants.
-    # ARAL_36D9 sends the stop after the reveal locally:
-    #   1500 Baptiste A, 5389 L4 A2 (-45), 14475 L6 A3 (-50).
-    #   1502 Magnus B, 4569 L4 B2 and 10095 L5 B2 (-70), A 9529 L5 A3 (-50).
-    #   Magnus A 6350 L4 A2 (-45) omits the stop in the 20-tick window.
-    # ARAL_8454, 1504 Karas B stops before payment locally:
-    #   B3 (-80) 22313 L6, 25240 L7. B5 (-100) 40737 L8, 49519 L10,
-    #   59955 L11, 76777 L12.
-    # ARAL_8033, 1502 Celeste A 5038 L4 A3 (-40) only sends 041D and
-    # 0416 of the five packets locally, followed by the star declaration.
+    # Enemy view of a moving release, from resource payment through self-reveal.
+    walking_cast("aral_baptiste_walking_a_5389", ARAL_36D9, 5389, 1500, "Baptiste", 4, "enemy", 0, 2),
+    walking_cast("aral_baptiste_walking_a_14475", ARAL_36D9, 14475, 1500, "Baptiste", 6, "enemy", 0, 3),
+    walking_cast("aral_magnus_walking_a_6350", ARAL_36D9, 6350, 1502, "Magnus", 4, "enemy", 0, 2),
+    walking_cast("aral_magnus_walking_a_9529", ARAL_36D9, 9529, 1502, "Magnus", 5, "enemy", 0, 3),
+    walking_cast("aral_magnus_walking_b_4569", ARAL_36D9, 4569, 1502, "Magnus", 4, "enemy", 1, 2),
+    walking_cast("aral_magnus_walking_b_10095", ARAL_36D9, 10095, 1502, "Magnus", 5, "enemy", 1, 2),
+    walking_cast("aral_karas_walking_b_22313", ARAL_8454, 22313, 1504, "Karas", 6, "enemy", 1, 3),
+    walking_cast("aral_karas_walking_b_25240", ARAL_8454, 25240, 1504, "Karas", 7, "enemy", 1, 3),
+    walking_cast("aral_karas_walking_b_40737", ARAL_8454, 40737, 1504, "Karas", 8, "enemy", 1, 5),
+    walking_cast("aral_karas_walking_b_49519", ARAL_8454, 49519, 1504, "Karas", 10, "enemy", 1, 5),
+    walking_cast("aral_karas_walking_b_59955", ARAL_8454, 59955, 1504, "Karas", 11, "enemy", 1, 5),
+    walking_cast("aral_karas_walking_b_76777", ARAL_8454, 76777, 1504, "Karas", 12, "enemy", 1, 5),
+    walking_cast("aral_celeste_walking_a_5038", ARAL_8033, 5038, 1502, "Celeste", 4, "enemy", 0, 3),
     # Moving Winter Spire pays before stopping the caster.
     *(walking_cast(f"aral_reim_walking_a_{row}", ARAL_8033, row, 1505, "Reim", level, "teammate", 0, rank)
       for level, rank, starts in (

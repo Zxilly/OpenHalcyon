@@ -1,0 +1,101 @@
+{
+  "id": "aral_magnus_walking_a_6350",
+  "wire_instances": true,
+  "source_capture": "20260404_195042_36d93919/packets.bin",
+  "source_lines": [
+    6350,
+    6354
+  ],
+  "mode": "aral",
+  "subject_hero": "Magnus",
+  "viewer": "enemy",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      9.770340919494629,
+      9.829520225524902
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      11.770340919494629,
+      9.829520225524902
+    ],
+    "target_hp": null,
+    "stop_height": 0.03739750012755394
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 0,
+    "rank": 2,
+    "absolute": true,
+    "x": 18.919719696044922,
+    "y_bits": 994299328,
+    "z": 5.916874885559082
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -45.0
+      },
+      "delta_bits": 3258187776,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionStopActor",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 0,
+        "y_bits": 994299328,
+        "xz_bits": [
+          1100438422,
+          1086150410
+        ]
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1092375377,
+          1092437431
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 5138
+    }
+  ],
+  "forbidden_opcodes": []
+}
