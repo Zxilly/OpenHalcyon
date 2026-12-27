@@ -90,6 +90,28 @@ class GlimmershotTests(unittest.TestCase):
 
 
 class SamuelBoltTests(unittest.TestCase):
+    def test_second_wand_requires_two_flights_and_a_two_step_contact(self):
+        from wire_landings import second_wand_contact
+
+        # Samuel A +2568/+2720/+2800. The first wand may travel the
+        # full ten units before the second ends at its first pulse.
+        for change in ("", "range", "early", "late", "second", "origin", "direction",
+                       "flag", "victim", "handle", "speed", "muzzle"):
+            def shot(pid):
+                return struct.pack(">II8fHBB", pid, 0x3e3270a0 + (change == "muzzle"),
+                                   float(pid == 12 and change == "origin"), 0., 0.,
+                                   1., 0., 1., float(change == "direction"),
+                                   29. if change == "speed" else 30., 98, 19, 19)
+
+            ends = [(6 if change == "early" else 7,
+                     struct.pack(">I3fB", 11, 10.5 if change == "range" else 10., .5, 0., 1)),
+                    (3 if change == "late" else 2, struct.pack(
+                        ">I3fB", 11 if change == "handle" else 12,
+                        3.1 if change == "second" else 3., .5, 0., int(change != "flag")))]
+            victim = (3., 1.56 if change == "victim" else .7)
+            self.assertEqual(second_wand_contact(shot(11), shot(12), ends, (7., 0.), victim, 19, 20),
+                             not change, change)
+
     def test_two_step_contacts_require_both_endpoints_and_the_victim(self):
         from wire_landings import twin_bolt_contacts
 

@@ -206,6 +206,24 @@ def paired_bolts(first, second, end, aim, slot, hz):
             and step < distance <= step + .85 + .7)
 
 
+def second_wand_contact(first, second, terminals, aim, victim, slot, hz):
+    """Check both flight endpoints, allowing the first wand to miss this victim."""
+    rays = _samuel_rays(first, second, aim, slot)
+    if not rays or rays[0][1] != rays[1][1] or len(terminals) != 2:
+        return False
+    for (pid, origin, direction), (steps, body) in zip(rays, terminals):
+        if len(body) != END.size or not 1 <= steps <= math.ceil(10 * hz / SAMUEL_SPEED):
+            return False
+        terminal, x, y, z, flag = END.unpack(body)
+        distance = min(10., SAMUEL_SPEED * steps / hz)  # +2568 range
+        point = tuple(o + d * distance for o, d in zip(origin, direction))
+        if (terminal != pid or y != .5 or flag != 1 or not math.dist(point, (x, z)) < 1e-5):
+            return False
+    # Ability__Samuel__A +2720. The second projectile reaches a stationary
+    # target on its 100 ms collision pulse, not on the basic's flight clock.
+    return terminals[1][0] == hz // 10 and math.dist(point, victim) <= .85 + .7
+
+
 def twin_bolt_contacts(first, second, ends, aim, victim, slot, hz):
     """Both wands fired from rest and ended on the same two-step contact."""
     rays = _samuel_rays(first, second, aim, slot)

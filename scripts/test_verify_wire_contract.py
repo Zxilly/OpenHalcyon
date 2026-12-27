@@ -23,6 +23,47 @@ from verify_wire_contract import (
 
 
 class FoldBindingTests(unittest.TestCase):
+    def test_ion_edge_damage_requires_the_warning_and_separate_lethal_basic(self):
+        # Baron C +5840/+6048/+6256/+6336/+6416/+6488. Independent
+        # 040D/041E fields from the Fold FF77FF7C overlap.
+        caster = bytearray(hero(261, 1500, 1, 17))
+        struct.pack_into(">I", caster, 574, 2)
+        struct.pack_into(">f", caster, 218, 261.3636474609375)
+        lane = bytearray(122)
+        struct.pack_into(">III", lane, 0, 289, 0, 5585)
+        struct.pack_into(">f", lane, 36, 391.800048828125)
+        struct.pack_into(">IB", lane, 112, 0xffffffff, 55)
+        child = bytearray(122)
+        struct.pack_into(">III3f", child, 0, 264, 0, 40203, 1., 0., 2.)
+        struct.pack_into(">I", child, 112, 1500)
+        rows = [(93, wire.binary32(t), op, bytes(body)) for t, op, body in [
+            (930., 0x3f3, caster), (930., 0x3f2, lane),
+            (936.5, 0x416, struct.pack(">I3fB", 1500, 1., 0., 2., 3)),
+            (936.5, 0x3f2, child),
+            (936.5, 0x43e, bytes.fromhex("00009d0b000005dc3d33000063ea0252")),
+            (936.5, 0x428, bytes.fromhex("000005dc845ebd9c428c00000100")),
+            (937.8, 0x445, bytes.fromhex("00009d0b000063ea")),
+            (937.8, 0x40b, bytes.fromhex("00009d0b0000")),
+            (939.2, 0x42e, struct.pack(">Iff", 5585, 4., 2.)),
+            (939.5, 0x40d, bytes.fromhex("000019d736e83e1600000000000a1111370000000000")),
+            (939.5, 0x41e, bytes.fromhex("000015d1000005dcc3acd745000a0100000000000000")),
+            (939.95, 0x41e, bytes.fromhex("000015d1000005dcc238791800050000000000000000")),
+            (939.95, 0x430, bytes.fromhex("000015d1000005dc000000000000")),
+        ]]
+
+        def valid(records):
+            return wire.fold_ion_impact(records, 9, 1500, 5585, -345.6817932128906, rows[-1][1])
+
+        self.assertTrue(valid(rows))
+        for j, offset in enumerate((218, 36, 16, 115, 8, 5, 7, 3, 4, 16, 8, 8, 7)):
+            ci, t, op, b = rows[j]
+            changed = bytearray(b)
+            changed[offset] ^= 1
+            self.assertFalse(valid(rows[:j] + [(ci, t, op, bytes(changed))] + rows[j+1:]), j)
+        for j in (2, 6, 8, 10, 11):
+            ci, t, op, b = rows[j]
+            self.assertFalse(valid(rows[:j] + [(ci, t-.05, op, b)] + rows[j+1:]), j)
+
     def test_supernova_requires_the_formed_star_six_tick_contact_and_separate_basic(self):
         # 8033dd36 #4885..88, #5733..40, #5870..75. Overlay the
         # independent homing shot and payment from #3992 and #4126.
@@ -913,6 +954,48 @@ class AralWireTests(unittest.TestCase):
                 moves.append((label(19), 0x3f9, 10., 11.))
             start = label(22 if change == "pursuit" else 21)
             self.assertEqual(ev.rally_pursuit(1503, moves, 1., start), not change, change)
+
+    def test_fold_second_wand_after_a_miss_requires_the_unmasked_defense(self):
+        # Ability__Samuel__A +2072, Miho B +2712/+2848. The first
+        # projectile reaches range. Only the second accounts for this hit.
+        samuel = bytearray(hero(276, 1502, 1, 19))
+        struct.pack_into(">I", samuel, 566, 4)
+        masked = bytearray(hero(919, 1501, 2, 18))
+        struct.pack_into(">f", masked, 202, 20.)
+        struct.pack_into(">f", masked, 294, 8.)
+        revealed = bytearray(masked)
+        struct.pack_into(">ff", revealed, 202, 42.27399444580078, 16.363636016845703)
+        rows = [(68, 680., 0x3f3, bytes(samuel)), (68, 680., 0x3f3, bytes(masked))]
+        for t, op, body in [
+            (688.4, 0x416, "000005dec1c257e53be7a8f840c32ce101"),
+            (688.45, 0x428, "000005de81077edd408000000100"),
+            (688.45, 0x40f, "000010f93e3270a0c1f989540000000040bd76893f7fea133cd3e3b33f7fea133cd3e3b341f0000000621313"),
+            (688.8, 0x410, "000010f9c1a9902e3f00000040c5bd6e01"),
+            (688.95, 0x416, "000005ddc1f989543be7a8f840bd768901"),
+            (689.05, 0x43e, "000005dd000005dd3e00000037310002"),
+            (689.45, 0x42e, "000005ddc1dd9ba440c576a7"),
+            (689.45, 0x40f, "000011013e3270a0c1f989540000000040bd76893f7fea133cd3e3cd3f7fea133cd3e3cd41f0000000621313"),
+            (689.55, 0x40d, "000011027c33646200000000005f1313120000000000"),
+            (689.55, 0x41e, "000005dd000005dec28dd52a000a0100000000000000"),
+            (689.55, 0x410, "00001101c1e18b623f00000040bff23501"),
+            (689.75, 0x41e, "000005dd000005dec324378300050000000000000000"),
+            (689.75, 0x41e, "000005de000005de41ce45c000050000000000000000"),
+        ]:
+            rows.append((68, wire.binary32(t), op, bytes.fromhex(body)))
+        rows.append((69, 690., 0x3f3, bytes(revealed)))
+
+        def valid(records):
+            fire = next(i for i, r in enumerate(records) if r[2] == 0x40d)
+            return wire.fold_miho_volley(records, fire, 1502, 1501, -70.91633605957031, 689.75)
+
+        self.assertTrue(valid(rows))
+        self.assertFalse(valid(rows[:-1]))
+        self.assertFalse(valid(rows[:8] + [(68, 689.25, 0x445, bytes.fromhex("000005dd00003731"))] + rows[8:]))
+        for j, offset in enumerate((569, 294, 16, 5, 41, 3, 16, 8, 4, 42, 16, 8, 3, 13, 3, 202)):
+            ci, t, op, b = rows[j]
+            changed = bytearray(b)
+            changed[offset] ^= 1
+            self.assertFalse(valid(rows[:j] + [(ci, t, op, bytes(changed))] + rows[j+1:]), j)
 
     def test_fold_second_bolt_needs_distinct_payments_and_live_miho_defense(self):
         from verify_wire_contract import fold_second_bolt
@@ -4211,6 +4294,38 @@ class BlitzBoostTests(unittest.TestCase):
 
 
 class TurretBarrierTests(unittest.TestCase):
+    def test_middle_turret_requires_plating_shield_and_exact_lethal_balance(self):
+        # HF_MiddleTurret 250, ff8a37e1 #83706/84116/86328. Both
+        # nonlethal impacts and the remaining HP are independent inputs.
+        for change in ("", "armor", "shield", "opener", "ramp", "hp", "death", "reset",
+                       "target", "windup", "projectile", "school", "extra"):
+            tower, actor = 2014, 1502
+            evidence = wire.TurretEvidence()
+            evidence.armor[actor].append((0., 5., 58.64 + (change == "armor"), 0., 0.))
+            evidence.barrier_at_impact[tower, actor, 2.] = 116.4820938 + (change == "shield")
+            burst = [(2., 147.3126526 + (change == "opener")),
+                     (3., 192.0622101 - (change == "ramp")), (4., 200.2483673)]
+            burst = [(t, wire.binary32(d)) for t, d in burst]
+            shots, hits = [], []
+            rows = [(0, 0., 0x41d, struct.pack(">If4B", actor, 423.1411362 + (change == "hp"), 0, 1, 1, 0))]
+            for n, (t, d) in enumerate(burst):
+                shots.append((t-.5, 10 if change == "projectile" else 10+n,
+                              actor + (change == "target" and n == 1)))
+                hits.append((t, actor, d))
+                evidence.windups[tower][int(t * 20) - 16] = actor + (change == "windup")
+                if change != "school":
+                    evidence.weapon_impacts.add((tower, actor, t))
+                rows.append((0, t, 0x41e, struct.pack(">IIfHBB", actor, tower, -d, 5, 3, 0)))
+            if change == "extra":
+                hits.insert(1, (2.5, actor+1, 50.))
+            rows.append((0, 4., 0x430, struct.pack(">II", actor, tower + (change == "death"))))
+            peak = evidence.plated_lethal_peak(rows, tower, actor, burst, shots, hits,
+                                               [2.75] if change == "reset" else [])
+            if change:
+                self.assertIsNone(peak, change)
+            else:
+                self.assertAlmostEqual(peak, 256.0829468, places=4)
+
     def test_blitz_signed_barrier_switch_requires_all_four_contacts(self):
         for change in ("", "armor", "owner", "delta", "zero", "windup", "duplicate", "target",
                        "early", "opener", "peak", "last", "mode"):
