@@ -601,6 +601,18 @@ impl NativeNavigation {
         // On A001 the lane triangles also differ on slopes remote from
         // the pads (#15496 and #15615). Keep the original mesh for movement
         // and for positions in the spawn areas missing from the lane mesh.
+        //
+        // 2becf48d actor 1502, stops #48866 and #52025. ARM64
+        // libGameKindred.so sub_DF05B4 projects before sub_DF44A4
+        // walks the detail triangles. Replaying sub_DFA8A0's f32 dot
+        // products at the transmitted X/Z gives the following Y words:
+        // row     lane tile/poly/tri    lane       with pads  capture
+        // 48866   (5,8)/0/1             3e2462c0   3e2039fa   3e1e51ac
+        // 52025   (5,10)/2/2            3ed7dc58   3ecd6616   3ed556a3
+        // The f64 path below yields 3ed7dc59 on the second point.
+        // Both interpolations match the same 1735 of 1802 hero stops
+        // across seven ARAL captures. The server's sample position
+        // and polygon selection at these two stops remain unknown.
         self.lane_height
             .as_ref()
             .and_then(|mesh| mesh.height_at(p.x, p.y))
