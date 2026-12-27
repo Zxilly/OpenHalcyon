@@ -773,6 +773,27 @@ class AralWireTests(unittest.TestCase):
                 self.assertEqual(intervals[1502], set() if change else {(2., 2. + duration, df)},
                                  (df, change))
 
+    def test_chargers_across_allied_sight_requires_complete_masks_and_independent_walk(self):
+        # ff8a37e1 #6165..72 and #73938..39. Mirror the sight channels for team two.
+        for change in ("", "item", "fog", "missing", "disagree", "cancel", "source",
+                       "duration", "actor", "channel", "mask", "walk", "nan", "tick", "grant"):
+            with self.subTest(change=change):
+                sequence = b""
+                for channel in (0, 1, 3, 4, 5, 6, 7):
+                    mask = int(channel == 1 and change != "mask")
+                    body = struct.pack(">I4B", 1502 if change == "actor" else 1504,
+                                       2 if change == "channel" and channel == 3 else channel, 1, mask, 0)
+                    sequence += frame(2., 0x42b, body)
+                sequence += frame(2., 0x3f8, struct.pack(">Bff", 17 if change == "walk" else 31,
+                                                         math.nan if change == "nan" else 5., 2.))
+                grant = self.grant(1502, 1504 if change == "source" else 1502,
+                                   280 if change == "grant" else 281, 2. if change == "duration" else 3.)
+                sequence += frame(2.05 if change == "tick" else 2., 0x43e, grant)
+                rows = [(0, 6., 0x42e, struct.pack(">Iff", 1502, 33., 5.)),
+                        (0, 6., 0x42b, struct.pack(">I4B", 1502, 1, 1, 1, 0))]
+                intervals = self.sprint_views(490, sequence, rows, change)
+                self.assertEqual(intervals[1502], set() if change else {(2., 5., 281)})
+
     def test_war_treads_requires_each_staggered_reveal_and_tick_remainder(self):
         # 8454884c #94356..64 includes the lane grant as well as heroes.
         for change in ("", "item", "fog", "missing", "disagree", "cancel", "handle",

@@ -4946,6 +4946,23 @@ class AralEvidence:
                 return ActionBoosts.SPRINT[WAR_TREADS_SPEED] * WAR_TREADS_SECONDS
         return 0.
 
+    def sprint_sight_update(self, actor, slot, rows):
+        """Check the seven sight masks and walk in ff8a37e1 #6165..72
+        and 8033dd36 #4502..09. The sprinting hero must be uninvolved.
+        """
+        ally = aral_actor(rows[0][1])
+        team = self.sides[actor]
+        if team not in (1, 2) or ally == actor or self.sides.get(ally) != team:
+            return False
+        channels = (i for i in range(8) if i != team)
+        for (op, body), channel in zip(rows[:-1], channels, strict=True):
+            if (op != OP_MOD_VIS or not zero_padded(body, 8)
+                    or body[:8] != struct.pack(">I4B", ally, channel, 1, int(channel == self.viewer_team), 0)):
+                return False
+        op, order = rows[-1]
+        return (op == OP_MOVE_TO and zero_padded(order, 9) and slot is not None and order[0] != slot
+                and all(map(math.isfinite, struct.unpack_from(">ff", order, 1))))
+
     def sprint_history(self, path, actor):
         """Match self activations to their actual grants, including team casts.
 
@@ -4966,6 +4983,7 @@ class AralEvidence:
         ended = defaultdict(list)
         pending_self = None
         interleaved = []
+        sight = []
         for t, op, b in vgr_records(data):
             if op == OP_MATCH_SETTINGS and len(b) >= MATCH_VIEWER.size:
                 owner = MATCH_VIEWER.unpack_from(b) == (actor, ARAL_MODE, self.sides[actor])
@@ -4981,7 +4999,18 @@ class AralEvidence:
             # sequence. It needs independent confirmation from both allies.
             if pending_self and pending_self[0] == t:
                 grant = aral_grant(b) if op == OP_APPLY_BUFF_COMPACT else None
-                if grant and grant[:2] == (actor, actor) and grant[3]:
+                if sight or (not interleaved and op == OP_MOD_VIS):
+                    # 1102a102 +787: all three allied streams put a sight
+                    # update between the same 044C and 281 (retail pair
+                    # ff8a37e1 #73938..39). No sprint row reaches the enemy.
+                    if len(sight) < 8:
+                        sight.append((op, b))
+                    else:
+                        if (grant and grant[:2] == (actor, actor) and grant[3]
+                                and grant[4] == CHARGERS_SPEED and self.sprint_sight_update(actor, slot, sight)):
+                            self.split_sprints[actor].append((*pending_self, grant))
+                        pending_self = None
+                elif grant and grant[:2] == (actor, actor) and grant[3]:
                     if interleaved and grant[4] in (JOURNEY_SPEED, CHARGERS_SPEED):
                         self.split_sprints[actor].append((*pending_self, grant))
                     pending_self = None
@@ -5003,6 +5032,7 @@ class AralEvidence:
                 action = t, aral_actor(b[4:])
                 pending_self = action
                 interleaved = []
+                sight = []
                 grants = {}
             elif action and action[0] == t and op == OP_APPLY_BUFF_COMPACT:
                 g = aral_grant(b)
