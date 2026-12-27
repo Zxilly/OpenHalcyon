@@ -4661,6 +4661,18 @@ impl Room<'_> {
                     {
                         continue;
                     }
+                    // Recheck last hits at contact. Two allied melee bots
+                    // approaching a wave can otherwise swing at each dying
+                    // minion in turn before their next targeting decision.
+                    if e.kind == Kind::Hero
+                        && e.bot
+                        && t.kind == Kind::Minion
+                        && self.is_aral_lane()
+                        && !e.ranged_basic_at(e.stats.range + kit_atk.attack_range)
+                        && self.ally_finishing_minion(i, j)
+                    {
+                        continue;
+                    }
                     let attack_heading = ((e.type_id == EntityTemplate::Joule.as_raw()
                         || (e.type_id == EntityTemplate::Ylva.as_raw() && self.is_aral_lane()))
                         && self.hero_kit_enabled()

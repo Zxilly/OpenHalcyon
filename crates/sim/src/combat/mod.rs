@@ -1958,6 +1958,26 @@ impl Room<'_> {
         (hp - incoming).max(0.)
     }
 
+    /// A teammate may have committed a last hit since the last bot decision.
+    /// Count only an uninterrupted swing about to land, without assuming
+    /// penetration, extra on-hit effects or a future critical roll.
+    pub(crate) fn ally_finishing_minion(&self, actor: usize, target: usize) -> bool {
+        let ally = &self.entities[actor];
+        let victim = &self.entities[target];
+        let shield = self.entities.shield_state(target);
+        let health = self.entities.hp(target) + shield.barrier + shield.fortified_health;
+        self.entities.spells::<SpellEffect>().any(|hit| {
+            hit.team == ally.team
+                && hit.src != ally.id
+                && hit.due <= self.tick + 1
+                && matches!(hit.area, Area::MeleeSwing {
+                    target, played: Some(_), school: DamageSchool::Weapon, ..
+                } if target == victim.id)
+                && !hit.basic_windup_interrupted(self, victim.id)
+                && crate::items::shop::mitigated(hit.damage, victim.stats.armor, 0.) >= health
+        })
+    }
+
     pub(crate) fn npc_launch_delay(&self, attacker: &Entity, victim: &Entity) -> Option<u64> {
         use halcyon_data::TemplateRole;
 
@@ -2793,6 +2813,40 @@ mod tests {
         world.entities.set_hp(1, 5000.);
         world.command(1, Command::Attack(2)).unwrap();
         world
+    }
+
+    #[test]
+    fn last_hit_prediction_requires_an_imminent_live_allied_swing() {
+        let mut world = duel();
+        world.entities[0].team = 0;
+        world.entities[1].team = 0;
+        world.entities[2].team = 1;
+        world.entities[2].kind = Kind::Minion;
+        world.entities[2].stats.armor = 100.;
+        world.entities.set_hp(2, 100.);
+        let target = world.entities[2].id;
+        world.entities.set_order(0, Command::Attack(target));
+        SpellEffect::impact(
+            world.tick + 3,
+            world.entities[0].id,
+            0,
+            target,
+            200.,
+            DamageSchool::Weapon,
+        )
+        .start_melee_swing(&mut world, 0, true, 0., 0.);
+        assert!(!world.ally_finishing_minion(1, 2));
+        world.tick += 2;
+        assert!(world.ally_finishing_minion(1, 2));
+        assert!(!world.ally_finishing_minion(0, 2));
+        world.entities.set_hp(2, 101.);
+        assert!(!world.ally_finishing_minion(1, 2));
+        world.entities.set_hp(2, 100.);
+        world.entities[1].team = 1;
+        assert!(!world.ally_finishing_minion(1, 2));
+        world.entities[1].team = 0;
+        world.entities.combat_clock_mut(0).interrupt_attack();
+        assert!(!world.ally_finishing_minion(1, 2));
     }
 
     #[test]
