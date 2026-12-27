@@ -640,7 +640,7 @@ impl Room {
     ) {
         use halcyon_protocol::BuffDefinition::{
             BlackfeatherUltBonusDefense, BlockDebuffs, Cleanse, FlickerBSlow, GraceAGuardOmni,
-            ItemTravel, KarasWindBlur, SamuelBStandingInDarkField, Slow,
+            ItemTravel, ItemWarTreadsSpeed, KarasWindBlur, SamuelBStandingInDarkField, Slow,
         };
         let replacements: &[_] = if legacy {
             &[
@@ -654,7 +654,9 @@ impl Room {
         } else if self.world.is_5v5_enabled() {
             &[Slow, BlockDebuffs, BlackfeatherUltBonusDefense]
         } else if self.is_standard_blitz() {
-            &[FlickerBSlow, KarasWindBlur]
+            // A second wearer replaces the target's sprint slot. On a lethal
+            // tick death clears that slot only after the new grant is sent.
+            &[FlickerBSlow, KarasWindBlur, ItemWarTreadsSpeed]
         } else if self.world.halcyon_fold_state().is_some() {
             &[BlackfeatherUltBonusDefense, GraceAGuardOmni]
         } else {
@@ -3067,6 +3069,42 @@ mod surrender_tail_tests {
             &mut frames,
         );
         assert!(frames[0].phase3_cast_launch.is_empty());
+    }
+
+    #[tokio::test]
+    async fn blitz_war_treads_handoff_retires_the_first_wearers_grant_before_death() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use halcyon_protocol::BuffDefinition::ItemWarTreadsSpeed;
+        use halcyon_sim::SimBuffKind;
+
+        let roster = ["Malene", "Sanfeng", "Reza", "SAW", "Varya", "Adagio"];
+        let (_rooms, _, shared, _rx, opening) =
+            crate::protocol_invariants_tests::confirm_solo_roster(
+                "blitz_bots_solo",
+                Some(&roster),
+                None,
+                Some(20261399),
+            );
+        let mut room = shared.lock().unwrap();
+        room.scene_views[0].declarations(&opening);
+        let instance = halcyon_sim::sim_buff_instance(4, SimBuffKind::WarTreadsSpeed);
+        let grant = |source| apply_buff(1503, source, instance, ItemWarTreadsSpeed, 3.).unwrap();
+        let mut frame = crate::replication::SeatTickFrame::default();
+        frame.phase3_cast_launch.push(grant(1501));
+        room.world.tick = 4229;
+        room.close_replaced_grants(false, std::slice::from_mut(&mut frame));
+        assert_eq!(frame.phase3_cast_launch, [grant(1501)]);
+        room.scene_views[0].mirror.observe_sent(&grant(1505), 4225);
+        for _ in 0..2 {
+            room.close_replaced_grants(false, std::slice::from_mut(&mut frame));
+        }
+        let [end, next] = frame.phase3_cast_launch.as_slice() else {
+            panic!("expected one retirement before the second sprint")
+        };
+        assert!(end.is(Opcode::CancelBuff));
+        let cancel = end.buff_mutation().unwrap();
+        assert_eq!((cancel.target, cancel.instance), (1503, instance));
+        assert_eq!(next, &grant(1501));
     }
 
     #[tokio::test]
