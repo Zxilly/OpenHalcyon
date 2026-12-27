@@ -213,6 +213,37 @@ pub(crate) struct ObserverFrame<'a> {
     projections: Vec<(usize, Projection<'a>)>,
 }
 
+/// Combat and ability projections can arrive in separate sends. Match the
+/// victim's update order even for marks that survive death. New applications
+/// after death must still precede their own updates.
+fn order_lethal_updates(batch: &mut [Message]) {
+    for i in 0..batch.len() {
+        let update = &batch[i];
+        let key = match update.known_opcode() {
+            Some(Opcode::ModifyBuffDuration) => {
+                update.buff_mutation().map(|b| (b.target, b.instance))
+            }
+            Some(Opcode::ModifyBuffStack) => update.buff_stack().map(|b| (b.target, b.instance)),
+            _ => None,
+        };
+        let Some((target, instance)) = key else {
+            continue;
+        };
+        let Some(death) = batch[..i].iter().rposition(|m| {
+            m.is(Opcode::ActorDeath)
+                && halcyon_protocol::DeathBody::read_body(&m.body).is_ok_and(|d| d.victim == target)
+        }) else {
+            continue;
+        };
+        if !batch[death + 1..i].iter().any(|m| {
+            matches!(m.fields(), Ok(Fields::BuffApplication(b))
+                if (b.prefix.target, b.prefix.instance) == (target, instance))
+        }) {
+            batch[death..=i].rotate_right(1);
+        }
+    }
+}
+
 impl Observer {
     fn uses_live_view(&self, world: &halcyon_sim::World) -> bool {
         self.scene.is_some() || world.is_5v5_enabled()
@@ -833,6 +864,12 @@ impl Room {
         let mut recall_cleanup = Vec::new();
         let events = plan.events();
         let mut projections = Vec::new();
+        if events.iter().any(|event| {
+            matches!(event, Event::Combat(CombatEvent::BuffUpdated { target, .. })
+                if events.iter().any(|e| matches!(e, Event::Lifecycle(LifecycleEvent::Death { id, .. }) if id == target)))
+        }) {
+            self.hold_observers();
+        }
         let aral = self.legacy_aral();
         let postgame = result_frames::lost_crystal(&self.world);
         let spawned = |actor| {
@@ -1522,6 +1559,7 @@ impl Room {
                 return true;
             };
             order(&mut batch);
+            order_lethal_updates(&mut batch);
             observer.record_and_send(tick, batch)
         });
     }
@@ -1676,6 +1714,141 @@ mod aral_snapshot_tests {
     use halcyon_sim::{Position, TICK_HZ, TurretEffect};
 
     const TOWER: u32 = 2015;
+
+    #[test]
+    fn observer_update_does_not_cross_a_new_grant_or_an_unrelated_death() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use halcyon_protocol::BuffStack;
+
+        let grant =
+            apply_buff(1500, 1503, 7995, BuffDefinition::BlackfeatherHeartThrob, 4.).unwrap();
+        let stack = BuffStack {
+            target: 1500,
+            instance: 7995,
+            count: 2,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap();
+        let other = Message::actor_death(1502, 1503);
+        let victim = Message::actor_death(1500, 1503);
+        for mut rows in [
+            vec![other.clone(), stack.clone()],
+            vec![victim.clone(), grant, stack.clone()],
+        ] {
+            let before = rows.clone();
+            order_lethal_updates(&mut rows);
+            assert_eq!(rows, before);
+        }
+        let mut rows = [other.clone(), victim.clone(), stack.clone()];
+        order_lethal_updates(&mut rows);
+        assert_eq!(rows, [other, stack, victim]);
+    }
+
+    #[tokio::test]
+    async fn connected_observer_finishes_existing_marks_before_actor_death() {
+        use crate::transport::sync_equivalence_tests::Client;
+        use halcyon_protocol::{BuffChange, ce::KnownQueue::CasualAral};
+        use halcyon_sim::{AbilitySlot, CastTarget, Command};
+
+        use BuffDefinition::{BlackfeatherHeartThrob, FortressBleeding, KrulSpectralSmiteDebuff};
+        for (hero, mark, tick, logical, wire, duration) in [
+            (
+                "Blackfeather",
+                BlackfeatherHeartThrob,
+                706,
+                4194601,
+                7028,
+                7.,
+            ),
+            ("Fortress", FortressBleeding, 712, 4194609, 7028, 5.),
+            ("Hero009", KrulSpectralSmiteDebuff, 706, 4194607, 7029, 4.),
+        ] {
+            let (rooms, room) = aral_room_with_heroes(
+                0x5eed_0000,
+                ["Baptiste", hero, "Ardan", "Lance", "Lyra", "Ringo"],
+            );
+            {
+                let mut r = room.lock().unwrap();
+                r.world.tick = 700;
+                for i in 0..6 {
+                    r.world.entities[i].bot = false;
+                    r.world.entities.set_position(i, Position { x: 9., y: 0. });
+                }
+                r.world.entities.set_position(0, Position::default());
+                r.world.entities.set_position(1, Position { x: 1.5, y: 0. });
+                r.world.entities.set_ability_ranks(1, [1, 1, 1]);
+            }
+            let mut seat = Client::from_room(CasualAral, rooms.clone(), room.clone());
+            seat.step(&[]);
+            let command = if hero == "Fortress" {
+                Command::Cast {
+                    slot: AbilitySlot::C,
+                    target: CastTarget::SelfCast,
+                }
+            } else {
+                Command::Attack(1)
+            };
+            seat.step(&[(2, command)]);
+            for _ in 702..tick {
+                seat.step(&[]);
+            }
+            let id = {
+                let mut r = room.lock().unwrap();
+                r.tutorial_paused = true;
+                r.id
+            };
+            let (_socket, history) = rooms.attach_test_spectator(id).await;
+            {
+                let mut r = room.lock().unwrap();
+                r.tutorial_paused = false;
+                let mut events = r.world.apply_true_damage(1, 50_000.);
+                events.insert(
+                    0,
+                    CombatEvent::BuffUpdated {
+                        target: 1,
+                        instance: logical,
+                        remaining_seconds: Some(duration),
+                        stacks: Some(2),
+                    }
+                    .into(),
+                );
+                r.tick_with_command_events(events);
+            }
+            let history = history.lock().unwrap();
+            assert!(history.frames[0].batch.iter().any(|m| matches!(m.fields(),
+                Ok(Fields::BuffApplication(app)) if (app.prefix.target, app.prefix.instance, app.prefix.definition) == (1500, wire, mark.as_raw()))));
+            let rows: Vec<_> = history
+                .frames
+                .iter()
+                .filter(|f| f.tick == tick + 1)
+                .flat_map(|f| &f.batch)
+                .collect();
+            let death = rows
+                .iter()
+                .position(|m| **m == Message::actor_death(1500, u32::MAX))
+                .unwrap();
+            assert!(rows[death - 1].is(Opcode::ModifyBuffStack));
+            let stack = rows[death - 1].buff_stack().unwrap();
+            assert_eq!((stack.target, stack.instance, stack.count), (1500, wire, 2));
+            let hit = if hero == "Fortress" {
+                let refresh = rows[death - 2].buff_mutation().unwrap();
+                assert_eq!(
+                    (refresh.target, refresh.instance, refresh.change),
+                    (1500, wire, BuffChange::Duration(duration))
+                );
+                death - 3
+            } else {
+                death - 2
+            };
+            assert_eq!(
+                halcyon_protocol::ImpactBody::read_body(&rows[hit].body)
+                    .unwrap()
+                    .target,
+                1500
+            );
+        }
+    }
 
     async fn opening(rooms: &Rooms, id: Uuid) -> Batch {
         let (_socket, history) = rooms.attach_test_spectator(id).await;
