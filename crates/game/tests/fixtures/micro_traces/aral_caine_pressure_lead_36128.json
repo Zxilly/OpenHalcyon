@@ -1,0 +1,73 @@
+{
+  "id": "aral_caine_pressure_lead_36128",
+  "wire_instances": true,
+  "source_capture": "20260404_195459_2becf48d/packets.bin",
+  "source_lines": [
+    36128,
+    36130
+  ],
+  "mode": "aral",
+  "subject_hero": "Caine",
+  "viewer": "teammate",
+  "level": 8,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -40.338958740234375,
+      7.4364142417907715
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      -39.338958740234375,
+      7.4364142417907715
+    ],
+    "target_hp": null,
+    "world_template": 288,
+    "alternate_swing": false
+  },
+  "action": {
+    "kind": "attack_from_rest"
+  },
+  "step_ticks": 5,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 8
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          3256965912,
+          1089337115
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 9428
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "definition": 66
+    }
+  ]
+}

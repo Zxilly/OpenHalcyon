@@ -1,0 +1,77 @@
+{
+  "id": "aral_caine_pressure_ylva_42218",
+  "wire_instances": true,
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    42218,
+    42221
+  ],
+  "mode": "aral",
+  "subject_hero": "Caine",
+  "viewer": "enemy",
+  "level": 9,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      65.14420318603516,
+      13.462258338928223
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Ylva",
+    "target_position": [
+      66.14420318603516,
+      13.462258338928223
+    ],
+    "target_hp": null,
+    "stationary_ticks": 40
+  },
+  "action": {
+    "kind": "attack_from_rest"
+  },
+  "step_ticks": 5,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 8
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1115834837,
+          1096246633
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 9658
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 66
+      },
+      "duration_bits": 16486,
+      "capture_instance": 9659
+    }
+  ],
+  "forbidden_opcodes": []
+}

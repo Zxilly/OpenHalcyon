@@ -1,0 +1,303 @@
+{
+  "id": "aral_blackfeather_rose_chain_17383",
+  "wire_instances": true,
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    17383,
+    17728
+  ],
+  "mode": "aral",
+  "subject_hero": "Blackfeather",
+  "viewer": "enemy",
+  "level": 6,
+  "pre_state": {
+    "hp": 500.0,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -7.039750099182129,
+      4.689657211303711
+    ],
+    "items": [
+      505,
+      500,
+      460,
+      463,
+      458
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      -6.039750099182129,
+      4.689657211303711
+    ],
+    "target_hp": null,
+    "world_template": 288,
+    "alternate_swing": true,
+    "prior_ranks": [
+      3,
+      2,
+      1
+    ],
+    "rose_chain": {
+      "lead_position": [
+        -4.5,
+        4.5
+      ],
+      "aim": [
+        -3.928929567337036,
+        -4.799728685611626e-07,
+        4.1215386390686035
+      ],
+      "return_fire": [
+        3240682382,
+        3270639616,
+        3240682382,
+        3255420700,
+        3251546795,
+        3249799168,
+        3270639616,
+        3240682382
+      ]
+    }
+  },
+  "action": {
+    "kind": "attack_from_rest"
+  },
+  "step_ticks": 32,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 8
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": -182.0,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": 18.200000762939453,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 7
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 2,
+        "y_bits": 3036731260,
+        "xz_bits": [
+          3229315989,
+          1082385317
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 646
+      },
+      "duration_bits": 15155,
+      "capture_instance": 5609
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 18
+      },
+      "duration_bits": 15155,
+      "capture_instance": 5610
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 16,
+        "amount": -7.2727274894714355,
+        "flags": [
+          1,
+          0
+        ]
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": 0.7272727489471436,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 79,
+        "amount": -113.75,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": 11.375,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 67,
+        "amount": -60.0,
+        "flags": [
+          1,
+          0
+        ]
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": 6.0,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 8
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 16,
+        "amount": -14.545454978942871,
+        "flags": [
+          1,
+          0
+        ]
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": 1.454545497894287,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": -182.0,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": 7.453285217285156,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    }
+  ],
+  "retail_contact_grants": [
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "duration_bits": 11878,
+      "instance": 5616,
+      "definition": 645
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "duration_bits": 18176,
+      "instance": 5617,
+      "definition": 641
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "definition": 66
+    }
+  ]
+}

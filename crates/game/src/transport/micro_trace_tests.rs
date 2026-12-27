@@ -192,6 +192,7 @@ struct MicroTraceFixture {
     #[serde(default)]
     wire_instances: bool,
     expected_sequence: Vec<ExpectedPacket>,
+    retail_contact_grants: Option<[ContactGrant; 2]>,
     forbidden_opcodes: Vec<ForbiddenPacket>,
 }
 
@@ -210,6 +211,24 @@ enum Viewer {
     Subject,
     Teammate,
     Enemy,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoseChain {
+    aim: [f32; 3],
+    lead_position: [f32; 2],
+    return_fire: [u32; 8],
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContactGrant {
+    #[serde(deserialize_with = "opcode_name")]
+    opcode: Opcode,
+    duration_bits: u16,
+    instance: u32,
+    definition: u16,
 }
 
 /// Setup applied before the action. `None` keeps the value the room chose.
@@ -234,6 +253,7 @@ struct MicroPreState {
     #[serde(default)]
     alternate_swing: bool,
     world_template: Option<u16>,
+    rose_chain: Option<RoseChain>,
     #[serde(default)]
     very_easy: bool,
     turret_stacks: Option<u8>,
@@ -5212,7 +5232,9 @@ fn run_action(fixture: &MicroTraceFixture) -> (Replay, usize) {
     replay.prepare(fixture);
     let start = replay.act(fixture);
     for tick in 1..fixture.step_ticks {
-        if let MicroAction::OpeningRanks { slots } = fixture.action {
+        if let Some(chain) = &fixture.pre_state.rose_chain {
+            chain.advance(&mut replay, tick);
+        } else if let MicroAction::OpeningRanks { slots } = fixture.action {
             replay.command(Command::Learn(ability_slot(slots[tick as usize])));
         } else if let MicroAction::FishFoodInterrupt {
             destination: [x, y],
@@ -18372,9 +18394,523 @@ mod capture_chains {
         check_income(&load(id), 4);
     }
 
+    traces!(
+        assert_contact,
+        rise_solo_inara_pressure_siege_17582,
+        rise_solo_inara_pressure_melee_23637,
+        rise_solo_inara_pressure_melee_24298,
+        rise_solo_inara_pressure_melee_31425,
+        aral_amael_pressure_ranged_25393,
+        aral_hero016_pressure_tank_4709,
+        aral_ringo_pressure_tank_9732,
+        aral_ringo_pressure_lead_12959,
+        aral_hero016_pressure_lead_20859,
+        aral_hero016_pressure_lead_21041,
+        aral_hero016_pressure_lead_26187,
+        aral_hero016_pressure_lead_26385,
+        aral_hero016_pressure_tank_27939,
+        aral_hero016_pressure_tank_28248,
+        aral_hero016_pressure_tank_28803,
+        aral_hero016_pressure_tank_28984,
+        aral_hero016_pressure_tank_29101,
+        aral_hero016_pressure_tank_29208,
+        aral_hero016_pressure_lead_29324,
+        aral_hero016_pressure_lead_29417,
+        aral_hero016_pressure_lead_29521,
+        aral_hero016_pressure_lead_29633,
+        aral_hero016_pressure_tank_39206,
+        aral_hero016_pressure_tank_39349,
+        aral_hero016_pressure_lead_39864,
+        aral_ringo_pressure_lead_39905,
+        aral_ardan_pressure_lead_40676,
+        aral_hero016_pressure_lead_43354,
+        aral_hero016_pressure_tank_54029,
+        aral_hero016_pressure_lead_54271,
+        aral_hero016_pressure_tank_56337,
+        aral_hero016_pressure_tank_56429,
+        aral_hero016_pressure_tank_56509,
+        aral_hero016_pressure_tank_56539,
+        aral_hero016_pressure_tank_56628,
+        aral_hero016_pressure_tank_59089,
+        aral_hero016_pressure_tank_59141,
+        aral_hero016_pressure_tank_59189,
+        aral_hero016_pressure_lead_59247,
+        aral_hero016_pressure_lead_59372,
+        aral_hero016_pressure_lead_59450,
+        aral_hero016_pressure_lead_59489,
+        aral_hero016_pressure_ranged_59819,
+        aral_ylva_pressure_tank_40479,
+        aral_ylva_pressure_tank_42354,
+        aral_ylva_pressure_lead_42530,
+    );
+
+    traces!(
+        assert_attack_opening,
+        rise_solo_alpha_pressure_melee_11304,
+        rise_solo_alpha_pressure_ranged_13198,
+        rise_solo_skye_pressure_melee_18133,
+        rise_solo_varya_pressure_melee_21322,
+        rise_solo_skye_pressure_siege_22420,
+        rise_solo_skye_pressure_siege_23279,
+        rise_solo_skye_pressure_ranged_25267,
+        rise_solo_alpha_pressure_melee_27829,
+        rise_solo_alpha_pressure_ranged_28971,
+        rise_solo_skye_pressure_melee_32044,
+        rise_solo_varya_pressure_melee_32848,
+        rise_solo_skye_pressure_ranged_35849,
+        rise_solo_skye_pressure_melee_36835,
+        rise_solo_inara_pressure_melee_41726,
+        aral_varya_pressure_alpha_11907,
+        aral_lance_pressure_tower_15650,
+        aral_varya_pressure_tower_17386,
+        aral_varya_pressure_ranged_20492,
+        aral_lyra_pressure_lead_21452,
+        aral_varya_pressure_lead_21469,
+        aral_lyra_pressure_lead_22354,
+        aral_alpha_pressure_lance_26015,
+        aral_lance_pressure_alpha_28132,
+        aral_varya_pressure_alpha_28306,
+        aral_varya_pressure_alpha_28563,
+        aral_lance_pressure_alpha_28711,
+        aral_alpha_pressure_lance_30240,
+        aral_varya_pressure_tank_31082,
+        aral_lyra_pressure_tank_31531,
+        aral_lance_pressure_tank_34547,
+        aral_alpha_pressure_varya_36568,
+        aral_lyra_pressure_alpha_37187,
+        aral_lance_pressure_idris_38164,
+        aral_lyra_pressure_idris_39020,
+        aral_alpha_pressure_lyra_39419,
+        aral_alpha_pressure_lead_40088,
+        aral_alpha_pressure_lead_40182,
+        aral_alpha_pressure_tank_41310,
+        aral_alpha_pressure_tank_41486,
+        aral_alpha_pressure_ranged_41893,
+        aral_alpha_pressure_lance_42519,
+        aral_lance_pressure_lead_43730,
+        aral_lance_pressure_idris_44315,
+        aral_lance_pressure_idris_44737,
+        aral_alpha_pressure_lance_44872,
+        aral_alpha_pressure_lance_45329,
+        aral_alpha_pressure_lead_45826,
+        aral_alpha_pressure_tank_46239,
+        aral_lance_pressure_alpha_46983,
+        aral_lance_pressure_alpha_47519,
+        aral_varya_pressure_idris_47848,
+        aral_lyra_pressure_idris_51021,
+        aral_lyra_pressure_alpha_53621,
+        aral_lyra_pressure_idris_55044,
+        aral_alpha_pressure_lyra_55266,
+        aral_alpha_pressure_lyra_55429,
+        aral_lance_pressure_alpha_56127,
+        aral_varya_pressure_alpha_56315,
+        aral_varya_pressure_alpha_56525,
+        aral_alpha_pressure_varya_59205,
+        aral_alpha_pressure_varya_59399,
+        aral_lance_pressure_alpha_60941,
+        aral_alpha_pressure_lance_61884,
+        aral_alpha_pressure_tank_62133,
+        aral_alpha_pressure_lead_62494,
+        aral_alpha_pressure_lead_63187,
+        aral_lyra_pressure_alpha_66651,
+        aral_varya_pressure_alpha_67017,
+        aral_varya_pressure_alpha_67274,
+        aral_lyra_pressure_lorelai_70274,
+        aral_lance_pressure_tank_70311,
+        aral_lyra_pressure_tank_70580,
+        aral_lance_pressure_idris_72277,
+        aral_varya_pressure_tower_72875,
+        aral_varya_pressure_tower_73137,
+        aral_lyra_pressure_idris_73560,
+        aral_varya_pressure_idris_73730,
+        aral_alpha_pressure_lyra_74497,
+        aral_lance_pressure_idris_75476,
+        aral_lyra_pressure_idris_75546,
+        aral_lance_pressure_alpha_75819,
+        aral_lyra_pressure_idris_76672,
+        aral_varya_pressure_alpha_76729,
+        aral_alpha_pressure_lance_76946,
+        aral_alpha_pressure_lance_78078,
+        aral_alpha_pressure_tank_79389,
+        aral_alpha_pressure_tank_80744,
+        aral_alpha_pressure_tank_86966,
+        aral_lance_pressure_alpha_87291,
+        aral_lyra_pressure_idris_87957,
+        aral_lyra_pressure_alpha_88723,
+        aral_lance_pressure_alpha_89494,
+        aral_varya_pressure_alpha_89862,
+        aral_alpha_pressure_varya_90458,
+        aral_varya_pressure_alpha_90478,
+        aral_lyra_pressure_alpha_90828,
+        aral_lyra_pressure_lead_92789,
+        aral_lyra_pressure_idris_99070,
+        aral_caine_pressure_reim_4489,
+        aral_caine_pressure_ylva_6766,
+        aral_caine_pressure_tower_12067,
+        aral_caine_pressure_reim_12506,
+        aral_caine_pressure_tank_13134,
+        aral_caine_pressure_ylva_13304,
+        aral_caine_pressure_ylva_13532,
+        aral_ylva_pressure_tank_14467,
+        aral_reim_pressure_tank_14689,
+        aral_caine_pressure_tank_20283,
+        aral_caine_pressure_tower_22739,
+        aral_caine_pressure_ylva_23085,
+        aral_caine_pressure_tank_23718,
+        aral_caine_pressure_lead_24539,
+        aral_caine_pressure_ylva_25986,
+        aral_caine_pressure_tank_26253,
+        aral_caine_pressure_tank_26446,
+        aral_caine_pressure_tower_27821,
+        aral_caine_pressure_lead_29459,
+        aral_caine_pressure_lead_29570,
+        aral_ylva_pressure_tank_30586,
+        aral_ylva_pressure_tank_30701,
+        aral_caine_pressure_ylva_30761,
+        aral_reim_pressure_lead_32498,
+        aral_caine_pressure_reim_33556,
+        aral_reim_pressure_tank_38397,
+        aral_caine_pressure_ylva_42218,
+        aral_caine_pressure_ylva_42311,
+        aral_caine_pressure_tank_42688,
+        aral_reim_pressure_tank_44847,
+        aral_caine_pressure_reim_4189,
+        aral_reim_pressure_tank_12170,
+        aral_caine_pressure_tank_16573,
+        aral_celeste_pressure_tank_20419,
+        aral_caine_pressure_tank_20943,
+        aral_caine_pressure_ylva_22939,
+        aral_caine_pressure_tank_24063,
+        aral_caine_pressure_tank_29296,
+        aral_caine_pressure_ylva_31075,
+        aral_caine_pressure_ylva_31314,
+        aral_celeste_pressure_tank_23834,
+        aral_caine_pressure_tank_24226,
+        aral_caine_pressure_tank_28616,
+        aral_caine_pressure_ylva_31370,
+        aral_ringo_pressure_tank_4758,
+        aral_inara_pressure_tower_13611,
+        aral_inara_pressure_tower_14043,
+        aral_ringo_pressure_tower_14407,
+        aral_ringo_pressure_glaive_18384,
+        aral_ringo_pressure_amael_20879,
+        aral_ringo_pressure_amael_21219,
+        aral_amael_pressure_ringo_22115,
+        aral_amael_pressure_ringo_22505,
+        aral_ringo_pressure_tower_13241,
+        aral_ringo_pressure_tank_17092,
+        aral_ringo_pressure_glaive_18812,
+        aral_ringo_pressure_amael_21302,
+        aral_amael_pressure_ringo_22300,
+        aral_ringo_pressure_glaive_18627,
+        aral_amael_pressure_ringo_21447,
+        aral_ringo_pressure_amael_21601,
+        aral_ringo_pressure_amael_21509,
+        aral_amael_pressure_ringo_21978,
+        aral_ringo_pressure_amael_21415,
+        aral_ringo_pressure_amael_20720,
+        aral_ringo_pressure_tank_4542,
+        aral_ardan_pressure_lead_6018,
+        aral_ardan_pressure_tank_8353,
+        aral_blackfeather_pressure_tank_8470,
+        aral_ardan_pressure_tank_8734,
+        aral_hero016_pressure_tank_9854,
+        aral_hero016_pressure_ranged_13427,
+        aral_ardan_pressure_ringo_14614,
+        aral_ringo_pressure_ardan_14673,
+        aral_blackfeather_pressure_tank_16016,
+        aral_blackfeather_pressure_ranged_16419,
+        aral_blackfeather_pressure_tank_17088,
+        aral_blackfeather_pressure_tank_17234,
+        aral_karas_pressure_lead_17451,
+        aral_ringo_pressure_ranged_19474,
+        aral_ringo_pressure_lead_19698,
+        aral_karas_pressure_tank_21688,
+        aral_karas_pressure_ranged_22742,
+        aral_karas_pressure_tank_24453,
+        aral_ardan_pressure_lead_26828,
+        aral_ringo_pressure_ardan_27726,
+        aral_ringo_pressure_lead_29533,
+        aral_ringo_pressure_ranged_29828,
+        aral_ardan_pressure_ranged_30960,
+        aral_hero016_pressure_lead_32278,
+        aral_ringo_pressure_ardan_37124,
+        aral_ardan_pressure_ranged_37128,
+        aral_hero016_pressure_ranged_37272,
+        aral_hero016_pressure_ardan_37457,
+        aral_ringo_pressure_ardan_38251,
+        aral_ringo_pressure_tank_38646,
+        aral_ringo_pressure_ardan_41717,
+        aral_hero016_pressure_tank_42656,
+        aral_hero016_pressure_ranged_43566,
+        aral_karas_pressure_tank_44214,
+        aral_karas_pressure_tank_44281,
+        aral_hero016_pressure_ardan_45624,
+        aral_karas_pressure_lead_46355,
+        aral_ringo_pressure_karas_49258,
+        aral_hero016_pressure_tank_49565,
+        aral_hero016_pressure_tank_49706,
+        aral_hero016_pressure_lead_49957,
+        aral_ringo_pressure_ardan_51714,
+        aral_ardan_pressure_hero016_52259,
+        aral_ringo_pressure_ardan_52501,
+        aral_ardan_pressure_ringo_56268,
+        aral_karas_pressure_tank_58096,
+        aral_karas_pressure_tank_60925,
+        aral_ardan_pressure_ranged_63259,
+        aral_karas_pressure_tank_64802,
+        aral_ardan_pressure_tank_64815,
+        aral_ringo_pressure_karas_66035,
+        aral_ringo_pressure_ardan_66370,
+        aral_ardan_pressure_ranged_69375,
+        aral_hero016_pressure_ardan_72348,
+        aral_hero016_pressure_ardan_72400,
+        aral_ringo_pressure_karas_78704,
+        aral_hero016_pressure_tank_79055,
+        aral_hero016_pressure_tank_79239,
+        aral_hero016_pressure_lead_79352,
+        aral_ringo_pressure_tower_80199,
+        aral_hero016_pressure_tower_80203,
+        aral_ardan_pressure_ringo_83986,
+        aral_ardan_pressure_hero016_84580,
+        aral_ardan_pressure_tank_86134,
+        aral_ardan_pressure_lead_86447,
+        aral_karas_pressure_lead_88645,
+        aral_karas_pressure_lead_90161,
+        aral_karas_pressure_tower_90970,
+        aral_hero016_pressure_karas_93489,
+        aral_ardan_pressure_hero016_93905,
+        aral_hero016_pressure_lead_96817,
+        aral_ringo_pressure_ardan_97530,
+        aral_hero016_pressure_ranged_98562,
+        aral_saw_pressure_magnus_5042,
+        aral_vox_pressure_tower_6886,
+        aral_vox_pressure_tank_7448,
+        aral_vox_pressure_lead_11172,
+        aral_magnus_pressure_tower_12102,
+        aral_vox_pressure_tower_12724,
+        aral_vox_pressure_tank_13484,
+        aral_baptiste_pressure_tank_13497,
+        aral_baptiste_pressure_tower_14632,
+        aral_vox_pressure_tower_14674,
+        aral_baptiste_pressure_lead_16491,
+        aral_magnus_pressure_turret_18357,
+        aral_magnus_pressure_turret_18514,
+        aral_vox_pressure_turret_18608,
+        aral_vox_pressure_lead_19967,
+        aral_vox_pressure_lead_20231,
+        aral_vox_pressure_saw_22464,
+        aral_vox_pressure_tower_12235,
+        aral_vox_pressure_lead_13805,
+        aral_vox_pressure_tower_14453,
+        aral_magnus_pressure_tower_14469,
+        aral_magnus_pressure_turret_18175,
+        aral_vox_pressure_lead_19612,
+        aral_vox_pressure_tower_15063,
+        aral_vox_pressure_turret_18199,
+        aral_ylva_pressure_tank_4101,
+        aral_caine_pressure_hero010_5747,
+        aral_caine_pressure_tank_9053,
+        aral_caine_pressure_ranged_9849,
+        aral_caine_pressure_ylva_10074,
+        aral_caine_pressure_hero010_10544,
+        aral_caine_pressure_lead_10711,
+        aral_varya_pressure_tank_11512,
+        aral_ylva_pressure_tank_12102,
+        aral_varya_pressure_ranged_12700,
+        aral_hero010_pressure_lead_12805,
+        aral_caine_pressure_tank_13518,
+        aral_hero010_pressure_caine_13891,
+        aral_caine_pressure_lead_14543,
+        aral_hero010_pressure_ranged_16846,
+        aral_caine_pressure_ylva_17218,
+        aral_caine_pressure_tank_17818,
+        aral_caine_pressure_varya_18675,
+        aral_caine_pressure_varya_19134,
+        aral_hero010_pressure_tank_23002,
+        aral_hero010_pressure_tower_23762,
+        aral_caine_pressure_hero010_24731,
+        aral_caine_pressure_ylva_26169,
+        aral_ylva_pressure_caine_26737,
+        aral_caine_pressure_ylva_27019,
+        aral_hero010_pressure_caine_27235,
+        aral_caine_pressure_hero010_27305,
+        aral_hero010_pressure_lead_27546,
+        aral_varya_pressure_tank_28437,
+        aral_varya_pressure_tower_29146,
+        aral_varya_pressure_lead_29926,
+        aral_caine_pressure_hero010_32521,
+        aral_caine_pressure_varya_33022,
+        aral_caine_pressure_varya_33173,
+        aral_ylva_pressure_lead_35746,
+        aral_caine_pressure_tank_35782,
+        aral_caine_pressure_tank_35889,
+        aral_caine_pressure_lead_36128,
+        aral_caine_pressure_tank_36711,
+        aral_caine_pressure_tank_37711,
+        aral_caine_pressure_ranged_38193,
+        aral_hero010_pressure_tower_44342,
+        aral_hero010_pressure_tank_45581,
+        aral_ylva_pressure_tank_45780,
+        aral_varya_pressure_tank_50139,
+        aral_ylva_pressure_lead_50480,
+        aral_varya_pressure_ranged_50717,
+        aral_caine_pressure_ylva_52194,
+        aral_caine_pressure_ylva_52470,
+        aral_caine_pressure_varya_53319,
+        aral_caine_pressure_varya_53407,
+        aral_caine_pressure_hero010_53782,
+        aral_caine_pressure_hero010_53910,
+        aral_gwen_pressure_tower_9480,
+        aral_gwen_pressure_tank_13495,
+        aral_blackfeather_pressure_tank_13687,
+        aral_gwen_pressure_tower_16674,
+        aral_blackfeather_pressure_tower_17188,
+        aral_blackfeather_pressure_tank_17893,
+        aral_gwen_pressure_tank_20123,
+        aral_blackfeather_pressure_tower_22373,
+        aral_gwen_pressure_lead_24758,
+        aral_ylva_pressure_lead_25072,
+        aral_blackfeather_pressure_tank_37651,
+        aral_blackfeather_pressure_tank_40427,
+        aral_gwen_pressure_tank_40435,
+        aral_gwen_pressure_tank_40877,
+        aral_gwen_pressure_turret_41153,
+        aral_blackfeather_pressure_tank_13873,
+        aral_gwen_pressure_tank_13905,
+        aral_gwen_pressure_tank_23866,
+        aral_blackfeather_pressure_tank_37491,
+        aral_blackfeather_pressure_tank_37811,
+        aral_blackfeather_pressure_tower_16492,
+        aral_gwen_pressure_tank_25134,
+    );
     fn assert_twin_spear(id: &str) {
         let fixture = load(id);
         assert_eq!(fixture.expected_sequence.len(), 9);
         assert_trace_group(id);
+    }
+}
+
+impl RoseChain {
+    // The other attackers aren't part of this duel. Apply their captured
+    // deltas to the simulation in order, leaving all six outgoing hits to the kit.
+    fn advance(&self, r: &mut Replay, elapsed: u64) {
+        if matches!(elapsed, 15 | 27 | 28 | 31) {
+            let i = r.target_index();
+            let mut room = r.client.room.lock().unwrap();
+            let e = &mut room.world.entities;
+            let hits = match elapsed {
+                15 => {
+                    let [x, y] = self.lead_position; // #17491
+                    e.set_position(i, Position { x, y });
+                    &self.return_fire[..3]
+                }
+                27 => &self.return_fire[3..],
+                28 => {
+                    // The shortened wave has no opposing line to hold the
+                    // lead in reach at #17695. Stage it inside melee range.
+                    e.set_position(i, Position { x: -3.5, y: 4. });
+                    &[][..]
+                }
+                _ => {
+                    assert_eq!(e.hp(i).to_bits(), 0x429510d2);
+                    &[][..]
+                }
+            };
+            for &bits in hits {
+                e.set_hp(i, e.hp(i) + f32::from_bits(bits));
+            }
+        }
+        match elapsed {
+            15 => {
+                let [x, height, y] = self.aim;
+                r.request_point_cast_at(AbilitySlot::C, Position { x, y }, height);
+            }
+            28 => r.command(Command::Attack(r.target)),
+            _ => r.client.step(&[]),
+        }
+    }
+}
+
+// 8454884c #17598..99. The retail client receives two compact grants.
+// The current encoder instead updates the old 641 stack and omits 645.
+// Keep this separate handler fixture until the encoder can pass both grants.
+pub(super) fn rose_contact_grants(id: &str, source: u32, target: u32) -> [Message; 2] {
+    use halcyon_protocol::{BuffApplication, BuffPrefix};
+    load(id).retail_contact_grants.unwrap().map(|g| {
+        assert_eq!(g.opcode, Opcode::ApplyBuffCompact);
+        BuffApplication {
+            prefix: BuffPrefix {
+                source,
+                target,
+                definition: g.definition,
+                instance: g.instance,
+                duration_bits: g.duration_bits,
+            },
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap()
+    })
+}
+
+#[tokio::test]
+async fn aral_blackfeather_rose_chain_17383() {
+    let id = "aral_blackfeather_rose_chain_17383";
+    let fixture = load(id);
+    let (mut r, start) = run_action(&fixture);
+    let source = u32::from(wire_id(r.subject));
+    let target = u32::from(wire_id(r.target));
+    let all = r.packets_since(start);
+    let packets: Vec<_> = all
+        .iter()
+        .copied()
+        .filter(|p| match (p.actor, p.detail) {
+            (ActorRoleOnWire::Subject, PacketDetail::TargetPlay { target: victim, .. }) => {
+                assert_eq!(victim, target);
+                true
+            }
+            (ActorRoleOnWire::Subject, PacketDetail::PointPlay { .. }) => true,
+            (
+                ActorRoleOnWire::Subject,
+                PacketDetail::Buff {
+                    definition: Some(646 | 18 | 66),
+                },
+            ) => {
+                assert_eq!(p.buff_source, Some(source));
+                true
+            }
+            (ActorRoleOnWire::Target, PacketDetail::HealthImpact { .. }) => {
+                p.impact_source == Some(source)
+            }
+            (ActorRoleOnWire::Subject, PacketDetail::HealthImpact { .. }) => {
+                p.impact_source == Some(u32::MAX)
+            }
+            _ => false,
+        })
+        .collect();
+    assert_eq!(packets.len(), 18);
+    assert_eq!(packets.len(), fixture.expected_sequence.len());
+    check(&fixture, &packets).unwrap();
+    for (m, (instance, definition, duration_bits)) in rose_contact_grants(id, source, target)
+        .iter()
+        .zip([(5616, 645, 0x2e66), (5617, 641, 0x4700)])
+    {
+        assert!(m.is(Opcode::ApplyBuffCompact));
+        let Fields::BuffApplication(grant) = m.fields().unwrap() else {
+            panic!("expected compact grant")
+        };
+        let prefix = grant.prefix;
+        assert_eq!(
+            prefix,
+            halcyon_protocol::BuffPrefix {
+                source,
+                target,
+                instance,
+                definition,
+                duration_bits
+            }
+        );
     }
 }
