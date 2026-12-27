@@ -1182,7 +1182,8 @@ impl ActiveBuff {
                 | TakaSmokeBombInvisibility,
             ) => self.end.is_some(),
             Some(
-                SkyeLockedOnSkye
+                ShopCanShopIcon
+                | SkyeLockedOnSkye
                 | GwenPerkReady
                 | RingoDoubleDownCritNext
                 | MaleneDarkForm
@@ -1812,6 +1813,17 @@ impl Effects {
             .collect();
         ordered.sort_by_key(|(key, _)| *key);
         for (_, buff) in ordered {
+            // The ARAL scene already restores public opening and respawn
+            // visits. Only a witnessed ordinary visit needs the cache.
+            if buff.prefix.definition == BuffDefinition::ShopCanShopIcon.as_raw()
+                && out.iter().any(|m| {
+                    matches!(m.fields(),
+                    Ok(Fields::BuffApplication(app)) if app.prefix.target == buff.prefix.target
+                        && app.prefix.definition == buff.prefix.definition)
+                })
+            {
+                continue;
+            }
             let meter = buff.bloodsong()
                 || NativeBuffFlags::from_raw(buff.prefix.definition)
                     .is_some_and(|flags| !flags.ends_on_zero_stacks());
@@ -1843,7 +1855,17 @@ impl Effects {
                     .get(&buff.prefix.target)
                     .is_some_and(|&hp| hp > 0.)
                 && roster_hp.contains_key(&buff.prefix.source);
+            // Last Rites defers indicator changes until the target returns
+            // to sight. Keep the last delivered indicator on its original
+            // pair of declared heroes, without consulting current health in fog.
+            let last_rites = buff.prefix.definition == BuffDefinition::CaineCKillMarkerPfx.as_raw()
+                && buff.end.is_none()
+                && roster_hp
+                    .get(&buff.prefix.target)
+                    .is_some_and(|&hp| hp > 0.)
+                && roster_hp.contains_key(&buff.prefix.source);
             let masked = roster_rule
+                || last_rites
                 || roster_timer
                 || dead_path
                 || (buff.roster_self_grant()
@@ -1923,7 +1945,7 @@ impl Effects {
                     && !visible.contains(&buff.prefix.source)
                     && !masked_blitz.contains(&buff.prefix.source)
                     && !posthumous
-                    && !self.children.mine_controller(buff.prefix))
+                    && !self.children.field_controller(buff.prefix))
                 || (!meter && buff.stacks == Some(0))
             {
                 continue;
@@ -3112,10 +3134,34 @@ mod tests {
     }
 
     #[test]
+    fn last_rites_retains_only_the_witnessed_indicator_between_declared_heroes() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        let grant = apply_buff(1505, 1504, 2407, BuffDefinition::CaineCKillMarkerPfx, -1.).unwrap();
+        let mut effects = Effects::default();
+        let mut victim = HeroSpawnBody::new(916, 0, 1505, 2, 17);
+        victim.hp = 300.;
+        let source = HeroSpawnBody::new(916, 0, 1504, 1, 16).encode();
+        let seek = |effects: &Effects, mut out: Batch| {
+            let n = out.len();
+            effects.append(200, &BTreeSet::new(), &mut out);
+            out.split_off(n)
+        };
+        effects.observe(100, std::slice::from_ref(&grant));
+        assert!(seek(&effects, vec![victim.encode()]).is_empty());
+        assert_eq!(
+            seek(&effects, vec![victim.encode(), source.clone()]),
+            [grant]
+        );
+        victim.hp = 0.;
+        assert!(seek(&effects, vec![victim.encode(), source]).is_empty());
+    }
+
+    #[test]
     fn masked_self_grants_require_a_living_declared_owner_and_the_original_handle() {
         use crate::abilities::hero_wire::packets::apply_buff;
         use BuffDefinition::*;
         for (definition, duration) in [
+            (ShopCanShopIcon, -1.),
             (GwenPerkReady, -1.),
             (RingoDoubleDownCritNext, -1.),
             (SkyeLockedOnSkye, -1.),

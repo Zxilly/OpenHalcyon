@@ -3,6 +3,7 @@
 use super::super::gameplay::aral_mine;
 use super::{BTreeMap, BTreeSet, Batch, Message, Opcode};
 use crate::abilities::hero_wire::child::{Checkpoint, ChildPresentation};
+use halcyon_data::CombatChildTemplate;
 use halcyon_protocol::{
     ActorResource, AttributeChange, BuffDefinition, BuffPrefix, EntitySpawnBody, ForcedMove,
     HeroSpawnBody, ImpactBody, ResourceChange, TeleportToBody, VisibilityBody,
@@ -39,6 +40,17 @@ struct Child {
     mine: Option<Box<Mine>>,
 }
 impl Child {
+    // Both fields keep delivering changes to their witnesses until
+    // explicit destruction, even when the caster leaves sight.
+    fn witnessed_field(&self) -> Option<CombatChildTemplate> {
+        CombatChildTemplate::from_raw(u16::try_from(self.body.template).ok()?).filter(|template| {
+            matches!(
+                template,
+                CombatChildTemplate::KestrelTrap | CombatChildTemplate::LyraSigil
+            )
+        })
+    }
+
     fn active(&self, tick: u64) -> bool {
         self.implicit_end.is_none_or(|end| tick < end)
     }
@@ -82,20 +94,34 @@ impl CombatChildren {
         self.0.get(&actor).is_some_and(|child| child.mine.is_none())
     }
 
-    pub(super) fn mine_controller(&self, prefix: BuffPrefix) -> bool {
+    pub(super) fn field_controller(&self, prefix: BuffPrefix) -> bool {
+        use BuffDefinition::*;
         self.0.get(&prefix.target).is_some_and(|child| {
-            child.mine.is_some()
-                && child.body.owner_actor() == Some(prefix.source)
-                && matches!(
-                    BuffDefinition::from_raw(prefix.definition),
-                    Some(
-                        BuffDefinition::YlvaTrap
-                            | BuffDefinition::YlvaTrapArming
-                            | BuffDefinition::YlvaTrapArmed
-                            | BuffDefinition::YlvaTrapAftermath
-                            | BuffDefinition::Untargetable
-                    )
-                )
+            if child.body.owner_actor() != Some(prefix.source) {
+                return false;
+            }
+            let def = BuffDefinition::from_raw(prefix.definition);
+            match child.witnessed_field() {
+                Some(CombatChildTemplate::KestrelTrap) => {
+                    matches!(def, Some(KestrelTrapPerkStealth | KestrelTrapPerkArming))
+                }
+                Some(CombatChildTemplate::LyraSigil) => {
+                    matches!(def, Some(Revealed | LyraSpiritFlame))
+                }
+                _ => {
+                    child.mine.is_some()
+                        && matches!(
+                            def,
+                            Some(
+                                YlvaTrap
+                                    | YlvaTrapArming
+                                    | YlvaTrapArmed
+                                    | YlvaTrapAftermath
+                                    | Untargetable
+                            )
+                        )
+                }
+            }
         })
     }
 
@@ -297,7 +323,7 @@ impl CombatChildren {
                     // A mine can remain visible while its registered owner
                     // is dead or hidden. Only a delivered 03F2 establishes it.
                     visible.contains(&owner)
-                        || (record.mine.is_some()
+                        || ((record.mine.is_some() || record.witnessed_field().is_some())
                             && out.iter().any(|m| {
                                 m.is(Opcode::HeroSpawn)
                                     && HeroSpawnBody::read_summary_prefix(&m.body)
@@ -319,7 +345,6 @@ mod tests {
     use super::super::{Effects, RiseAbilityTimers, Snapshot, TickPhase};
     use super::*;
     use crate::transport::recording::is_recordable_message;
-    use halcyon_data::CombatChildTemplate;
     use halcyon_protocol::{
         BuffApplication, BuffDefinition, BuffPrefix, DestroyEntityBody, EntityStatMask, Fields,
         HeroSpawnBody,
@@ -467,7 +492,13 @@ mod tests {
         body.forward = [1., 0., 0.];
         body.set_owner_actor(Some(1505));
         body.visibility_required = EntitySpawnBody::VISIBILITY_ALL_REQUIRED;
-        body.visibility_mask[..3].fill(EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
+        if template == CombatChildTemplate::LyraSigil {
+            body.position[1] = f32::from_bits(EntitySpawnBody::ARAL_FIELD_HEIGHT_BITS);
+            body.visibility_mask[usize::from(body.team_index)] =
+                halcyon_protocol::VISIBILITY_BIT_NORMAL;
+        } else {
+            body.visibility_mask[..3].fill(EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
+        }
         body.set_stat_mask(EntityStatMask::Pristine);
         let mut message = body.encode();
         message.pad_transport_body();
@@ -500,6 +531,84 @@ mod tests {
             .filter(|m| m.is(Opcode::EntitySpawn))
             .map(|m| EntitySpawnBody::read_body(&m.body).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn lyra_sigil_remains_declared_while_the_owner_is_masked() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        let mut snap = snapshot();
+        snap.visible.clear();
+        let mut effects = Effects::default();
+        let actor = 40_276;
+        let rows = [
+            birth(CombatChildTemplate::LyraSigil, actor),
+            apply_buff(actor, 1505, 55645, BuffDefinition::Revealed, -1.).unwrap(),
+            apply_buff(actor, 1505, 55646, BuffDefinition::LyraSpiritFlame, -1.).unwrap(),
+        ];
+        effects.observe(60, &rows);
+        let frame = snap.render(&effects);
+        assert_eq!(declarations(&frame).len(), 1);
+        assert_eq!(
+            frame
+                .iter()
+                .filter_map(|m| match m.fields() {
+                    Ok(Fields::BuffApplication(b)) if b.prefix.target == actor =>
+                        Some((b.prefix.source, b.prefix.instance)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [(1505, 55645), (1505, 55646)]
+        );
+        snap.actors.clear();
+        assert!(declarations(&snap.render(&effects)).is_empty());
+    }
+
+    #[test]
+    fn witnessed_kestrel_trap_keeps_both_timers_without_revealing_its_owner() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        let mut snap = snapshot();
+        snap.visible.clear();
+        let mut effects = Effects::default();
+        let actor = 40_028;
+        let rows = [
+            birth(CombatChildTemplate::KestrelTrap, actor),
+            apply_buff(
+                actor,
+                1505,
+                13720,
+                BuffDefinition::KestrelTrapPerkStealth,
+                12.,
+            )
+            .unwrap(),
+            apply_buff(
+                actor,
+                1505,
+                13721,
+                BuffDefinition::KestrelTrapPerkArming,
+                12.,
+            )
+            .unwrap(),
+        ];
+        effects.observe(7, &rows);
+        let frame = snap.render(&effects);
+        assert_eq!(declarations(&frame).len(), 1);
+        assert_eq!(
+            frame
+                .iter()
+                .filter_map(|m| match m.fields() {
+                    Ok(Fields::BuffApplication(b)) if b.prefix.target == actor =>
+                        Some((b.prefix.source, b.prefix.instance, b.prefix.duration_bits)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [(1505, 13720, 0x40b3), (1505, 13721, 0x40b3)]
+        );
+        snap.actors.clear();
+        assert!(declarations(&snap.render(&effects)).is_empty());
+        snap.actors = snapshot().actors;
+        effects.observe(247, &[DestroyEntityBody { actor }.encode_padded()]);
+        snap.tick = 248;
+        assert!(declarations(&snap.render(&effects)).is_empty());
     }
 
     #[test]
