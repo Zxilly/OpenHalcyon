@@ -1,0 +1,268 @@
+{
+  "id": "aral_ringo_three_buys_2492",
+  "wire_instances": true,
+  "source_capture": "20260403_213752_b98d3255.jsonl",
+  "source_lines": [
+    2492,
+    2626
+  ],
+  "mode": "aral",
+  "subject_hero": "Ringo",
+  "viewer": "enemy",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": 10000,
+    "position": null,
+    "items": [
+      472
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "buy_three",
+    "items": [
+      500,
+      458,
+      460
+    ]
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionBuyItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 500
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": -1,
+        "exact_delta": -800.0
+      },
+      "delta_bits": 3293052928,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionGrantItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 500
+      },
+      "item_instance": 2003
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 4,
+        "layer": 1,
+        "exact_delta": 10.0
+      },
+      "delta_bits": 1092616192
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 327
+      },
+      "duration_bits": 48128,
+      "capture_instance": 3760
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 325
+      },
+      "duration_bits": 48128,
+      "capture_instance": 3761
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 329
+      },
+      "duration_bits": 48128,
+      "capture_instance": 3762
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 121
+      },
+      "duration_bits": 15872,
+      "capture_instance": 3769
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 254
+      },
+      "duration_bits": 19712,
+      "capture_instance": 3781
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 121
+      },
+      "duration_bits": 15872,
+      "capture_instance": 3791
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 254
+      },
+      "duration_bits": 19712,
+      "capture_instance": 3805
+    },
+    {
+      "opcode": "ActionBuyItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 458
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": -1,
+        "exact_delta": -300.0
+      },
+      "delta_bits": 3281387520,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionGrantItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 458
+      },
+      "item_instance": 2004
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 4,
+        "layer": 1,
+        "exact_delta": 10.0
+      },
+      "delta_bits": 1092616192
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 121
+      },
+      "duration_bits": 15872,
+      "capture_instance": 3815
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 254
+      },
+      "duration_bits": 19712,
+      "capture_instance": 3827
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 121
+      },
+      "duration_bits": 15872,
+      "capture_instance": 3837
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 254
+      },
+      "duration_bits": 19712,
+      "capture_instance": 3851
+    },
+    {
+      "opcode": "ActionBuyItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 460
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": -1,
+        "exact_delta": -300.0
+      },
+      "delta_bits": 3281387520,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionGrantItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 460
+      },
+      "item_instance": 2005
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 15,
+        "layer": 1,
+        "exact_delta": 0.1
+      },
+      "delta_bits": 1036831949
+    }
+  ],
+  "forbidden_opcodes": []
+}

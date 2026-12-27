@@ -1,0 +1,122 @@
+{
+  "id": "aral_ringo_receipt_25496",
+  "wire_instances": true,
+  "source_capture": "20260403_213752_b98d3255.jsonl",
+  "source_lines": [
+    25496,
+    25503
+  ],
+  "mode": "aral",
+  "subject_hero": "Ringo",
+  "viewer": "enemy",
+  "level": 7,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": 5000,
+    "position": null,
+    "items": [
+      472,
+      500,
+      458,
+      460,
+      517,
+      464,
+      463,
+      478
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "buy_item",
+    "item_id": 474
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionBuyItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 474
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": -1,
+        "exact_delta": -400.0
+      },
+      "delta_bits": 3284664320,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 2,
+        "layer": 1,
+        "exact_delta": -100.0
+      },
+      "delta_bits": 3267887104
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 3,
+        "layer": 1,
+        "exact_delta": -1.5
+      },
+      "delta_bits": 3217031168
+    },
+    {
+      "opcode": "ActionConsumeItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      },
+      "item_instance": 2002
+    },
+    {
+      "opcode": "ActionGrantItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 474
+      },
+      "item_instance": 2010
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 2,
+        "layer": 1,
+        "exact_delta": 250.0
+      },
+      "delta_bits": 1132068864
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 3,
+        "layer": 1,
+        "exact_delta": 3.0
+      },
+      "delta_bits": 1077936128
+    }
+  ],
+  "forbidden_opcodes": []
+}

@@ -1,0 +1,65 @@
+{
+  "id": "aral_hero016_barrier_7211",
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    7211,
+    7213
+  ],
+  "mode": "aral",
+  "subject_hero": "Hero016",
+  "viewer": "teammate",
+  "level": 4,
+  "pre_state": {
+    "hp": 300.0,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [
+      513,
+      477,
+      475
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "activate_item",
+    "item_id": 2000
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "untargeted_activation"
+      },
+      "item_instance": 2000
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 259
+      },
+      "duration_bits": 17664,
+      "capture_instance": 4358
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 4,
+        "sign": 1,
+        "exact_delta": 220.0
+      },
+      "delta_bits": 1130102784,
+      "resource_mode": 0
+    }
+  ],
+  "forbidden_opcodes": []
+}

@@ -259,6 +259,7 @@ struct MicroPreState {
     energy: Option<f32>,
     gold: Option<f32>,
     position: Option<[f32; 2]>,
+    stop_height: Option<f32>,
     items: Vec<u32>,
     #[serde(default)]
     spent_foot: bool,
@@ -344,6 +345,9 @@ enum MicroAction {
     BuyPair {
         first: u32,
         second: u32,
+    },
+    BuyThree {
+        items: [u32; 3],
     },
     SellThenBuy {
         sold: u32,
@@ -1606,6 +1610,7 @@ impl Replay {
                     fixture.action,
                     MicroAction::BuyItem { .. }
                         | MicroAction::BuyPair { .. }
+                        | MicroAction::BuyThree { .. }
                         | MicroAction::SellItem { .. }
                 )
             {
@@ -2469,6 +2474,18 @@ impl Replay {
                 y: from.y,
             }));
             assert_ne!(self.subject_position(), from, "the subject never walked");
+            if state.stop_height.is_some() {
+                // Keep the live walk order, but align its last sample with the
+                // observed release origin before the client asks to cast.
+                let [x, y] = state.position.unwrap();
+                self.client
+                    .room
+                    .lock()
+                    .unwrap()
+                    .world
+                    .entities
+                    .set_position(self.subject_seat, Position { x, y });
+            }
         }
         match fixture.action {
             MicroAction::KillLaneMinion | MicroAction::TurretKillMinion => {
@@ -4103,6 +4120,13 @@ impl Replay {
             MicroAction::BuyAndActivate { item_id } => {
                 self.buy(item_id);
                 self.activate(item_id);
+            }
+            MicroAction::BuyThree {
+                items: [first, second, third],
+            } => {
+                self.buy(first);
+                self.buy_after_one_second(second);
+                self.buy_after_one_second(third);
             }
             MicroAction::BuyPair { first, second } => {
                 self.buy(first);
@@ -14871,7 +14895,13 @@ async fn aral_varya_lance_overlap_86489() {
 
 fn assert_income_tick(id: &str) {
     let fixture = load(id);
-    let (mut replay, start) = run_action(&fixture);
+    let paired = matches!(fixture.mode, MicroMode::Rise5v5Solo) && fixture.step_ticks != 1;
+    check_income(&fixture, paired);
+}
+
+fn check_income(fixture: &MicroTraceFixture, paired: bool) {
+    let id = &fixture.id;
+    let (mut replay, start) = run_action(fixture);
     let payments: Vec<_> = replay.client.history[start..]
         .iter()
         .filter_map(|(t, b)| {
@@ -14896,24 +14926,20 @@ fn assert_income_tick(id: &str) {
         })
         .collect();
     let first = 40 * TICK_HZ;
-    match fixture.mode {
-        MicroMode::Aral => assert_eq!(payments, [first]),
-        MicroMode::Rise5v5Solo if fixture.step_ticks == 1 => assert_eq!(payments, [first]),
-        MicroMode::Rise5v5Solo => assert_eq!(
-            payments,
-            [
-                first,
-                first
-                    + if fixture.subject_hero == "Varya" {
-                        TICK_HZ / 10
-                    } else {
-                        TICK_HZ
-                    }
-            ]
-        ),
+    let period = if fixture.subject_hero == "Varya" {
+        TICK_HZ / 10
+    } else {
+        TICK_HZ
+    };
+    if paired {
+        assert_eq!(fixture.step_ticks, period + 1);
+        assert_eq!(payments, [first, first + period]);
+    } else {
+        assert_eq!(fixture.step_ticks, 1);
+        assert_eq!(payments, [first]);
     }
     let packets = replay.packets_since(start);
-    check(&fixture, &packets).unwrap();
+    check(fixture, &packets).unwrap();
     let income: Vec<_> = packets
         .iter()
         .filter(|m| {
@@ -15796,5 +15822,342 @@ mod sustained_combat {
         aral_idris_chakram_cast_77075,
         aral_idris_chakram_cast_85605,
         aral_idris_chakram_cast_99129,
+    );
+}
+
+mod release_chains {
+    use super::*;
+
+    fn assert_walking_cast(id: &str) {
+        let fixture = load(id);
+        let (mut replay, start) = run_action(&fixture);
+        let packets = replay.packets_since(start);
+        check(&fixture, &packets).unwrap();
+        let [x, z] = fixture.pre_state.position.unwrap();
+        let subject = u32::from(wire_id(replay.subject));
+        let stops: Vec<_> = replay.client.history[start..]
+            .iter()
+            .flat_map(|(_, batch)| batch)
+            .filter(|m| m.is(Opcode::StopActor))
+            .map(|m| halcyon_protocol::StopActorBody::read_exact_or_padded(&m.body).unwrap())
+            .filter(|stop| stop.actor == subject)
+            .collect();
+        assert_eq!(stops.len(), 1);
+        assert_eq!(stops[0].flag, 0);
+        assert_eq!(
+            stops[0].values.map(f32::to_bits),
+            [x, fixture.pre_state.stop_height.unwrap(), z].map(f32::to_bits)
+        );
+        let plays: Vec<_> = packets
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                p.actor == ActorRoleOnWire::Subject && p.opcode == Opcode::PlayPointAbility
+            })
+            .collect();
+        assert_eq!(plays.len(), 1);
+        let at = plays[0].0;
+        let chain = &packets[at - 2..=at + 2];
+        assert_eq!(fixture.expected_sequence.len(), chain.len());
+        for (step, p) in fixture.expected_sequence.iter().zip(chain) {
+            assert!(step.accepts(*p), "{id} {p:?}");
+        }
+        assert_eq!(chain[4].buff_source, Some(subject));
+    }
+
+    fn assert_triple(id: &str) {
+        let fixture = load(id);
+        let (mut replay, start) = run_action(&fixture);
+        let packets = replay.packets_since(start);
+        check(&fixture, &packets).unwrap();
+        let actor = u32::from(wire_id(replay.subject));
+        let ticks: Vec<_> = replay.client.history[start..]
+            .iter()
+            .flat_map(|(tick, b)| {
+                b.iter()
+                    .filter(move |m| {
+                        m.is(Opcode::BuyItem) && m.body.starts_with(&actor.to_be_bytes())
+                    })
+                    .map(move |_| *tick)
+            })
+            .collect();
+        assert_eq!(
+            ticks,
+            [ticks[0], ticks[0] + TICK_HZ, ticks[0] + 2 * TICK_HZ]
+        );
+        let receipt: Vec<_> = packets
+            .iter()
+            .filter(|p| {
+                if p.actor != ActorRoleOnWire::Subject {
+                    return false;
+                }
+                match p.detail {
+                    PacketDetail::Resource { resource, value } => {
+                        resource == ActorResource::SpendableGold.raw() && value < 0.
+                    }
+                    PacketDetail::Buff { definition: Some(def) } => {
+                        fixture.expected_sequence.iter().any(|e| {
+                            matches!(e.matcher, PacketConstraint::Buff { definition } if definition == def)
+                        })
+                    }
+                    _ => matches!(
+                        p.opcode,
+                        Opcode::BuyItem | Opcode::ItemGrant | Opcode::ConsumeItem | Opcode::ModifyActorAttribute
+                    ),
+                }
+            })
+            .collect();
+        assert_eq!(receipt.len(), fixture.expected_sequence.len(), "{id}");
+        for (expected, p) in fixture.expected_sequence.iter().zip(receipt) {
+            assert!(expected.accepts(*p), "{id} {p:?}");
+            if p.opcode == Opcode::ApplyBuffCompact {
+                assert_eq!(p.buff_source, Some(actor));
+            }
+        }
+    }
+
+    fn assert_income_pair(id: &str) {
+        let fixture = load(id);
+        check_income(&fixture, true);
+    }
+    traces!(
+        assert_income_tick,
+        rise_solo_tony_level_22275,
+        rise_solo_skye_level_25478,
+        rise_solo_tony_level_42389,
+    );
+    traces!(
+        assert_income_pair,
+        rise_solo_tony_level_cycle_24493,
+        rise_solo_inara_level_cycle_24514,
+        rise_solo_varya_level_cycle_25357,
+        rise_solo_baron_level_cycle_33509,
+        aral_varya_level_cycle_12422,
+        aral_lorelai_level_cycle_16231,
+        aral_varya_level_cycle_21974,
+        aral_lorelai_level_cycle_32290,
+        aral_varya_level_cycle_46540,
+        aral_lyra_level_cycle_56249,
+        aral_varya_level_cycle_56548,
+        aral_varya_level_cycle_68536,
+        aral_lorelai_level_cycle_90853,
+        aral_varya_level_cycle_92832,
+        aral_reim_level_cycle_9058,
+        aral_ylva_level_cycle_11665,
+        aral_kinetic_level_cycle_13393,
+        aral_ylva_level_cycle_19184,
+        aral_celeste_level_cycle_23972,
+        aral_kinetic_level_cycle_25008,
+        aral_celeste_level_cycle_30621,
+        aral_caine_level_cycle_31621,
+        aral_amael_level_cycle_32669,
+        aral_kinetic_level_cycle_37209,
+        aral_celeste_level_cycle_38191,
+        aral_caine_level_cycle_40157,
+        aral_amael_level_cycle_10156,
+        aral_hero016_level_cycle_10567,
+        aral_glaive_level_cycle_14338,
+        aral_amael_level_cycle_17643,
+        aral_hero016_level_cycle_21195,
+        aral_karas_level_cycle_8607,
+        aral_lorelai_level_cycle_11091,
+        aral_hero016_level_cycle_15424,
+        aral_karas_level_cycle_17764,
+        aral_hero016_level_cycle_30051,
+        aral_lorelai_level_cycle_30880,
+        aral_lorelai_level_cycle_42930,
+        aral_karas_level_cycle_47668,
+        aral_lorelai_level_cycle_53261,
+        aral_ringo_level_cycle_64313,
+        aral_hero009_level_cycle_10317,
+        aral_saw_level_cycle_19132,
+        aral_baptiste_level_cycle_20919,
+        aral_hero009_level_cycle_21023,
+        aral_magnus_level_cycle_22057,
+        aral_caine_level_cycle_6338,
+        aral_ylva_level_cycle_7328,
+        aral_varya_level_cycle_9062,
+        aral_yates_level_cycle_10265,
+        aral_caine_level_cycle_13675,
+        aral_hero010_level_cycle_25255,
+        aral_varya_level_cycle_29981,
+        aral_yates_level_cycle_31925,
+        aral_varya_level_cycle_42510,
+        aral_yates_level_cycle_49127,
+        aral_varya_level_cycle_53218,
+        aral_skye_level_cycle_9369,
+        aral_skye_level_cycle_17179,
+        aral_ylva_level_cycle_18135,
+        aral_gwen_level_cycle_26865,
+        aral_skye_level_cycle_35438,
+        aral_ylva_level_cycle_37059,
+        rise_solo_varya_dual_pair_10466,
+        rise_solo_inara_dual_pair_10809,
+        rise_solo_baron_energy_pair_11063,
+        rise_solo_skye_health_pair_11073,
+        rise_solo_alpha_health_pair_11280,
+        rise_solo_tony_energy_pair_12655,
+        rise_solo_tony_dual_pair_13373,
+        rise_solo_tony_dual_pair_23136,
+        rise_solo_baron_dual_pair_23448,
+        rise_solo_inara_dual_pair_24835,
+        rise_solo_varya_dual_pair_25378,
+        rise_solo_skye_health_pair_25772,
+        rise_solo_baron_energy_pair_37727,
+        rise_solo_varya_health_pair_38228,
+        aral_varya_energy_pair_5580,
+        aral_alpha_health_pair_6076,
+        aral_lyra_energy_pair_6390,
+        aral_varya_health_pair_7336,
+        aral_lorelai_health_pair_35603,
+        aral_ylva_energy_pair_7187,
+        aral_caine_health_pair_7196,
+        aral_ylva_health_pair_17885,
+        aral_reim_health_pair_17994,
+        aral_reim_energy_pair_39207,
+        aral_celeste_energy_pair_42703,
+        aral_ringo_energy_pair_4644,
+        aral_inara_health_pair_6220,
+        aral_inara_energy_pair_9623,
+        aral_amael_energy_pair_10452,
+        aral_glaive_health_pair_13268,
+        aral_glaive_energy_pair_19523,
+        aral_amael_health_pair_26454,
+        aral_ringo_energy_pair_3740,
+        aral_hero016_health_pair_3999,
+        aral_ardan_health_pair_6336,
+        aral_lorelai_energy_pair_10432,
+        aral_karas_energy_pair_11456,
+        aral_ringo_health_pair_15256,
+        aral_lorelai_health_pair_18440,
+        aral_karas_health_pair_98188,
+        aral_vox_energy_pair_4702,
+        aral_saw_health_pair_4886,
+        aral_baptiste_energy_pair_6005,
+        aral_hero009_health_pair_8954,
+        aral_saw_energy_pair_21010,
+        aral_hero010_energy_pair_3334,
+        aral_ylva_energy_pair_3503,
+        aral_varya_energy_pair_6661,
+        aral_ylva_health_pair_8978,
+        aral_yates_health_pair_19147,
+        aral_varya_health_pair_51018,
+        aral_gwen_energy_pair_6071,
+        aral_ylva_energy_pair_6767,
+        aral_skye_energy_pair_9118,
+    );
+    traces!(
+        assert_walking_cast,
+        aral_idris_walking_b_7104,
+        aral_idris_walking_b_9150,
+        aral_idris_walking_b_16546,
+        aral_idris_walking_b_20653,
+        aral_idris_walking_b_22684,
+        aral_idris_walking_b_24068,
+        aral_idris_walking_b_26297,
+        aral_idris_walking_b_41259,
+        aral_idris_walking_b_42339,
+        aral_idris_walking_b_45633,
+        aral_idris_walking_b_47072,
+        aral_idris_walking_b_53141,
+        aral_idris_walking_b_54811,
+        aral_idris_walking_b_64308,
+        aral_idris_walking_b_70035,
+        aral_idris_walking_b_71137,
+        aral_idris_walking_b_80773,
+        aral_idris_walking_b_82568,
+        aral_idris_walking_b_83631,
+        aral_idris_walking_b_87503,
+        aral_idris_walking_b_97367,
+        aral_amael_walking_b_8987,
+        aral_glaive_walking_a_18831,
+        aral_glaive_walking_a_27703,
+    );
+    traces!(
+        assert_upgrade_receipt,
+        aral_ringo_receipt_25496,
+        aral_gwen_receipt_34070,
+    );
+    traces!(
+        assert_trace_group,
+        aral_hero016_barrier_7211,
+        aral_baptiste_barrier_9664,
+    );
+    traces!(
+        assert_attack_opening,
+        aral_lyra_sight_vs_idris_8005,
+        aral_lyra_sight_vs_alpha_12037,
+        aral_alpha_sight_vs_lance_37475,
+        aral_lance_sight_vs_idris_37812,
+        aral_alpha_sight_vs_varya_38045,
+        aral_alpha_sight_vs_lyra_38533,
+        aral_lance_sight_vs_alpha_43129,
+        aral_varya_sight_vs_idris_44853,
+        aral_varya_sight_vs_alpha_47039,
+        aral_lance_sight_vs_lorelai_53639,
+        aral_varya_sight_vs_lorelai_70492,
+        aral_celeste_sight_vs_ylva_30483,
+        aral_amael_sight_vs_ylva_30679,
+        aral_ylva_sight_vs_caine_37108,
+        aral_ringo_sight_vs_glaive_17435,
+        aral_ringo_sight_vs_amael_20614,
+        aral_lance_sight_vs_amael_26707,
+        aral_ringo_sight_vs_karas_10902,
+        aral_ringo_sight_vs_ardan_13955,
+        aral_ardan_sight_vs_hero016_23495,
+        aral_karas_sight_vs_hero016_33959,
+        aral_ardan_sight_vs_ringo_43905,
+        aral_hero016_sight_vs_ardan_52104,
+        aral_karas_sight_vs_ringo_57746,
+        aral_hero016_sight_vs_karas_59983,
+        aral_ringo_sight_vs_blackfeather_81146,
+        aral_magnus_sight_vs_saw_4670,
+        aral_saw_sight_vs_baptiste_7379,
+        aral_baptiste_sight_vs_saw_9627,
+        aral_baptiste_sight_vs_hero009_15499,
+        aral_magnus_sight_vs_hero009_15692,
+        aral_vox_sight_vs_saw_22278,
+        aral_ylva_sight_vs_caine_25522,
+        aral_hero010_sight_vs_caine_53391,
+        aral_varya_sight_vs_caine_53427,
+        aral_blackfeather_sight_vs_skye_19275,
+        aral_ylva_sight_vs_idris_21417,
+    );
+    traces!(
+        assert_reentry,
+        aral_lorelai_sight_lance_80828,
+        aral_lorelai_sight_blackfeather_40411,
+        aral_lorelai_sight_blackfeather_79745,
+        aral_yates_sight_ylva_15171,
+    );
+    traces!(
+        assert_triple,
+        aral_ringo_three_buys_2492,
+        aral_ringo_three_buys_24133,
+        aral_hero010_three_buys_34628,
+        aral_gwen_three_buys_34070,
+    );
+    traces!(
+        assert_shared_wave,
+        aral_alpha_tank_split_39984,
+        aral_alpha_tank_split_41330,
+        aral_alpha_lead_split_62516,
+        aral_alpha_lead_split_63384,
+        aral_idris_lead_split_65040,
+        aral_idris_lead_split_79404,
+        aral_caine_tank_split_37919,
+        aral_caine_tank_split_39946,
+        aral_ringo_tank_split_43001,
+        aral_ardan_tank_split_44669,
+        aral_hero016_tank_split_49732,
+        aral_hero016_tank_split_56650,
+        aral_hero016_ranged_split_79683,
+        aral_ringo_tank_split_81560,
+        aral_ringo_tank_split_81757,
+        aral_ringo_lead_split_82078,
+        aral_karas_lead_split_88699,
+        aral_karas_lead_split_90396,
+        aral_vox_tank_split_5286,
+        aral_baptiste_ranged_split_14009,
     );
 }
