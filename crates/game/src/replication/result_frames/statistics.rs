@@ -6,36 +6,45 @@ use std::io;
 
 const EMPTY_ITEM: u32 = 0x0000_ffff;
 
-// 048D body +0x590..+0x5dc, nineteen network-order words. Android
-// 0x82d8fc calls 0x82d980 (zero-fill and sentinels), copies 0x64c bytes
-// FROM the packet, then calls 0x81dfc0. Its final loop swaps words
-// 356..375 into 0x2b09f78 + 4*i. The initializer's sole caller is this
-// receive case. The two ratios at 0x81d594 and 0x81d5ec use the four
-// floats preceding this array in memory (body +0x63c), not these words.
-// Windows 4.13.0 0x4d4f92 calls 0x4c3a70. The loop at 0x4c4110 stores
-// ntohl(body[356+i]) at 0x1e6fa88 + 4*i. The store is the only direct
-// code reference to that array. Neither client identifies a producer.
+// 048D body [0x590, 0x5dc), 19 big-endian u32s. Relative to the
+// win flag, both clients place the array at +0x20..+0x6c (exclusive).
+// IDA xrefs checked at every byte of both 76-byte destinations:
 //
-// index   body   c65272bb   seven full ARAL reports (min..max)
-//     0   0590       5032   1906..2117
-//     1   0594         87     77..178
-//     2   0598        422    246..394
-//     3   059c        367    172..275
-//     4   05a0         32     15..54
-//     5   05a4         13      6..41
-//     6   05a8          0      0
-//     7   05ac         15      6..17
-//     8   05b0          0      0
-//     9   05b4          0      0
-//    10   05b8          0      0
-//    11   05bc          0      0
-//    12   05c0          0      0
-//    13   05c4          0      0
-//    14   05c8          0      0
-//    15   05cc          0      0
-//    16   05d0       1335      0
-//    17   05d4        622      0
-//    18   05d8        252      0
+// Android 147219: 82D8FC initializes via 82D980, copies 0x64c bytes
+// from the packet, then calls 81DFC0 at 82D918. No direct xrefs even for the
+// writer: 81E1FC loads 2B09F58, 81E23C adds the byte index, 81E24C
+// stores at +0x20. Of the other base users, 81B248 clears 0x5c bytes
+// at +0x10, 81DF90/81DFA0 set flags/rating, and 8BD70C -> 81B348
+// reads win, surrender, funRating and using_voip at +0/+4/+8/+0xc.
+// Windows 102405: 4D4F92 -> 4C3A70. Only 4C4114 references the array
+// (indexed store after ntohl). 4C1150 clears the same 0x5c bytes from
+// 1E6FA78. In 4C13B0, 4C151F and 4C21B2 use 1E6FA68 as the exclusive
+// team-array end. The last floats read at 4C2F6E/4C2FBA and Android
+// 81D59C/81D5F4 (+0x10..+0x1c, body +0x63c) feed
+// minionToStructureDamagePct and minionToVainCrystalDamagePct.
+// No static reader or field binding found. This does not exclude
+// indirect access through an alias or establish a server-side formula.
+//
+// slot   body   field   Android   Windows   c65272bb   seven ARAL reports (min..max)
+//    0   0590    +20    2b09f78   1e6fa88       5032   1906..2117
+//    1   0594    +24    2b09f7c   1e6fa8c         87   77..178
+//    2   0598    +28    2b09f80   1e6fa90        422   246..394
+//    3   059c    +2c    2b09f84   1e6fa94        367   172..275
+//    4   05a0    +30    2b09f88   1e6fa98         32   15..54
+//    5   05a4    +34    2b09f8c   1e6fa9c         13   6..41
+//    6   05a8    +38    2b09f90   1e6faa0          0   0
+//    7   05ac    +3c    2b09f94   1e6faa4         15   6..17
+//    8   05b0    +40    2b09f98   1e6faa8          0   0
+//    9   05b4    +44    2b09f9c   1e6faac          0   0
+//   10   05b8    +48    2b09fa0   1e6fab0          0   0
+//   11   05bc    +4c    2b09fa4   1e6fab4          0   0
+//   12   05c0    +50    2b09fa8   1e6fab8          0   0
+//   13   05c4    +54    2b09fac   1e6fabc          0   0
+//   14   05c8    +58    2b09fb0   1e6fac0          0   0
+//   15   05cc    +5c    2b09fb4   1e6fac4          0   0
+//   16   05d0    +60    2b09fb8   1e6fac8       1335   0
+//   17   05d4    +64    2b09fbc   1e6facc        622   0
+//   18   05d8    +68    2b09fc0   1e6fad0        252   0
 //
 // No producer or gameplay mapping has been identified. Keep unavailable
 // values zero, including the observed zeros whose purpose is also unknown.
