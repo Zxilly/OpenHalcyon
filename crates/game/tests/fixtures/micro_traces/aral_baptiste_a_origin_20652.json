@@ -1,0 +1,88 @@
+{
+  "id": "aral_baptiste_a_origin_20652",
+  "source_capture": "20260404_195042_36d93919/packets.bin",
+  "source_lines": [
+    20652,
+    20655
+  ],
+  "mode": "aral",
+  "subject_hero": "Baptiste",
+  "viewer": "enemy",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      73.1085205078125,
+      15.793910026550293
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      75.1085205078125,
+      15.793910026550293
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 0,
+    "rank": 3,
+    "absolute": true,
+    "x": 76.14093017578125,
+    "y_bits": 3038684880,
+    "z": 19.74225425720215
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -50.0
+      },
+      "delta_bits": 3259498496,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 0,
+        "y_bits": 3038684880,
+        "xz_bits": [
+          1117276200,
+          1100869667
+        ]
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1116878736,
+          1098691547
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 9031
+    }
+  ],
+  "forbidden_opcodes": []
+}

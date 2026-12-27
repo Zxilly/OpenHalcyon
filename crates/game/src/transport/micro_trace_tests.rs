@@ -12661,3 +12661,679 @@ async fn micro_trace_aral_ylva_flask_barrier_31418() {
 async fn micro_trace_aral_inara_flask_barrier_28513() {
     assert_trace_group("aral_inara_flask_barrier_28513");
 }
+
+// Absolute capture counters include unrelated grants since match start.
+// Pin the retail numbers and require the very same delivered handle on
+// both sides of each cancellation, with no additional live renewal.
+fn assert_controller_receipt(id: &str, reused: &[(u16, u32)]) {
+    let fixture = load(id);
+    assert!(fixture.wire_instances);
+    let packets = replay(&fixture);
+    check(&fixture, &packets).unwrap();
+    let subject: Vec<_> = packets
+        .iter()
+        .filter(|p| p.actor == ActorRoleOnWire::Subject)
+        .collect();
+    let receipt = &subject[..fixture.expected_sequence.len()];
+    for (step, actual) in fixture.expected_sequence.iter().zip(receipt) {
+        assert!(step.accepts(**actual), "{id} {actual:?}");
+        if actual.opcode == Opcode::ApplyBuffCompact {
+            assert_eq!(actual.buff_source, Some(1500));
+        }
+    }
+    for &(definition, capture) in reused {
+        let bound: Vec<_> = fixture
+            .expected_sequence
+            .iter()
+            .zip(receipt)
+            .filter(|(step, _)| step.capture_instance == Some(capture))
+            .map(|(_, p)| p.instance.unwrap())
+            .collect();
+        let [wire, regrant] = bound.as_slice() else {
+            panic!("{id} {definition}/{capture}: {bound:?}")
+        };
+        assert_eq!(wire, regrant);
+        let uses: Vec<_> = subject
+            .iter()
+            .filter(|p| p.instance == Some(*wire))
+            .map(|p| {
+                assert!(matches!(p.detail,PacketDetail::Buff{definition:Some(d)} if d==definition));
+                p.opcode
+            })
+            .collect();
+        assert_eq!(uses, [Opcode::CancelBuff, Opcode::ApplyBuffCompact]);
+    }
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_vamp_controllers() {
+    assert_controller_receipt("aral_amael_vamp_controllers", &[(325, 4429), (329, 4430)]);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_fountain_controller() {
+    assert_controller_receipt("aral_ardan_fountain_controller", &[(300, 3171)]);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_war_treads_controllers() {
+    assert_controller_receipt(
+        "aral_ardan_war_treads_controllers",
+        &[(275, 8475), (273, 2089)],
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_wall_9517() {
+    assert_trace_group("aral_lance_wall_9517");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_impale_14866() {
+    assert_trace_group("aral_lance_impale_14866");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_wall_9455() {
+    assert_trace_group("aral_lance_wall_9455");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_impale_11138() {
+    assert_trace_group("aral_lance_impale_11138");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_miss_9218() {
+    assert_trace_group("aral_blackfeather_miss_9218");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_miss_39298() {
+    assert_trace_group("aral_blackfeather_miss_39298");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_tony_bear_payout_17871() {
+    assert_trace_group("rise_solo_tony_bear_payout_17871");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_skye_alpha_ranged_25679() {
+    assert_shared_wave("rise_solo_skye_alpha_ranged_25679");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_skye_alpha_ranged_27114() {
+    assert_shared_wave("rise_solo_skye_alpha_ranged_27114");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_a_origin_12227() {
+    assert_trace_group("aral_varya_a_origin_12227");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_a_origin_25045() {
+    assert_trace_group("aral_varya_a_origin_25045");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_a_origin_33838() {
+    assert_trace_group("aral_varya_a_origin_33838");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_a_origin_95039() {
+    assert_trace_group("aral_varya_a_origin_95039");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_b_origin_11293() {
+    assert_trace_group("aral_lance_b_origin_11293");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_a_origin_29204() {
+    assert_trace_group("aral_lance_a_origin_29204");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_b_origin_53712() {
+    assert_trace_group("aral_lance_b_origin_53712");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_a_origin_70419() {
+    assert_trace_group("aral_lance_a_origin_70419");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_a_origin_86863() {
+    assert_trace_group("aral_lance_a_origin_86863");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_a_origin_90185() {
+    assert_trace_group("aral_lance_a_origin_90185");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_b_origin_92871() {
+    assert_trace_group("aral_lance_b_origin_92871");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_b_origin_94210() {
+    assert_trace_group("aral_lance_b_origin_94210");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_b_origin_98309() {
+    assert_trace_group("aral_lance_b_origin_98309");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_level_5_at_11167() {
+    assert_rank_up("aral_caine_level_5_at_11167");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_b_origin_3839() {
+    assert_trace_group("aral_celeste_b_origin_3839");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_a_origin_22889() {
+    assert_trace_group("aral_celeste_a_origin_22889");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_a_origin_24371() {
+    assert_trace_group("aral_celeste_a_origin_24371");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_a_origin_30540() {
+    assert_trace_group("aral_celeste_a_origin_30540");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_a_origin_31211() {
+    assert_trace_group("aral_celeste_a_origin_31211");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_b_origin_22528() {
+    assert_trace_group("aral_amael_b_origin_22528");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_b_origin_11500() {
+    assert_trace_group("aral_lance_b_origin_11500");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_a_origin_13000() {
+    assert_trace_group("aral_lance_a_origin_13000");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_b_origin_14190() {
+    assert_trace_group("aral_lance_b_origin_14190");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_a_origin_17887() {
+    assert_trace_group("aral_lance_a_origin_17887");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_b_origin_18169() {
+    assert_trace_group("aral_lance_b_origin_18169");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_a_origin_26862() {
+    assert_trace_group("aral_lance_a_origin_26862");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_b_origin_27456() {
+    assert_trace_group("aral_lance_b_origin_27456");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_level_6_at_20836() {
+    assert_rank_up("aral_lorelai_level_6_at_20836");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_a_origin_23760() {
+    assert_trace_group("aral_lorelai_a_origin_23760");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_a_origin_64758() {
+    assert_trace_group("aral_lorelai_a_origin_64758");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_b_origin_70944() {
+    assert_trace_group("aral_lorelai_b_origin_70944");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_b_origin_11152() {
+    assert_trace_group("aral_karas_b_origin_11152");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_b_origin_45859() {
+    assert_trace_group("aral_karas_b_origin_45859");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_b_origin_61648() {
+    assert_trace_group("aral_karas_b_origin_61648");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_a_origin_88410() {
+    assert_trace_group("aral_karas_a_origin_88410");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_a_origin_89428() {
+    assert_trace_group("aral_karas_a_origin_89428");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_a_origin_90832() {
+    assert_trace_group("aral_karas_a_origin_90832");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_b_origin_98920() {
+    assert_trace_group("aral_karas_b_origin_98920");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_a_origin_7316() {
+    assert_trace_group("aral_baptiste_a_origin_7316");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_a_origin_12190() {
+    assert_trace_group("aral_baptiste_a_origin_12190");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_a_origin_12774() {
+    assert_trace_group("aral_baptiste_a_origin_12774");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_a_origin_15535() {
+    assert_trace_group("aral_baptiste_a_origin_15535");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_a_origin_17907() {
+    assert_trace_group("aral_baptiste_a_origin_17907");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_a_origin_20019() {
+    assert_trace_group("aral_baptiste_a_origin_20019");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_a_origin_20652() {
+    assert_trace_group("aral_baptiste_a_origin_20652");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_a_origin_22098() {
+    assert_trace_group("aral_baptiste_a_origin_22098");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_magnus_a_origin_17249() {
+    assert_trace_group("aral_magnus_a_origin_17249");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_magnus_b_origin_17631() {
+    assert_trace_group("aral_magnus_b_origin_17631");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_magnus_a_origin_18222() {
+    assert_trace_group("aral_magnus_a_origin_18222");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_magnus_a_origin_19531() {
+    assert_trace_group("aral_magnus_a_origin_19531");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_magnus_b_origin_19909() {
+    assert_trace_group("aral_magnus_b_origin_19909");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_magnus_a_origin_21252() {
+    assert_trace_group("aral_magnus_a_origin_21252");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_saw_level_6_at_19133() {
+    assert_rank_up("aral_saw_level_6_at_19133");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_a_origin_51083() {
+    assert_trace_group("aral_varya_a_origin_51083");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_level_8_at_29478() {
+    assert_rank_up("aral_caine_level_8_at_29478");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_b_origin_15945() {
+    assert_trace_group("aral_blackfeather_b_origin_15945");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_b_origin_17216() {
+    assert_trace_group("aral_blackfeather_b_origin_17216");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_b_origin_18692() {
+    assert_trace_group("aral_blackfeather_b_origin_18692");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_b_origin_21982() {
+    assert_trace_group("aral_blackfeather_b_origin_21982");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_b_origin_33675() {
+    assert_trace_group("aral_blackfeather_b_origin_33675");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_c_origin_34006() {
+    assert_trace_group("aral_blackfeather_c_origin_34006");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_b_origin_34596() {
+    assert_trace_group("aral_blackfeather_b_origin_34596");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_c_origin_40904() {
+    assert_trace_group("aral_blackfeather_c_origin_40904");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_c_origin_41274() {
+    assert_trace_group("aral_blackfeather_c_origin_41274");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_b_origin_42071() {
+    assert_trace_group("aral_blackfeather_b_origin_42071");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_b_origin_42724() {
+    assert_trace_group("aral_blackfeather_b_origin_42724");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_a_origin_13571() {
+    assert_trace_group("aral_gwen_a_origin_13571");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_a_origin_17542() {
+    assert_trace_group("aral_gwen_a_origin_17542");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_a_origin_20329() {
+    assert_trace_group("aral_gwen_a_origin_20329");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_a_origin_20717() {
+    assert_trace_group("aral_gwen_a_origin_20717");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_a_origin_22034() {
+    assert_trace_group("aral_gwen_a_origin_22034");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_a_origin_41517() {
+    assert_trace_group("aral_gwen_a_origin_41517");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_a_origin_42045() {
+    assert_trace_group("aral_gwen_a_origin_42045");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_a_origin_42458() {
+    assert_trace_group("aral_gwen_a_origin_42458");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_threshold_11869() {
+    assert_trace_group("aral_idris_threshold_11869");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_threshold_26914() {
+    assert_trace_group("aral_idris_threshold_26914");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_threshold_16232() {
+    assert_trace_group("aral_lorelai_threshold_16232");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_threshold_32291() {
+    assert_trace_group("aral_lorelai_threshold_32291");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_threshold_47724() {
+    assert_trace_group("aral_lance_threshold_47724");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_threshold_61784() {
+    assert_trace_group("aral_lance_threshold_61784");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_threshold_40159() {
+    assert_trace_group("aral_caine_threshold_40159");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_kinetic_threshold_13394() {
+    assert_trace_group("aral_kinetic_threshold_13394");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_kinetic_threshold_25009() {
+    assert_trace_group("aral_kinetic_threshold_25009");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_threshold_17644() {
+    assert_trace_group("aral_amael_threshold_17644");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_threshold_8253() {
+    assert_trace_group("aral_lance_threshold_8253");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_threshold_29692() {
+    assert_trace_group("aral_lance_threshold_29692");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_hero016_threshold_10568() {
+    assert_trace_group("aral_hero016_threshold_10568");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_hero016_threshold_21196() {
+    assert_trace_group("aral_hero016_threshold_21196");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_inara_threshold_8947() {
+    assert_trace_group("aral_inara_threshold_8947");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_inara_threshold_26945() {
+    assert_trace_group("aral_inara_threshold_26945");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_threshold_24770() {
+    assert_trace_group("aral_ardan_threshold_24770");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_threshold_32265() {
+    assert_trace_group("aral_ardan_threshold_32265");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_hero016_threshold_8412() {
+    assert_trace_group("aral_hero016_threshold_8412");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_hero016_threshold_21779() {
+    assert_trace_group("aral_hero016_threshold_21779");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_threshold_42931() {
+    assert_trace_group("aral_lorelai_threshold_42931");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_threshold_53262() {
+    assert_trace_group("aral_lorelai_threshold_53262");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_threshold_10418() {
+    assert_trace_group("aral_blackfeather_threshold_10418");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_threshold_27952() {
+    assert_trace_group("aral_blackfeather_threshold_27952");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_hero009_threshold_10319() {
+    assert_trace_group("aral_hero009_threshold_10319");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_hero009_threshold_21024() {
+    assert_trace_group("aral_hero009_threshold_21024");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_petal_threshold_11333() {
+    assert_trace_group("aral_petal_threshold_11333");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_petal_threshold_22294() {
+    assert_trace_group("aral_petal_threshold_22294");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_threshold_20293() {
+    assert_trace_group("aral_caine_threshold_20293");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_threshold_44384() {
+    assert_trace_group("aral_caine_threshold_44384");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_yates_threshold_10266() {
+    assert_trace_group("aral_yates_threshold_10266");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_yates_threshold_20741() {
+    assert_trace_group("aral_yates_threshold_20741");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_shin_threshold_13626() {
+    assert_trace_group("aral_shin_threshold_13626");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_shin_threshold_27558() {
+    assert_trace_group("aral_shin_threshold_27558");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_threshold_13607() {
+    assert_trace_group("aral_idris_threshold_13607");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_threshold_22809() {
+    assert_trace_group("aral_idris_threshold_22809");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_receipt_38888() {
+    assert_upgrade_receipt("aral_amael_receipt_38888");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_receipt_46836() {
+    assert_upgrade_receipt("aral_ringo_receipt_46836");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_receipt_28431() {
+    assert_upgrade_receipt("aral_ylva_receipt_28431");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_receipt_46577() {
+    assert_controller_receipt("aral_caine_receipt_46577", &[(325, 6283), (329, 6284)]);
+}

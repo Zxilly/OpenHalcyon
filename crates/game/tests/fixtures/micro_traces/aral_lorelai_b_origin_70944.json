@@ -1,0 +1,85 @@
+{
+  "id": "aral_lorelai_b_origin_70944",
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    70944,
+    70947
+  ],
+  "mode": "aral",
+  "subject_hero": "Lorelai",
+  "viewer": "subject",
+  "level": 10,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      28.300405502319336,
+      -2.5900707244873047
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 1,
+    "rank": 4,
+    "absolute": true,
+    "x": 21.960857391357422,
+    "y_bits": 872665184,
+    "z": 0.29437607526779175
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -80.0
+      },
+      "delta_bits": 3265265664,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 1,
+        "y_bits": 872665184,
+        "xz_bits": [
+          1102032854,
+          1050065014
+        ]
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1105356603,
+          3223700408
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 10933
+    }
+  ],
+  "forbidden_opcodes": []
+}

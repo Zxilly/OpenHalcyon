@@ -1,0 +1,88 @@
+{
+  "id": "aral_amael_b_origin_22528",
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    22528,
+    22531
+  ],
+  "mode": "aral",
+  "subject_hero": "Amael",
+  "viewer": "enemy",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      39.3348388671875,
+      5.698241233825684
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      41.3348388671875,
+      5.698241233825684
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 1,
+    "rank": 2,
+    "absolute": true,
+    "x": 34.304786682128906,
+    "y_bits": 1025060383,
+    "z": 5.517287731170654
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -60.0
+      },
+      "delta_bits": 3262119936,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 1,
+        "y_bits": 1025060383,
+        "xz_bits": [
+          1107900442,
+          1085312415
+        ]
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1109219040,
+          1085691902
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 6846
+    }
+  ],
+  "forbidden_opcodes": []
+}

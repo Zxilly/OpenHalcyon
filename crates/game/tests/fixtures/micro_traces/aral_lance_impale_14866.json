@@ -1,0 +1,88 @@
+{
+  "id": "aral_lance_impale_14866",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    14866,
+    14869
+  ],
+  "mode": "aral",
+  "subject_hero": "Lance",
+  "viewer": "enemy",
+  "level": 5,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -11.298474311828613,
+      2.308723211288452
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      -9.298474311828613,
+      2.308723211288452
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 0,
+    "rank": 2,
+    "absolute": true,
+    "x": -14.779426574707031,
+    "y_bits": 1017492035,
+    "z": 5.160507678985596
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 3,
+        "sign": -1,
+        "exact_delta": -30.0
+      },
+      "delta_bits": 3253731328,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 0,
+        "y_bits": 1017492035,
+        "xz_bits": [
+          3245111432,
+          1084564193
+        ]
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          3241461389,
+          1075036703
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 5741
+    }
+  ],
+  "forbidden_opcodes": []
+}

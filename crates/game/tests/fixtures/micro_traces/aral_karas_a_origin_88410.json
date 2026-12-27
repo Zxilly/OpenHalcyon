@@ -1,0 +1,99 @@
+{
+  "id": "aral_karas_a_origin_88410",
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    88410,
+    88414
+  ],
+  "mode": "aral",
+  "subject_hero": "Karas",
+  "viewer": "enemy",
+  "level": 12,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -5.500667572021484,
+      6.316925525665283
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      -3.5006675720214844,
+      6.316925525665283
+    ],
+    "target_hp": null,
+    "talent_slot": 2
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 0,
+    "rank": 4,
+    "absolute": true,
+    "x": 0.29789629578590393,
+    "y_bits": 3047313904,
+    "z": 5.323639392852783
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -75.0
+      },
+      "delta_bits": 3264610304,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 0,
+        "y_bits": 3047313904,
+        "xz_bits": [
+          1050183133,
+          1084906305
+        ]
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          3232761208,
+          1086989377
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 12737
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1346
+      },
+      "duration_bits": 17664,
+      "capture_instance": 12738
+    }
+  ],
+  "forbidden_opcodes": []
+}

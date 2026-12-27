@@ -1,0 +1,115 @@
+{
+  "id": "aral_ringo_receipt_46836",
+  "wire_instances": true,
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    46836,
+    46842
+  ],
+  "mode": "aral",
+  "subject_hero": "Ringo",
+  "viewer": "teammate",
+  "level": 9,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": 5000,
+    "position": null,
+    "items": [
+      490,
+      459,
+      459,
+      465,
+      465,
+      463,
+      494
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "buy_item",
+    "item_id": 499
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionBuyItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 499
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": -1,
+        "exact_delta": -300.0
+      },
+      "delta_bits": 3281387520,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionGrantItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 499
+      },
+      "item_instance": 2009
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 4,
+        "layer": 1,
+        "exact_delta": 5.0
+      },
+      "delta_bits": 1084227584
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 326
+      },
+      "duration_bits": 48128,
+      "capture_instance": 8337
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 325
+      },
+      "duration_bits": 48128,
+      "capture_instance": 8338
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 329
+      },
+      "duration_bits": 48128,
+      "capture_instance": 8339
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionConsumeItem",
+      "definition": null
+    }
+  ]
+}

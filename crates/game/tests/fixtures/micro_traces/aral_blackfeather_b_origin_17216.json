@@ -1,0 +1,88 @@
+{
+  "id": "aral_blackfeather_b_origin_17216",
+  "source_capture": "20260404_200352_2f7085e8/packets.bin",
+  "source_lines": [
+    17216,
+    17219
+  ],
+  "mode": "aral",
+  "subject_hero": "Blackfeather",
+  "viewer": "enemy",
+  "level": 5,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -32.661415100097656,
+      -0.5024391412734985
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      -30.661415100097656,
+      -0.5024391412734985
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 1,
+    "rank": 3,
+    "absolute": true,
+    "x": -36.83544158935547,
+    "y_bits": 889206122,
+    "z": 0.9222530722618103
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 3,
+        "sign": -1,
+        "exact_delta": -60.0
+      },
+      "delta_bits": 3262119936,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 1,
+        "y_bits": 889206122,
+        "xz_bits": [
+          3256047486,
+          1064048839
+        ]
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          3254953290,
+          3204489178
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 6880
+    }
+  ],
+  "forbidden_opcodes": []
+}
