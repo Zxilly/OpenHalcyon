@@ -4401,6 +4401,7 @@ mod lane_contacts {
         let mut w = arena.world_with_heroes(&[(0, hero)]);
         w.set_bot_difficulty(Some(halcyon_data::BotDifficulty::VeryEasy));
         w.configure_solo_rise_owner(0);
+        let opponent = 1 - w.entities[0].team;
         let i = (0..120 * TICK_HZ)
             .find_map(|_| {
                 w.step();
@@ -4408,6 +4409,7 @@ mod lane_contacts {
                     w.entities[i].type_id == template.as_raw()
                         && w.entities[i].team != w.entities[0].team
                         && w.entities.hp(i) > 0.
+                        && (tower || !w.visible_index(opponent, i))
                 })
             })
             .unwrap();
@@ -4422,6 +4424,9 @@ mod lane_contacts {
             },
         );
         w.command(actor, Command::Attack(victim)).unwrap();
+        if !tower {
+            assert!(!w.visible_index(opponent, 0));
+        }
         let mut d = Duel::new(w, arena, hero);
         let mut releases = vec![];
         let mut reveals = vec![];
@@ -4437,6 +4442,9 @@ mod lane_contacts {
                         if (source, target) == (actor, victim) =>
                     {
                         releases.push(d.world.tick);
+                        if !tower {
+                            assert!(!d.world.visible_index(opponent, 0));
+                        }
                         if clear {
                             d.world.clear_attack_reveal(actor);
                         }

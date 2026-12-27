@@ -4767,8 +4767,10 @@ impl Room<'_> {
         }
         let type_id = self.entities[attacker].type_id;
         let tick = self.tick;
-        // c65272bb #14107 and #19387: even against a neutral camp the
-        // release grants self 61. The camp has no player-team sight slot.
+        self.break_stealth(attacker, false);
+        // c65272bb #14107 and #19387 grant self 61 without global sight.
+        // Record its timer for the attacker's team only. A neutral target
+        // cannot give the opposing player vision into a hidden camp.
         let team = self.entities[attacker].team;
         if self.is_solo_rise()
             && team < 2
@@ -4777,9 +4779,10 @@ impl Room<'_> {
                 .index(target_id)
                 .is_some_and(|i| self.entities[i].kind == Kind::Neutral)
         {
-            self.reveal_attacker_to_team(attacker, 1 - team);
-        } else {
-            self.break_stealth(attacker, false);
+            let slot =
+                &mut self.entities.status_mut(attacker).attack_reveal_until[usize::from(team)];
+            *slot = (*slot).max(tick + crate::combat::ATTACK_REVEAL_TICKS);
+            self.entities.sync_visibility_flags(attacker, tick);
         }
         let lance = type_id == halcyon_data::EntityTemplate::Lance.as_raw() && self.is_aral_lane();
         let lock_ticks = if lance {
