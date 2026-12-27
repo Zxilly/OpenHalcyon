@@ -4421,7 +4421,7 @@ mod encounters {
                         reward: RewardSource::Bounty | RewardSource::LaneLastHit,
                     }) => gold.push((id, 2 * amount)),
                     Event::Progression(ProgressionEvent::AmbientGold { id, payout }) => {
-                        gold.push((id, payout.half_coins));
+                        gold.push((id, payout.credited_half_coins()));
                     }
                     Event::Progression(ProgressionEvent::XpGain {
                         id,
@@ -5163,6 +5163,116 @@ mod hero_contacts {
     }
 }
 
+#[test]
+fn varya_pulses_fund_a_level_before_the_remaining_xp_and_gold_settle() {
+    // Rise c65272bb: ten 0.3 / 0.06 pairs per second. The third
+    // pulse triggers the level earned by the first two.
+    let mut w = Arena::SovereignsRise.world_with_heroes(&[(0, "Varya")]);
+    w.tick = 39 * TICK_HZ;
+    w.entities.set_xp(0, 67.9);
+    let before = w.entities.gold(0);
+    let mut roster = ledger::Roster::observe(&w, Arena::SovereignsRise, "Varya");
+    for tick in 1..=TICK_HZ {
+        let events = w.step();
+        roster.check(&w, &events);
+        assert_eq!(w.entities.level(0), if tick < 6 { 1 } else { 2 });
+        assert_eq!(
+            w.entities.gold(0),
+            before + if tick == TICK_HZ { 3 } else { 0 }
+        );
+    }
+    assert!((w.entities.xp(0) - 0.5).abs() < 1e-5);
+}
+
+mod lane_credits {
+    use super::*;
+    use EntityTemplate::{LeadMinion as Siege, TankMinion as Tank};
+
+    // Collapse kills the selected wave in one frame. All six shadow clients
+    // replay every step, including passive income and the shared XP.
+    fn collapse(wave: &[EntityTemplate], allies: &[usize], expected: &[(u32, f32, u16)]) {
+        let mut w = Arena::Aral.world_with_heroes(&[(0, "Celeste")]);
+        w.entities.set_ability_ranks(0, [1; 3]);
+        let center = Position { x: 0., y: 4. };
+        w.entities.set_position(0, center);
+        for &seat in allies {
+            w.entities.set_position(seat, center);
+        }
+        let mut targets = Vec::new();
+        for (wave_index, &template) in wave.iter().enumerate() {
+            // Spawn the native slot so its physiology supplies the bounty.
+            let offset = if template == Siege { 2 } else { 0 };
+            let interval = 23 * TICK_HZ + 1;
+            w.tick = ARAL_PREP_TICKS + wave_index as u64 * interval + offset * TICK_HZ - 1;
+            let start = w.entities.len();
+            w.step();
+            let i = (start..w.entities.len())
+                .find(|&i| w.entities[i].team == 1 && w.entities[i].type_id == template.as_raw())
+                .unwrap();
+            targets.push(i);
+        }
+        w.tick += 5 * TICK_HZ;
+        for &i in &targets {
+            w.entities.set_hp(i, 1.);
+        }
+        let mut roster = ledger::Roster::observe(&w, Arena::Aral, "Celeste");
+        w.command(
+            1,
+            Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::Point(center),
+            },
+        )
+        .unwrap();
+        for _ in 0..2 * TICK_HZ {
+            for &i in &targets {
+                w.entities.set_position(i, center);
+            }
+            let events = w.step();
+            roster.check(&w, &events);
+            let credits: Vec<_> = events
+                .iter()
+                .filter_map(|e| match *e {
+                    Event::Progression(ProgressionEvent::AmbientGold { id, payout }) => {
+                        let grant = w.ambient_gold(id).unwrap().nominal(payout).unwrap();
+                        Some((id, payout.gold(), grant.stacks()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if !credits.is_empty() {
+                assert_eq!(credits, expected);
+                assert_eq!(credits.len(), wave.len());
+                return;
+            }
+        }
+        panic!("no shared lane credits");
+    }
+
+    #[test]
+    fn siege_after_tank_pays_two_halves_and_grants_173_stacks() {
+        collapse(&[Tank, Siege], &[2], &[(3, 52.5, 53), (3, 52.5, 120)]);
+    }
+
+    #[test]
+    fn siege_before_two_tanks_pays_three_whole_credits() {
+        collapse(
+            &[Siege, Tank, Tank],
+            &[2],
+            &[(3, 120., 120), (3, 120., 53), (3, 120., 53)],
+        );
+    }
+
+    #[test]
+    fn two_wallets_keep_separate_active_grants_and_reselect_by_actual_income() {
+        collapse(
+            &[Tank, Siege, Siege, Tank],
+            &[2, 4],
+            &[(5, 52.5, 53), (3, 120., 120), (5, 52.5, 120), (5, 52.5, 53)],
+        );
+    }
+}
+
 mod cast_accounting {
     use super::*;
     use ledger::Duel;
@@ -5568,6 +5678,74 @@ mod cast_accounting {
             events.extend(d.step());
         }
         events
+    }
+
+    #[test]
+    fn shimmer_blade_miss_pays_for_the_dagger_without_granting_a_blink() {
+        let mut d = face_enemy(lane_duel("Anka", [2, 1, 1]), "Anka");
+        let events = through_impact(&mut d, AbilitySlot::A, -6.);
+        assert_payment(&events, 45.);
+        assert!(impacts(&events).is_empty());
+        assert_eq!(d.world.actor_ability_recast_stage(1, AbilitySlot::A), None);
+    }
+
+    #[test]
+    fn ion_cannon_charges_before_the_warning_and_pays_nothing_on_impact() {
+        let mut d = face_enemy(lane_duel("Baron", [1, 1, 2]), "Baron");
+        let mut events = cast(&mut d, AbilitySlot::C, point(3.));
+        assert_payment(&events, 125.);
+        events.extend((0..2 * TICK_HZ).flat_map(|_| d.step()));
+        assert!(impacts(&events).is_empty());
+        events.extend((0..2 * TICK_HZ).flat_map(|_| d.step()));
+        assert_eq!(impacts(&events).len(), 1);
+        assert_payment(&events, 125.);
+    }
+
+    #[test]
+    fn law_of_the_claw_debits_one_targeted_strike_before_bleed() {
+        let mut d = face_enemy(lane_duel("Fortress", [1, 2, 1]), "Fortress");
+        let events = cast(&mut d, AbilitySlot::B, CastTarget::Entity(2));
+        assert_payment(&events, 55.);
+        assert_eq!(impacts(&events).len(), 1);
+        assert!(d.heroes[1].hp < d.heroes[1].max_hp);
+    }
+
+    #[test]
+    fn jawbreaker_expiration_without_a_punch_never_refunds_the_cost() {
+        let mut d = face_enemy(lane_duel("Tony", [2, 1, 1]), "Tony");
+        let mut events = cast(&mut d, AbilitySlot::A, CastTarget::SelfCast);
+        events.extend((0..5 * TICK_HZ).flat_map(|_| d.step()));
+        assert_payment(&events, 45.);
+        assert!(impacts(&events).is_empty());
+    }
+
+    #[test]
+    fn binding_mine_arms_after_payment_and_hits_only_once() {
+        let mut d = face_enemy(lane_duel("Ylva", [1, 1, 2]), "Ylva");
+        let mut events = cast(&mut d, AbilitySlot::C, point(3.));
+        assert_payment(&events, 60.);
+        events.extend((0..TICK_HZ).flat_map(|_| d.step()));
+        assert!(impacts(&events).is_empty());
+        events.extend((0..3 * TICK_HZ).flat_map(|_| d.step()));
+        assert_eq!(impacts(&events).len(), 1);
+        assert_payment(&events, 60.);
+    }
+
+    #[test]
+    fn suppressing_fire_overdrive_spends_once_for_six_pulses() {
+        let mut d = face_enemy(lane_duel("SAW", [1, 5, 1]), "SAW");
+        let mut events = cast(&mut d, AbilitySlot::B, point(6.));
+        let mut hits = Vec::new();
+        for tick in 1..=2 * TICK_HZ {
+            let frame = d.step();
+            for amount in impacts(&frame) {
+                assert!(amount > 0.);
+                hits.push(tick);
+            }
+            events.extend(frame);
+        }
+        assert_payment(&events, 80.);
+        assert_eq!(hits, [1, 8, 14, 21, 28, 34]);
     }
 
     #[test]

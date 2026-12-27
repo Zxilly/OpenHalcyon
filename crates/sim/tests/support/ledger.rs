@@ -147,6 +147,11 @@ pub(super) struct ShadowHero {
     arc_until: u64,
     pub(super) fortified_health: f32,
     pub(super) gold_96ths: i64,
+    // Varya sees ten 041D pairs before the whole-second settlement.
+    // Delay rounding until then (a Rise pulse of 0.3 is not an integer
+    // number of 96ths).
+    pending_gold: f64,
+    pending_xp: f64,
     pub(super) xp: f32,
     pub(super) level: u8,
     pub(super) rebooting: bool,
@@ -164,6 +169,7 @@ impl ShadowHero {
             0.0
         };
         let shields = world.entities.shield_state(seat);
+        let (pending_gold, pending_xp) = world.pending_passive_income(world.entities.view(seat));
         let gold_whole = i64::from(world.entities.gold(seat));
         let half_coin = world
             .ambient_gold(world.entities[seat].id)
@@ -182,6 +188,8 @@ impl ShadowHero {
             arc_until: 0,
             fortified_health: shields.fortified_health,
             gold_96ths: gold_whole * COIN_PARTS + if half_coin { HALF_COIN_PARTS } else { 0 },
+            pending_gold: f64::from(pending_gold),
+            pending_xp: f64::from(pending_xp),
             xp: world.entities.xp(seat),
             level,
             rebooting: false,
@@ -225,6 +233,11 @@ impl ShadowHero {
         label: &str,
     ) {
         if let Some(need) = world.native_xp_required(self.level) {
+            // A level can consume the earned portion before the next
+            // settlement. Keep any unspent pulse XP pending.
+            let borrowed = f64::from((need - self.xp).max(0.)).min(self.pending_xp);
+            self.pending_xp -= borrowed;
+            self.xp += borrowed as f32;
             self.xp -= need;
         }
         self.level += 1;
@@ -506,10 +519,25 @@ impl ShadowHero {
                     i64::from(amount) * COIN_PARTS + extra_quarters * QUARTER_COIN_PARTS;
                 coverage.gold_gained += amount;
             }
+            Event::Progression(ProgressionEvent::PassiveIncomePulse { id: paid, gold, xp })
+                if paid == id =>
+            {
+                self.pending_gold += f64::from(gold);
+                self.pending_xp += f64::from(xp);
+                if world.tick.is_multiple_of(TICK_HZ) {
+                    let parts =
+                        (std::mem::take(&mut self.pending_gold) * COIN_PARTS as f64).round() as i64;
+                    let xp = std::mem::take(&mut self.pending_xp) as f32;
+                    self.gold_96ths += parts;
+                    self.xp += xp;
+                    coverage.gold_gained += (parts / COIN_PARTS) as u32;
+                    coverage.xp_gained += xp;
+                }
+            }
             Event::Progression(ProgressionEvent::AmbientGold { id: paid, payout })
                 if paid == id =>
             {
-                self.gold_96ths += i64::from(payout.half_coins) * HALF_COIN_PARTS;
+                self.gold_96ths += i64::from(payout.credited_half_coins()) * HALF_COIN_PARTS;
                 coverage.ambient_payouts += 1;
             }
             Event::Progression(ProgressionEvent::Assist {

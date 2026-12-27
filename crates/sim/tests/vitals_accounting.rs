@@ -3298,6 +3298,96 @@ mod dead_inventory {
     }
 
     #[test]
+    fn dead_battery_pair_retains_one_energy_bonus_after_a_sale_and_upgrade() {
+        let mut d = fallen(
+            "Celeste",
+            &[BasicItem::EnergyBattery, BasicItem::EnergyBattery],
+        );
+        let max = d.heroes[0].max_energy;
+        sell(&mut d, BasicItem::EnergyBattery);
+        assert_eq!(d.heroes[0].max_energy, max - 100.);
+        upgrade(&mut d, BasicItem::VoidBattery, BasicItem::EnergyBattery);
+        assert_eq!(d.heroes[0].max_energy, max + 50.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn dead_fountain_sale_drops_health_without_spending_its_heal() {
+        let mut d = fallen("Lyra", &[BasicItem::FountainOfRenewal]);
+        let hp = d.heroes[0].max_hp;
+        sell(&mut d, BasicItem::FountainOfRenewal);
+        assert_eq!(d.heroes[0].max_hp, hp - 400.);
+        assert_eq!(d.paid[0].hp_gained, 0.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn dead_eve_sale_leaves_an_independent_void_battery() {
+        let mut d = fallen("Varya", &[BasicItem::EveOfHarvest, BasicItem::VoidBattery]);
+        let energy = d.heroes[0].max_energy;
+        sell(&mut d, BasicItem::EveOfHarvest);
+        assert_eq!(d.heroes[0].max_energy, energy - 300.);
+        upgrade(&mut d, BasicItem::Clockwork, BasicItem::VoidBattery);
+        assert_eq!(d.heroes[0].max_energy, energy - 150.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn dead_pulseweave_sale_removes_the_completed_item_and_both_components() {
+        let mut d = fallen("Grace", &[BasicItem::Dragonheart, BasicItem::Lifespring]);
+        let hp = d.heroes[0].max_hp;
+        upgrade(&mut d, BasicItem::Pulseweave, BasicItem::Dragonheart);
+        sell(&mut d, BasicItem::Pulseweave);
+        assert_eq!(d.heroes[0].max_hp, hp - 550.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn selling_a_dead_captains_plate_keeps_reflex_block_unspent() {
+        let mut d = fallen(
+            "Catherine",
+            &[BasicItem::CapacitorPlate, BasicItem::ReflexBlock],
+        );
+        let hp = d.heroes[0].max_hp;
+        sell(&mut d, BasicItem::CapacitorPlate);
+        assert_eq!(d.heroes[0].max_hp, hp - 450.);
+        assert_eq!(d.heroes[0].barrier, 0.);
+        upgrade(&mut d, BasicItem::Crucible, BasicItem::ReflexBlock);
+        assert_eq!(d.heroes[0].max_hp, hp - 50.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn simultaneous_dead_health_and_energy_sales_reduce_both_refills() {
+        let mut d = fallen("Gwen", &[BasicItem::Dragonheart, BasicItem::VoidBattery]);
+        let before = d.heroes[0];
+        let ids: Vec<_> = d.world.entities[0]
+            .inventory
+            .iter()
+            .filter(|i| matches!(i.kind, BasicItem::Dragonheart | BasicItem::VoidBattery))
+            .map(|i| i.instance)
+            .collect();
+        for instance in ids {
+            d.world.sell_item(1, instance).unwrap();
+        }
+        let events = d.step();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Item(ItemEvent::ItemSold(_))))
+                .count(),
+            2
+        );
+        let after = d.heroes[0];
+        assert_eq!(
+            (after.max_hp, after.max_energy),
+            (before.max_hp - 350., before.max_energy - 250.)
+        );
+        assert_eq!(after.hp, 0.);
+        respawn(&mut d);
+    }
+
+    #[test]
     fn dead_upgrade_rejected_for_gold_preserves_the_health_component() {
         let mut d = fallen_with_balance("Ringo", &[BasicItem::Oakheart], Some(0));
         let before = d.heroes[0];
