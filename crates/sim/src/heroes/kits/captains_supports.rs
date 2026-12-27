@@ -852,16 +852,23 @@ pub(crate) fn fortress_apply_bleed_stack(
     ctx: &mut HeroKitContext<'_, '_>,
     target_idx: usize,
 ) -> f32 {
-    let stacks = ctx.add_mark(target_idx, marks::FORTRESS_MARK, 1, 6, 5.0);
-    if stacks >= 6 {
+    let r = ctx.room.entities.ability_ranks(ctx.caster)[AbilitySlot::B.idx()].max(1);
+    let v = ctx.vars("Ability__Fortress__B", r);
+    let limit = v.var("NUMBER_OF_ATTACKS_TO_PROC", [6.; 5]).round().max(1.) as u8;
+    let duration = v.var("BLEED_DURATION", [5.; 5]);
+    let stacks = ctx.add_mark(target_idx, marks::FORTRESS_MARK, 1, limit, duration);
+    if stacks >= limit {
         ctx.consume_mark(target_idx, marks::FORTRESS_MARK);
         ctx.consume_mark(target_idx, marks::LAW_OF_THE_CLAW);
         let max_hp = ctx.room.entities.max_hp(target_idx);
-        let r = ctx.room.entities.ability_ranks(ctx.caster)[1].max(1);
         let burst = max_hp * if r >= 5 { 0.20 } else { 0.10 };
-        ctx.apply_mortal_wound(target_idx, 5.0);
+        let wound = ctx.var("Ability__Fortress__B", r, "MORTAL_WOUND_DURATION", [5.; 5]);
+        ctx.apply_mortal_wound(target_idx, wound);
         if r >= 5 {
-            ctx.apply_slow(target_idx, 0.4, 2.5);
+            let v = ctx.vars("Ability__Fortress__B", r);
+            let slow = v.var("BLEED_SLOW_AT_MAX_STACKS", [0.4; 5]);
+            let seconds = v.var("SLOW_DURATION", [2.5; 5]);
+            ctx.apply_slow(target_idx, slow, seconds);
         }
         ctx.deal_damage(target_idx, burst, DamageSchool::Crystal, 0.0, false);
         burst

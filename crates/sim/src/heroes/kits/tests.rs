@@ -10353,6 +10353,7 @@ fn check_grumpjaw_swallow(mut world: World, index: usize) {
 mod hydrated_casts {
     use super::super::{ADAGIO, HERO057, KOSHKA, OZO, SILVERNAIL};
     use super::super::{ALPHA, AMAEL, BLACKFEATHER, LORELAI, SAMUEL, SKAARF, VIOLA};
+    use super::super::{ANKA, BARON, FORTRESS, RONA, SANFENG, SAW, YLVA};
     use super::super::{
         CATHERINE, GRACE, GRUMPJAW, IDRIS, JOULE, KENSEI, KRUL, LANCE, LEO, PHINN, REZA, SHIN,
         TAKA, TONY, YATES,
@@ -10378,6 +10379,31 @@ mod hydrated_casts {
         vars: &[(&str, f32, f32)],
         aim: Option<Position>,
     ) -> (World, usize, usize) {
+        let (mut w, ally, enemy) = matchup(hero, slot, vars);
+        let ab = match slot {
+            A => &hero.a,
+            B => &hero.b,
+            C => &hero.c,
+        };
+        let target = match ab.targeting {
+            CastTargeting::TargetAllyOrSelf => CastTarget::Entity(ally),
+            CastTargeting::TargetEnemy => CastTarget::Entity(enemy),
+            CastTargeting::InstantSelf => CastTarget::SelfCast,
+            _ => CastTarget::Point(aim.unwrap_or_else(|| w.entities.position(0))),
+        };
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        assert!(ab.custom_exec.unwrap()(&mut ctx, slot, 2, target).unwrap());
+        let friend = w.entities.gameplay_index(ally).unwrap();
+        let victim = w.entities.gameplay_index(enemy).unwrap();
+        (w, friend, victim)
+    }
+
+    fn matchup(
+        hero: &HeroKitSpec,
+        slot: AbilitySlot,
+        vars: &[(&str, f32, f32)],
+    ) -> (World, u32, u32) {
         let ab = match slot {
             A => &hero.a,
             B => &hero.b,
@@ -10403,21 +10429,198 @@ mod hydrated_casts {
         let (mut w, _, ally, enemy) = prepare_hero_matchup(hero, 117);
         std::sync::Arc::make_mut(&mut w.abilities).hero_kits = Some(book);
         w.entities.set_ability_ranks(0, [2; 3]);
-        let target = match ab.targeting {
-            CastTargeting::TargetAllyOrSelf => CastTarget::Entity(ally),
-            CastTargeting::TargetEnemy => CastTarget::Entity(enemy),
-            CastTargeting::InstantSelf => CastTarget::SelfCast,
-            _ => CastTarget::Point(aim.unwrap_or_else(|| w.entities.position(0))),
-        };
-        let mut events = Vec::new();
-        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
-        assert!(ab.custom_exec.unwrap()(&mut ctx, slot, 2, target).unwrap());
-        let friend = w.entities.gameplay_index(ally).unwrap();
-        let victim = w.entities.gameplay_index(enemy).unwrap();
-        (w, friend, victim)
+        (w, ally, enemy)
     }
 
     const EAST: Position = Position { x: 32., y: 0. };
+
+    #[test]
+    fn anka_blink_takes_speed_from_the_dagger_rank() {
+        let (mut w, _, enemy) = matchup(
+            &ANKA,
+            A,
+            &[("Speed Amount", 3., 1.5), ("Speed Duration", 2., 1.25)],
+        );
+        let victim = w.entities.gameplay_index(enemy).unwrap();
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        ctx.add_mark(victim, marks::ANKA_MARKED, 1, 1, 2.8);
+        assert!(
+            ANKA.variants[0].spec.custom_exec.unwrap()(&mut ctx, A, 2, CastTarget::Entity(enemy))
+                .unwrap()
+        );
+        let speed = w
+            .entities
+            .hero_kit(0)
+            .unwrap()
+            .buffs
+            .iter()
+            .find(|b| b.stat == BuffStatKind::MoveSpeedFlat)
+            .unwrap();
+        assert_eq!((speed.amount, speed.until), (1.5, w.tick + 25));
+    }
+
+    #[test]
+    fn ion_cannon_separates_the_center_edge_and_reveal() {
+        let (w, ..) = release(
+            &BARON,
+            C,
+            &[
+                ("Center Radius", 2.8, 2.),
+                ("Percent Damage At Edge", 0.65, 0.25),
+                ("Reveal Duration", 3., 1.5),
+            ],
+        );
+        assert!(w.entities.spells::<KitEffect>().any(|e| matches!(
+            e.kind,
+            KitEffectKind::DelayedBlast {
+                inner_radius: 2.,
+                outer_mult: 0.25,
+                reveal_ticks: 30,
+                radius: 5.,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn fortress_bleed_threshold_and_wound_have_independent_durations() {
+        let (mut w, _, enemy) = matchup(
+            &FORTRESS,
+            B,
+            &[
+                ("NUMBER_OF_ATTACKS_TO_PROC", 6., 2.),
+                ("BLEED_DURATION", 5., 1.),
+                ("MORTAL_WOUND_DURATION", 5., 3.),
+            ],
+        );
+        let victim = w.entities.gameplay_index(enemy).unwrap();
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        assert_eq!(
+            super::super::fortress_apply_bleed_stack(&mut ctx, victim),
+            0.
+        );
+        assert_eq!(
+            ctx.room.entities.hero_kit(victim).unwrap().marks[&marks::FORTRESS_MARK].until,
+            ctx.tick + 20
+        );
+        assert_eq!(
+            super::super::fortress_apply_bleed_stack(&mut ctx, victim),
+            400.
+        );
+        let kit = w.entities.hero_kit(victim).unwrap();
+        assert!(!kit.marks.contains_key(&marks::FORTRESS_MARK));
+        assert_eq!(kit.mortal_wound_until, w.tick + 60);
+    }
+
+    #[test]
+    fn foesplitter_basic_refund_shortens_only_b() {
+        let (mut w, _, enemy) = matchup(&RONA, B, &[("Cooldown_Drop_Per_Basic", 1., 0.25)]);
+        let victim = w.entities.gameplay_index(enemy).unwrap();
+        *w.entities.cooldown_mut(0) = [100; 3];
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        RONA.perk.on_basic_attack.unwrap()(&mut ctx, victim, 50., false);
+        assert_eq!(w.actor_cooldowns(w.entities[0].id).unwrap(), [100, 95, 100]);
+    }
+
+    #[test]
+    fn tiger_bridge_counter_bonus_scales_the_return_hit() {
+        let damage = |factor| {
+            let (mut w, _, victim) = release(&SANFENG, A, &[("COUNTER_BONUS", 1.5, factor)]);
+            let before = w.entities.hp(victim);
+            let mut events = Vec::new();
+            let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+            SANFENG.perk.on_take_damage.unwrap()(
+                &mut ctx,
+                Some(victim),
+                50.,
+                crate::DamageSchool::Weapon,
+            );
+            before - w.entities.hp(victim)
+        };
+        assert!(damage(2.) > damage(1.));
+        assert_eq!(damage(0.), 0.);
+    }
+
+    #[test]
+    fn suppressing_fire_counts_pulses_across_the_whole_channel() {
+        let (mut w, ..) = release_at(
+            &SAW,
+            B,
+            &[
+                ("TicksDuringChannel", 6., 4.),
+                ("MINION_DAMAGE_REDUCTION", 0.5, 0.25),
+            ],
+            Some(EAST),
+        );
+        assert!(w.entities.spells::<KitEffect>().any(|e| matches!(
+            e.kind,
+            KitEffectKind::ChannelBeam {
+                minion_mult: 0.75,
+                structure_mult: 0.25,
+                ..
+            }
+        )));
+        let pulses: Vec<_> = (1..=40)
+            .filter(|_| {
+                w.step().iter().any(|e| {
+                    matches!(
+                        e,
+                        Event::Combat(CombatEvent::ChannelPulse {
+                            source: 1,
+                            slot: B,
+                            ..
+                        })
+                    )
+                })
+            })
+            .collect();
+        assert_eq!(pulses, [1, 11, 21, 31]);
+    }
+
+    #[test]
+    fn jawbreaker_target_reach_tracks_the_punch_distance() {
+        let (w, ..) = matchup(&TONY, A, &[("DASH_DISTANCE", 3.5, 2.)]);
+        let reach = |rank| {
+            TONY.a.range.resolve(
+                w.abilities.hero_kits.as_ref(),
+                TONY.type_id,
+                TONY.a.ability_id,
+                rank,
+                Default::default(),
+            )
+        };
+        assert_eq!([reach(1), reach(2), reach(3)], [3.5, 2., 3.5]);
+    }
+
+    #[test]
+    fn binding_mine_replaces_only_the_oldest_trap_at_the_loaded_capacity() {
+        let (mut w, ..) = release(&YLVA, C, &[("TrapLimit", 1., 2.)]);
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        for x in [26., 28.] {
+            assert!(
+                YLVA.c.custom_exec.unwrap()(
+                    &mut ctx,
+                    C,
+                    2,
+                    CastTarget::Point(Position { x, y: 0. })
+                )
+                .unwrap()
+            );
+        }
+        let mut traps: Vec<_> = w
+            .entities
+            .spells::<KitEffect>()
+            .filter_map(|e| {
+                matches!(e.kind, KitEffectKind::TrapZone { .. }).then_some(e.position.x)
+            })
+            .collect();
+        traps.sort_by(f32::total_cmp);
+        assert_eq!(traps, [26., 28.]);
+    }
 
     #[test]
     fn gift_of_fire_healing_and_burn_keep_separate_deadlines() {

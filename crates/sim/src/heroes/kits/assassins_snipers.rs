@@ -78,8 +78,14 @@ fn anka_a_recast(
         0.6,
     ) * ctx.talent_dmg_mult(AbilitySlot::A);
     ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
-    let spd = ctx.talent_mod("BONUS_MOVESPEED_STRENGTH").unwrap_or(3.0);
-    let dur = ctx.talent_mod("BONUS_MOVESPEED_DURATION").unwrap_or(2.0);
+    // The blink damage lives on A2, but the speed boost belongs to A.
+    let v = ctx.vars("Ability__Anka__A", rank);
+    let spd = ctx
+        .talent_mod("BONUS_MOVESPEED_STRENGTH")
+        .unwrap_or_else(|| v.var("Speed Amount", [3.; 5]));
+    let dur = ctx
+        .talent_mod("BONUS_MOVESPEED_DURATION")
+        .unwrap_or_else(|| v.var("Speed Duration", [2.; 5]));
     ctx.add_decaying_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, spd, dur);
     Ok(true)
 }
@@ -193,7 +199,7 @@ pub(super) static ANKA: HeroKitSpec = HeroKitSpec::new(
             ValueSpec::dmg_cp(0, [25.0, 50.0, 75.0, 100.0, 150.0], 0.4),
             DamageKind::Crystal,
             native_range("Ability__Anka__A"),
-            ValueSpec::constant(25.0),
+            ValueSpec::var("Shot Speed", [25.; 5]),
             ValueSpec::constant(1.0),
         )
         .with_mark(MarkKind::Custom(marks::ANKA_MARKED), 1, 2.8)])
@@ -295,15 +301,29 @@ static BARON_A_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::delayed_blast(
 )
 .with_minion_mult(0.5)];
 
-static BARON_C_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::delayed_blast(
-    ValueSpec::var3("Delay Before Impact", [3.0; 3]),
-    ValueSpec::var3("Damage Radius", [5.0; 3]),
-    ValueSpec::dmg3(0, [500.0, 750.0, 1000.0], 1.5, 0.0, 1.2),
-    DamageKind::Crystal,
-)
-.with_inner(2.8, 0.65)
-.with_reveal(3.0)
-.with_minion_mult(0.5)];
+fn baron_c_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    const ABILITY: &str = "Ability__Baron__C";
+    let v = ctx.vars(ABILITY, rank);
+    let effects = [PrimitiveEffect::delayed_blast(
+        ValueSpec::var3("Delay Before Impact", [3.0; 3]),
+        ValueSpec::var3("Damage Radius", [5.0; 3]),
+        ValueSpec::dmg3(0, [500.0, 750.0, 1000.0], 1.5, 0.0, 1.2),
+        DamageKind::Crystal,
+    )
+    .with_inner(
+        v.var3("Center Radius", [2.8; 3]),
+        v.var3("Percent Damage At Edge", [0.65; 3]),
+    )
+    .with_reveal(v.var3("Reveal Duration", [3.; 3]))
+    .with_minion_mult(0.5)];
+    ctx.exec_primitives(ABILITY, slot, rank, target, &effects);
+    Ok(true)
+}
 
 pub(super) static BARON: HeroKitSpec = HeroKitSpec::new(
     T::Baron,
@@ -325,7 +345,7 @@ pub(super) static BARON: HeroKitSpec = HeroKitSpec::new(
             BuffStatKind::AttackRange,
             ValueSpec::var3("Passive Attack Range Bonus", [0.6, 1.2, 1.8]),
         )
-        .with_effects(BARON_C_EFFS),
+        .with_exec(baron_c_cast),
 );
 
 // ============================================================================
@@ -2401,33 +2421,46 @@ fn saw_c_cast(
     Ok(true)
 }
 
-const SAW_B_EFFECTS: &[PrimitiveEffect] = &[
-    PrimitiveEffect::channel_beam(
-        ValueSpec::var("Channel_Duration", [2.0; 5]),
-        3.0,
-        ValueSpec::constant(10.5),
-        1.8,
-        ValueSpec::var_cp(
-            "DAMAGE_PER_SECOND",
-            [140.0, 175.0, 210.0, 245.0, 315.0],
-            2.2,
-        ),
-        DamageKind::Crystal,
-    )
-    .with_slow(
-        ValueSpec::var("SlowStrength", [0.25, 0.3, 0.35, 0.4, 0.6]),
-        ValueSpec::zero(),
-    )
-    .with_beam_opts(
-        true,
-        false,
-        false,
-        ValueSpec::zero(),
-        crate::heroes::engine::BeamStructureDamage::Multiplier(0.25),
-    )
-    .with_minion_mult(0.5),
-    PrimitiveEffect::mark(MarkKind::Custom(marks::SPIN_UP), true, 12, 12, 4.5),
-];
+fn saw_b_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    const ABILITY: &str = "Ability__SAW__B";
+    let v = ctx.vars(ABILITY, rank);
+    let duration = v.var("Channel_Duration", [2.; 5]).max(0.2);
+    let pulses = v.var("TicksDuringChannel", [6.; 5]);
+    let effects = [
+        PrimitiveEffect::channel_beam(
+            ValueSpec::constant(duration),
+            pulses / duration,
+            ValueSpec::constant(10.5),
+            1.8,
+            ValueSpec::var_cp(
+                "DAMAGE_PER_SECOND",
+                [140.0, 175.0, 210.0, 245.0, 315.0],
+                2.2,
+            ),
+            DamageKind::Crystal,
+        )
+        .with_slow(
+            ValueSpec::var("SlowStrength", [0.25, 0.3, 0.35, 0.4, 0.6]),
+            ValueSpec::zero(),
+        )
+        .with_beam_opts(
+            true,
+            false,
+            false,
+            ValueSpec::zero(),
+            crate::heroes::engine::BeamStructureDamage::Multiplier(0.25),
+        )
+        .with_minion_mult(1. - v.var("MINION_DAMAGE_REDUCTION", [0.5; 5])),
+        PrimitiveEffect::mark(MarkKind::Custom(marks::SPIN_UP), true, 12, 12, 4.5),
+    ];
+    ctx.exec_primitives(ABILITY, slot, rank, target, &effects);
+    Ok(true)
+}
 
 pub(super) static SAW: HeroKitSpec = HeroKitSpec::new(
     T::Saw,
@@ -2438,7 +2471,7 @@ pub(super) static SAW: HeroKitSpec = HeroKitSpec::new(
     slot(T::Saw, S::B, CastTargeting::Directional)
         .with_startup(ValueSpec::constant(0.3))
         .with_range(ValueSpec::constant(10.5))
-        .with_effects(SAW_B_EFFECTS),
+        .with_exec(saw_b_cast),
     slot(T::Saw, S::C, CastTargeting::InstantSelf).with_exec(saw_c_cast),
 );
 
@@ -3502,7 +3535,9 @@ fn ylva_c_cast(
     let max_traps = if ctx.talent_special() == TalentSpecial::YlvaThreeBindingMines {
         ctx.talent_mod("TRAP_LIMIT").unwrap_or(3.0).round().max(1.0) as u8
     } else {
-        1
+        ctx.var3("Ability__Ylva__C", rank, "TrapLimit", [1.; 3])
+            .round()
+            .max(1.) as u8
     };
     let eff = PrimitiveEffect::trap_zone(
         ValueSpec::var3("ArmDuration", [2.0; 3]),

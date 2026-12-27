@@ -2286,8 +2286,9 @@ fn rona_attack_reward(ctx: &mut HeroKitContext<'_, '_>, victim: usize) {
     // ARAL 04: 267 adjustments immediately follow the attack gain,
     // including #3350..51 before the first B and all 16 follow-ups.
     let slot = AbilitySlot::B;
-    let seconds = 1.;
-    if ctx.room.is_aral_lane() && ctx.room.entities.ability_ranks(ctx.caster)[slot.idx()] > 0 {
+    let rank = ctx.room.entities.ability_ranks(ctx.caster)[slot.idx()];
+    let seconds = ctx.var(FOESPLITTER, rank.max(1), "Cooldown_Drop_Per_Basic", [1.; 5]);
+    if ctx.room.is_aral_lane() && rank > 0 {
         ctx.reduce_slot_cd_for_event(slot, seconds);
         ctx.after_impact(crate::HeroAbilityEvent::AbilityCooldownReduction {
             source: ctx.caster_id(),
@@ -2795,7 +2796,9 @@ fn sanfeng_perk_damaged(
         let (dmg, stun) = {
             let v = ctx.vars("Ability__Sanfeng__A", rank);
             (
-                v.dmg(0, [35.0, 80.0, 125.0, 170.0, 260.0], 0.8, 0.0, 1.0) * d_mult * 1.5,
+                v.dmg(0, [35.0, 80.0, 125.0, 170.0, 260.0], 0.8, 0.0, 1.0)
+                    * d_mult
+                    * v.var("COUNTER_BONUS", [1.5; 5]),
                 v.var("STUN_DURATION", [0.6, 0.7, 0.8, 0.9, 1.0]),
             )
         };
@@ -2828,9 +2831,10 @@ fn sanfeng_a_cast(
     rank: u8,
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let stance = ctx.var("Ability__Sanfeng__A", rank, "STANCE_DURATION", [0.9; 5]);
+    let v = ctx.vars("Ability__Sanfeng__A", rank);
+    let stance = v.var("STANCE_DURATION", [0.9; 5]);
     if rank >= 5 {
-        ctx.set_unstoppable(ctx.caster, 2.0);
+        ctx.set_unstoppable(ctx.caster, v.var("OVERDRIVE_DURATION", [2.; 5]));
     }
     let until = ctx.tick + seconds_to_ticks(stance);
     ctx.kit_or_insert().timers[0] = until;
@@ -3535,7 +3539,7 @@ pub(super) static TONY: HeroKitSpec = HeroKitSpec::new(
         .on_attack(tony_perk_attack)
         .on_damaged(tony_perk_take_damage),
     slot(T::Tony, S::A, CastTargeting::InstantSelf)
-        .with_range(ValueSpec::constant(3.5))
+        .with_range(ValueSpec::var("DASH_DISTANCE", [3.5; 5]))
         .with_exec(tony_a_cast),
     slot(T::Tony, S::B, CastTargeting::GroundPoint)
         .with_startup(native_startup("Ability__Tony__B"))
