@@ -1,13 +1,11 @@
 //! Buff instances as clients see them.
 //!
-//! Every official `043E`/`043F` instance comes from the match's own ID counter,
-//! stays below 17,400 and is never given to a second grant. The simulation and
-//! the replication layer instead key instances by namespace, and use the same
-//! key again when an effect is reapplied. Outgoing frames replace those keys
-//! with compact IDs here, after the last consumer that compares internal
-//! instances.
+//! Outgoing frames replace internal keys with compact match IDs after the
+//! last consumer that compares internal instances. Ordinary effects get a
+//! fresh ID per grant. Permanent controller slots keep their ID across a
+//! cancellation, but each grant still has a separate lifetime.
 
-use crate::modes::scene::hero_passives;
+use crate::modes::scene::{hero_passives, spawn_stage::periodic_instance};
 use halcyon_protocol::{BuffChange, BuffDefinition, BuffPrefix, Fields, Message, Opcode};
 use halcyon_sim::TICK_HZ;
 use std::borrow::Cow;
@@ -89,6 +87,8 @@ struct Grant {
     wire: u32,
     /// None while only references have named the instance.
     definition: Option<u16>,
+    /// A permanent self controller in the scene's periodic namespace.
+    controller: bool,
     /// Inventory controllers can share a definition with a simulation grant.
     cleared_by_death: bool,
     created: u64,
@@ -99,6 +99,24 @@ struct Grant {
 }
 
 impl Grant {
+    fn controller_slot(message: &Message) -> bool {
+        let Ok(Fields::BuffApplication(buff)) = message.fields() else {
+            return false;
+        };
+        let prefix = buff.prefix;
+        let Some(hero) = prefix
+            .target
+            .checked_sub(u32::from(super::messages::wire_id(0)))
+        else {
+            return false;
+        };
+        super::slots::tower_aggro::hero_index(hero).is_some()
+            && BuffDefinition::from_raw(prefix.definition)
+                .is_some_and(|definition| prefix.instance == periodic_instance(definition, hero))
+            && hero_passives::persists_through_death(prefix)
+            && hero_passives::increment_capacity(&buff).is_none()
+    }
+
     fn names(&self, definition: u16) -> bool {
         self.definition.is_none_or(|known| known == definition)
     }
@@ -257,9 +275,12 @@ impl WireBuffInstances {
         let last_sweep = self.next_sweep - GRANT_RETENTION_TICKS;
         self.next_sweep = self.current_tick + GRANT_RETENTION_TICKS;
         self.grants.retain(|key, grants| {
-            let anchor = pinned.contains(key).then(|| grants.last().unwrap().wire);
+            // A later recipe can reclaim a controller even minutes after a
+            // sale. Pin only its last generation, not every use of the ID.
+            let last = grants.last().unwrap();
+            let anchor = (last.controller || pinned.contains(key)).then_some(last.sequence);
             grants.retain(|grant| {
-                Some(grant.wire) == anchor || grant.end().is_none_or(|end| end >= last_sweep)
+                Some(grant.sequence) == anchor || grant.end().is_none_or(|end| end >= last_sweep)
             });
             !grants.is_empty()
         });
@@ -365,7 +386,7 @@ impl WireBuffInstances {
             .map(|index| (key, index))
     }
 
-    fn grant(&mut self, subject: Subject) -> Option<Slot> {
+    fn grant(&mut self, subject: Subject, message: &Message) -> Option<Slot> {
         let Key { target, internal } = subject.key;
         let definition = match subject.role {
             Role::Application { definition } => Some(definition),
@@ -373,8 +394,22 @@ impl WireBuffInstances {
             _ if internal < FIRST_DYNAMIC_INSTANCE => return None,
             _ => None,
         };
-        // A simulation counter can reach a low ID that a structure owns.
-        let wire = if internal < FIRST_DYNAMIC_INSTANCE && self.fixed.insert(internal) {
+        // b98d3255 #19285..92 and 8454884c #82226..33. A cancel ends
+        // the generation selected by live_slot, not the controller's ID.
+        let controller = definition.is_some() && Grant::controller_slot(message);
+        let previous = self
+            .grants
+            .get(&subject.key)
+            .and_then(|history| history.last());
+        let wire = if let Some(previous) = previous
+            && controller
+            && previous.controller
+            && previous.definition == definition
+            && previous.released.is_some()
+            && !previous.live(self.current_tick)
+        {
+            previous.wire
+        } else if internal < FIRST_DYNAMIC_INSTANCE && self.fixed.insert(internal) {
             internal
         } else {
             let wire = self.next_wire_buff_instance;
@@ -401,6 +436,7 @@ impl WireBuffInstances {
             sequence: self.sequence,
             wire,
             definition,
+            controller,
             cleared_by_death: false,
             created: self.current_tick,
             expires: None,
@@ -461,7 +497,7 @@ impl WireBuffInstances {
                 Some(viewer) => self.live_slot(viewer, subject, &messages[position + 1..]),
                 None => self.snapshot_slot(subject, boundary),
             };
-            let slot = known.or_else(|| self.grant(subject));
+            let slot = known.or_else(|| self.grant(subject, message));
             let wire = match slot {
                 Some((key, index)) => self.grants[&key][index].wire,
                 None if subject.key.internal < FIRST_DYNAMIC_INSTANCE
@@ -489,6 +525,9 @@ impl WireBuffInstances {
             match subject.role {
                 Role::Application { definition } => {
                     let (expires, cleared) = Self::application_lifetime(tick, message);
+                    if grant.definition.is_none() {
+                        grant.controller = Grant::controller_slot(message);
+                    }
                     grant.definition = Some(definition);
                     grant.expires = expires;
                     grant.cleared_by_death = cleared;
@@ -692,6 +731,115 @@ mod tests {
         duration_bits: u16,
     ) -> u32 {
         send(table, &[application(target, internal, 0, duration_bits)])[0]
+    }
+
+    #[test]
+    fn aral_upgrades_reuse_cancelled_controller_handles_across_viewers() {
+        use BuffDefinition::*;
+        // b98d3255 #19285..92, 8454884c #48000..06 and #82223..33.
+        for (defs, retail) in [
+            (
+                &[ItemBookOfEulogiesControl, ItemUnifiedVampControl][..],
+                &[4429, 4430][..],
+            ),
+            (&[ItemLifespring], &[3171]),
+            (&[ItemTravelBoots, ItemTravel], &[8475, 2089]),
+        ] {
+            let table = SharedWireBuffInstances::default();
+            let mut grants = vec![];
+            let mut upgrade = vec![];
+            for (&def, &handle) in defs.iter().zip(retail) {
+                table.lock().next_wire_buff_instance = handle;
+                let internal = periodic_instance(def, 1);
+                let grant = controller(def);
+                assert_eq!(send(&table, std::slice::from_ref(&grant)), [handle]);
+                grants.push(grant);
+                upgrade.push(reference(Opcode::CancelBuff, 1500, internal));
+            }
+            table.lock().next_wire_buff_instance = 9000;
+            upgrade.extend(grants);
+            table.set_tick(1);
+            let boundary = table.boundary();
+            for viewer in [Viewer::Peer(0), Viewer::Peer(1)] {
+                let reserved = table.reserve_for(viewer, &upgrade);
+                assert_eq!(
+                    wire(&reserved.rewritten(&upgrade).unwrap()),
+                    retail.repeat(2)
+                );
+            }
+            assert_eq!(table.boundary(), boundary + defs.len() as u64);
+            for history in table.lock().grants.values() {
+                assert_eq!(history.len(), 2);
+                assert_eq!(history[0].released, Some(1));
+                assert!(history[1].live(1));
+            }
+        }
+    }
+
+    fn controller(def: BuffDefinition) -> Message {
+        BuffApplication {
+            prefix: BuffPrefix::timed_self(1500, periodic_instance(def, 1), def, -1.),
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap()
+    }
+
+    #[test]
+    fn travel_keeps_its_scene_handle_across_death_respawn_and_late_upgrade() {
+        // 8033dd36 #837, #44203, #45338. Death alone does not retire Travel.
+        let table = SharedWireBuffInstances::default();
+        let def = BuffDefinition::ItemTravel;
+        let batch = [controller(def)];
+        let initial = send(&table, &batch);
+        let boundary = table.boundary();
+        table.mark_deaths(&HashSet::from([1]));
+        table.set_tick(20 * TICK_HZ);
+        let respawn = table.reserve_checkpoint(&batch, table.boundary());
+        assert_eq!(wire(&respawn.rewritten(&batch).unwrap()), initial);
+        assert_eq!(table.boundary(), boundary);
+        let cancel = [reference(
+            Opcode::CancelBuff,
+            1500,
+            periodic_instance(def, 1),
+        )];
+        for cycle in 1..=3 {
+            assert_eq!(send(&table, &cancel), initial);
+            for sweep in 1..=3 {
+                table.set_tick(((cycle - 1) * 3 + sweep) * GRANT_RETENTION_TICKS);
+            }
+            assert_eq!(table.lock().grants.values().next().unwrap().len(), 1);
+            assert_eq!(send(&table, &batch), initial);
+            assert_eq!(table.boundary(), boundary + cycle);
+        }
+    }
+
+    #[test]
+    fn matching_definition_alone_does_not_reserve_a_controller() {
+        let def = BuffDefinition::ItemTravel;
+        let internal = periodic_instance(def, 1);
+        for prefix in [
+            BuffPrefix::timed_self(1500, internal, def, 3.),
+            BuffPrefix::timed_self(1500, internal + 1, def, -1.),
+            BuffPrefix {
+                source: 1501,
+                ..BuffPrefix::timed_self(1500, internal, def, -1.)
+            },
+        ] {
+            let table = SharedWireBuffInstances::default();
+            let grant = [BuffApplication {
+                prefix,
+                extras: None,
+                suffix: &[],
+            }
+            .to_message()
+            .unwrap()];
+            let initial = send(&table, &grant);
+            let cancel = [reference(Opcode::CancelBuff, 1500, prefix.instance)];
+            assert_eq!(send(&table, &cancel), initial);
+            assert_ne!(send(&table, &grant), initial);
+        }
     }
 
     #[test]
