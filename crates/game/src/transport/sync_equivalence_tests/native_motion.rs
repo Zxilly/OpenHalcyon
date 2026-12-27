@@ -444,7 +444,7 @@ async fn hook(path: Route, yates: bool) {
             ForcedMove {
                 actor: ENEMY,
                 mode: ForcedMoveMode::Knockback,
-                speed: f32::from_bits(0x41a7bdef),
+                speed: f32::from_bits(0x420c0000),
                 destination: [1.5, f32::from_bits(FLOOR), 0.]
             }
         );
