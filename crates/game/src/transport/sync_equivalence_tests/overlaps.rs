@@ -961,3 +961,6 @@ mod transactions;
 
 #[path = "combat_replacements.rs"]
 mod combat_replacements;
+
+#[path = "hydrated.rs"]
+mod hydrated;
