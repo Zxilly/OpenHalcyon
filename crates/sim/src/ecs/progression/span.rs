@@ -25,6 +25,7 @@ pub(crate) struct ImpactSpan<'e> {
     pub(super) admitted: bool,
     opened_target: Option<u32>,
     damage: Option<usize>,
+    opening_component: Option<usize>,
     adjacent_prefix: bool,
     feedback_count: usize,
     after: usize,
@@ -39,11 +40,33 @@ impl<'e> ImpactSpan<'e> {
             admitted: false,
             opened_target: None,
             damage: None,
+            opening_component: None,
             adjacent_prefix: false,
             feedback_count: 0,
             after: 0,
             strike: None,
             lethal: None,
+        }
+    }
+
+    pub(super) fn begin_component(&mut self) {
+        self.opening_component = Some(self.events.len());
+    }
+
+    // 8454884c #16434..37 and #17723..26. The last-hit number heads
+    // the whole attack. Keep actual HP credits at their settlement point,
+    // including a vamp that may already have reached the health cap.
+    pub(super) fn order_last_hit(&mut self, start: usize) {
+        if let Some(at) = self.opening_component
+            && matches!(
+                self.events.get(start),
+                Some(Event::Item(crate::ItemEvent::EquipmentHeal {
+                    kind: crate::EquipmentHeal::LastHit,
+                    ..
+                }))
+            )
+        {
+            self.events[at..=start].rotate_right(1);
         }
     }
 

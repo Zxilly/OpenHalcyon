@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// from here to `u16::MAX` outlast a match, so the high half of the instance
 /// word stays zero.
 const FIRST_DYNAMIC_INSTANCE: u32 = 7_000;
+const FIRST_WIDE_INSTANCE: u32 = u16::MAX as u32 + 1;
 /// An 041C without an owning buff carries this instead of an instance.
 const NO_INSTANCE: u32 = u32::MAX;
 /// Retain ended grants for delayed checkpoint rendering and late references.
@@ -88,6 +89,7 @@ struct Grant {
     wire: u32,
     /// None while only references have named the instance.
     definition: Option<u16>,
+    heartthrob_source: Option<u32>,
     /// A permanent self controller in the scene's periodic namespace.
     controller: bool,
     /// Inventory controllers can share a definition with a simulation grant.
@@ -152,6 +154,73 @@ enum BoundInstance {
     Unseen,
     /// The debit in this receipt needs the corresponding path and range.
     RestoreCrystalPath(u32),
+    Rose(RoseContact),
+}
+
+// The simulation and checkpoints keep one aggregate Heartthrob. Retail
+// delivers an independent instance for a Rose hit, even on a marked unit
+// (8454884c #17596..99, #17623..26 and 2f7085e8 #34051..53).
+#[derive(Clone, Copy)]
+struct RoseContact {
+    source: u32,
+    target: u32,
+    marker: u32,
+    mark: u32,
+}
+
+impl RoseContact {
+    fn impact(source: u32, target: u32, batch: &[Message]) -> Option<usize> {
+        batch.iter().rposition(|m| {
+            m.is(Opcode::HealthImpact)
+                && halcyon_protocol::ImpactBody::read_body(&m.body).is_ok_and(|h| {
+                    (h.source, h.target, h.word, h.byte)
+                        == (source, target, super::impact::ROSE_CRYSTAL, 1)
+                        && h.operand < 0.
+                })
+        })
+    }
+
+    fn emit(self, batch: &mut Vec<Message>) -> Result<(), ErrorKind> {
+        let Some(hit) = Self::impact(self.source, self.target, batch) else {
+            return Ok(());
+        };
+        let vamp = batch.get(hit + 1).is_some_and(|m| {
+            m.is(Opcode::HealthImpact)
+                && halcyon_protocol::ImpactBody::read_body(&m.body).is_ok_and(|h| {
+                    h.target == self.source && h.source == u32::MAX && h.operand > 0.
+                })
+        });
+        // Buff_Blackfeather_HitByRoseOffensive in kindred_buffs_table.json.
+        const HIT_BY_ROSE_OFFENSIVE: u16 = 645;
+        let compact = |definition, instance, seconds| {
+            halcyon_protocol::BuffApplication {
+                prefix: BuffPrefix {
+                    target: self.target,
+                    source: self.source,
+                    instance,
+                    definition,
+                    duration_bits: BuffPrefix::truncated_duration_bits(seconds),
+                },
+                extras: None,
+                suffix: &[0; 6],
+            }
+            .to_message()
+            .map_err(|e| e.kind())
+        };
+        let at = hit + 1 + usize::from(vamp);
+        batch.splice(
+            at..at,
+            [
+                compact(HIT_BY_ROSE_OFFENSIVE, self.marker, 0.1)?,
+                compact(
+                    BuffDefinition::BlackfeatherHeartThrob.as_raw(),
+                    self.mark,
+                    7.,
+                )?,
+            ],
+        );
+        Ok(())
+    }
 }
 
 /// Filters may drop records and add unrelated ones before encoding. Keep the
@@ -184,6 +253,7 @@ impl BuffReservation {
     pub(crate) fn rewrite(&self, messages: &mut Vec<Message>) -> Result<(), ErrorKind> {
         let mut bindings = self.0.as_deref().unwrap_or_default().iter();
         let mut restores = Vec::new();
+        let mut roses = Vec::new();
         rewrite_visible(messages, |message, subject| {
             let binding = bindings
                 .find(|b| {
@@ -195,12 +265,19 @@ impl BuffReservation {
             match binding.instance {
                 BoundInstance::Known(wire) => Ok(Some(wire)),
                 BoundInstance::Unseen => Ok(None),
+                BoundInstance::Rose(contact) => {
+                    roses.push(contact);
+                    Ok(None)
+                }
                 BoundInstance::RestoreCrystalPath(wire) => {
                     restores.push((subject.key.target, wire));
                     Ok(Some(wire))
                 }
             }
         })?;
+        for contact in roses {
+            contact.emit(messages)?;
+        }
         for (actor, wire) in restores {
             let end = messages
                 .iter()
@@ -285,6 +362,10 @@ struct WireBuffInstances {
     fallen_heroes: HashSet<u32>,
     next_sweep: u64,
     next_wire_buff_instance: u32,
+    // Wire-only grants have no simulation key. Allocate them from the
+    // opposite end of the compact band without renumbering persistent grants.
+    transient_end: u32,
+    rose_contacts: HashMap<(u32, u32), RoseContact>,
     /// In creation order for each key.
     grants: HashMap<Key, Vec<Grant>>,
     /// The target that last received an instance, for references that name
@@ -306,6 +387,8 @@ impl Default for WireBuffInstances {
             fallen_heroes: HashSet::new(),
             next_sweep: GRANT_RETENTION_TICKS,
             next_wire_buff_instance: FIRST_DYNAMIC_INSTANCE,
+            transient_end: FIRST_WIDE_INSTANCE,
+            rose_contacts: HashMap::new(),
             grants: HashMap::new(),
             targets: HashMap::new(),
             fixed: HashSet::new(),
@@ -330,6 +413,7 @@ impl WireBuffInstances {
                 self.fallen_heroes.clear();
             }
             self.cursor.clear();
+            self.rose_contacts.clear();
             self.current_tick = tick;
         }
         if self.current_tick < self.next_sweep {
@@ -501,6 +585,9 @@ impl WireBuffInstances {
         } else if internal < FIRST_DYNAMIC_INSTANCE && self.fixed.insert(internal) {
             internal
         } else {
+            if self.next_wire_buff_instance == self.transient_end {
+                self.next_wire_buff_instance = FIRST_WIDE_INSTANCE;
+            }
             let wire = self.next_wire_buff_instance;
             if wire == NO_INSTANCE {
                 return None;
@@ -525,6 +612,7 @@ impl WireBuffInstances {
             sequence: self.sequence,
             wire,
             definition,
+            heartthrob_source: None,
             controller,
             cleared_by_death: false,
             created: self.current_tick,
@@ -569,6 +657,53 @@ impl WireBuffInstances {
                             | BuffDefinition::CaineAmmoPerkTalent
                     )
                 ))
+    }
+
+    fn rose(
+        &mut self,
+        slot: Slot,
+        message: &Message,
+        preceding: &[Message],
+    ) -> Option<RoseContact> {
+        let opcode = message.known_opcode()?;
+        let (key, index) = slot;
+        let grant = &self.grants[&key][index];
+        if !matches!(opcode, Opcode::ApplyBuffCompact | Opcode::ModifyBuffStack)
+            || grant.definition != Some(BuffDefinition::BlackfeatherHeartThrob.as_raw())
+        {
+            return None;
+        }
+        let source = match message.fields() {
+            Ok(Fields::BuffApplication(b)) => b.prefix.source,
+            _ => grant.heartthrob_source?,
+        };
+        let target = key.target;
+        RoseContact::impact(source, target, preceding)?;
+        if let Some(contact) = self.rose_contacts.get(&(source, target)) {
+            return Some(*contact);
+        }
+        let existing = (opcode == Opcode::ApplyBuffCompact).then_some(grant.wire);
+        let count = if existing.is_some() { 1 } else { 2 };
+        let marker = if self
+            .transient_end
+            .saturating_sub(self.next_wire_buff_instance)
+            >= count
+        {
+            self.transient_end -= count;
+            self.transient_end
+        } else {
+            let start = self.next_wire_buff_instance.max(FIRST_WIDE_INSTANCE);
+            self.next_wire_buff_instance = start.checked_add(count)?;
+            start
+        };
+        let contact = RoseContact {
+            source,
+            target,
+            marker,
+            mark: existing.unwrap_or(marker + 1),
+        };
+        self.rose_contacts.insert((source, target), contact);
+        Some(contact)
     }
 
     fn reserve(
@@ -634,6 +769,11 @@ impl WireBuffInstances {
                 opcode,
                 instance: if restore_crystal_path {
                     BoundInstance::RestoreCrystalPath(wire)
+                } else if let Some(rose) = viewer
+                    .and(slot)
+                    .and_then(|slot| self.rose(slot, message, &messages[..position]))
+                {
+                    BoundInstance::Rose(rose)
                 } else {
                     BoundInstance::Known(wire)
                 },
@@ -661,6 +801,11 @@ impl WireBuffInstances {
                         grant.controller = Grant::controller_slot(message);
                     }
                     grant.definition = Some(definition);
+                    if definition == BuffDefinition::BlackfeatherHeartThrob.as_raw()
+                        && let Ok(Fields::BuffApplication(b)) = message.fields()
+                    {
+                        grant.heartthrob_source = Some(b.prefix.source);
+                    }
                     grant.expires = expires;
                     grant.cleared_by_death = cleared;
                 }
@@ -867,6 +1012,74 @@ mod tests {
             .iter()
             .map(|m| instance(m, Subject::read(m).unwrap().offset))
             .collect()
+    }
+
+    #[test]
+    fn rose_reservations_share_both_handles_across_viewers_and_delayed_encoding() {
+        let table = SharedWireBuffInstances::default();
+        let (source, target, instance) = (1501, 2005, 0x40_0042);
+        let first = BuffApplication {
+            prefix: BuffPrefix {
+                source,
+                target,
+                instance,
+                definition: 641,
+                duration_bits: 0x4700,
+            },
+            extras: None,
+            suffix: &[0; 6],
+        }
+        .to_message()
+        .unwrap();
+        let hit = Message::health_impact(target, source, -125., 67, 1, 0);
+        // 2f7085e8 #22275..78. The unmarked target gets the pair even
+        // without a vamp. A second viewer reserves before either encodes.
+        let batch = [hit.clone(), first];
+        let send = |viewer| table.reserve_for(Viewer::Peer(viewer), &batch);
+        let a = send(1);
+        let b = send(2);
+        table.set_tick(5);
+        let stack = halcyon_protocol::BuffStack {
+            target,
+            instance,
+            count: 2,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap();
+        let refresh = [hit, stack.clone()];
+        let later = table.reserve_for(Viewer::Peer(2), &refresh);
+        let old = a.rewritten(&batch).unwrap();
+        assert_eq!(old, b.rewritten(&batch).unwrap());
+        let pair = |batch: &[Message]| {
+            assert_eq!(batch.len(), 3);
+            let grant = |index: usize| match batch[index].fields().unwrap() {
+                Fields::BuffApplication(b) => b.prefix,
+                _ => panic!("expected compact grant"),
+            };
+            let (rose, mark) = (grant(1), grant(2));
+            assert_eq!((rose.definition, rose.duration_bits), (645, 0x2e66));
+            assert_eq!((mark.definition, mark.duration_bits), (641, 0x4700));
+            [rose.instance, mark.instance]
+        };
+        let initial = pair(&old);
+        let next = pair(&later.rewritten(&refresh).unwrap());
+        assert_eq!(
+            initial
+                .into_iter()
+                .chain(next)
+                .collect::<HashSet<_>>()
+                .len(),
+            4
+        );
+        // A regular stack mutation is not a Rose contact. Nor does
+        // another actor hitting this target turn it into one.
+        let unrelated = [Message::health_impact(target, 1502, -125., 67, 1, 0), stack];
+        let out = table
+            .reserve_for(Viewer::Peer(1), &unrelated)
+            .rewritten(&unrelated)
+            .unwrap();
+        assert_eq!(out[1].buff_stack().unwrap().instance, initial[1]);
     }
 
     #[test]
@@ -2072,6 +2285,166 @@ mod lane_contacts {
                         Vamp(0x4191_999a, 5, 0, 0),
                     ],
                 );
+            },
+        );
+    }
+    fn next_contact(
+        r: &mut Room,
+        rx: &mut mpsc::Receiver<Delivery>,
+        source: u32,
+        target: u32,
+    ) -> Vec<Message> {
+        for _ in 0..2 * TICK_HZ {
+            r.tick();
+            while let Ok(d) = rx.try_recv() {
+                let messages = d.messages();
+                if messages.iter().any(|m| {
+                    m.is(Opcode::HealthImpact)
+                        && ImpactBody::read_body(&m.body)
+                            .is_ok_and(|h| (h.source, h.target) == (source, target))
+                }) {
+                    return d
+                        .reservation()
+                        .unwrap()
+                        .rewritten(messages)
+                        .unwrap()
+                        .into_owned();
+                }
+            }
+        }
+        panic!("missing contact {source} -> {target}")
+    }
+
+    // 8454884c #17402..04, #17591..99 and #17723..28, with the
+    // captured opening HP restored before the last attack.
+    #[tokio::test]
+    async fn rose_offensive_enemy_view() {
+        use halcyon_sim::{AbilitySlot, CastTarget};
+        enemy_view(
+            Unit::Blackfeather,
+            6,
+            &[505, 500, 460, 463, 458],
+            |r, rx| {
+                let actor = r.world.entities[0].id;
+                r.world.entities.set_ability_ranks(0, [3, 2, 1]);
+                let i = (0..120 * TICK_HZ)
+                    .find_map(|_| {
+                        r.tick();
+                        r.world.entities.iter().position(|e| {
+                            e.type_id == Unit::LeadMinion.as_raw()
+                                && e.team != r.world.entities[0].team
+                        })
+                    })
+                    .unwrap();
+                let victim = r.world.entities[i].id;
+                let origin = Position { x: 0., y: 4. };
+                let source = u32::from(wire_id(actor));
+                let target = u32::from(wire_id(victim));
+                let mut first = None;
+                for (n, command) in [
+                    Command::Attack(victim),
+                    Command::Cast {
+                        slot: AbilitySlot::C,
+                        target: CastTarget::Point(Position { x: 6., ..origin }),
+                    },
+                    Command::Attack(victim),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    r.world.entities.set_position(0, origin);
+                    r.world
+                        .entities
+                        .set_position(i, Position { x: 1., ..origin });
+                    if n == 2 {
+                        r.world.entities.set_hp(i, f32::from_bits(0x429510d2));
+                    }
+                    while rx.try_recv().is_ok() {}
+                    r.world.command(actor, command).unwrap();
+                    let batch = next_contact(r, rx, source, target);
+                    let marks: Vec<_> = batch
+                        .iter()
+                        .filter_map(|m| match m.fields() {
+                            Ok(Fields::BuffApplication(b))
+                                if m.is(Opcode::ApplyBuffCompact)
+                                    && (b.prefix.source, b.prefix.target) == (source, target) =>
+                            {
+                                Some(b.prefix)
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    let impacts: Vec<_> = batch
+                        .iter()
+                        .filter(|m| m.is(Opcode::HealthImpact))
+                        .map(|m| ImpactBody::read_body(&m.body).unwrap())
+                        .filter(|h| h.target == source || h.target == target)
+                        .map(|h| {
+                            (
+                                h.target,
+                                h.source,
+                                h.operand.to_bits(),
+                                h.word,
+                                h.byte,
+                                h.flag,
+                            )
+                        })
+                        .collect();
+                    match n {
+                        0 => {
+                            assert_eq!(marks.len(), 1);
+                            assert_eq!(marks[0].definition, 641);
+                            first = Some(marks[0].instance);
+                        }
+                        1 => {
+                            assert_eq!(
+                                marks
+                                    .iter()
+                                    .map(|b| (b.definition, b.duration_bits))
+                                    .collect::<Vec<_>>(),
+                                [(645, 0x2e66), (641, 0x4700)]
+                            );
+                            assert_ne!(marks[0].instance, marks[1].instance);
+                            assert!(marks.iter().all(|b| Some(b.instance) != first));
+                            assert!(
+                                !batch.iter().any(|m| {
+                                    m.buff_stack().is_some_and(|b| b.target == target)
+                                })
+                            );
+                            let last = batch
+                                .iter()
+                                .position(|m| {
+                                    m.is(Opcode::HealthImpact)
+                                        && ImpactBody::read_body(&m.body)
+                                            .is_ok_and(|h| h.target == target && h.word == 67)
+                                })
+                                .unwrap();
+                            assert_eq!(
+                                batch[last + 1],
+                                Message::health_impact(source, u32::MAX, 6., 5, 0, 0)
+                            );
+                            for (i, b) in marks.iter().enumerate() {
+                                assert!(
+                                    matches!(batch[last + 2 + i].fields(), Ok(Fields::BuffApplication(a)) if a.prefix == *b)
+                                );
+                            }
+                        }
+                        _ => assert_eq!(
+                            impacts,
+                            [
+                                (source, source, 0x41f00000, 5, 0, 0),
+                                (target, source, 0xc168ba2f, 16, 1, 0),
+                                (source, u32::MAX, 0x3fba2e8c, 5, 0, 0),
+                                (target, source, 0xc3360000, 5, 0, 0),
+                                (source, u32::MAX, 0x40ee8150, 5, 0, 0)
+                            ]
+                        ),
+                    }
+                    r.world.command(actor, Command::Stop).unwrap();
+                    for _ in 0..TICK_HZ {
+                        r.tick();
+                    }
+                }
             },
         );
     }

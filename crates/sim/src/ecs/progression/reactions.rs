@@ -251,7 +251,9 @@ impl Room<'_> {
             && let Some(attacker) = self.index(src)
             && self.entities[attacker].kind == Kind::Hero
         {
+            let start = output.tail().len();
             self.heal_aral_book_last_hit(attacker, output.tail());
+            output.order_last_hit(start);
         }
         gift
     }

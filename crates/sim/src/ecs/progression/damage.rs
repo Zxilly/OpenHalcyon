@@ -312,6 +312,7 @@ impl Room<'_> {
                         released_at: contact.basic_projectile_release_tick,
                     };
                     let opening_hp = self.entities.hp(contact.target_idx);
+                    span.begin_component();
                     if crate::heroes::kits::open_heartthrob(
                         &mut crate::heroes::engine::HeroKitContext::new(self, span.tail(), caster),
                         contact.target_idx,
