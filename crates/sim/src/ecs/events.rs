@@ -1020,6 +1020,8 @@ pub enum ProgressionEvent {
         gold: f32,
         xp: f32,
     },
+    /// The wallet credit and the instance IDs of its nominal 44/45 grants.
+    /// Overlapping ARAL grants can pay a different amount than they display.
     AmbientGold {
         id: u32,
         payout: crate::AmbientPayout,

@@ -452,14 +452,11 @@ pub(crate) fn append(
         }
         Event::Progression(ProgressionEvent::AmbientGold { id, payout }) => {
             if previously_declared(id) {
-                out.push(ambient_payout(id, payout, AmbientPayout::DURATION_TICKS));
-                out.push(reward_change(
-                    id,
-                    payout.gold(),
-                    ActorResource::SpendableGold,
-                    RewardSource::Bounty,
-                ));
-                out.push(ambient_stacks(id, payout.stack_instance, payout.stacks()));
+                let nominal = world
+                    .ambient_gold(id)
+                    .and_then(|a| a.nominal(payout))
+                    .unwrap_or(payout);
+                append_ambient(out, id, nominal, payout.gold());
             }
         }
         Event::Progression(ProgressionEvent::XpGain { id, amount, reward }) => {
@@ -630,6 +627,17 @@ pub(super) fn append_counters(
                 .map(|&resource| absolute_counter(id, score.combat_counters, resource).message()),
         );
     }
+}
+
+fn append_ambient(out: &mut Vec<Message>, id: u32, grant: AmbientPayout, credit: f32) {
+    out.push(ambient_payout(id, grant, AmbientPayout::DURATION_TICKS));
+    out.push(reward_change(
+        id,
+        credit,
+        ActorResource::SpendableGold,
+        RewardSource::Bounty,
+    ));
+    out.push(ambient_stacks(id, grant.stack_instance, grant.stacks()));
 }
 
 fn ambient_payout(id: u32, payout: AmbientPayout, ticks: u64) -> Message {
@@ -867,6 +875,54 @@ mod tests {
         }
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].body[4..12], [0x3f, 0x19, 0x99, 0x9a, 8, 0, 0, 0]);
+    }
+
+    #[test]
+    fn overlapping_aral_grants_keep_their_nominal_words_and_stack_delta() {
+        // 8033dd36 #37973..75 and ff8a37e1 #86505..07, including padding.
+        for (id, instance, half_coins, credit, expected) in [
+            (
+                1502,
+                0x2315,
+                240,
+                52.5,
+                [
+                    "000005de000005de340000002315002c000142f0000000000000000000000000000000000000",
+                    "000005de42520000060001000000",
+                    "000005de000005debc0000002316002d00780000000000000000000000000000000000000000",
+                ],
+            ),
+            (
+                1505,
+                0x3930,
+                105,
+                120.,
+                [
+                    "000005e1000005e1340000003930002c00014252000000000000000000000000000000000000",
+                    "000005e142f00000060001000000",
+                    "000005e1000005e1bc0000003931002d00350000000000000000000000000000000000000000",
+                ],
+            ),
+        ] {
+            let grant = AmbientPayout {
+                instance: instance - 1499,
+                stack_instance: instance + 1 - 1499,
+                half_coins,
+                expires: AmbientPayout::DURATION_TICKS,
+            };
+            let mut out = Vec::new();
+            append_ambient(&mut out, id - 1499, grant, credit);
+            assert_eq!(out.len(), expected.len());
+            for ((mut msg, hex), op) in out.into_iter().zip(expected).zip([0x43f, 0x41d, 0x43f]) {
+                msg.pad_transport_body();
+                assert_eq!(msg.opcode, op);
+                let body: Vec<_> = (0..hex.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                    .collect();
+                assert_eq!(msg.body, body);
+            }
+        }
     }
 
     #[test]

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 pub struct AmbientPayout {
     pub instance: u32,
     pub stack_instance: u32,
+    /// Nominal for active buffs, credited for the wallet event.
     pub half_coins: u32,
     pub expires: u64,
 }
@@ -18,6 +19,10 @@ impl AmbientPayout {
 
     pub fn gold(self) -> f32 {
         self.half_coins as f32 * 0.5
+    }
+
+    pub fn credited_half_coins(self) -> u32 {
+        self.half_coins
     }
 
     pub fn stacks(self) -> u16 {
@@ -38,6 +43,15 @@ pub struct AmbientGold {
 impl AmbientGold {
     pub fn total(&self) -> f32 {
         self.coins as f32 + if self.half_coin { 0.5 } else { 0. }
+    }
+
+    /// Recover the grant paired with this wallet event, even when several
+    /// kills shared a tick. A checkpoint reads the grants directly.
+    pub fn nominal(&self, credit: AmbientPayout) -> Option<AmbientPayout> {
+        self.payouts
+            .iter()
+            .copied()
+            .find(|p| p.instance == credit.instance)
     }
 
     pub fn active(&self, tick: u64) -> impl Iterator<Item = AmbientPayout> + '_ {
@@ -79,7 +93,8 @@ impl Room<'_> {
     pub(crate) fn award_ambient_gold(&mut self, index: usize, half_coins: u32) -> AmbientPayout {
         let id = self.entities[index].id;
         let tick = self.tick;
-        let payout = AmbientPayout {
+        let aral = self.is_aral_lane();
+        let nominal = AmbientPayout {
             instance: self.state.next_id,
             stack_instance: self.state.next_id + 1,
             half_coins,
@@ -87,14 +102,25 @@ impl Room<'_> {
         };
         self.state.next_id += 2;
         let account = self.state.ambient_gold.entry(id).or_default();
+        account.payouts.retain(|p| p.expires > tick);
+        account.payouts.push(nominal);
+        // 8033dd36 #37973 and ff8a37e1 #86505: only 041D reads
+        // the oldest live 44. The next lookup must still see this grant's
+        // nominal value when the older instance expires.
+        let payout = AmbientPayout {
+            half_coins: if aral {
+                account.payouts[0].half_coins
+            } else {
+                half_coins
+            },
+            ..nominal
+        };
         if account.stacks == 0 {
             account.first_instance = payout.stack_instance;
         }
-        account.stacks = account.stacks.saturating_add(payout.stacks());
-        account.payouts.retain(|p| p.expires > tick);
-        account.payouts.push(payout);
+        account.stacks = account.stacks.saturating_add(nominal.stacks());
         let previous = account.half_coin;
-        let half_coins = payout.half_coins + u32::from(previous);
+        let half_coins = payout.credited_half_coins() + u32::from(previous);
         account.coins += u64::from(half_coins / 2);
         account.half_coin = !half_coins.is_multiple_of(2);
         let current = account.half_coin;
@@ -302,6 +328,66 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn awards(sequence: &[(u64, u32, u32)], stacks: u16) {
+        let mut w = aral();
+        let initial = w.entities.gold(5);
+        let mut total = 0;
+        for &(tick, nominal, credit) in sequence {
+            w.tick = ARAL_PREP_TICKS + tick;
+            let payout = w.award_ambient_gold(5, nominal);
+            let account = w.ambient_gold(6).unwrap();
+            assert_eq!(account.nominal(payout).unwrap().half_coins, nominal);
+            assert_eq!(payout.credited_half_coins(), credit);
+            total += credit;
+            assert_eq!(account.total(), total as f32 * 0.5);
+            assert_eq!(account.half_coin, total % 2 == 1);
+            assert_eq!(w.entities.gold(5), initial + total / 2);
+            assert_eq!(
+                w.player_score(6).unwrap().gold_income.lane_proximity_awards,
+                u64::from(total / 2)
+            );
+        }
+        assert_eq!(w.ambient_gold(6).unwrap().stacks, stacks);
+    }
+
+    #[test]
+    fn celeste_8033dd36_siege_four_ticks_after_a_tank_completes_the_half_coin() {
+        // #37924..26 then #37973..75. Amounts below are in half-coins.
+        awards(&[(0, 105, 105), (4, 240, 105)], 173);
+    }
+
+    #[test]
+    fn lance_ff8a37e1_siege_precedes_multiple_smaller_shares() {
+        // #86494..518 share one frame. #76279..370 span two frames.
+        awards(&[(0, 240, 240), (0, 105, 240), (0, 105, 240)], 226);
+        awards(
+            &[(0, 240, 240), (0, 105, 240), (2, 105, 240), (2, 105, 240)],
+            279,
+        );
+    }
+
+    #[test]
+    fn aral_oldest_surviving_nominal_grant_takes_over_at_expiry() {
+        awards(
+            &[(0, 105, 105), (4, 240, 105), (5, 105, 240), (9, 105, 105)],
+            279,
+        );
+    }
+
+    #[test]
+    fn aral_five_ticks_separate_independent_credits() {
+        awards(&[(0, 240, 240), (5, 105, 105), (11, 240, 240)], 293);
+    }
+
+    #[test]
+    fn aral_active_grants_never_cross_wallets() {
+        let mut w = aral();
+        w.award_ambient_gold(5, 105);
+        w.award_ambient_gold(2, 240);
+        assert_eq!(w.award_ambient_gold(5, 240).gold(), 52.5);
+        assert_eq!(w.award_ambient_gold(2, 105).gold(), 120.);
     }
 
     #[test]
