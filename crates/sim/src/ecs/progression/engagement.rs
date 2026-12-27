@@ -50,8 +50,7 @@ impl Room<'_> {
                     // through the basic and its chain instead of starting
                     // another 61. An unwitnessed or late hit can still
                     // establish sight if that timer has already elapsed.
-                    let released = post_kind == Kind::Hero
-                        && self.entities[src_idx].kind == Kind::Hero
+                    let rise_hit = post_kind == Kind::Hero
                         && self.is_solo_rise()
                         && (hit.contact.origin == crate::DamageOrigin::BasicAttack
                             || matches!(
@@ -64,7 +63,15 @@ impl Room<'_> {
                                     i,
                                     crate::heroes::engine::marks::VARYA_CHAIN_PRIMARY,
                                     Some(src),
-                                ) > 0))
+                                ) > 0));
+                    // ARAL b98d3255 #24029..24067. A lane basic grants
+                    // sight on release, once, even when the weapon lands
+                    // several ticks later. Keep the original expiry.
+                    let lane_hit = post_kind == Kind::Minion
+                        && self.is_aral_lane()
+                        && hit.contact.origin == crate::DamageOrigin::BasicAttack;
+                    let released = (rise_hit || lane_hit)
+                        && self.entities[src_idx].kind == Kind::Hero
                         && self
                             .entities
                             .status(src_idx)

@@ -3814,3 +3814,124 @@ mod dead_inventory {
         respawn(&mut d);
     }
 }
+
+// b98d3255 #24029..24067. The display carries nominal vamp even if
+// this hit fills the missing HP. Only the credited part changes vitals.
+mod amael_lane_contact {
+    use super::*;
+    use halcyon_sim::{CombatEvent, EquipmentHeal, Event, HealKind, ItemEvent};
+
+    fn strike(deficit: f32, clear: bool) {
+        let mut w = aral_accounting_world("Amael");
+        let actor = w.entities[0].id;
+        for template in [458, 499, 460, 477, 467, 504, 505, 500] {
+            w.purchase(actor, BasicItem::from_template(template).unwrap())
+                .unwrap();
+        }
+        w.practice_add_levels(actor, 7 - w.entities.level(0))
+            .unwrap();
+        let tank = (0..60 * TICK_HZ)
+            .find_map(|_| {
+                w.step();
+                (0..w.entities.len()).find(|&j| {
+                    w.entities[j].type_id == EntityTemplate::TankMinion.as_raw()
+                        && w.entities[j].team != w.entities[0].team
+                })
+            })
+            .unwrap();
+        let victim = w.entities[tank].id;
+        let pos = Position {
+            x: f32::from_bits(0xc215_91b8),
+            y: f32::from_bits(0x40a4_0d2d),
+        };
+        w.entities.set_position(0, pos);
+        w.entities.set_position(
+            tank,
+            Position {
+                x: pos.x + 1.,
+                ..pos
+            },
+        );
+        w.entities.set_hp(0, w.entities.max_hp(0) - deficit);
+        w.command(actor, Command::Attack(victim)).unwrap();
+        let mut releases = vec![];
+        let mut reveals = vec![];
+        for _ in 0..TICK_HZ * 2 {
+            let hp = w.entities.hp(0);
+            let target_hp = w.entities.hp(tank);
+            let events = w.step();
+            if w.attack_revealed_this_tick(0) {
+                reveals.push(w.tick);
+            }
+            if events.iter().any(|e| {
+                matches!(e, Event::Combat(CombatEvent::Attack { source, target, .. })
+                    if (*source, *target) == (actor, victim))
+            }) {
+                releases.push(w.tick);
+                if clear {
+                    w.clear_attack_reveal(actor);
+                }
+            }
+            let mut damage = vec![];
+            let mut vamp = vec![];
+            let mut credited = vec![];
+            for event in &events {
+                match *event {
+                    Event::Combat(CombatEvent::Damage {
+                        source,
+                        target,
+                        amount,
+                        ..
+                    }) if (source, target) == (actor, victim) => damage.push((-amount).to_bits()),
+                    Event::Item(ItemEvent::EquipmentHeal {
+                        actor: id,
+                        kind: EquipmentHeal::Vampirism,
+                        amount,
+                    }) if id == actor => vamp.push(amount.to_bits()),
+                    Event::Combat(CombatEvent::Heal {
+                        target,
+                        kind: HealKind::Equipment(EquipmentHeal::Vampirism),
+                        amount,
+                        ..
+                    }) if target == actor => credited.push(amount),
+                    _ => {}
+                }
+            }
+            if damage.is_empty() {
+                assert!(vamp.is_empty() && credited.is_empty());
+                continue;
+            }
+            assert_eq!(damage, [0xc331_0000], "{events:?}");
+            assert_eq!(w.entities.hp(tank), target_hp - 177.);
+            assert_eq!(vamp, [0x418d_999a], "{events:?}");
+            let expected = (hp + 17.7).min(w.entities.max_hp(0));
+            assert_eq!(w.entities.hp(0), expected);
+            assert_eq!(credited.len(), usize::from(expected > hp));
+            assert_eq!(hp + credited.iter().sum::<f32>(), expected);
+            assert_eq!(releases.len(), 1);
+            assert!(releases[0] < w.tick);
+            if clear {
+                releases.push(w.tick);
+            }
+            assert_eq!(reveals, releases);
+            return;
+        }
+        panic!("no tank hit {releases:?}");
+    }
+    #[test]
+    fn tank_impact_preserves_release_sight_and_credits_vamp() {
+        strike(80., false);
+    }
+    #[test]
+    fn capped_vamp_does_not_overfill_amael() {
+        strike(6., false);
+    }
+    #[test]
+    fn full_health_shows_vamp_without_credited_healing() {
+        strike(0., false);
+    }
+    #[test]
+    fn impact_reestablishes_cleared_release_sight() {
+        strike(80., true);
+    }
+}

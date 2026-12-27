@@ -2332,6 +2332,117 @@ mod tests {
         assert_eq!(observed(&room).hp, 0.);
     }
 
+    // b98d3255 #24029..24067. Seek between the alternate play and
+    // impact. The teammate must see the same instance through contact.
+    #[tokio::test]
+    async fn aral_amael_tank_impact_does_not_restart_release_sight() {
+        use crate::transport::{
+            micro_trace_tests::Observer,
+            sync_equivalence_tests::{Client, aral_room_with_heroes},
+        };
+        use halcyon_protocol::{ImpactBody, PlayTargetAbilityBody};
+        use halcyon_sim::{BasicItem, Command, Position};
+        let (rooms, shared) = aral_room_with_heroes(
+            0xb98d3255,
+            ["Amael", "Idris", "Baron", "Ringo", "Ardan", "Gwen"],
+        );
+        let mut client = Client::from_room(KnownQueue::CasualAral, rooms, shared);
+        client.step(&[]);
+        client
+            .room
+            .lock()
+            .unwrap()
+            .world
+            .entities
+            .set_gold(0, 20000);
+        for item in [458, 499, 460, 477, 467, 504, 505, 500] {
+            client.step(&[(1, Command::Buy(BasicItem::from_template(item).unwrap()))]);
+        }
+        let (victim, wire) = (0..60 * TICK_HZ)
+            .find_map(|_| {
+                client.step(&[]);
+                let mut room = client.room.lock().unwrap();
+                let w = &mut room.world;
+                let tank = (0..w.entities.len()).find(|&j| {
+                    w.entities[j].type_id == halcyon_data::EntityTemplate::TankMinion.as_raw()
+                        && w.entities[j].team == 1
+                })?;
+                let pos = Position {
+                    x: f32::from_bits(0xc215_91b8),
+                    y: f32::from_bits(0x40a4_0d2d),
+                };
+                w.practice_add_levels(1, 7 - w.entities.level(0)).unwrap();
+                w.entities.set_hp(0, 500.);
+                w.entities.set_position(0, pos);
+                w.entities.set_position(
+                    tank,
+                    Position {
+                        x: pos.x + 1.,
+                        ..pos
+                    },
+                );
+                let id = w.entities[tank].id;
+                room.attack_swing_parity.insert(1, true);
+                Some((id, u32::from(messages::wire_id(id))))
+            })
+            .unwrap();
+        client.step(&[]);
+        let (mut observer, opening) = Observer::join_with_opening(&client, 2);
+        let mut effects = Effects::default();
+        effects.observe(client.room.lock().unwrap().world.tick, &opening);
+        let mut plays = vec![];
+        let mut reveals = vec![];
+        let mut hits = vec![];
+        let sight = |m: &Message| match m.fields() {
+            Ok(Fields::BuffApplication(b))
+                if b.prefix.target == 1500
+                    && b.prefix.definition == BuffDefinition::Revealed.as_raw() =>
+            {
+                Some((b.prefix.instance, b.prefix.duration_bits))
+            }
+            _ => None,
+        };
+        for i in 0..14 {
+            let attack = [(1, Command::Attack(victim))];
+            client.step(if i == 0 { &attack } else { &[] });
+            let batch = observer.drain();
+            let room = client.room.lock().unwrap();
+            effects.observe(room.world.tick, &batch);
+            for m in &batch {
+                if m.is(Opcode::PlayTargetAbility) {
+                    let play = PlayTargetAbilityBody::read_exact_or_padded(&m.body).unwrap();
+                    if (play.actor, play.target) == (1500, wire) {
+                        plays.push(play.selector);
+                    }
+                }
+                if let Some(grant) = sight(m) {
+                    assert!(hits.is_empty());
+                    reveals.push(grant);
+                    let checkpoint = Snapshot::capture(&room, 2, room.world.tick).render(&effects);
+                    assert_eq!(
+                        checkpoint.iter().filter_map(sight).collect::<Vec<_>>(),
+                        [grant]
+                    );
+                }
+                if m.is(Opcode::HealthImpact) {
+                    let hit = ImpactBody::read_body(&m.body).unwrap();
+                    if (hit.source, hit.target) == (1500, wire)
+                        || (hit.source, hit.target) == (u32::MAX, 1500)
+                    {
+                        hits.push((hit.operand.to_bits(), hit.word, hit.byte, hit.flag));
+                    }
+                }
+            }
+            if !hits.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(plays, [9]);
+        assert_eq!(reveals.len(), 1);
+        assert_eq!(reveals[0].1, 0x4066);
+        assert_eq!(hits, [(0xc331_0000, 5, 0, 0), (0x418d_999a, 5, 0, 0)]);
+    }
+
     #[tokio::test]
     async fn solo_contact_checkpoints_keep_the_release_sight_without_an_impact_refresh() {
         use crate::protocol_invariants_tests::confirm_solo_roster;
