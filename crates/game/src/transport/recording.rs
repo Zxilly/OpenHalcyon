@@ -176,7 +176,7 @@ impl Recorder {
         let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
         let queue = halcyon_protocol::ce::KnownQueue::parse(&metadata.queue);
         let blitz =
-            crate::modes::fold_blitz::is_blitz(queue).then(keyframe::blitz::Recording::default);
+            crate::modes::fold_blitz::is_managed(queue).then(keyframe::blitz::Recording::default);
         tokio::spawn(async move {
             let match_dir = root.join(room_id.to_string());
             let directory = match_dir.join(format!("seat-0-{generation}-{}", Uuid::new_v4()));
@@ -366,7 +366,7 @@ impl Recorder {
         if fresh_scene {
             effects.reset_mines();
         }
-        effects.observe_for(tick, &batch, self.solo_rise);
+        effects.observe_recorded(tick, &batch, self.solo_rise, self.blitz.is_some());
         self.last_chunk = Some(tick / CHUNK_TICKS);
         // The snapshot, the effect cache and the deltas are reconciled by
         // internal instance above. Only the stored bytes use compact IDs.
@@ -2126,6 +2126,72 @@ mod offline_ai_replay {
 
     type TickBatch = (u64, Vec<Message>, Option<keyframe::Snapshot>);
 
+    fn reserve_offline(
+        table: &SharedWireBuffInstances,
+        tick: u64,
+        messages: &[Message],
+        checkpoint: Option<&mut keyframe::Snapshot>,
+    ) -> BuffReservation {
+        table.set_tick(tick);
+        // This producer reserves its own ordered stream, independently of
+        // the room's per-peer allocator. Freeze its generation before the
+        // boundary tick can replace a reused simulation slot.
+        if let Some(frame) = checkpoint {
+            frame.buff_boundary = table.boundary();
+        }
+        table.reserve(messages)
+    }
+
+    #[tokio::test]
+    async fn offline_boundary_uses_the_producers_last_grant_before_replacement() {
+        use halcyon_protocol::{BuffChange, BuffDefinition, BuffMutation};
+        let (_, _, shared, _, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let table = SharedWireBuffInstances::default();
+        let mut snapshot = keyframe::Snapshot::capture(&shared.lock().unwrap(), 0, CHUNK_TICKS);
+        let id = 0x70_0001;
+        let grant = crate::abilities::hero_wire::packets::apply_buff(
+            1500,
+            1500,
+            id,
+            BuffDefinition::WeaponInfusion,
+            150.,
+        )
+        .unwrap();
+        let cancel = BuffMutation {
+            target: 1500,
+            instance: id,
+            change: BuffChange::Cancel,
+            padding: &[],
+        }
+        .to_message()
+        .unwrap();
+        let instance = |m: &Message| match m.fields().unwrap() {
+            Fields::BuffApplication(b) => b.prefix.instance,
+            _ => panic!("expected application"),
+        };
+        let mut opening = vec![grant.clone(), cancel.clone(), grant.clone()];
+        reserve_offline(&table, 0, &opening, None)
+            .rewrite(&mut opening)
+            .unwrap();
+        assert_ne!(instance(&opening[0]), instance(&opening[2]));
+        let mut delta = vec![cancel, grant.clone()];
+        reserve_offline(&table, CHUNK_TICKS, &delta, Some(&mut snapshot))
+            .rewrite(&mut delta)
+            .unwrap();
+        let mut prefix = vec![grant];
+        table
+            .reserve_checkpoint(&prefix, snapshot.buff_boundary)
+            .rewrite(&mut prefix)
+            .unwrap();
+        assert_eq!(instance(&prefix[0]), instance(&opening[2]));
+        assert_eq!(
+            instance(&prefix[0]),
+            delta[0].buff_mutation().unwrap().instance
+        );
+        assert_ne!(instance(&prefix[0]), instance(&delta[1]));
+    }
+
     async fn record_replay(
         rooms: &Rooms,
         root: &Path,
@@ -2137,12 +2203,11 @@ mod offline_ai_replay {
     ) -> (ReplayManifest, Vec<halcyon_protocol::ReplayRecord>) {
         let mut recorder =
             Recorder::start_with_metadata(root.to_path_buf(), id, 1, 0, Arc::default(), metadata);
-        for (tick, messages, checkpoint) in batches {
+        for (tick, messages, mut checkpoint) in batches {
             wait_for_capacity(&recorder).await;
             let ends_match = messages.iter().any(|frame| frame.is(Opcode::EndMatch));
-            // Standalone offline runs produce the ordered stream themselves.
-            recorder.wire_buffs.set_tick(tick);
-            let reserved = recorder.wire_buffs.reserve(&messages);
+            let reserved =
+                reserve_offline(&recorder.wire_buffs, tick, &messages, checkpoint.as_mut());
             recorder
                 .record_scene_with_settlement(
                     tick,

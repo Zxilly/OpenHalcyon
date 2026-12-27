@@ -51,6 +51,7 @@ pub(crate) struct Snapshot {
     actors: Batch,
     visible: BTreeSet<u32>,
     masked_blitz: Vec<blitz::Masked>,
+    masked_units: BTreeMap<u32, MaskedUnit>,
     scene: Message,
 }
 
@@ -96,6 +97,7 @@ impl Snapshot {
             .append_keyframe(&mut actors, &room.world, viewer.team + 1);
         let mut visible = BTreeSet::new();
         let mut masked_blitz = Vec::new();
+        let mut masked_units = BTreeMap::new();
         for (index, actor) in room.world.entities.iter_views().enumerate() {
             let in_sight = actor.hp() > 0. && room.world.visible_index(viewer.team, index);
             // c65272bb includes all ten registered heroes at every checkpoint.
@@ -132,6 +134,21 @@ impl Snapshot {
                     && let Some(hero) = blitz::Masked::capture(room, seat, index, slot)
                 {
                     masked_blitz.push(hero);
+                } else if matches!(actor.kind, Kind::Minion | Kind::Neutral)
+                    && view.registered(actor.id, slot)
+                    && let Some(sent) = view.mirror.get(actor.id)
+                    && sent.slot == slot
+                    && !sent.dead
+                    && sent.last_known_hp > 0.
+                {
+                    masked_units.insert(
+                        u32::from(wire),
+                        MaskedUnit {
+                            slot,
+                            position: sent.last_known_pos,
+                            hp: sent.last_known_hp,
+                        },
+                    );
                 }
                 continue;
             }
@@ -557,6 +574,7 @@ impl Snapshot {
             actors,
             visible,
             masked_blitz,
+            masked_units,
             scene: messages::scene_mode_at(&room.queue, 1, tick),
         }
     }
@@ -649,7 +667,7 @@ impl Snapshot {
         let mut effects = Effects::default();
         let mut blitz = (!self.masked_blitz.is_empty()).then(blitz::Recording::default);
         for (i, (tick, frames)) in records.iter().enumerate() {
-            effects.observe_for(*tick, frames, self.solo_rise);
+            effects.observe_recorded(*tick, frames, self.solo_rise, blitz.is_some());
             if let Some(recording) = &mut blitz {
                 if i == 0 {
                     recording.begin_scene(frames);
@@ -718,6 +736,31 @@ impl Snapshot {
         effects
             .children
             .append(self.tick, &mut visible, &mut out, deltas);
+        // A later Ace refresh can address a lane unit without another
+        // spawn (8033dd36, 250.35). Restore only an observed declaration
+        // still bound to its slot. Never resume private movement under fog.
+        for (&actor, last) in &self.masked_units {
+            if let Some(spawn) = effects.unit_spawns.get(&actor)
+                && spawn.slot == last.slot
+                && effects
+                    .buffs
+                    .range((actor, 0)..=(actor, u32::MAX))
+                    .any(|(_, b)| {
+                        b.active_at(seconds(self.tick))
+                            && (b.prefix.definition == BuffDefinition::MinionAce.as_raw()
+                                || (b.masked_counter()
+                                    && (visible.contains(&b.prefix.source)
+                                        || masked.contains(&b.prefix.source))))
+                    })
+            {
+                let mut body = spawn.clone();
+                body.position[0] = last.position.x;
+                body.position[2] = last.position.y;
+                body.hp = last.hp.min(body.max_hp);
+                body.set_team_visibility(0, EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
+                out.push(body.encode());
+            }
+        }
         effects.append_observed(
             self.tick,
             self.phase,
@@ -869,10 +912,17 @@ impl SharedEffects {
     }
 }
 
+struct MaskedUnit {
+    slot: u8,
+    position: halcyon_sim::Position,
+    hp: f32,
+}
+
 /// Maintains the remaining effects observed on the already sanitized player stream.
 #[derive(Default)]
 pub(super) struct Effects {
     children: children::CombatChildren,
+    unit_spawns: BTreeMap<u32, EntitySpawnBody>,
     buffs: BTreeMap<(u32, u32), ActiveBuff>,
     /// Permanent Solo Rise `RiverAuraChecker` (`186`) grants, kept separate from
     /// dynamic `buffs` so a colliding live buff internal ID can never overwrite or
@@ -935,6 +985,34 @@ impl ActiveBuff {
             return false;
         }
         self.roster_rule() || scene::hero_passives::persists_through_death(self.prefix)
+    }
+
+    // A witnessed counter can still be refreshed before sight returns.
+    // Keep only that instance and its last published deadline, never a
+    // fresh copy of the simulation's private status list.
+    fn masked_counter(&self) -> bool {
+        matches!(
+            BuffDefinition::from_raw(self.prefix.definition),
+            Some(
+                BuffDefinition::TalentBonusDamageAttackSpeed
+                    | BuffDefinition::KoshkaHeroicPerkBloodRush
+                    | BuffDefinition::TakaHeroicPerkKi
+                    | BuffDefinition::AlphaCoreOverloadStacksBuff
+                    | BuffDefinition::AlphaCoreOverloadStacksDebuff
+                    | BuffDefinition::AdagioArcaneFire
+                    | BuffDefinition::AdagioAgentOfWrath
+                    | BuffDefinition::BlackfeatherHeartThrob
+                    | BuffDefinition::ReimFrostSlow
+            )
+        )
+    }
+
+    fn infusion(&self) -> bool {
+        self.prefix.target == self.prefix.source
+            && matches!(
+                BuffDefinition::from_raw(self.prefix.definition),
+                Some(BuffDefinition::WeaponInfusion | BuffDefinition::CrystalInfusion)
+            )
     }
 
     fn active_at(&self, now: f64) -> bool {
@@ -1007,6 +1085,7 @@ fn effect_deadline(tick: u64, prefix: BuffPrefix, update: Option<f32>) -> f64 {
 
 impl Effects {
     pub(super) fn reset_mines(&mut self) {
+        self.unit_spawns.clear();
         self.children.reset_mines(|actor| {
             self.buffs.retain(|(target, _), _| *target != actor);
         });
@@ -1017,7 +1096,18 @@ impl Effects {
         self.observe_for(tick, batch, false);
     }
 
-    pub(super) fn observe_for(&mut self, tick: u64, batch: &[Message], solo_rise: bool) {
+    #[cfg(test)]
+    fn observe_for(&mut self, tick: u64, batch: &[Message], solo_rise: bool) {
+        self.observe_recorded(tick, batch, solo_rise, false);
+    }
+
+    pub(super) fn observe_recorded(
+        &mut self,
+        tick: u64,
+        batch: &[Message],
+        solo_rise: bool,
+        fold_blitz: bool,
+    ) {
         let now = seconds(tick);
         self.children.expire(tick, |actor| {
             self.buffs.retain(|(target, _), _| *target != actor);
@@ -1054,6 +1144,17 @@ impl Effects {
                         | Opcode::HealthImpact
                 )
             ) {
+                if message.is(Opcode::EntitySpawn)
+                    && let Ok(spawn) = EntitySpawnBody::read_body(&message.body)
+                {
+                    self.unit_spawns.retain(|_, old| old.slot != spawn.slot);
+                    if matches!(
+                        spawn.skin,
+                        EntitySpawnBody::MINION_SKIN | EntitySpawnBody::JUNGLE_MINION_SKIN
+                    ) {
+                        self.unit_spawns.insert(spawn.actor, spawn);
+                    }
+                }
                 self.children.observe(tick, message, |actor| {
                     self.buffs.retain(|(target, _), _| *target != actor);
                 });
@@ -1090,7 +1191,6 @@ impl Effects {
                             | BuffDefinition::AmbientGoldPayout
                             | BuffDefinition::AmbientGoldStacks
                             | BuffDefinition::Ace
-                            | BuffDefinition::MinionAce
                             | BuffDefinition::TreantRecovery
                             | BuffDefinition::HealingTreantBarrier
                             | BuffDefinition::MinionCaptain
@@ -1436,9 +1536,13 @@ impl Effects {
             }
             if let Ok(Fields::ActorDeath { victim, .. }) = message.fields() {
                 self.children.remove(victim);
+                self.unit_spawns.remove(&victim);
                 self.buffs.retain(|(target, _), buff| {
                     *target != victim || buff.persistent_controller()
                         || buff.bloodsong()
+                        // Fold and Rise cancel the original infusion after respawn.
+                        // ARAL retires its wire slot on death.
+                        || ((solo_rise || fold_blitz) && buff.infusion())
                         || idris::permanent_paths(buff.prefix).is_some()
                         || replication::rise_map::survives_death(buff.prefix)
                         || buff.prefix.definition == BuffDefinition::LyraBulwarkImmunity.as_raw()
@@ -1453,6 +1557,7 @@ impl Effects {
                     halcyon_protocol::DestroyEntityBody::read_exact_or_padded(&message.body)
             {
                 self.children.remove(body.actor);
+                self.unit_spawns.remove(&body.actor);
                 self.buffs.retain(|(target, _), _| *target != body.actor);
                 self.river_checkers
                     .retain(|(target, _), _| *target != body.actor);
@@ -1541,6 +1646,15 @@ impl Effects {
             .filter_map(|m| HeroSpawnBody::read_summary_prefix(&m.body).ok())
             .map(|hero| (hero.actor, hero.hp))
             .collect();
+        let declared_units: BTreeSet<_> = out
+            .iter()
+            .filter(|m| m.is(Opcode::EntitySpawn))
+            .filter_map(|m| {
+                EntitySpawnBody::read_body(&m.body)
+                    .ok()
+                    .map(|body| body.actor)
+            })
+            .collect();
         let mut ordered: Vec<_> = self
             .river_checkers
             .iter()
@@ -1566,9 +1680,45 @@ impl Effects {
                     .get(&buff.prefix.target)
                     .is_some_and(|&hp| hp <= 0.)
                 && idris::permanent_paths(buff.prefix).is_some();
+            // ARAL 01 #640..39768 and 02 #14390..27951: public
+            // counters keep their original instance through fog and death.
+            // A tower's 0447 likewise consumes its opening protection.
             let masked = roster_rule
                 || dead_path
-                || (masked_blitz.contains(&buff.prefix.target) && blitz::observed_controller(buff));
+                || (buff.masked_counter()
+                    && (masked_blitz.contains(&buff.prefix.target)
+                        || declared_units.contains(&buff.prefix.target))
+                    && (visible.contains(&buff.prefix.source)
+                        || masked_blitz.contains(&buff.prefix.source)))
+                || (roster_hp.contains_key(&buff.prefix.target)
+                    && (blitz::observed_controller(buff) || buff.infusion()))
+                || (buff.prefix.target == buff.prefix.source
+                    && declared_units.contains(&buff.prefix.target)
+                    && buff.prefix.definition == BuffDefinition::TurretInvulnerable.as_raw());
+            // Visible lane units already carry the authoritative Ace snapshot.
+            if buff.prefix.definition == BuffDefinition::MinionAce.as_raw() {
+                if !visible.contains(&buff.prefix.target)
+                    && declared_units.contains(&buff.prefix.target)
+                    && let Some(end) = buff.end.filter(|&end| end > now)
+                    && let Some(actor) = buff.prefix.target.checked_sub(messages::wire_id(0).into())
+                    && let Some(instance) = buff
+                        .prefix
+                        .instance
+                        .checked_sub(messages::wire_id(0).into())
+                {
+                    replication::ace::append(
+                        out,
+                        actor,
+                        halcyon_sim::AceEffect {
+                            instance,
+                            remaining_ticks: ((end - now) * TICK_HZ as f64).round() as u64,
+                            buff: halcyon_sim::AceBuff::Minion,
+                        },
+                        halcyon_sim::AceChange::Apply { level_up: false },
+                    );
+                }
+                continue;
+            }
             // ARAL retains hidden roster slots. A witnessed Bright Bulwark
             // immunity survives both loss of sight and death. Restore its
             // remaining time only on an actually declared recipient.
@@ -2222,6 +2372,109 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(burns, [(1500, 1501, 30021, 4.)]);
+    }
+
+    #[test]
+    fn infusion_retains_its_deadline_across_fold_and_rise_deaths_only() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        let grant = apply_buff(1500, 1500, 9601, BuffDefinition::WeaponInfusion, 150.).unwrap();
+        for (rise, fold, expected) in [(true, false, 1), (false, true, 1), (false, false, 0)] {
+            let mut effects = Effects::default();
+            effects.observe_recorded(0, std::slice::from_ref(&grant), rise, fold);
+            effects.observe_recorded(TICK_HZ, &[Message::actor_death(1500, 1501)], rise, fold);
+            let mut out = Vec::new();
+            effects.append(30 * TICK_HZ, &BTreeSet::from([1500]), &mut out);
+            assert_eq!(out.len(), expected);
+            if let Some(m) = out.first() {
+                assert!(
+                    matches!(m.fields(),Ok(Fields::BuffApplication(b)) if b.prefix.instance==9601 && b.prefix.duration()==120.)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn masked_counters_require_a_declared_recipient_and_source_and_never_restart() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        let mut effects = Effects::default();
+        effects.observe(
+            0,
+            &[apply_buff(1503, 1501, 9602, BuffDefinition::BlackfeatherHeartThrob, 4.).unwrap()],
+        );
+        for (tick, masked, expected) in [
+            (TICK_HZ, vec![1501], 0),
+            (TICK_HZ, vec![1503], 0),
+            (TICK_HZ, vec![1501, 1503], 1),
+            (4 * TICK_HZ, vec![1501, 1503], 0),
+        ] {
+            let mut out = Vec::new();
+            effects.append_observed(
+                tick,
+                TickPhase::After,
+                &BTreeSet::new(),
+                &masked.into_iter().collect(),
+                &mut out,
+                false,
+            );
+            assert_eq!(out.len(), expected);
+            if let Some(m) = out.first() {
+                assert!(
+                    matches!(m.fields(),Ok(Fields::BuffApplication(b)) if b.prefix.instance==9602 && b.prefix.duration()==3.)
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn masked_unit_uses_only_its_last_observed_spawn_until_slot_reuse() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        let (rooms, id) = aral_seek_room();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        let opening = aral::opening(&mut room, 0, None);
+        room.scene_views[0].declarations(&opening);
+        let mut snap = Snapshot::capture(&room, 0, TICK_HZ);
+        let actor = 3133;
+        let slot = 127;
+        snap.masked_units.insert(
+            actor,
+            MaskedUnit {
+                slot,
+                position: halcyon_sim::Position { x: 9., y: 4. },
+                hp: 99.,
+            },
+        );
+        let mut spawn = EntitySpawnBody::new(335, EntitySpawnBody::MINION_SKIN, actor, slot, 2);
+        spawn.max_hp = 250.;
+        let mut effects = Effects::default();
+        effects.observe(0, &[spawn.encode()]);
+        let declared = |out: &[Message]| {
+            out.iter()
+                .filter(|m| m.is(Opcode::EntitySpawn))
+                .filter_map(|m| EntitySpawnBody::read_body(&m.body).ok())
+                .find(|b| b.actor == actor)
+        };
+        assert!(declared(&snap.render(&effects)).is_none());
+        effects.observe(
+            0,
+            &[apply_buff(actor, actor, 9603, BuffDefinition::MinionAce, 4.).unwrap()],
+        );
+        let out = snap.render(&effects);
+        let unit = declared(&out).unwrap();
+        assert_eq!(
+            (
+                unit.position[0],
+                unit.position[2],
+                unit.hp,
+                unit.visibility_mask[1]
+            ),
+            (9., 4., 99., 0)
+        );
+        assert!(!snap.visible.contains(&actor));
+        assert!(out.iter().any(|m|matches!(m.fields(),Ok(Fields::BuffApplication(b)) if b.prefix.instance==9603 && b.prefix.duration()==3.)));
+        spawn.actor += 1;
+        effects.observe(TICK_HZ, &[spawn.encode()]);
+        assert!(declared(&snap.render(&effects)).is_none());
     }
 
     #[tokio::test]
@@ -3837,6 +4090,7 @@ mod tests {
             actors: vec![hero.clone(), teammate.clone()],
             visible: BTreeSet::from([first.owner, other.owner]),
             masked_blitz: Vec::new(),
+            masked_units: BTreeMap::new(),
         };
         let set_timer = |key, value| {
             ModifyCooldownBody::from_mode(first.owner, key, value, CooldownMode::Set).encode()

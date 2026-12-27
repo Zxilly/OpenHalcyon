@@ -489,6 +489,7 @@ mod tests {
             actors: vec![HeroSpawnBody::new(261, 0, 1505, 21, 2).encode()],
             visible: BTreeSet::from([1505]),
             masked_blitz: Vec::new(),
+            masked_units: Default::default(),
         }
     }
 

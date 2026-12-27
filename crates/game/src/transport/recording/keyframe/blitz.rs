@@ -251,6 +251,7 @@ impl Recording {
                 continue;
             }
             out.push(last.restore(spawn).encode());
+            out.extend_from_slice(&last.ammo);
             declared.insert(last.actor);
         }
         declared
@@ -273,6 +274,7 @@ pub(super) struct Masked {
     fortified_health: f32,
     speed: [f32; 3],
     inventory: ItemStacks,
+    ammo: Batch,
 }
 
 impl Masked {
@@ -289,7 +291,26 @@ impl Masked {
         {
             return None;
         }
+        let mut ammo = Batch::new();
+        if entity.type_id == halcyon_data::EntityTemplate::Caine.as_raw()
+            && let Some(i) = crate::replication::slots::tower_aggro::hero_index(entity.id)
+        {
+            // Use the same observed clip as a masked ARAL seek. The other
+            // snapshot records contain current, potentially private data.
+            messages::append_hero_snapshot_for(
+                &mut ammo,
+                &room.world,
+                entity,
+                messages::HeroSnapshot::MaskedAralRecording(view.caine_ammo[i]),
+            );
+            ammo.retain(|m| {
+                matches!(m.fields(), Ok(halcyon_protocol::Fields::BuffApplication(b))
+                if matches!(BuffDefinition::from_raw(b.prefix.definition),
+                    Some(BuffDefinition::CaineAmmoPerk | BuffDefinition::CaineAmmoPerkTalent)))
+            });
+        }
         Some(Self {
+            ammo,
             actor: u32::from(messages::wire_id(entity.id)),
             slot,
             team: hero.team,
@@ -357,6 +378,8 @@ pub(super) fn observed_controller(buff: &ActiveBuff) -> bool {
                 BuffDefinition::FlatSpeedBoost
                     | BuffDefinition::BaptistePerkSoulStacks
                     | BuffDefinition::AmaelEmpowerMeter
+                    | BuffDefinition::ViolaHarmonyNotes
+                    | BuffDefinition::ViolaDiscordNotes
                     | BuffDefinition::GlaiveAbilityPerkBloodsong
             )
         )

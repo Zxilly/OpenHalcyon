@@ -50,6 +50,7 @@ fn scene() -> Snapshot {
         actors: vec![hero.encode()],
         visible: BTreeSet::new(),
         masked_blitz: Vec::new(),
+        masked_units: Default::default(),
         scene: messages::scene_mode_at(queue, 1, tick),
     }
 }
