@@ -1,0 +1,77 @@
+{
+  "id": "aral_ylva_release_at_amael_4957",
+  "wire_instances": true,
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    4957,
+    4960
+  ],
+  "mode": "aral",
+  "subject_hero": "Ylva",
+  "viewer": "teammate",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.7322961688041687,
+      1.2412337064743042
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Amael",
+    "target_position": [
+      1.7322961688041687,
+      1.2412337064743042
+    ],
+    "target_hp": null,
+    "alternate_swing": true
+  },
+  "action": {
+    "kind": "attack_from_rest"
+  },
+  "step_ticks": 5,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 12
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1060861891,
+          1067376831
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 4552
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 66
+      },
+      "duration_bits": 16486,
+      "capture_instance": 4553
+    }
+  ],
+  "forbidden_opcodes": []
+}

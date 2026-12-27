@@ -1,0 +1,101 @@
+{
+  "id": "aral_celeste_moving_b_12898",
+  "wire_instances": true,
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    12898,
+    12902
+  ],
+  "mode": "aral",
+  "subject_hero": "Celeste",
+  "viewer": "enemy",
+  "level": 5,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      13.752769470214844,
+      1.4095308780670166
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      15.752769470214844,
+      1.4095308780670166
+    ],
+    "target_hp": null,
+    "stop_height": 0.03739750012755394
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 1,
+    "rank": 2,
+    "absolute": true,
+    "x": 17.792753219604492,
+    "y_bits": 0,
+    "z": 7.041843414306641
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -100.0
+      },
+      "delta_bits": 3267887104,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionStopActor",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 1,
+        "y_bits": 0,
+        "xz_bits": [
+          1099847567,
+          1088509640
+        ]
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1096551256,
+          1068788610
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 5625
+    }
+  ],
+  "forbidden_opcodes": []
+}

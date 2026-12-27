@@ -233,6 +233,7 @@ struct MicroPreState {
     formed_star: Option<[f32; 2]>,
     #[serde(default)]
     alternate_swing: bool,
+    world_template: Option<u16>,
     turret_stacks: Option<u8>,
     /// Mark the victim with Resonance before Sonic Zoom selects its targets.
     #[serde(default)]
@@ -1897,6 +1898,27 @@ impl Replay {
             self.trigger_shroud();
         }
         let subject_seat = self.subject_seat;
+        if let Some(raw) = state.world_template {
+            let template = EntityTemplate::from_raw(raw).unwrap();
+            use EntityTemplate::*;
+            match template {
+                LeadMinion | TankMinion | RangedMinion | MinionMelee5v5 | MinionRange5v5
+                | MinionSiege5v5 => self.await_enemy_wave(Some(template)),
+                _ => {
+                    let room = self.client.room.lock().unwrap();
+                    let entities = &room.world.entities;
+                    self.target = entities
+                        .iter()
+                        .find(|e| {
+                            e.type_id == raw
+                                && e.team != entities[self.subject_seat].team
+                                && matches!(e.kind, Kind::Tower | Kind::Crystal)
+                        })
+                        .unwrap()
+                        .id;
+                }
+            }
+        }
         let target_seat = self.target_index();
         if matches!(
             fixture.action,
@@ -2512,18 +2534,6 @@ impl Replay {
                 y: from.y,
             }));
             assert_ne!(self.subject_position(), from, "the subject never walked");
-            if state.stop_height.is_some() {
-                // Keep the live walk order, but align its last sample with the
-                // observed release origin before the client asks to cast.
-                let [x, y] = state.position.unwrap();
-                self.client
-                    .room
-                    .lock()
-                    .unwrap()
-                    .world
-                    .entities
-                    .set_position(self.subject_seat, Position { x, y });
-            }
         }
         match fixture.action {
             MicroAction::KillLaneMinion | MicroAction::TurretKillMinion => {
@@ -2878,6 +2888,18 @@ impl Replay {
         {
             // Recompute team sight after placing actors near the action.
             self.client.step(&[]);
+        }
+        if state.stop_height.is_some() {
+            // The enemy sight tick can advance a walk. Preserve the order but align
+            // its last sample to the observed release origin immediately before casting.
+            let [x, y] = state.position.unwrap();
+            self.client
+                .room
+                .lock()
+                .unwrap()
+                .world
+                .entities
+                .set_position(self.subject_seat, Position { x, y });
         }
         if matches!(fixture.action, MicroAction::RedMist { .. }) {
             self.command(Command::Attack(self.target));
@@ -14934,10 +14956,14 @@ async fn aral_varya_lance_overlap_86489() {
 fn assert_income_tick(id: &str) {
     let fixture = load(id);
     let paired = matches!(fixture.mode, MicroMode::Rise5v5Solo) && fixture.step_ticks != 1;
-    check_income(&fixture, paired);
+    check_income(&fixture, if paired { 2 } else { 1 });
 }
 
-fn check_income(fixture: &MicroTraceFixture, paired: bool) {
+fn assert_three_pulses(id: &str) {
+    check_income(&load(id), 3);
+}
+
+fn check_income(fixture: &MicroTraceFixture, count: u64) {
     let id = &fixture.id;
     let (mut replay, start) = run_action(fixture);
     let payments: Vec<_> = replay.client.history[start..]
@@ -14969,13 +14995,13 @@ fn check_income(fixture: &MicroTraceFixture, paired: bool) {
     } else {
         TICK_HZ
     };
-    if paired {
-        assert_eq!(fixture.step_ticks, period + 1);
-        assert_eq!(payments, [first, first + period]);
-    } else {
-        assert_eq!(fixture.step_ticks, 1);
-        assert_eq!(payments, [first]);
-    }
+    assert_eq!(fixture.step_ticks, (count - 1) * period + 1);
+    assert_eq!(
+        payments,
+        (0..count)
+            .map(|index| first + index * period)
+            .collect::<Vec<_>>()
+    );
     let packets = replay.packets_since(start);
     check(fixture, &packets).unwrap();
     let income: Vec<_> = packets
@@ -15280,6 +15306,39 @@ fn assert_attack_opening(id: &str) {
     let release = &packets[at..at + fixture.expected_sequence.len()];
     for (expected, packet) in fixture.expected_sequence.iter().zip(release) {
         assert!(expected.accepts(*packet), "{id}: {packet:?}");
+    }
+    if fixture.pre_state.world_template.is_some() {
+        let grants: Vec<_> = packets
+            .iter()
+            .filter(|p| {
+                p.actor == ActorRoleOnWire::Subject
+                    && matches!(
+                        p.detail,
+                        PacketDetail::Buff {
+                            definition: Some(61 | 66)
+                        }
+                    )
+            })
+            .collect();
+        let expected = fixture
+            .expected_sequence
+            .iter()
+            .filter(|p| p.opcode == Opcode::ApplyBuffCompact)
+            .count();
+        assert_eq!(grants.len(), expected, "{id}");
+        for grant in &grants {
+            assert_eq!(grant.buff_source, Some(u32::from(wire_id(replay.subject))));
+            assert!(grant.instance.unwrap() > 0);
+        }
+        if grants.len() == 1 {
+            assert_eq!(
+                grants[0].detail,
+                PacketDetail::Buff {
+                    definition: Some(61)
+                }
+            );
+            return;
+        }
     }
     let [sight, team] = &release[release.len() - 2..] else {
         unreachable!()
@@ -15956,7 +16015,7 @@ mod release_chains {
 
     fn assert_income_pair(id: &str) {
         let fixture = load(id);
-        check_income(&fixture, true);
+        check_income(&fixture, 2);
     }
     traces!(
         assert_income_tick,
@@ -16197,6 +16256,304 @@ mod release_chains {
         aral_karas_lead_split_90396,
         aral_vox_tank_split_5286,
         aral_baptiste_ranged_split_14009,
+    );
+    traces!(
+        assert_attack_opening,
+        aral_lance_vs_tank_6818,
+        aral_lance_vs_tower_9447,
+        aral_lance_vs_ranged_13689,
+        aral_lance_vs_tower_14340,
+        aral_varya_vs_tower_14629,
+        aral_lyra_vs_tower_14684,
+        aral_varya_vs_tower_15316,
+        aral_lyra_vs_tower_16451,
+        aral_lyra_vs_lead_20826,
+        aral_lyra_vs_lead_21079,
+        aral_lance_vs_lead_21352,
+        aral_lance_vs_tank_31042,
+        aral_lance_vs_ranged_31542,
+        aral_lance_vs_lead_35305,
+        aral_alpha_vs_tower_43498,
+        aral_alpha_vs_tower_43692,
+        aral_lyra_vs_vain_tower_93882,
+        aral_lance_vs_vain_tower_94101,
+        aral_lyra_vs_vain_tower_94206,
+        aral_varya_vs_vain_tower_94294,
+        aral_varya_vs_vain_tower_94502,
+        rise_solo_baron_vs_melee_37801,
+        rise_solo_baron_vs_ranged_39674,
+        rise_solo_baron_vs_ranged_40606,
+        rise_solo_baron_vs_siege_41044,
+        rise_solo_baron_vs_melee_42963,
+        aral_ringo_vs_tank_4381,
+        aral_lance_vs_tank_4528,
+        aral_ringo_vs_tank_4863,
+        aral_ringo_vs_lead_4969,
+        aral_lance_vs_lead_5024,
+        aral_ringo_vs_lead_5054,
+        aral_inara_vs_tower_10333,
+        aral_ringo_vs_tower_10593,
+        aral_lance_vs_tower_10647,
+        aral_ringo_vs_tower_10742,
+        aral_inara_vs_tower_10846,
+        aral_lance_vs_tower_10924,
+        aral_lance_vs_ranged_11843,
+        aral_lance_vs_lead_15764,
+        aral_celeste_vs_tank_6039,
+        aral_caine_vs_tank_6282,
+        aral_celeste_vs_lead_7346,
+        aral_caine_vs_tank_10182,
+        aral_celeste_vs_tank_10531,
+        aral_celeste_vs_lead_10837,
+        aral_caine_vs_lead_10884,
+        aral_celeste_vs_tower_12674,
+        aral_ylva_vs_tank_13913,
+        aral_celeste_vs_ranged_15219,
+        aral_caine_vs_ranged_15426,
+        aral_celeste_vs_ranged_15459,
+        aral_ylva_vs_tank_18539,
+        aral_caine_vs_lead_20790,
+        aral_celeste_vs_tower_27836,
+        aral_ylva_vs_lead_36168,
+        aral_ringo_vs_tank_4103,
+        aral_ringo_vs_tank_4193,
+        aral_ringo_vs_lead_4877,
+        aral_ringo_vs_ranged_10331,
+        aral_ringo_vs_lead_11756,
+        aral_ringo_vs_ranged_13455,
+        aral_hero016_vs_tower_51103,
+        aral_ringo_vs_tower_51198,
+        aral_hero016_vs_tower_51210,
+        aral_ringo_vs_tower_51290,
+        aral_karas_vs_tower_63783,
+        aral_ardan_vs_tower_63873,
+        aral_karas_vs_tower_63941,
+        aral_ardan_vs_tower_64064,
+        aral_saw_vs_tank_3773,
+        aral_saw_vs_tank_4318,
+        aral_vox_vs_tank_4815,
+        aral_vox_vs_lead_5419,
+        aral_vox_vs_tower_6374,
+        aral_vox_vs_tank_7644,
+        aral_vox_vs_lead_11013,
+        aral_vox_vs_ranged_11312,
+        aral_vox_vs_tower_12439,
+        aral_vox_vs_ranged_13906,
+        aral_vox_vs_away_crystal_20596,
+        aral_vox_vs_away_crystal_20875,
+        aral_caine_vs_tank_3449,
+        aral_ylva_vs_tank_3672,
+        aral_ylva_vs_tank_3858,
+        aral_ylva_vs_lead_4578,
+        aral_caine_vs_tank_4681,
+        aral_ylva_vs_ranged_4783,
+        aral_ylva_vs_ranged_5060,
+        aral_caine_vs_ranged_5351,
+        aral_caine_vs_ranged_5500,
+        aral_caine_vs_lead_6132,
+        aral_ylva_vs_lead_13023,
+        aral_caine_vs_lead_14364,
+        aral_varya_vs_tower_14679,
+        aral_varya_vs_tower_31837,
+        aral_varya_vs_vain_tower_46817,
+        aral_ylva_vs_vain_tower_46836,
+        aral_ylva_vs_vain_tower_47085,
+        aral_ylva_vs_lead_6103,
+        aral_ylva_vs_lead_6328,
+        aral_blackfeather_vs_tower_9210,
+        aral_blackfeather_vs_tower_9274,
+        aral_ylva_vs_tank_9668,
+        aral_ylva_vs_tank_9919,
+        aral_ylva_vs_tower_12262,
+        aral_ylva_vs_tower_12392,
+        aral_ylva_vs_ranged_13870,
+        aral_ylva_vs_ranged_13942,
+        aral_skye_vs_tank_15244,
+        aral_skye_vs_lead_16262,
+        aral_skye_vs_tank_30240,
+        aral_blackfeather_vs_vain_tower_39401,
+        aral_alpha_release_at_lance_6079,
+        aral_lyra_release_at_alpha_8796,
+        aral_lyra_release_at_alpha_10363,
+        aral_varya_release_at_alpha_10413,
+        aral_lance_release_at_alpha_10989,
+        aral_varya_release_at_alpha_11454,
+        aral_alpha_release_at_lance_12924,
+        aral_lance_release_at_alpha_13336,
+        aral_idris_release_at_lyra_39173,
+        aral_inara_release_at_amael_6636,
+        aral_inara_release_at_amael_6803,
+        aral_amael_release_at_inara_6821,
+        aral_ringo_release_at_amael_6847,
+        aral_lance_release_at_amael_6910,
+        aral_glaive_release_at_inara_7772,
+        aral_glaive_release_at_inara_7928,
+        aral_ringo_release_at_glaive_17850,
+        aral_amael_release_at_lance_26919,
+        aral_lance_release_at_amael_27203,
+        aral_ylva_release_at_amael_4957,
+        aral_ylva_release_at_amael_5180,
+        aral_celeste_release_at_ylva_23003,
+        aral_reim_release_at_amael_31692,
+        aral_reim_release_at_amael_35585,
+        aral_hero016_release_at_ardan_3252,
+        aral_ringo_release_at_ardan_3494,
+        aral_ardan_release_at_hero016_3667,
+        aral_ringo_release_at_ardan_3840,
+        aral_ardan_release_at_hero016_6359,
+        aral_karas_release_at_hero016_6562,
+        aral_karas_release_at_hero016_7131,
+        aral_blackfeather_release_at_hero016_9473,
+        aral_hero016_release_at_ardan_14570,
+        aral_saw_release_at_baptiste_9188,
+        aral_saw_release_at_baptiste_9745,
+        aral_vox_release_at_hero009_10337,
+        aral_baptiste_release_at_hero009_10409,
+        aral_vox_release_at_hero009_15334,
+        aral_baptiste_release_at_hero009_15586,
+        aral_magnus_release_at_hero009_15850,
+        aral_magnus_release_at_saw_22084,
+        aral_hero010_release_at_caine_10206,
+        aral_ylva_release_at_caine_19115,
+        aral_varya_release_at_caine_19201,
+        aral_varya_release_at_caine_33339,
+        aral_ylva_release_at_caine_44793,
+        aral_ylva_release_at_skye_8495,
+        aral_skye_release_at_blackfeather_18577,
+        aral_skye_release_at_gwen_28833,
+        aral_gwen_release_at_skye_28902,
+        aral_ylva_release_at_skye_39841,
+    );
+    traces!(
+        assert_triple,
+        aral_varya_receipt_chain_40342,
+        aral_varya_receipt_chain_62548,
+        aral_lance_receipt_chain_63395,
+        aral_celeste_receipt_chain_43999,
+        aral_reim_receipt_chain_40876,
+        aral_reim_receipt_chain_41104,
+        aral_ringo_receipt_chain_45191,
+        aral_ringo_receipt_chain_45844,
+        aral_hero016_receipt_chain_62076,
+        aral_hero016_receipt_chain_62191,
+        aral_karas_receipt_chain_51887,
+        aral_karas_receipt_chain_52488,
+        aral_varya_receipt_chain_36044,
+    );
+    traces!(
+        assert_three_pulses,
+        aral_lyra_three_pulses_14072,
+        aral_lyra_three_pulses_24855,
+        aral_varya_three_pulses_12552,
+        aral_varya_three_pulses_22223,
+        aral_alpha_three_pulses_6393,
+        aral_lorelai_three_pulses_36035,
+        rise_solo_varya_three_pulses_10501,
+        rise_solo_inara_three_pulses_11294,
+        rise_solo_baron_three_pulses_11515,
+        rise_solo_skye_three_pulses_12333,
+        rise_solo_tony_three_pulses_14318,
+        rise_solo_inara_three_pulses_26092,
+        rise_solo_varya_three_pulses_25483,
+        rise_solo_skye_three_pulses_27274,
+        rise_solo_baron_three_pulses_39359,
+        rise_solo_varya_three_pulses_38274,
+        aral_glaive_three_pulses_15632,
+        aral_glaive_three_pulses_29387,
+        aral_inara_three_pulses_8244,
+        aral_amael_three_pulses_21936,
+        aral_ringo_three_pulses_5639,
+        aral_inara_three_pulses_6486,
+        aral_amael_three_pulses_26802,
+        aral_reim_three_pulses_10111,
+        aral_ylva_three_pulses_23755,
+        aral_caine_three_pulses_7504,
+        aral_ylva_three_pulses_18093,
+        aral_reim_three_pulses_19921,
+        aral_celeste_three_pulses_43050,
+        aral_karas_three_pulses_21268,
+        aral_karas_three_pulses_50042,
+        aral_ringo_three_pulses_10783,
+        aral_ringo_three_pulses_15958,
+        aral_hero016_three_pulses_5589,
+        aral_lorelai_three_pulses_10787,
+        aral_lorelai_three_pulses_18784,
+        aral_vox_three_pulses_6310,
+        aral_vox_three_pulses_21538,
+        aral_saw_three_pulses_5310,
+        aral_baptiste_three_pulses_6320,
+        aral_hero009_three_pulses_9309,
+        aral_saw_three_pulses_21268,
+        aral_hero010_three_pulses_22472,
+        aral_ylva_three_pulses_17607,
+        aral_varya_three_pulses_18253,
+        aral_varya_three_pulses_30148,
+        aral_hero010_three_pulses_3977,
+        aral_yates_three_pulses_19645,
+        aral_gwen_three_pulses_20012,
+        aral_gwen_three_pulses_29551,
+        aral_skye_three_pulses_14284,
+        aral_skye_three_pulses_27106,
+        aral_ylva_three_pulses_16640,
+        aral_ylva_three_pulses_22071,
+    );
+    traces!(
+        assert_walking_cast,
+        aral_celeste_moving_a_6707,
+        aral_celeste_moving_b_6835,
+        aral_celeste_moving_a_7633,
+        aral_celeste_moving_a_8207,
+        aral_celeste_moving_a_8703,
+        aral_celeste_moving_a_9112,
+        aral_celeste_moving_a_9580,
+        aral_celeste_moving_b_10092,
+        aral_celeste_moving_a_10446,
+        aral_celeste_moving_a_11535,
+        aral_celeste_moving_a_12306,
+        aral_celeste_moving_b_12898,
+        aral_celeste_moving_a_13168,
+        aral_celeste_moving_a_13697,
+        aral_celeste_moving_a_14537,
+        aral_celeste_moving_a_16309,
+        aral_celeste_moving_a_16841,
+        aral_celeste_moving_a_18168,
+        aral_celeste_moving_b_18593,
+        aral_celeste_moving_a_18789,
+        aral_celeste_moving_a_19581,
+        aral_celeste_moving_a_21550,
+        aral_celeste_moving_a_22099,
+        aral_celeste_moving_a_25668,
+        aral_celeste_moving_a_26188,
+        aral_celeste_moving_a_26930,
+        aral_celeste_moving_a_28530,
+        aral_celeste_moving_a_29218,
+        aral_celeste_moving_a_32029,
+        aral_celeste_moving_a_32811,
+        aral_celeste_moving_a_34350,
+        aral_celeste_moving_a_34710,
+        aral_celeste_moving_a_35207,
+        aral_celeste_moving_a_36710,
+        aral_celeste_moving_a_37150,
+        aral_celeste_moving_a_38709,
+        aral_celeste_moving_a_39168,
+        aral_celeste_moving_a_40598,
+        aral_celeste_moving_a_41829,
+        aral_celeste_moving_a_42364,
+        aral_karas_moving_a_7526,
+        aral_karas_moving_a_10183,
+        aral_karas_moving_a_19035,
+        aral_karas_moving_a_23140,
+        aral_karas_moving_a_26149,
+        aral_karas_moving_a_34300,
+        aral_karas_moving_a_40301,
+        aral_karas_moving_a_45334,
+        aral_karas_moving_a_61108,
+        aral_karas_moving_a_63147,
+        aral_karas_moving_a_74483,
+        aral_karas_moving_a_78146,
+        aral_karas_moving_a_93261,
+        aral_karas_moving_a_97012,
+        aral_karas_moving_a_98501,
     );
 }
 
