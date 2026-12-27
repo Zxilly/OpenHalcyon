@@ -1,0 +1,59 @@
+{
+  "id": "aral_lyra_sprint_49916",
+  "wire_instances": true,
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    49916,
+    49917
+  ],
+  "mode": "aral",
+  "subject_hero": "Lyra",
+  "viewer": "enemy",
+  "level": 8,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [
+      538,
+      462,
+      472,
+      473,
+      523,
+      509,
+      477
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "activate_item",
+    "item_id": 477,
+    "instance": 2008
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "untargeted_activation"
+      },
+      "item_instance": 2008
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 278
+      },
+      "duration_bits": 16384,
+      "capture_instance": 10189
+    }
+  ],
+  "forbidden_opcodes": []
+}

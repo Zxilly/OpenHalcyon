@@ -138,6 +138,7 @@ POINT_PLAY_SELECTOR_OFFSET = 16
 TARGET_PLAY_SELECTOR_OFFSET = 8
 OPCODE_WIDTH = 2
 REVEALED = 61
+MORTAL_WOUNDS = 29
 GLOBALLY_VISIBLE = 66
 STRUCTURE_TEMPLATES = frozenset({293, 300, 301})  # Away crystal, lane tower, Vain turret
 QUICK_SPEAR_AVAILABLE = 968
@@ -524,6 +525,23 @@ def shop_receipt(name: str, capture: str, rows: tuple[int, int], actor: int, her
     return spec._replace(opcodes=ops, forbidden=((CONSUME_ITEM, None),))
 
 
+def boot_sprint(name: str, capture: str, row: int, actor: int, hero: str, level: int,
+                viewer: str, items: list[int], template: int, instance: int) -> Slice:
+    return Slice(name, capture, (row, row + 1), actor, (ITEM_ACTIVATED, APPLY_BUFF_COMPACT),
+                 "aral", hero, level, state(items=items),
+                 {"kind": "activate_item", "item_id": template, "instance": instance}, 1,
+                 viewer=viewer, check_item_instances=True, check_activation=True, wire_instances=True,
+                 bind_instances=frozenset({278, 279, 281}), check_grant_durations=True)
+
+
+def wounded_flask(name: str, row: int, actor: int, hero: str, level: int, items: list[int],
+                  wound: int, last: int) -> Slice:
+    spec = flask_pulses(name, ARAL_8454, (row, last), actor, hero, level, "enemy", items, check_activation=True)
+    return spec._replace(pre_state=dict(spec.pre_state, active_buffs=[MORTAL_WOUNDS], target_hero="Ringo",
+                                       target_position=[1., 0.]), step_ticks=7, check_resource_mode=True,
+                         action=dict(spec.action, wound_row=wound))
+
+
 def flask_barrier(name: str, capture: str, row: int, actor: int, hero: str, level: int,
                   viewer: str, items: list[int]) -> Slice:
     """Resolve the flask before subsequent incoming damage or independent healing."""
@@ -588,6 +606,12 @@ def four_pulses(name: str, capture: str, rows: tuple[int, int], actor: int, hero
     return spec._replace(step_ticks=3 * (spec.step_ticks - 1) + 1)
 
 
+def five_pulses(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str, level: int,
+                viewer: str, items: list[int], *, hp: bool, energy: bool) -> Slice:
+    spec = income_pair(name, capture, rows, actor, hero, level, viewer, items, hp=hp, energy=energy, growth=False)
+    return spec._replace(step_ticks=4 * (spec.step_ticks - 1) + 1)
+
+
 def fog_return(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str, level: int,
                viewer: str, target: int, enemy: str) -> Slice:
     return Slice(name, capture, rows, actor, (MODIFY_VISIBILITY,), "aral", hero, level,
@@ -621,13 +645,19 @@ def basic_opening(name: str, capture: str, row: int, actor: int, hero: str, leve
 
 
 def world_attack(name: str, capture: str, row: int, actor: int, hero: str, level: int,
-                 viewer: str, target: int, template: int, *, alternate=False) -> Slice:
+                 viewer: str, target: int, template: int, *, alternate=False,
+                 contact: int | None = None, items: list[int] | None = None) -> Slice:
     """Minions only reveal the attacker locally. Structures also grant team sight."""
     spec = basic_opening(name, capture, row, actor, hero, level, viewer, target, None)
     structure = template in STRUCTURE_TEMPLATES
-    return spec._replace(rows=(row, spec.rows[1] - int(not structure)),
+    spec = spec._replace(rows=(row, spec.rows[1] - int(not structure)),
                          pre_state=state(world_template=template, alternate_swing=alternate),
                          forbidden=() if structure else ((APPLY_BUFF_COMPACT, GLOBALLY_VISIBLE),))
+    if contact is None:
+        return spec
+    return spec._replace(rows=(row, contact), opcodes=(*spec.opcodes, HEALTH_IMPACT), step_ticks=14,
+                         pre_state=dict(spec.pre_state, items=items or [], hp=500.),
+                         exact_impacts=True, check_impact_flags=True, self_impact_sources=frozenset({0xffffffff}))
 
 
 def solo_contact(name: str, rows: tuple[int, int], level: int, *, chain=False, alternate=False) -> Slice:
@@ -6385,11 +6415,9 @@ SLICES = (
     world_attack("rise_solo_baron_vs_ranged_40606", RISE, 40606, 1523, "Baron", 2, "subject", 11855, 335, alternate=True),
     world_attack("rise_solo_baron_vs_siege_41044", RISE, 41044, 1523, "Baron", 2, "subject", 11777, 337),
     world_attack("rise_solo_baron_vs_melee_42963", RISE, 42963, 1523, "Baron", 2, "subject", 13786, 336, alternate=True),
-    # Pending b98d3255 #24029..24067. L7 Amael 1500, teammate view, tank 7148 (289)
-    # one unit east of #24030 (0xc21591b8, 0x40a40d2d). Use alternate selector 9
-    # with purchases 458,499,460,477,467,504,505,500. Retail grants 61 once
-    # (#24031, handle 8076, 0x4066). Local sends 61 twice (8443, 8458) before
-    # matching #24066..24067 (-177 / +17.7, 0xc3310000 / 0x418d999a, both 5,0,0).
+    # Extend the alternate release through physical damage and the separate vamp impact.
+    world_attack("aral_amael_tank_vamp_24029", ARAL_B98D, 24029, 1500, "Amael", 7, "teammate", 7148, 289,
+                 alternate=True, contact=24067, items=[458, 499, 460, 477, 467, 504, 505, 500]),
     world_attack("aral_ringo_vs_tank_4381", ARAL_B98D, 4381, 1505, "Ringo", 4, "enemy", 4051, 289),
     world_attack("aral_lance_vs_tank_4528", ARAL_B98D, 4528, 1501, "Lance", 4, "enemy", 4051, 289),
     world_attack("aral_ringo_vs_tank_4863", ARAL_B98D, 4863, 1505, "Ringo", 4, "enemy", 4104, 289, alternate=True),
@@ -7010,6 +7038,378 @@ SLICES = (
                 469], hp=True, energy=True, growth=False),
     income_pair("aral_gwen_recovery_2_43287", ARAL_2F70, (43287, 43382), 1503, "Gwen", 8, "enemy", [512, 462, 472,
                 465, 490, 475, 476, 462], hp=True, energy=True, growth=False),
+    # Active boots keep the inventory instance allocated at purchase.
+    boot_sprint("aral_varya_sprint_28862", ARAL, 28862, 1504, "Varya", 6, "enemy", [512, 459, 472, 477], 477, 2005),
+    boot_sprint("aral_lyra_sprint_49916", ARAL, 49916, 1502, "Lyra", 8, "enemy", [538, 462, 472, 473, 523, 509, 477],
+                477, 2008),
+    boot_sprint("aral_idris_sprint_81593", ARAL, 81593, 1500, "Idris", 12, "teammate", [477, 459, 459, 459, 459, 494,
+                512, 509, 478, 501, 539, 511, 462], 478, 2010),
+    boot_sprint("aral_lyra_sprint_100628", ARAL, 100628, 1502, "Lyra", 12, "enemy", [538, 462, 472, 473, 523, 509, 477,
+                490, 504, 487, 525, 510, 494], 490, 2009),
+    boot_sprint("aral_ylva_sprint_34742", ARAL_2BEC, 34742, 1505, "Ylva", 7, "enemy", [512, 462, 472, 522, 478, 486],
+                478, 2006),
+    boot_sprint("aral_hero010_sprint_45044", ARAL_2BEC, 45044, 1501, "Hero010", 9, "enemy", [512, 472, 462, 465, 486,
+                478, 470], 478, 2007),
+    boot_sprint("aral_reim_sprint_35788", ARAL_8033, 35788, 1505, "Reim", 8, "teammate", [490, 459, 459], 490, 2002),
+    boot_sprint("aral_caine_sprint_43961", ARAL_8033, 43961, 1500, "Caine", 9, "enemy", [477, 505, 499, 473], 477,
+                2002),
+    boot_sprint("aral_reim_sprint_44105", ARAL_8033, 44105, 1505, "Reim", 9, "teammate", [490, 459, 459, 522, 485, 510,
+                462, 494], 490, 2002),
+    boot_sprint("aral_hero016_sprint_7321", ARAL_8454, 7321, 1501, "Hero016", 4, "teammate", [513, 477, 475], 477,
+                2003),
+    boot_sprint("aral_karas_sprint_9663", ARAL_8454, 9663, 1504, "Karas", 5, "enemy", [459, 460, 477, 463], 477, 2004),
+    boot_sprint("aral_ringo_sprint_14939", ARAL_8454, 14939, 1503, "Ringo", 6, "teammate", [490, 459, 459], 490, 2002),
+    boot_sprint("aral_ringo_sprint_22616", ARAL_8454, 22616, 1503, "Ringo", 7, "teammate", [490, 459, 459], 490, 2002),
+    boot_sprint("aral_ringo_sprint_37718", ARAL_8454, 37718, 1503, "Ringo", 8, "teammate", [490, 459, 459], 490, 2002),
+    boot_sprint("aral_ringo_sprint_49207", ARAL_8454, 49207, 1503, "Ringo", 10, "teammate", [490, 459, 459, 465, 465,
+                463, 494, 499], 490, 2002),
+    boot_sprint("aral_ringo_sprint_57706", ARAL_8454, 57706, 1503, "Ringo", 11, "teammate", [490, 459, 459, 465, 465,
+                463, 494, 499], 490, 2002),
+    boot_sprint("aral_karas_sprint_60166", ARAL_8454, 60166, 1504, "Karas", 11, "enemy", [459, 460, 477, 463, 509, 467,
+                485, 523, 512, 462], 477, 2004),
+    boot_sprint("aral_ringo_sprint_65367", ARAL_8454, 65367, 1503, "Ringo", 12, "teammate", [490, 459, 459, 465, 465,
+                463, 494, 499, 522, 494], 490, 2002),
+    boot_sprint("aral_ardan_sprint_72356", ARAL_8454, 72356, 1500, "Ardan", 12, "enemy", [458, 458, 504, 501, 469, 464,
+                482, 487, 478, 485, 501], 478, 2010),
+    boot_sprint("aral_inara_sprint_29313", ARAL_B98D, 29313, 1503, "Inara", 7, "enemy", [490, 459, 459], 490, 2002),
+
+    # Wave 45 CX1 repros outside SLICES. Use world_attack(contact=last row)
+    # and assert_contact, enemy viewer, HP 500, target one unit east of 042E.
+    # All five retail releases have exactly one 043E/61 (0x4066).
+    # 36d93919 #12886..12922 and #12993..13037: L5 Vox 1503, selector 10,
+    # tank 6361 (289), items [490,499,459]. Retail handles 6703 and 6737.
+    # Both local runs grant 8444 then 8462 before the matching 041E chain:
+    # c29e0000/407ccccd/c2080000/3fd9999a (-79/+3.95/-34/+1.7), words
+    # 5/5/1/5, bytes 0/0/1/0, all flags zero.
+    # L6 Blackfeather, alternate selector 8, local adds another 61 before
+    # damage and an extra 041E (10,1,0) after the retail impacts:
+    # 2f7085e8 #20586..20627 and #20918..20932: 1501, [459,459,477,462,512],
+    # tank 7333 (289) and lead 7382 (288). Retail 7601 and 7649, -117
+    # (c2ea0000). Local 8445/8463 and 8542/8560, extra c1a62e8c.
+    # 8454884c #17383..17404: 1505, [505,500,460,463,458], lead 5002 (288).
+    # Retail 5594 then -182/+18.2. Local 8540/8558 then the same pair
+    # plus c0e8ba2e and a further 3f3a2e8b vamp (5,0,0).
+    # Solo c65272bb #18079..18107: world_attack at 18079, L1 Inara 1515,
+    # subject, alternate 10, ranged 8504 (335), no items. Retail grants
+    # 11080 once before -85.8, local assert_attack_opening counts two
+    # sight grants in five ticks. Next retail play starts at #18279.
+
+    world_attack("aral_lance_strike_lead_43516", ARAL, 43516, 1505, "Lance", 8, "enemy", 8773, 288, contact=43588,
+                 items=[534, 471]),
+    world_attack("aral_hero010_strike_lead_4293", ARAL_2BEC, 4293, 1501, "Hero010", 4, "enemy", 3445, 288, contact=4365,
+                 items=[512, 472, 462]),
+    world_attack("aral_ylva_strike_tank_11680", ARAL_2BEC, 11680, 1505, "Ylva", 5, "enemy", 4398, 289, contact=11757,
+                 items=[512, 462, 472]),
+    world_attack("aral_ylva_strike_ranged_22271", ARAL_2BEC, 22271, 1505, "Ylva", 6, "enemy", 5728, 287, alternate=True,
+                 contact=22309, items=[512, 462, 472]),
+    world_attack("aral_hero010_strike_lead_22624", ARAL_2BEC, 22624, 1501, "Hero010", 6, "enemy", 5699, 288,
+                 contact=22670, items=[512, 472, 462]),
+    world_attack("aral_ylva_strike_tank_40590", ARAL_2BEC, 40590, 1505, "Ylva", 8, "enemy", 9333, 289, contact=40667,
+                 items=[512, 462, 472, 522, 478, 486]),
+    world_attack("aral_hero010_strike_lead_45752", ARAL_2BEC, 45752, 1501, "Hero010", 9, "enemy", 10991, 288,
+                 contact=45845, items=[512, 472, 462, 465, 486, 478, 470]),
+    world_attack("aral_ylva_strike_lead_50276", ARAL_2BEC, 50276, 1505, "Ylva", 9, "enemy", 12053, 288, contact=50334,
+                 items=[512, 462, 472, 522, 478, 486]),
+    world_attack("aral_ylva_strike_tank_10007", ARAL_2F70, 10007, 1504, "Ylva", 4, "enemy", 5022, 289, contact=10055,
+                 items=[461, 458, 518, 469]),
+    world_attack("aral_ylva_strike_lead_13783", ARAL_2F70, 13783, 1504, "Ylva", 5, "enemy", 5772, 288, contact=13804,
+                 items=[461, 458, 518, 469]),
+    world_attack("aral_ylva_strike_ranged_14034", ARAL_2F70, 14034, 1504, "Ylva", 5, "enemy", 5792, 287, alternate=True,
+                 contact=14086, items=[461, 458, 518, 469]),
+    world_attack("aral_ylva_strike_tank_17661", ARAL_2F70, 17661, 1504, "Ylva", 5, "enemy", 6354, 289, contact=17749,
+                 items=[461, 458, 518, 469]),
+    world_attack("aral_ylva_strike_lead_20565", ARAL_2F70, 20565, 1504, "Ylva", 6, "enemy", 7382, 288, contact=20636,
+                 items=[461, 458, 518, 469]),
+    world_attack("aral_magnus_strike_tank_16071", ARAL_36D9, 16071, 1502, "Magnus", 6, "enemy", 7454, 289,
+                 contact=16155, items=[462, 512, 472]),
+    world_attack("aral_amael_strike_tank_10655", ARAL_8033, 10655, 1504, "Amael", 5, "enemy", 4679, 289, contact=10694,
+                 items=[502, 518, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495]),
+    world_attack("aral_amael_strike_tank_26423", ARAL_8033, 26423, 1504, "Amael", 7, "enemy", 7187, 289, contact=26484,
+                 items=[502, 518, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495]),
+    world_attack("aral_ringo_strike_lead_5185", ARAL_8454, 5185, 1503, "Ringo", 4, "teammate", 3591, 288, contact=5227,
+                 items=[490, 459, 459]),
+    world_attack("aral_hero016_strike_tank_19068", ARAL_8454, 19068, 1501, "Hero016", 6, "teammate", 4974, 289,
+                 alternate=True, contact=19082, items=[513, 477, 475]),
+    world_attack("aral_hero016_strike_lead_59291", ARAL_8454, 59291, 1501, "Hero016", 11, "teammate", 9364, 288,
+                 contact=59314, items=[513, 477, 475]),
+    world_attack("aral_inara_strike_tank_7645", ARAL_B98D, 7645, 1503, "Inara", 4, "enemy", 4546, 289, alternate=True,
+                 contact=7669, items=[490, 459, 459]),
+    world_attack("aral_inara_strike_lead_8318", ARAL_B98D, 8318, 1503, "Inara", 4, "enemy", 4601, 288, contact=8359,
+                 items=[490, 459, 459]),
+    world_attack("aral_ringo_strike_tank_11158", ARAL_B98D, 11158, 1505, "Ringo", 5, "enemy", 4929, 289, alternate=True,
+                 contact=11209, items=[472, 500, 458, 460, 517]),
+    world_attack("aral_lance_strike_lead_11280", ARAL_B98D, 11280, 1501, "Lance", 5, "enemy", 4992, 288, alternate=True,
+                 contact=11331, items=[505, 500, 481]),
+    world_attack("aral_inara_strike_ranged_11852", ARAL_B98D, 11852, 1503, "Inara", 5, "enemy", 5023, 287,
+                 alternate=True, contact=11871, items=[490, 459, 459]),
+    world_attack("aral_glaive_strike_ranged_12899", ARAL_B98D, 12899, 1504, "Glaive", 5, "teammate", 4616, 287,
+                 contact=12931, items=[505, 500]),
+    world_attack("aral_glaive_strike_tank_13579", ARAL_B98D, 13579, 1504, "Glaive", 5, "teammate", 4963, 289,
+                 contact=13616, items=[505, 500]),
+    world_attack("aral_glaive_strike_lead_14104", ARAL_B98D, 14104, 1504, "Glaive", 5, "teammate", 4993, 288,
+                 alternate=True, contact=14118, items=[505, 500]),
+    world_attack("aral_amael_strike_lead_23535", ARAL_B98D, 23535, 1500, "Amael", 6, "teammate", 6439, 288,
+                 alternate=True, contact=23550, items=[458, 499, 460, 477, 467, 504, 505, 500]),
+    world_attack("aral_amael_strike_tank_24187", ARAL_B98D, 24187, 1500, "Amael", 7, "teammate", 7148, 289,
+                 contact=24236, items=[458, 499, 460, 477, 467, 504, 505, 500]),
+    world_attack("aral_amael_strike_ranged_25519", ARAL_B98D, 25519, 1500, "Amael", 7, "teammate", 6466, 287,
+                 alternate=True, contact=25533, items=[458, 499, 460, 477, 467, 504, 505, 500]),
+    fog_return("aral_lorelai_resight_blackfeather_41881", ARAL_8454, (41881, 42219), 1502, "Lorelai", 7, "subject",
+               1505, "Blackfeather"),
+    fog_return("aral_lorelai_resight_blackfeather_50413", ARAL_8454, (50413, 50513), 1502, "Lorelai", 8, "subject",
+               1505, "Blackfeather"),
+    basic_opening("aral_varya_swing_alpha_24475", ARAL, 24475, 1504, "Varya", 6, "enemy", 1501, "Alpha"),
+    basic_opening("aral_lance_swing_alpha_58643", ARAL, 58643, 1505, "Lance", 9, "enemy", 1501, "Alpha"),
+    basic_opening("aral_lyra_swing_idris_74409", ARAL, 74409, 1502, "Lyra", 10, "enemy", 1500, "Idris"),
+    basic_opening("aral_alpha_swing_lance_75677", ARAL, 75677, 1501, "Alpha", 11, "teammate", 1505, "Lance"),
+    basic_opening("aral_varya_swing_alpha_76905", ARAL, 76905, 1504, "Varya", 10, "enemy", 1501, "Alpha"),
+    alternate_attack("aral_lyra_swing_idris_87685", ARAL, 87685, 1502, "Lyra", 11, "enemy", 1500, "Idris"),
+    basic_opening("aral_ylva_swing_caine_25764", ARAL_2BEC, 25764, 1505, "Ylva", 7, "enemy", 1503, "Caine"),
+    alternate_attack("aral_varya_swing_yates_49635", ARAL_2BEC, 49635, 1502, "Varya", 8, "enemy", 1504, "Yates"),
+    alternate_attack("aral_ylva_swing_yates_49957", ARAL_2BEC, 49957, 1505, "Ylva", 9, "enemy", 1504, "Yates"),
+    alternate_attack("aral_skye_swing_ylva_8778", ARAL_2F70, 8778, 1502, "Skye", 4, "teammate", 1504, "Ylva"),
+    basic_opening("aral_skye_swing_blackfeather_23564", ARAL_2F70, 23564, 1502, "Skye", 6, "teammate", 1501,
+                  "Blackfeather"),
+    alternate_attack("aral_skye_swing_gwen_28911", ARAL_2F70, 28911, 1502, "Skye", 7, "teammate", 1503, "Gwen"),
+    basic_opening("aral_skye_swing_gwen_29813", ARAL_2F70, 29813, 1502, "Skye", 7, "teammate", 1503, "Gwen"),
+    basic_opening("aral_ylva_swing_skye_39643", ARAL_2F70, 39643, 1504, "Ylva", 8, "enemy", 1502, "Skye"),
+    alternate_attack("aral_ylva_swing_skye_40206", ARAL_2F70, 40206, 1504, "Ylva", 8, "enemy", 1502, "Skye"),
+    alternate_attack("aral_saw_swing_vox_9077", ARAL_36D9, 9077, 1505, "SAW", 5, "teammate", 1503, "Vox"),
+    alternate_attack("aral_saw_swing_baptiste_9273", ARAL_36D9, 9273, 1505, "SAW", 5, "teammate", 1500, "Baptiste"),
+    alternate_attack("aral_vox_swing_hero009_10543", ARAL_36D9, 10543, 1503, "Vox", 5, "enemy", 1501, "Hero009"),
+    alternate_attack("aral_vox_swing_hero009_15864", ARAL_36D9, 15864, 1503, "Vox", 6, "enemy", 1501, "Hero009"),
+    alternate_attack("aral_saw_swing_baptiste_21810", ARAL_36D9, 21810, 1505, "SAW", 6, "teammate", 1500, "Baptiste"),
+    basic_opening("aral_saw_swing_baptiste_22268", ARAL_36D9, 22268, 1505, "SAW", 6, "teammate", 1500, "Baptiste"),
+    alternate_attack("aral_ylva_swing_caine_13828", ARAL_8033, 13828, 1503, "Ylva", 5, "teammate", 1500, "Caine"),
+    alternate_attack("aral_ylva_swing_amael_31111", ARAL_8033, 31111, 1503, "Ylva", 7, "teammate", 1504, "Amael"),
+    basic_opening("aral_ylva_swing_celeste_42292", ARAL_8033, 42292, 1503, "Ylva", 8, "teammate", 1502, "Celeste"),
+    basic_opening("aral_celeste_swing_ylva_42436", ARAL_8033, 42436, 1502, "Celeste", 9, "enemy", 1503, "Ylva"),
+    alternate_attack("aral_reim_swing_caine_43712", ARAL_8033, 43712, 1505, "Reim", 9, "teammate", 1500, "Caine"),
+    basic_opening("aral_hero016_swing_ardan_14118", ARAL_8454, 14118, 1501, "Hero016", 5, "teammate", 1500, "Ardan"),
+    basic_opening("aral_ringo_swing_ardan_52853", ARAL_8454, 52853, 1503, "Ringo", 10, "teammate", 1500, "Ardan"),
+    basic_opening("aral_ardan_swing_hero016_61642", ARAL_8454, 61642, 1500, "Ardan", 11, "enemy", 1501, "Hero016"),
+    basic_opening("aral_ardan_swing_ringo_66249", ARAL_8454, 66249, 1500, "Ardan", 12, "enemy", 1503, "Ringo"),
+    alternate_attack("aral_ringo_swing_ardan_74628", ARAL_8454, 74628, 1503, "Ringo", 12, "teammate", 1500, "Ardan"),
+    basic_opening("aral_ringo_swing_karas_78401", ARAL_8454, 78401, 1503, "Ringo", 12, "teammate", 1504, "Karas"),
+    basic_opening("aral_lance_swing_hero016_5936", ARAL_B98D, 5936, 1501, "Lance", 4, "enemy", 1502, "Hero016"),
+    basic_opening("aral_lance_swing_glaive_18374", ARAL_B98D, 18374, 1501, "Lance", 6, "enemy", 1504, "Glaive"),
+    basic_opening("aral_ringo_swing_amael_20949", ARAL_B98D, 20949, 1505, "Ringo", 6, "enemy", 1500, "Amael"),
+    alternate_attack("aral_amael_swing_ringo_21275", ARAL_B98D, 21275, 1500, "Amael", 6, "teammate", 1505, "Ringo"),
+    basic_opening("aral_amael_swing_ringo_21806", ARAL_B98D, 21806, 1500, "Amael", 6, "teammate", 1505, "Ringo"),
+    basic_opening("aral_ringo_swing_amael_22593", ARAL_B98D, 22593, 1505, "Ringo", 7, "enemy", 1500, "Amael"),
+    basic_opening("rise_solo_idris_swing_inara_9724", RISE, 9724, 1522, "Idris", 1, "subject", 1515, "Inara"),
+    basic_opening("rise_solo_baron_swing_varya_10620", RISE, 10620, 1523, "Baron", 1, "subject", 1518, "Varya"),
+    basic_opening("rise_solo_varya_swing_baron_10628", RISE, 10628, 1518, "Varya", 1, "subject", 1523, "Baron"),
+    alternate_attack("rise_solo_baron_swing_varya_23951", RISE, 23951, 1523, "Baron", 1, "subject", 1518, "Varya"),
+    alternate_attack("rise_solo_inara_swing_idris_28534", RISE, 28534, 1515, "Inara", 2, "subject", 1522, "Idris"),
+    basic_opening("rise_solo_inara_swing_idris_28878", RISE, 28878, 1515, "Inara", 2, "subject", 1522, "Idris"),
+    five_pulses("aral_lorelai_five_pulses_46150", ARAL, (46150, 46968), 1503, "Lorelai", 7, "subject", [505, 461],
+                hp=True, energy=False),
+    five_pulses("aral_alpha_five_pulses_48913", ARAL, (48913, 49652), 1501, "Alpha", 8, "teammate", [505, 500, 502, 460,
+                460, 539], hp=True, energy=False),
+    five_pulses("aral_lorelai_five_pulses_66348", ARAL, (66348, 67405), 1503, "Lorelai", 8, "subject", [505, 461],
+                hp=True, energy=False),
+    five_pulses("aral_varya_five_pulses_73010", ARAL, (73010, 73098), 1504, "Varya", 10, "enemy", [512, 459, 472, 477,
+                465, 509, 474, 511, 459, 459], hp=True, energy=False),
+    five_pulses("aral_alpha_five_pulses_85104", ARAL, (85104, 86257), 1501, "Alpha", 12, "teammate", [505, 500, 502,
+                460, 460, 539, 482, 507, 479, 502, 469], hp=True, energy=False),
+    five_pulses("aral_varya_five_pulses_92321", ARAL, (92321, 92421), 1504, "Varya", 11, "enemy", [512, 459, 472, 477,
+                465, 509, 474, 511, 459, 459], hp=True, energy=False),
+    five_pulses("aral_varya_five_pulses_93386", ARAL, (93386, 93447), 1504, "Varya", 12, "enemy", [512, 459, 472, 477,
+                465, 509, 474, 511, 459, 459], hp=True, energy=False),
+    five_pulses("aral_caine_five_pulses_6594", ARAL_2BEC, (6594, 7336), 1503, "Caine", 5, "teammate", [505, 461, 481,
+                481, 481, 481], hp=True, energy=False),
+    five_pulses("aral_ylva_five_pulses_14041", ARAL_2BEC, (14041, 14765), 1505, "Ylva", 5, "enemy", [512, 462, 472],
+                hp=True, energy=False),
+    five_pulses("aral_caine_five_pulses_16685", ARAL_2BEC, (16685, 17615), 1503, "Caine", 6, "teammate", [505, 461, 481,
+                481, 481, 481], hp=True, energy=False),
+    five_pulses("aral_yates_five_pulses_19806", ARAL_2BEC, (19806, 20456), 1504, "Yates", 5, "subject", [458, 458, 477,
+                505, 473], hp=True, energy=False),
+    five_pulses("aral_caine_five_pulses_25042", ARAL_2BEC, (25042, 25900), 1503, "Caine", 7, "teammate", [505, 461, 481,
+                481, 481, 481, 464, 463, 499, 477], hp=True, energy=False),
+    five_pulses("aral_caine_five_pulses_33228", ARAL_2BEC, (33228, 34132), 1503, "Caine", 8, "teammate", [505, 461, 481,
+                481, 481, 481, 464, 463, 499, 477, 463, 481, 481, 481, 481], hp=True, energy=False),
+    five_pulses("aral_caine_five_pulses_41042", ARAL_2BEC, (41042, 41737), 1503, "Caine", 9, "teammate", [505, 461, 481,
+                481, 481, 481, 464, 463, 499, 477, 463, 481, 481, 481, 481], hp=True, energy=False),
+    five_pulses("aral_saw_five_pulses_5081", ARAL_36D9, (5081, 5837), 1505, "SAW", 4, "teammate", [505, 500], hp=True,
+                energy=False),
+    five_pulses("aral_hero009_five_pulses_15170", ARAL_36D9, (15170, 15834), 1501, "Hero009", 5, "subject", [513, 477,
+                475], hp=True, energy=False),
+    five_pulses("aral_caine_five_pulses_8691", ARAL_8033, (8691, 9226), 1500, "Caine", 4, "enemy", [477, 505, 499, 473],
+                hp=True, energy=False),
+    five_pulses("aral_caine_five_pulses_19033", ARAL_8033, (19033, 19554), 1500, "Caine", 6, "enemy", [477, 505, 499,
+                473], hp=True, energy=False),
+    five_pulses("aral_reim_five_pulses_19539", ARAL_8033, (19539, 20196), 1505, "Reim", 6, "teammate", [490, 459, 459],
+                hp=True, energy=False),
+    five_pulses("aral_caine_five_pulses_30390", ARAL_8033, (30390, 31248), 1500, "Caine", 7, "enemy", [477, 505, 499,
+                473], hp=True, energy=False),
+    five_pulses("aral_caine_five_pulses_37321", ARAL_8033, (37321, 37899), 1500, "Caine", 8, "enemy", [477, 505, 499,
+                473], hp=True, energy=False),
+    five_pulses("aral_ylva_five_pulses_40295", ARAL_8033, (40295, 40765), 1503, "Ylva", 8, "teammate", [505, 500, 460,
+                463], hp=True, energy=False),
+    five_pulses("aral_caine_five_pulses_43319", ARAL_8033, (43319, 44066), 1500, "Caine", 9, "enemy", [477, 505, 499,
+                473], hp=True, energy=False),
+    five_pulses("aral_hero016_five_pulses_7547", ARAL_8454, (7547, 8196), 1501, "Hero016", 4, "teammate", [513, 477,
+                475], hp=True, energy=False),
+    five_pulses("aral_ringo_five_pulses_22366", ARAL_8454, (22366, 23090), 1503, "Ringo", 7, "teammate", [490, 459,
+                459], hp=True, energy=False),
+    five_pulses("aral_ardan_five_pulses_38549", ARAL_8454, (38549, 39182), 1500, "Ardan", 8, "enemy", [458, 458, 504,
+                501, 469], hp=True, energy=False),
+    five_pulses("aral_lorelai_five_pulses_40358", ARAL_8454, (40358, 41020), 1502, "Lorelai", 7, "subject", [505, 461],
+                hp=True, energy=False),
+    five_pulses("aral_ardan_five_pulses_42071", ARAL_8454, (42071, 42474), 1500, "Ardan", 9, "enemy", [458, 458, 504,
+                501, 469], hp=True, energy=False),
+    five_pulses("aral_ardan_five_pulses_63503", ARAL_8454, (63503, 63989), 1500, "Ardan", 11, "enemy", [458, 458, 504,
+                501, 469, 464, 482, 487, 478, 485, 501], hp=True, energy=False),
+    five_pulses("aral_lorelai_five_pulses_68366", ARAL_8454, (68366, 68924), 1502, "Lorelai", 10, "subject", [505, 461],
+                hp=True, energy=False),
+    five_pulses("aral_inara_five_pulses_6078", ARAL_B98D, (6078, 6635), 1503, "Inara", 4, "enemy", [490, 459, 459],
+                hp=True, energy=False),
+    five_pulses("aral_inara_five_pulses_12369", ARAL_B98D, (12369, 12904), 1503, "Inara", 5, "enemy", [490, 459, 459],
+                hp=True, energy=False),
+    five_pulses("aral_inara_five_pulses_21724", ARAL_B98D, (21724, 22395), 1503, "Inara", 6, "enemy", [490, 459, 459],
+                hp=True, energy=False),
+    five_pulses("aral_amael_five_pulses_26662", ARAL_B98D, (26662, 27588), 1500, "Amael", 7, "teammate", [458, 499, 460,
+                477, 467, 504, 505, 500], hp=True, energy=False),
+    five_pulses("rise_solo_skye_five_pulses_21919", RISE, (21919, 23841), 1519, "Skye", 1, "subject", [], hp=True,
+                energy=False),
+    five_pulses("rise_solo_skye_five_pulses_28165", RISE, (28165, 29350), 1519, "Skye", 2, "subject", [], hp=True,
+                energy=False),
+    five_pulses("rise_solo_varya_five_pulses_39942", RISE, (39942, 40088), 1518, "Varya", 2, "subject", [459, 459],
+                hp=True, energy=False),
+    world_attack("aral_lyra_swing_tank_22168", ARAL, 22168, 1502, "Lyra", 6, "enemy", 6139, 289, alternate=True),
+    world_attack("aral_lance_swing_lead_22383", ARAL, 22383, 1505, "Lance", 6, "enemy", 6166, 288, alternate=True),
+    world_attack("aral_alpha_swing_lead_83009", ARAL, 83009, 1501, "Alpha", 11, "teammate", 13908, 288, alternate=True),
+    world_attack("aral_varya_swing_lead_95352", ARAL, 95352, 1504, "Varya", 12, "enemy", 15864, 288),
+    world_attack("aral_varya_swing_tank_15653", ARAL_2BEC, 15653, 1502, "Varya", 5, "enemy", 5000, 289),
+    world_attack("aral_varya_swing_lead_16669", ARAL_2BEC, 16669, 1502, "Varya", 5, "enemy", 5064, 288),
+    world_attack("aral_caine_swing_tank_23649", ARAL_2BEC, 23649, 1503, "Caine", 7, "teammate", 5665, 289),
+    world_attack("aral_ylva_swing_tank_42085", ARAL_2BEC, 42085, 1505, "Ylva", 8, "enemy", 9985, 289, alternate=True),
+    world_attack("aral_gwen_swing_ranged_11594", ARAL_2F70, 11594, 1503, "Gwen", 5, "enemy", 5076, 287),
+    world_attack("aral_ylva_swing_ranged_25739", ARAL_2F70, 25739, 1504, "Ylva", 7, "enemy", 8138, 287),
+    world_attack("aral_idris_swing_ranged_32501", ARAL_2F70, 32501, 1505, "Idris", 7, "subject", 8139, 287),
+    world_attack("aral_ylva_swing_ranged_37577", ARAL_2F70, 37577, 1504, "Ylva", 8, "enemy", 10499, 287),
+    world_attack("aral_saw_swing_tank_6065", ARAL_36D9, 6065, 1505, "SAW", 4, "teammate", 3948, 289, alternate=True),
+    world_attack("aral_vox_swing_tank_16025", ARAL_36D9, 16025, 1503, "Vox", 6, "enemy", 7404, 289, alternate=True),
+    world_attack("aral_vox_swing_ranged_19823", ARAL_36D9, 19823, 1503, "Vox", 6, "enemy", 8538, 287),
+    world_attack("aral_vox_swing_lead_20072", ARAL_36D9, 20072, 1503, "Vox", 6, "enemy", 8495, 288, alternate=True),
+    world_attack("aral_caine_swing_tank_28942", ARAL_8033, 28942, 1500, "Caine", 7, "enemy", 7623, 289, alternate=True),
+    world_attack("aral_caine_swing_tank_42829", ARAL_8033, 42829, 1500, "Caine", 9, "enemy", 9706, 289, alternate=True),
+    world_attack("aral_reim_swing_tank_44594", ARAL_8033, 44594, 1505, "Reim", 10, "teammate", 9139, 289,
+                 alternate=True),
+    world_attack("aral_reim_swing_lead_45029", ARAL_8033, 45029, 1505, "Reim", 10, "teammate", 9165, 288),
+    world_attack("aral_ardan_swing_ranged_17667", ARAL_8454, 17667, 1500, "Ardan", 6, "enemy", 5026, 287,
+                 alternate=True),
+    world_attack("aral_hero016_swing_tank_20698", ARAL_8454, 20698, 1501, "Hero016", 6, "teammate", 5546, 289,
+                 alternate=True),
+    world_attack("aral_hero016_swing_tank_74699", ARAL_8454, 74699, 1501, "Hero016", 12, "teammate", 10745, 289),
+    world_attack("aral_ardan_swing_tank_89831", ARAL_8454, 89831, 1500, "Ardan", 12, "enemy", 12734, 289),
+    world_attack("aral_inara_swing_tank_11449", ARAL_B98D, 11449, 1503, "Inara", 5, "enemy", 4929, 289),
+    world_attack("aral_ringo_swing_lead_11645", ARAL_B98D, 11645, 1505, "Ringo", 5, "enemy", 4992, 288),
+    world_attack("aral_amael_swing_lead_23366", ARAL_B98D, 23366, 1500, "Amael", 6, "teammate", 6439, 288,
+                 alternate=True),
+    world_attack("aral_amael_swing_lead_23447", ARAL_B98D, 23447, 1500, "Amael", 6, "teammate", 6439, 288),
+    world_attack("rise_solo_baron_swing_melee_41983", RISE, 41983, 1523, "Baron", 2, "subject", 13786, 336),
+    shop_receipt("aral_varya_checkout_459_3588", ARAL, (3588, 3591), 1504, "Varya", 4, "enemy", [512], 459, ()),
+    shop_receipt("aral_alpha_checkout_500_3866", ARAL, (3866, 3872), 1501, "Alpha", 4, "teammate", [505], 500, (327,
+                 325, 329)),
+    shop_receipt("aral_lorelai_checkout_461_3950", ARAL, (3950, 3953), 1503, "Lorelai", 4, "subject", [505], 461, ()),
+    shop_receipt("aral_lyra_checkout_473_4972", ARAL, (4972, 4976), 1502, "Lyra", 4, "enemy", [538, 462, 472], 473, ()),
+    shop_receipt("aral_lyra_checkout_509_44224", ARAL, (44224, 44229), 1502, "Lyra", 8, "enemy", [538, 462, 472, 473,
+                 523], 509, (296,)),
+    shop_receipt("aral_ylva_checkout_462_1458", ARAL_2BEC, (1458, 1461), 1505, "Ylva", 4, "enemy", [512], 462, ()),
+    shop_receipt("aral_caine_checkout_461_1605", ARAL_2BEC, (1605, 1608), 1503, "Caine", 4, "teammate", [505], 461, ()),
+    shop_receipt("aral_hero010_checkout_472_2115", ARAL_2BEC, (2115, 2119), 1501, "Hero010", 4, "enemy", [512], 472,
+                 ()),
+    shop_receipt("aral_yates_checkout_458_2201", ARAL_2BEC, (2201, 2204), 1504, "Yates", 4, "subject", [458], 458, ()),
+    shop_receipt("aral_yates_checkout_473_2234", ARAL_2BEC, (2234, 2238), 1504, "Yates", 4, "subject", [458, 458, 477,
+                 505], 473, ()),
+    shop_receipt("aral_idris_checkout_460_2986", ARAL_2F70, (2986, 2990), 1505, "Idris", 4, "subject", [459], 460, ()),
+    shop_receipt("aral_ylva_checkout_458_3426", ARAL_2F70, (3426, 3429), 1504, "Ylva", 4, "enemy", [461], 458, ()),
+    shop_receipt("aral_ylva_checkout_469_3804", ARAL_2F70, (3804, 3807), 1504, "Ylva", 4, "enemy", [461, 458, 518], 469,
+                 ()),
+    shop_receipt("aral_blackfeather_checkout_459_4142", ARAL_2F70, (4142, 4145), 1501, "Blackfeather", 4, "enemy",
+                 [459], 459, ()),
+    shop_receipt("aral_gwen_checkout_462_4250", ARAL_2F70, (4250, 4253), 1503, "Gwen", 4, "enemy", [512], 462, ()),
+    shop_receipt("aral_saw_checkout_500_2146", ARAL_36D9, (2146, 2152), 1505, "SAW", 4, "teammate", [505], 500, (327,
+                 325, 329)),
+    shop_receipt("aral_magnus_checkout_512_3127", ARAL_36D9, (3127, 3130), 1502, "Magnus", 4, "enemy", [462], 512, ()),
+    shop_receipt("aral_vox_checkout_499_3292", ARAL_36D9, (3292, 3298), 1503, "Vox", 4, "enemy", [490], 499, (326, 325,
+                 329)),
+    shop_receipt("aral_saw_checkout_458_20720", ARAL_36D9, (20720, 20723), 1505, "SAW", 6, "teammate", [505, 500, 479,
+                 461], 458, ()),
+    shop_receipt("aral_ylva_checkout_500_2392", ARAL_8033, (2392, 2398), 1503, "Ylva", 4, "teammate", [505], 500, (327,
+                 325, 329)),
+    shop_receipt("aral_reim_checkout_459_2421", ARAL_8033, (2421, 2424), 1505, "Reim", 4, "teammate", [490], 459, ()),
+    shop_receipt("aral_amael_checkout_518_2431", ARAL_8033, (2431, 2434), 1504, "Amael", 4, "enemy", [502], 518, ()),
+    shop_receipt("aral_caine_checkout_505_2761", ARAL_8033, (2761, 2764), 1500, "Caine", 4, "enemy", [477], 505, ()),
+    shop_receipt("aral_ardan_checkout_458_1542", ARAL_8454, (1542, 1545), 1500, "Ardan", 4, "enemy", [458], 458, ()),
+    shop_receipt("aral_ardan_checkout_501_1737", ARAL_8454, (1737, 1740), 1500, "Ardan", 4, "enemy", [458, 458, 504],
+                 501, ()),
+    shop_receipt("aral_lorelai_checkout_461_1796", ARAL_8454, (1796, 1799), 1502, "Lorelai", 4, "subject", [505], 461,
+                 ()),
+    shop_receipt("aral_ringo_checkout_459_1875", ARAL_8454, (1875, 1878), 1503, "Ringo", 4, "teammate", [490, 459], 459,
+                 ()),
+    component_upgrade("aral_karas_checkout_463_3855", ARAL_8454, (3855, 3860), 1504, "Karas", 4, "enemy", [459, 460,
+                      477], 463, ()),
+    shop_receipt("aral_ringo_checkout_517_2715", ARAL_B98D, (2715, 2720), 1505, "Ringo", 4, "enemy", [472, 500, 458,
+                 460], 517, (304,)),
+    shop_receipt("aral_inara_checkout_459_3885", ARAL_B98D, (3885, 3888), 1503, "Inara", 4, "enemy", [490], 459, ()),
+    shop_receipt("aral_glaive_checkout_500_4056", ARAL_B98D, (4056, 4062), 1504, "Glaive", 4, "teammate", [505], 500,
+                 (327, 325, 329)),
+    shop_receipt("aral_glaive_checkout_508_22542", ARAL_B98D, (22542, 22546), 1504, "Glaive", 7, "teammate", [505, 500,
+                 461], 508, ()),
+    world_attack("aral_varya_swing_tower_14961", ARAL, 14961, 1504, "Varya", 5, "enemy", 2007, 300, alternate=True),
+    world_attack("aral_lance_swing_tower_33305", ARAL, 33305, 1505, "Lance", 7, "enemy", 2006, 300),
+    world_attack("aral_lance_swing_tower_33958", ARAL, 33958, 1505, "Lance", 7, "enemy", 2006, 300, alternate=True),
+    world_attack("aral_varya_swing_tower_72358", ARAL, 72358, 1504, "Varya", 10, "enemy", 2005, 300),
+    world_attack("aral_hero010_swing_tower_18191", ARAL_2BEC, 18191, 1501, "Hero010", 6, "enemy", 2007, 300,
+                 alternate=True),
+    world_attack("aral_hero010_swing_turret_46729", ARAL_2BEC, 46729, 1501, "Hero010", 9, "enemy", 2004, 301,
+                 alternate=True),
+    world_attack("aral_hero010_swing_turret_47599", ARAL_2BEC, 47599, 1501, "Hero010", 9, "enemy", 2003, 301),
+    world_attack("aral_ylva_swing_turret_47620", ARAL_2BEC, 47620, 1505, "Ylva", 9, "enemy", 2003, 301),
+    world_attack("aral_blackfeather_swing_tower_17555", ARAL_2F70, 17555, 1501, "Blackfeather", 5, "enemy", 2006, 300),
+    world_attack("aral_gwen_swing_tower_21839", ARAL_2F70, 21839, 1503, "Gwen", 6, "enemy", 2005, 300),
+    world_attack("aral_ylva_swing_tower_22002", ARAL_2F70, 22002, 1504, "Ylva", 6, "enemy", 2005, 300, alternate=True),
+    world_attack("aral_blackfeather_swing_turret_41066", ARAL_2F70, 41066, 1501, "Blackfeather", 9, "enemy", 2003, 301,
+                 alternate=True),
+    world_attack("aral_vox_swing_tower_7032", ARAL_36D9, 7032, 1503, "Vox", 4, "enemy", 2015, 300),
+    world_attack("aral_magnus_swing_turret_17292", ARAL_36D9, 17292, 1502, "Magnus", 6, "enemy", 2012, 301,
+                 alternate=True),
+    world_attack("aral_magnus_swing_crystal_20679", ARAL_36D9, 20679, 1502, "Magnus", 6, "enemy", 2009, 293,
+                 alternate=True),
+    world_attack("aral_baptiste_swing_crystal_21345", ARAL_36D9, 21345, 1500, "Baptiste", 7, "enemy", 2009, 293),
+    world_attack("aral_caine_swing_tower_11460", ARAL_8033, 11460, 1500, "Caine", 5, "enemy", 2015, 300),
+    world_attack("aral_celeste_swing_tower_12551", ARAL_8033, 12551, 1502, "Celeste", 5, "enemy", 2015, 300),
+    world_attack("aral_celeste_swing_tower_27641", ARAL_8033, 27641, 1502, "Celeste", 7, "enemy", 2013, 300,
+                 alternate=True),
+    world_attack("aral_karas_swing_tower_64309", ARAL_8454, 64309, 1504, "Karas", 12, "enemy", 2015, 300),
+    world_attack("aral_hero016_swing_tower_78120", ARAL_8454, 78120, 1501, "Hero016", 12, "teammate", 2006, 300,
+                 alternate=True),
+    world_attack("aral_hero016_swing_tower_78322", ARAL_8454, 78322, 1501, "Hero016", 12, "teammate", 2006, 300),
+    world_attack("aral_ringo_swing_tower_79994", ARAL_8454, 79994, 1503, "Ringo", 12, "teammate", 2005, 300,
+                 alternate=True),
+    world_attack("aral_lance_swing_tower_10507", ARAL_B98D, 10507, 1501, "Lance", 5, "enemy", 2007, 300,
+                 alternate=True),
+    world_attack("aral_inara_swing_tower_11187", ARAL_B98D, 11187, 1503, "Inara", 5, "enemy", 2007, 300,
+                 alternate=True),
+    world_attack("aral_lance_swing_tower_13627", ARAL_B98D, 13627, 1501, "Lance", 5, "enemy", 2006, 300),
+    world_attack("aral_ringo_swing_tower_14299", ARAL_B98D, 14299, 1505, "Ringo", 5, "enemy", 2006, 300),
+    # Isolate the victim's complete sweep at its exact world coordinates.
+    stun_sweep("aral_skye_stops_blackfeather_19046", ARAL_2F70, (19046, 19060), 1502, "Skye", 6, 1501, "Blackfeather",
+               [512, 475, 538], [459, 459, 477, 462, 512], {"kind": "skye_volley_then_strike", "delay_ticks": 23},
+               "teammate", origin=(-36.052513122558594, 9.985319137573242), attack_lead_ticks=16, talent_slot=2,
+               walk_before_cast=True),
+    stun_sweep("aral_lorelai_stops_karas_23923", ARAL_8454, (23923, 23938), 1502, "Lorelai", 6, 1504, "Karas", [505,
+               461], [459, 460, 477, 463, 509, 467], {"kind": "cast_point_ability", "slot": 0, "rank": 2, "x": 4., "z":
+               0.}, "subject", origin=(2.118541955947876, -0.6030941605567932)),
+    # Wounds reduce both the initial barrier and the first self-heal.
+    wounded_flask("aral_ardan_barrier_14458", 14458, 1500, "Ardan", 5, [458, 458, 504, 501, 469], 14319, 14513),
+    wounded_flask("aral_ardan_barrier_94518", 94518, 1500, "Ardan", 12, [458, 458, 504, 501, 469, 464, 482, 487, 478,
+                  485, 501, 488, 539, 497, 493], 94337, 94552),
+    wounded_flask("aral_karas_barrier_97286", 97286, 1504, "Karas", 12, [459, 460, 477, 463, 509, 467, 485, 523, 512,
+                  462, 465, 496, 490, 539], 97085, 97369),
 )
 
 
@@ -7367,7 +7767,7 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
         if opcode == ITEM_ACTIVATED and spec.check_activation:
             fields = struct.unpack_from(">IIIB", body, ACTIVATION_TARGET_OFFSET)
             if fields != (0xffffffff, 0, 0, UNTARGETED_ACTIVATION):
-                raise CaptureError(f"{spec.id}: row {row} is not an untargeted Flask activation")
+                raise CaptureError(f"{spec.id}: row {row} is not an untargeted activation")
             matcher = {"kind": "untargeted_activation"}
         if opcode == CANCEL_ABILITY and spec.check_cast_fields:
             reference, shared, item = struct.unpack_from(">IBB", body, CANCEL_REFERENCE_OFFSET)
@@ -7519,6 +7919,11 @@ def build(path: Path, spec: Slice, names: dict[int, str]) -> dict:
             raise CaptureError(f"{spec.id}: expected an unclipped deployment and its owner's aura")
         pre_state.update(position=[x, z])
         action.update(x=0., z=0.)
+    if (row := action.pop("wound_row", None)) is not None:
+        grant = next(read_rows(path, row, row))[1]
+        if (struct.unpack_from(">HI", grant) != (APPLY_BUFF_COMPACT, spec.actor)
+                or struct.unpack_from(">H", grant, OPCODE_WIDTH + BUFF_DEFINITION_OFFSET)[0] != MORTAL_WOUNDS):
+            raise CaptureError(f"{spec.id}: missing Mortal Wounds before flask")
     if action["kind"] == "solo_contact" and action["learn_target_a"]:
         # Row 8479 is the visibility update. The earlier grant establishes Shroudstep.
         _, grant = next(read_rows(path, 5902, 5902))
@@ -7539,6 +7944,11 @@ def build(path: Path, spec: Slice, names: dict[int, str]) -> dict:
                 raise CaptureError(f"{spec.id}: missing target declaration")
         minion = template is not None and template not in STRUCTURE_TEMPLATES
         sight = (REVEALED,) if minion else (REVEALED, GLOBALLY_VISIBLE)
+        if spec.exact_impacts:
+            release_end = 1 + int(spec.check_origins) + len(sight)
+            if struct.unpack_from(">H", packets[-1])[0] != HEALTH_IMPACT:
+                raise CaptureError(f"{spec.id}: missing final impact")
+            packets = packets[:release_end]
         for packet, definition in zip(packets[-len(sight):], sight):
             if (struct.unpack_from(">HII", packet) != (APPLY_BUFF_COMPACT, spec.actor, spec.actor)
                     or struct.unpack_from(">H", packet, OPCODE_WIDTH + BUFF_DEFINITION_OFFSET)[0] != definition):

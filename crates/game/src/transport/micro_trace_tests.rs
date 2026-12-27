@@ -870,6 +870,7 @@ struct ActualPacket {
     actor: ActorRoleOnWire,
     detail: PacketDetail,
     buff_source: Option<u32>,
+    impact_source: Option<u32>,
     item_instance: Option<u32>,
     resource_flags: Option<[u8; 2]>,
     resource_mode: Option<u8>,
@@ -1704,6 +1705,19 @@ impl Replay {
             }
         }
         for &definition in &state.active_buffs {
+            if definition == MORTAL_WOUNDS_BUFF {
+                // Reproduce the witnessed recovery penalty with two Shiv hits.
+                self.client
+                    .room
+                    .lock()
+                    .unwrap()
+                    .world
+                    .entities
+                    .set_gold(TARGET_SEAT, 5000);
+                self.client
+                    .step(&[(self.target, Command::Buy(BasicItem::PoisonedShiv))]);
+                continue;
+            }
             assert_eq!(
                 definition, HEALING_FLASK_BUFF,
                 "no setup action grants this buff"
@@ -3134,6 +3148,28 @@ impl Replay {
             for _ in 0..crate::replication::mirror::ClientActorMirror::HERO_CORRECTION_MIN_TICKS {
                 self.client.step(&[]);
             }
+        }
+        if state.active_buffs.contains(&MORTAL_WOUNDS_BUFF) {
+            self.client
+                .step(&[(self.target, Command::Attack(self.subject))]);
+            let wounded = |replay: &Self| {
+                replay
+                    .client
+                    .room
+                    .lock()
+                    .unwrap()
+                    .world
+                    .aral_mortal_wounds()
+                    .any(|w| w.source == replay.target && w.target == replay.subject)
+            };
+            for _ in 0..ATTACK_LIMIT_TICKS {
+                if wounded(self) {
+                    break;
+                }
+                self.client.step(&[]);
+            }
+            self.client.step(&[(self.target, Command::Stop)]);
+            assert!(wounded(self));
         }
         self.packets_since(0);
         for definition in &state.active_buffs {
@@ -4879,6 +4915,8 @@ impl Replay {
                     actor,
                     detail,
                     buff_source,
+                    impact_source: (opcode == Opcode::HealthImpact)
+                        .then(|| ImpactBody::read_body(&message.body).unwrap().source),
                     resource_flags: change.map(|r| r.flags),
                     resource_mode: change.map(|r| r.set_mode),
                     item_instance: match opcode {
@@ -9138,6 +9176,7 @@ async fn micro_trace_rejects_a_forbidden_cancel() {
             definition: Some(HEALING_FLASK_BUFF),
         },
         buff_source: None,
+        impact_source: None,
         item_instance: None,
         resource_flags: None,
         resource_mode: None,
@@ -16894,5 +16933,354 @@ mod solo_contacts {
         rise_solo_inara_contact_idris_9641,
         rise_solo_inara_contact_idris_27438,
         rise_solo_inara_contact_idris_29412,
+    );
+}
+
+mod capture_chains {
+    use super::*;
+
+    fn assert_contact(id: &str) {
+        let fixture = load(id);
+        let (mut replay, start) = run_action(&fixture);
+        let source = u32::from(wire_id(replay.subject));
+        let target = u32::from(wire_id(replay.target));
+        let packets: Vec<_> = replay
+            .packets_since(start)
+            .into_iter()
+            .filter(|p| match (p.actor, p.detail) {
+                (ActorRoleOnWire::Subject, PacketDetail::TargetPlay { target: victim, .. }) => {
+                    assert_eq!(victim, target);
+                    true
+                }
+                (ActorRoleOnWire::Subject, PacketDetail::Coordinates { .. }) => true,
+                (
+                    ActorRoleOnWire::Subject,
+                    PacketDetail::Buff {
+                        definition: Some(61 | 66),
+                    },
+                ) => {
+                    assert_eq!(p.buff_source, Some(source));
+                    assert!(p.instance.unwrap() > 0);
+                    true
+                }
+                // As in actor_role(), separate outgoing hits and vamp from
+                // return fire by the other lane units in this wave.
+                (ActorRoleOnWire::Target, PacketDetail::HealthImpact { .. }) => {
+                    p.impact_source == Some(source)
+                }
+                (ActorRoleOnWire::Subject, PacketDetail::HealthImpact { amount, .. })
+                    if amount > 0. || p.impact_source == Some(u32::MAX) =>
+                {
+                    assert_eq!(p.impact_source, Some(u32::MAX));
+                    true
+                }
+                _ => false,
+            })
+            .collect();
+        check(&fixture, &packets).unwrap();
+        assert_eq!(
+            packets.len(),
+            fixture.expected_sequence.len(),
+            "{id}: {packets:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn aral_amael_tank_vamp_24029() {
+        let id = "aral_amael_tank_vamp_24029";
+        let fixture = load(id);
+        assert_eq!(fixture.expected_sequence.len(), 5);
+        let sight = &fixture.expected_sequence[2];
+        assert_eq!(
+            (sight.capture_instance, sight.duration_bits),
+            (Some(8076), Some(0x4066))
+        );
+        assert_contact(id);
+    }
+
+    fn assert_sweep(id: &str) {
+        let f = load(id);
+        assert_stun_interrupts(id, f.expected_sequence.len() - 2);
+    }
+
+    fn assert_wounded(id: &str) {
+        let f = load(id);
+        let (mut replay, start) = run_action(&f);
+        let source = u32::from(wire_id(replay.subject));
+        let p: Vec<_> = replay
+            .packets_since(start)
+            .into_iter()
+            .filter(|p| {
+                p.actor == ActorRoleOnWire::Subject
+                    && match p.detail {
+                        PacketDetail::Buff {
+                            definition: Some(HEALING_FLASK_BUFF),
+                        } => {
+                            assert_eq!(p.buff_source, Some(source));
+                            true
+                        }
+                        PacketDetail::Resource { resource, .. } => {
+                            resource == ActorResource::Barrier.raw()
+                        }
+                        PacketDetail::HealthImpact { .. } => p.impact_source == Some(source),
+                        _ => p.opcode == Opcode::ItemActivated,
+                    }
+            })
+            .collect();
+        check(&f, &p).unwrap();
+        assert_eq!(p.len(), 4);
+    }
+    traces!(
+        assert_trace_group,
+        aral_varya_sprint_28862,
+        aral_lyra_sprint_49916,
+        aral_idris_sprint_81593,
+        aral_lyra_sprint_100628,
+        aral_ylva_sprint_34742,
+        aral_hero010_sprint_45044,
+        aral_reim_sprint_35788,
+        aral_caine_sprint_43961,
+        aral_reim_sprint_44105,
+        aral_hero016_sprint_7321,
+        aral_karas_sprint_9663,
+        aral_ringo_sprint_14939,
+        aral_ringo_sprint_22616,
+        aral_ringo_sprint_37718,
+        aral_ringo_sprint_49207,
+        aral_ringo_sprint_57706,
+        aral_karas_sprint_60166,
+        aral_ringo_sprint_65367,
+        aral_ardan_sprint_72356,
+        aral_inara_sprint_29313,
+    );
+    traces!(
+        assert_contact,
+        aral_lance_strike_lead_43516,
+        aral_hero010_strike_lead_4293,
+        aral_ylva_strike_tank_11680,
+        aral_ylva_strike_ranged_22271,
+        aral_hero010_strike_lead_22624,
+        aral_ylva_strike_tank_40590,
+        aral_hero010_strike_lead_45752,
+        aral_ylva_strike_lead_50276,
+        aral_ylva_strike_tank_10007,
+        aral_ylva_strike_lead_13783,
+        aral_ylva_strike_ranged_14034,
+        aral_ylva_strike_tank_17661,
+        aral_ylva_strike_lead_20565,
+        aral_magnus_strike_tank_16071,
+        aral_amael_strike_tank_10655,
+        aral_amael_strike_tank_26423,
+        aral_ringo_strike_lead_5185,
+        aral_hero016_strike_tank_19068,
+        aral_hero016_strike_lead_59291,
+        aral_inara_strike_tank_7645,
+        aral_inara_strike_lead_8318,
+        aral_ringo_strike_tank_11158,
+        aral_lance_strike_lead_11280,
+        aral_inara_strike_ranged_11852,
+        aral_glaive_strike_ranged_12899,
+        aral_glaive_strike_tank_13579,
+        aral_glaive_strike_lead_14104,
+        aral_amael_strike_lead_23535,
+        aral_amael_strike_tank_24187,
+        aral_amael_strike_ranged_25519,
+    );
+    traces!(
+        assert_reentry,
+        aral_lorelai_resight_blackfeather_41881,
+        aral_lorelai_resight_blackfeather_50413,
+    );
+    traces!(
+        assert_attack_opening,
+        aral_varya_swing_alpha_24475,
+        aral_lance_swing_alpha_58643,
+        aral_lyra_swing_idris_74409,
+        aral_alpha_swing_lance_75677,
+        aral_varya_swing_alpha_76905,
+        aral_lyra_swing_idris_87685,
+        aral_ylva_swing_caine_25764,
+        aral_varya_swing_yates_49635,
+        aral_ylva_swing_yates_49957,
+        aral_skye_swing_ylva_8778,
+        aral_skye_swing_blackfeather_23564,
+        aral_skye_swing_gwen_28911,
+        aral_skye_swing_gwen_29813,
+        aral_ylva_swing_skye_39643,
+        aral_ylva_swing_skye_40206,
+        aral_saw_swing_vox_9077,
+        aral_saw_swing_baptiste_9273,
+        aral_vox_swing_hero009_10543,
+        aral_vox_swing_hero009_15864,
+        aral_saw_swing_baptiste_21810,
+        aral_saw_swing_baptiste_22268,
+        aral_ylva_swing_caine_13828,
+        aral_ylva_swing_amael_31111,
+        aral_ylva_swing_celeste_42292,
+        aral_celeste_swing_ylva_42436,
+        aral_reim_swing_caine_43712,
+        aral_hero016_swing_ardan_14118,
+        aral_ringo_swing_ardan_52853,
+        aral_ardan_swing_hero016_61642,
+        aral_ardan_swing_ringo_66249,
+        aral_ringo_swing_ardan_74628,
+        aral_ringo_swing_karas_78401,
+        aral_lance_swing_hero016_5936,
+        aral_lance_swing_glaive_18374,
+        aral_ringo_swing_amael_20949,
+        aral_amael_swing_ringo_21275,
+        aral_amael_swing_ringo_21806,
+        aral_ringo_swing_amael_22593,
+        rise_solo_idris_swing_inara_9724,
+        rise_solo_baron_swing_varya_10620,
+        rise_solo_varya_swing_baron_10628,
+        rise_solo_baron_swing_varya_23951,
+        rise_solo_inara_swing_idris_28534,
+        rise_solo_inara_swing_idris_28878,
+        aral_lyra_swing_tank_22168,
+        aral_lance_swing_lead_22383,
+        aral_alpha_swing_lead_83009,
+        aral_varya_swing_lead_95352,
+        aral_varya_swing_tank_15653,
+        aral_varya_swing_lead_16669,
+        aral_caine_swing_tank_23649,
+        aral_ylva_swing_tank_42085,
+        aral_gwen_swing_ranged_11594,
+        aral_ylva_swing_ranged_25739,
+        aral_idris_swing_ranged_32501,
+        aral_ylva_swing_ranged_37577,
+        aral_saw_swing_tank_6065,
+        aral_vox_swing_tank_16025,
+        aral_vox_swing_ranged_19823,
+        aral_vox_swing_lead_20072,
+        aral_caine_swing_tank_28942,
+        aral_caine_swing_tank_42829,
+        aral_reim_swing_tank_44594,
+        aral_reim_swing_lead_45029,
+        aral_ardan_swing_ranged_17667,
+        aral_hero016_swing_tank_20698,
+        aral_hero016_swing_tank_74699,
+        aral_ardan_swing_tank_89831,
+        aral_inara_swing_tank_11449,
+        aral_ringo_swing_lead_11645,
+        aral_amael_swing_lead_23366,
+        aral_amael_swing_lead_23447,
+        rise_solo_baron_swing_melee_41983,
+        aral_varya_swing_tower_14961,
+        aral_lance_swing_tower_33305,
+        aral_lance_swing_tower_33958,
+        aral_varya_swing_tower_72358,
+        aral_hero010_swing_tower_18191,
+        aral_hero010_swing_turret_46729,
+        aral_hero010_swing_turret_47599,
+        aral_ylva_swing_turret_47620,
+        aral_blackfeather_swing_tower_17555,
+        aral_gwen_swing_tower_21839,
+        aral_ylva_swing_tower_22002,
+        aral_blackfeather_swing_turret_41066,
+        aral_vox_swing_tower_7032,
+        aral_magnus_swing_turret_17292,
+        aral_magnus_swing_crystal_20679,
+        aral_baptiste_swing_crystal_21345,
+        aral_caine_swing_tower_11460,
+        aral_celeste_swing_tower_12551,
+        aral_celeste_swing_tower_27641,
+        aral_karas_swing_tower_64309,
+        aral_hero016_swing_tower_78120,
+        aral_hero016_swing_tower_78322,
+        aral_ringo_swing_tower_79994,
+        aral_lance_swing_tower_10507,
+        aral_inara_swing_tower_11187,
+        aral_lance_swing_tower_13627,
+        aral_ringo_swing_tower_14299,
+    );
+    fn assert_five_pulses(id: &str) {
+        check_income(&load(id), 5);
+    }
+    traces!(
+        assert_five_pulses,
+        aral_lorelai_five_pulses_46150,
+        aral_alpha_five_pulses_48913,
+        aral_lorelai_five_pulses_66348,
+        aral_varya_five_pulses_73010,
+        aral_alpha_five_pulses_85104,
+        aral_varya_five_pulses_92321,
+        aral_varya_five_pulses_93386,
+        aral_caine_five_pulses_6594,
+        aral_ylva_five_pulses_14041,
+        aral_caine_five_pulses_16685,
+        aral_yates_five_pulses_19806,
+        aral_caine_five_pulses_25042,
+        aral_caine_five_pulses_33228,
+        aral_caine_five_pulses_41042,
+        aral_saw_five_pulses_5081,
+        aral_hero009_five_pulses_15170,
+        aral_caine_five_pulses_8691,
+        aral_caine_five_pulses_19033,
+        aral_reim_five_pulses_19539,
+        aral_caine_five_pulses_30390,
+        aral_caine_five_pulses_37321,
+        aral_ylva_five_pulses_40295,
+        aral_caine_five_pulses_43319,
+        aral_hero016_five_pulses_7547,
+        aral_ringo_five_pulses_22366,
+        aral_ardan_five_pulses_38549,
+        aral_lorelai_five_pulses_40358,
+        aral_ardan_five_pulses_42071,
+        aral_ardan_five_pulses_63503,
+        aral_lorelai_five_pulses_68366,
+        aral_inara_five_pulses_6078,
+        aral_inara_five_pulses_12369,
+        aral_inara_five_pulses_21724,
+        aral_amael_five_pulses_26662,
+        rise_solo_skye_five_pulses_21919,
+        rise_solo_skye_five_pulses_28165,
+        rise_solo_varya_five_pulses_39942,
+    );
+    traces!(
+        assert_upgrade_receipt,
+        aral_varya_checkout_459_3588,
+        aral_alpha_checkout_500_3866,
+        aral_lorelai_checkout_461_3950,
+        aral_lyra_checkout_473_4972,
+        aral_lyra_checkout_509_44224,
+        aral_ylva_checkout_462_1458,
+        aral_caine_checkout_461_1605,
+        aral_hero010_checkout_472_2115,
+        aral_yates_checkout_458_2201,
+        aral_yates_checkout_473_2234,
+        aral_idris_checkout_460_2986,
+        aral_ylva_checkout_458_3426,
+        aral_ylva_checkout_469_3804,
+        aral_blackfeather_checkout_459_4142,
+        aral_gwen_checkout_462_4250,
+        aral_saw_checkout_500_2146,
+        aral_magnus_checkout_512_3127,
+        aral_vox_checkout_499_3292,
+        aral_saw_checkout_458_20720,
+        aral_ylva_checkout_500_2392,
+        aral_reim_checkout_459_2421,
+        aral_amael_checkout_518_2431,
+        aral_caine_checkout_505_2761,
+        aral_ardan_checkout_458_1542,
+        aral_ardan_checkout_501_1737,
+        aral_lorelai_checkout_461_1796,
+        aral_ringo_checkout_459_1875,
+        aral_karas_checkout_463_3855,
+        aral_ringo_checkout_517_2715,
+        aral_inara_checkout_459_3885,
+        aral_glaive_checkout_500_4056,
+        aral_glaive_checkout_508_22542,
+    );
+    traces!(
+        assert_sweep,
+        aral_skye_stops_blackfeather_19046,
+        aral_lorelai_stops_karas_23923,
+    );
+    traces!(
+        assert_wounded,
+        aral_ardan_barrier_14458,
+        aral_ardan_barrier_94518,
+        aral_karas_barrier_97286,
     );
 }

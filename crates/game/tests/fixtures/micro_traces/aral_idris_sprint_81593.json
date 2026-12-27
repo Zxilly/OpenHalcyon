@@ -1,0 +1,65 @@
+{
+  "id": "aral_idris_sprint_81593",
+  "wire_instances": true,
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    81593,
+    81594
+  ],
+  "mode": "aral",
+  "subject_hero": "Idris",
+  "viewer": "teammate",
+  "level": 12,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [
+      477,
+      459,
+      459,
+      459,
+      459,
+      494,
+      512,
+      509,
+      478,
+      501,
+      539,
+      511,
+      462
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "activate_item",
+    "item_id": 478,
+    "instance": 2010
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "untargeted_activation"
+      },
+      "item_instance": 2010
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 279
+      },
+      "duration_bits": 16384,
+      "capture_instance": 14025
+    }
+  ],
+  "forbidden_opcodes": []
+}
