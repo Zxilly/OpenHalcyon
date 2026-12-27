@@ -873,3 +873,6 @@ mod witnessed_recharge;
 
 #[path = "standalone_chunks.rs"]
 mod standalone_chunks;
+
+#[path = "native_motion.rs"]
+mod native_motion;
