@@ -1,0 +1,96 @@
+{
+  "id": "aral_idris_chakram_cast_72613",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    72613,
+    72617
+  ],
+  "mode": "aral",
+  "subject_hero": "Idris",
+  "viewer": "teammate",
+  "level": 11,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -57.04560852050781,
+      3.9155776500701904
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "stationary_ticks": 5
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 1,
+    "rank": 5,
+    "absolute": true,
+    "x": -47.77782440185547,
+    "y_bits": 999306648,
+    "z": 1.82820725440979
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 3,
+        "sign": -1,
+        "exact_delta": -30.0
+      },
+      "delta_bits": 3253731328,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 3,
+        "y_bits": 999306648,
+        "xz_bits": [
+          3258915966,
+          1072300722
+        ]
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          3261345460,
+          1081776339
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 12766
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 820
+      },
+      "duration_bits": 16486,
+      "capture_instance": 12767
+    }
+  ],
+  "forbidden_opcodes": []
+}

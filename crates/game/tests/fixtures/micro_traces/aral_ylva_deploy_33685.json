@@ -1,0 +1,67 @@
+{
+  "id": "aral_ylva_deploy_33685",
+  "wire_instances": true,
+  "source_capture": "20260404_195459_2becf48d/packets.bin",
+  "source_lines": [
+    33685,
+    33687
+  ],
+  "mode": "aral",
+  "subject_hero": "Ylva",
+  "viewer": "enemy",
+  "level": 7,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      5.524337291717529,
+      10.451249122619629
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "activate_point_item",
+    "item_id": 2001,
+    "x": 0.0,
+    "z": 0.0
+  },
+  "step_ticks": 4,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1085327199,
+          1093089361
+        ]
+      },
+      "item_instance": 2001
+    },
+    {
+      "opcode": "ActionEntitySpawn",
+      "actor": "any",
+      "matcher": {
+        "kind": "entity_spawn",
+        "template": 392
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 287
+      },
+      "duration_bits": 48128,
+      "capture_instance": 8992
+    }
+  ],
+  "forbidden_opcodes": []
+}

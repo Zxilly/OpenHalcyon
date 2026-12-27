@@ -1,0 +1,77 @@
+{
+  "id": "aral_hero016_alternate_ardan_23399",
+  "wire_instances": true,
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    23399,
+    23402
+  ],
+  "mode": "aral",
+  "subject_hero": "Hero016",
+  "viewer": "teammate",
+  "level": 7,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      7.899063587188721,
+      0.47021156549453735
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Ardan",
+    "target_position": [
+      8.89906358718872,
+      0.47021156549453735
+    ],
+    "target_hp": null,
+    "alternate_swing": true
+  },
+  "action": {
+    "kind": "attack_from_rest"
+  },
+  "step_ticks": 5,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 11
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1090307361,
+          1055965074
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 6125
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 66
+      },
+      "duration_bits": 16486,
+      "capture_instance": 6126
+    }
+  ],
+  "forbidden_opcodes": []
+}

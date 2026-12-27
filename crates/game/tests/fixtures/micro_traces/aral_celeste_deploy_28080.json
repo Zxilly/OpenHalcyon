@@ -1,0 +1,67 @@
+{
+  "id": "aral_celeste_deploy_28080",
+  "wire_instances": true,
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    28080,
+    28082
+  ],
+  "mode": "aral",
+  "subject_hero": "Celeste",
+  "viewer": "enemy",
+  "level": 7,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      50.515655517578125,
+      5.125810623168945
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "activate_point_item",
+    "item_id": 2001,
+    "x": 0.0,
+    "z": 0.0
+  },
+  "step_ticks": 4,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1112150024,
+          1084491428
+        ]
+      },
+      "item_instance": 2001
+    },
+    {
+      "opcode": "ActionEntitySpawn",
+      "actor": "any",
+      "matcher": {
+        "kind": "entity_spawn",
+        "template": 392
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 287
+      },
+      "duration_bits": 48128,
+      "capture_instance": 7608
+    }
+  ],
+  "forbidden_opcodes": []
+}

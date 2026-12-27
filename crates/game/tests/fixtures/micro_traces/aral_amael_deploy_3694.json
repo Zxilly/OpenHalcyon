@@ -1,0 +1,67 @@
+{
+  "id": "aral_amael_deploy_3694",
+  "wire_instances": true,
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    3694,
+    3696
+  ],
+  "mode": "aral",
+  "subject_hero": "Amael",
+  "viewer": "enemy",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -13.642457962036133,
+      3.259510040283203
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "activate_point_item",
+    "item_id": 2001,
+    "x": 0.0,
+    "z": 0.0
+  },
+  "step_ticks": 4,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          3243919234,
+          1079024592
+        ]
+      },
+      "item_instance": 2001
+    },
+    {
+      "opcode": "ActionEntitySpawn",
+      "actor": "any",
+      "matcher": {
+        "kind": "entity_spawn",
+        "template": 392
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 287
+      },
+      "duration_bits": 48128,
+      "capture_instance": 4380
+    }
+  ],
+  "forbidden_opcodes": []
+}

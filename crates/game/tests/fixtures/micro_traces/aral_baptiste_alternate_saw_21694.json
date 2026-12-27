@@ -1,0 +1,77 @@
+{
+  "id": "aral_baptiste_alternate_saw_21694",
+  "wire_instances": true,
+  "source_capture": "20260404_195042_36d93919/packets.bin",
+  "source_lines": [
+    21694,
+    21697
+  ],
+  "mode": "aral",
+  "subject_hero": "Baptiste",
+  "viewer": "enemy",
+  "level": 7,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      72.45317077636719,
+      10.94405746459961
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "SAW",
+    "target_position": [
+      73.45317077636719,
+      10.94405746459961
+    ],
+    "target_hp": null,
+    "alternate_swing": true
+  },
+  "action": {
+    "kind": "attack_from_rest"
+  },
+  "step_ticks": 5,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 11
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1116792838,
+          1093606108
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 9374
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 66
+      },
+      "duration_bits": 16486,
+      "capture_instance": 9375
+    }
+  ],
+  "forbidden_opcodes": []
+}

@@ -1,0 +1,67 @@
+{
+  "id": "aral_varya_deploy_40791",
+  "wire_instances": true,
+  "source_capture": "20260404_195459_2becf48d/packets.bin",
+  "source_lines": [
+    40791,
+    40793
+  ],
+  "mode": "aral",
+  "subject_hero": "Varya",
+  "viewer": "enemy",
+  "level": 7,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -7.176881313323975,
+      9.541618347167969
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "activate_point_item",
+    "item_id": 2001,
+    "x": 0.0,
+    "z": 0.0
+  },
+  "step_ticks": 4,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          3236276483,
+          1092135544
+        ]
+      },
+      "item_instance": 2001
+    },
+    {
+      "opcode": "ActionEntitySpawn",
+      "actor": "any",
+      "matcher": {
+        "kind": "entity_spawn",
+        "template": 392
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 287
+      },
+      "duration_bits": 48128,
+      "capture_instance": 10297
+    }
+  ],
+  "forbidden_opcodes": []
+}

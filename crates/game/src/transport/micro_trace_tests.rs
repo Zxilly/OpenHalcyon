@@ -252,6 +252,9 @@ struct MicroPreState {
     spin_up: bool,
     #[serde(default)]
     quick_spear: bool,
+    #[serde(default)]
+    stationary_ticks: u64,
+    missing_hp: Option<f32>,
     hp: Option<f32>,
     energy: Option<f32>,
     gold: Option<f32>,
@@ -265,6 +268,7 @@ struct MicroPreState {
     target_items: Vec<u32>,
     infusion_before_upgrade: Option<(u8, u32)>,
     purchases_after_infusion: Option<Vec<u32>>,
+    consumed_infusion: Option<u32>,
     target_consumed_infusion: Option<u32>,
     #[serde(default)]
     target_shroud_spent: bool,
@@ -1612,6 +1616,20 @@ impl Replay {
             } else {
                 self.command(Command::Buy(BasicItem::from_template(item).unwrap()));
             }
+        }
+        if let Some(instance) = state.consumed_infusion {
+            assert_eq!(
+                self.held_instance(BasicItem::CrystalInfusion.template()),
+                instance
+            );
+            self.activate_instance(instance);
+            let room = self.client.room.lock().unwrap();
+            assert!(
+                !room.world.entities[self.subject_seat]
+                    .inventory
+                    .iter()
+                    .any(|item| item.instance == instance)
+            );
         }
         if let Some((level, instance)) = state.infusion_before_upgrade {
             assert_eq!(
@@ -2989,8 +3007,38 @@ impl Replay {
                 self.place_lane_pair(pair);
             }
         }
+        // Let placement and platform pulses settle before a stationary Chakram.
+        for _ in 0..state.stationary_ticks {
+            self.client.step(&[]);
+        }
+        if matches!(
+            fixture.action,
+            MicroAction::ActivatePointItem {
+                item_id: STARTER_SCOUT_CAM_INSTANCE,
+                ..
+            }
+        ) && fixture.wire_instances
+        {
+            // A nearby observer outside this brush cannot see the placement.
+            let origin = self.subject_position();
+            self.client
+                .room
+                .lock()
+                .unwrap()
+                .world
+                .entities
+                .set_position(ENEMY_SEAT, origin);
+            self.client.step(&[]);
+        }
         if matches!(fixture.action, MicroAction::IncomeTick) {
-            self.client.room.lock().unwrap().world.tick = 40 * TICK_HZ - 2;
+            {
+                let mut room = self.client.room.lock().unwrap();
+                room.world.tick = 40 * TICK_HZ - 2;
+                if let Some(deficit) = state.missing_hp {
+                    let e = &mut room.world.entities;
+                    e.set_hp(self.subject_seat, e.max_hp(self.subject_seat) - deficit);
+                }
+            }
             self.client.step(&[]);
         }
         if matches!(fixture.action, MicroAction::AttackFromRest)
@@ -4809,6 +4857,14 @@ fn decode(message: &Message, definitions: &mut BTreeMap<u32, u16>) -> PacketDeta
                     mode: halcyon_protocol::ItemActivationMode::Untargeted,
                     ..
                 }))) => Some(PacketDetail::UntargetedActivation),
+                Ok(Fields::Live(halcyon_protocol::LiveFields::Item(ItemAction::Activation {
+                    target_word: u32::MAX,
+                    coordinate_bits,
+                    mode: halcyon_protocol::ItemActivationMode::Position,
+                    ..
+                }))) => Some(PacketDetail::Coordinates {
+                    bits: coordinate_bits,
+                }),
                 _ => None,
             },
             Some(Opcode::MoveTo) => halcyon_protocol::MoveToBody::read_body(body).ok().map(|p| {
@@ -15410,4 +15466,331 @@ mod attack_and_reward_chains {
         aral_blackfeather_cam_bounty_32680,
     );
     traces!(assert_cluster, aral_skye_cluster_interrupt_24106,);
+}
+
+mod sustained_combat {
+    use super::*;
+
+    fn assert_scout(id: &str) {
+        let fixture = load(id);
+        let (mut replay, start) = run_action(&fixture);
+        let packets = replay.packets_since(start);
+        check(&fixture, &packets).unwrap();
+        let actions: Vec<_> = packets
+            .iter()
+            .filter(|p| {
+                matches!(p.opcode, Opcode::ItemActivated | Opcode::EntitySpawn)
+                    || p.actor == ActorRoleOnWire::Target && p.opcode == Opcode::ApplyBuffCompact
+            })
+            .collect();
+        assert_eq!(actions.len(), 3, "{id} {actions:?}");
+        assert_eq!(fixture.expected_sequence.len(), 3);
+        for (expected, actual) in fixture.expected_sequence.iter().zip(&actions) {
+            assert!(expected.accepts(**actual), "{id} {actual:?}");
+        }
+        assert_eq!(
+            actions[2].buff_source,
+            Some(u32::from(wire_id(replay.subject)))
+        );
+        let device = u32::from(wire_id(replay.target));
+        let spawns: Vec<_> = replay.client.history[start..]
+            .iter()
+            .flat_map(|(_, b)| b)
+            .filter(|m| m.is(Opcode::EntitySpawn))
+            .map(|m| EntitySpawnBody::read_padded(&m.body).unwrap().0)
+            .filter(|spawn| spawn.actor == device)
+            .collect();
+        assert_eq!(spawns.len(), 1);
+        let [x, _, z] = spawns[0].position;
+        assert_eq!(
+            actions[0].detail,
+            PacketDetail::Coordinates {
+                bits: [x.to_bits(), z.to_bits()]
+            }
+        );
+    }
+
+    fn assert_recovery_pair(id: &str) {
+        let fixture = load(id);
+        let (mut replay, start) = run_action(&fixture);
+        let packets = replay.packets_since(start);
+        check(&fixture, &packets).unwrap();
+        let paid: Vec<_> = packets
+            .iter()
+            .filter(|p| {
+                p.actor == ActorRoleOnWire::Subject && p.opcode == Opcode::ModifyActorResource
+            })
+            .collect();
+        assert_eq!(paid.len(), 8, "{id} {paid:?}");
+        assert_eq!(fixture.expected_sequence.len(), 8);
+        for (expected, p) in fixture.expected_sequence.iter().zip(paid) {
+            assert!(expected.accepts(*p), "{id} {p:?}");
+        }
+        let interval = if fixture.subject_hero == "Varya" {
+            TICK_HZ / 10
+        } else {
+            TICK_HZ
+        };
+        let actor = u32::from(wire_id(replay.subject));
+        let ticks: Vec<_> = replay.client.history[start..]
+            .iter()
+            .flat_map(|(t, b)| {
+                b.iter()
+                    .filter_map(ResourceChange::read)
+                    .filter(move |r| r.actor == actor)
+                    .map(move |_| *t)
+            })
+            .collect();
+        let first = 40 * TICK_HZ;
+        assert_eq!(ticks, [[first; 4], [first + interval; 4]].concat());
+    }
+    // Captured cases
+    traces!(
+        assert_attack_opening,
+        rise_solo_inara_alternate_idris_8580,
+        rise_solo_varya_alternate_baron_9633,
+        rise_solo_baron_alternate_varya_22062,
+        rise_solo_inara_alternate_idris_28298,
+        aral_idris_alternate_lance_9352,
+        aral_lance_alternate_alpha_10306,
+        aral_varya_alternate_alpha_10956,
+        aral_alpha_alternate_lyra_11247,
+        aral_lyra_alternate_alpha_11566,
+        aral_varya_alternate_alpha_12883,
+        aral_lance_alternate_alpha_13046,
+        aral_alpha_alternate_lance_13345,
+        aral_idris_alternate_lance_14973,
+        aral_lance_alternate_alpha_23886,
+        aral_alpha_alternate_lance_25039,
+        aral_lyra_alternate_alpha_25932,
+        aral_lance_alternate_idris_25996,
+        aral_varya_alternate_alpha_26289,
+        aral_varya_alternate_idris_27608,
+        aral_alpha_alternate_varya_28757,
+        aral_lyra_alternate_alpha_36586,
+        aral_lance_alternate_alpha_37488,
+        aral_idris_alternate_lyra_39032,
+        aral_varya_alternate_alpha_43750,
+        aral_alpha_alternate_lance_45193,
+        aral_lyra_alternate_idris_52755,
+        aral_idris_alternate_lyra_55275,
+        aral_lyra_alternate_alpha_67171,
+        aral_celeste_alternate_ylva_6936,
+        aral_ylva_alternate_caine_13475,
+        aral_celeste_alternate_ylva_14658,
+        aral_ylva_alternate_celeste_14678,
+        aral_reim_alternate_amael_22574,
+        aral_ylva_alternate_amael_30908,
+        aral_ylva_alternate_caine_31278,
+        aral_ylva_alternate_celeste_42385,
+        aral_reim_alternate_caine_43606,
+        aral_lance_alternate_hero016_5701,
+        aral_inara_alternate_hero016_5927,
+        aral_glaive_alternate_inara_5974,
+        aral_ringo_alternate_hero016_5995,
+        aral_lance_alternate_glaive_6161,
+        aral_amael_alternate_inara_6580,
+        aral_ringo_alternate_glaive_8082,
+        aral_amael_alternate_lance_9270,
+        aral_ringo_alternate_amael_9448,
+        aral_lance_alternate_amael_9949,
+        aral_inara_alternate_glaive_12400,
+        aral_ringo_alternate_glaive_15135,
+        aral_lance_alternate_glaive_17785,
+        aral_amael_alternate_ringo_20787,
+        aral_inara_alternate_amael_27188,
+        aral_lance_alternate_glaive_28314,
+        aral_glaive_alternate_inara_28966,
+        aral_ringo_alternate_ardan_3405,
+        aral_ringo_alternate_karas_6616,
+        aral_hero016_alternate_karas_6696,
+        aral_ardan_alternate_hero016_7085,
+        aral_ringo_alternate_blackfeather_7946,
+        aral_karas_alternate_ringo_8148,
+        aral_ringo_alternate_blackfeather_9042,
+        aral_karas_alternate_hero016_9380,
+        aral_ardan_alternate_hero016_10262,
+        aral_karas_alternate_ringo_10618,
+        aral_ringo_alternate_ardan_10672,
+        aral_ardan_alternate_ringo_11295,
+        aral_hero016_alternate_ardan_14392,
+        aral_ardan_alternate_ringo_22486,
+        aral_karas_alternate_hero016_23348,
+        aral_hero016_alternate_ardan_23399,
+        aral_ardan_alternate_hero016_34338,
+        aral_hero016_alternate_ardan_37194,
+        aral_hero016_alternate_ardan_41896,
+        aral_karas_alternate_hero016_45787,
+        aral_saw_alternate_magnus_7826,
+        aral_saw_alternate_baptiste_9426,
+        aral_saw_alternate_vox_9507,
+        aral_vox_alternate_hero009_10260,
+        aral_magnus_alternate_hero009_10450,
+        aral_baptiste_alternate_hero009_10551,
+        aral_saw_alternate_baptiste_21422,
+        aral_baptiste_alternate_saw_21694,
+        aral_magnus_alternate_saw_21920,
+        aral_hero010_alternate_caine_5610,
+        aral_varya_alternate_caine_9798,
+        aral_ylva_alternate_caine_17250,
+        aral_varya_alternate_caine_18784,
+        aral_ylva_alternate_yates_21618,
+        aral_hero010_alternate_caine_27028,
+        aral_varya_alternate_caine_33117,
+        aral_ylva_alternate_caine_44970,
+        aral_varya_alternate_yates_49357,
+        aral_ylva_alternate_yates_49680,
+        aral_varya_alternate_caine_53202,
+        aral_skye_alternate_ylva_8426,
+        aral_skye_alternate_gwen_27781,
+        aral_skye_alternate_ylva_39096,
+        aral_ylva_alternate_skye_39528,
+    );
+    traces!(
+        assert_scout,
+        aral_alpha_deploy_20543,
+        aral_lance_deploy_23467,
+        aral_idris_deploy_49930,
+        aral_varya_deploy_68153,
+        aral_idris_deploy_80217,
+        aral_alpha_deploy_81703,
+        aral_amael_deploy_3694,
+        aral_celeste_deploy_28080,
+        aral_ringo_deploy_4132,
+        aral_hero016_deploy_3085,
+        aral_hero016_deploy_26938,
+        aral_ringo_deploy_80326,
+        aral_vox_deploy_5783,
+        aral_baptiste_deploy_11235,
+        aral_ylva_deploy_2523,
+        aral_ylva_deploy_33685,
+        aral_varya_deploy_40791,
+        aral_hero010_deploy_41410,
+        aral_blackfeather_deploy_32085,
+    );
+    traces!(
+        assert_recovery_pair,
+        aral_lyra_paired_recovery_12796,
+        aral_lyra_paired_recovery_24340,
+        aral_lyra_paired_recovery_37711,
+        aral_lyra_paired_recovery_54427,
+        aral_lyra_paired_recovery_75122,
+        aral_lyra_paired_recovery_97407,
+        aral_varya_paired_recovery_9100,
+        aral_varya_paired_recovery_12509,
+        aral_varya_paired_recovery_22143,
+        aral_varya_paired_recovery_32526,
+        aral_varya_paired_recovery_48304,
+        aral_varya_paired_recovery_56611,
+        aral_varya_paired_recovery_71413,
+        aral_varya_paired_recovery_85484,
+        aral_varya_paired_recovery_93764,
+        aral_reim_paired_recovery_5105,
+        aral_reim_paired_recovery_9332,
+        aral_reim_paired_recovery_15763,
+        aral_reim_paired_recovery_23964,
+        aral_reim_paired_recovery_33372,
+        aral_ylva_paired_recovery_5113,
+        aral_ylva_paired_recovery_13716,
+        aral_ylva_paired_recovery_23314,
+        aral_ylva_paired_recovery_31009,
+        aral_ylva_paired_recovery_42131,
+        aral_ringo_paired_recovery_7309,
+        aral_ringo_paired_recovery_14874,
+        aral_ringo_paired_recovery_17334,
+        aral_glaive_paired_recovery_6074,
+        aral_glaive_paired_recovery_12521,
+        aral_glaive_paired_recovery_14878,
+        aral_glaive_paired_recovery_28962,
+        aral_inara_paired_recovery_7199,
+        aral_inara_paired_recovery_28083,
+        aral_amael_paired_recovery_7208,
+        aral_amael_paired_recovery_21405,
+        aral_karas_paired_recovery_7682,
+        aral_karas_paired_recovery_10012,
+        aral_karas_paired_recovery_19123,
+        aral_karas_paired_recovery_26217,
+        aral_karas_paired_recovery_34665,
+        aral_karas_paired_recovery_42371,
+        aral_karas_paired_recovery_48890,
+        aral_karas_paired_recovery_58506,
+        aral_karas_paired_recovery_61826,
+        aral_lorelai_paired_recovery_22882,
+        aral_lorelai_paired_recovery_39598,
+        aral_lorelai_paired_recovery_66291,
+        aral_ringo_paired_recovery_5785,
+        aral_ringo_paired_recovery_9095,
+        aral_ringo_paired_recovery_13806,
+        aral_ringo_paired_recovery_23269,
+        aral_ringo_paired_recovery_32451,
+        aral_ringo_paired_recovery_41007,
+        aral_ringo_paired_recovery_50046,
+        aral_ringo_paired_recovery_56987,
+        aral_ringo_paired_recovery_66287,
+        aral_vox_paired_recovery_5840,
+        aral_vox_paired_recovery_9861,
+        aral_vox_paired_recovery_21273,
+        aral_magnus_paired_recovery_5720,
+        aral_magnus_paired_recovery_9865,
+        aral_magnus_paired_recovery_15166,
+        aral_baptiste_paired_recovery_8191,
+        aral_baptiste_paired_recovery_10322,
+        aral_baptiste_paired_recovery_21548,
+        aral_hero010_paired_recovery_6025,
+        aral_hero010_paired_recovery_8601,
+        aral_hero010_paired_recovery_20749,
+        aral_hero010_paired_recovery_26993,
+        aral_hero010_paired_recovery_39795,
+        aral_hero010_paired_recovery_43597,
+        aral_hero010_paired_recovery_53577,
+        aral_ylva_paired_recovery_10261,
+        aral_ylva_paired_recovery_17176,
+        aral_ylva_paired_recovery_37454,
+        aral_ylva_paired_recovery_40624,
+        aral_ylva_paired_recovery_49604,
+        aral_varya_paired_recovery_7648,
+        aral_varya_paired_recovery_9208,
+        aral_varya_paired_recovery_18160,
+        aral_varya_paired_recovery_30073,
+        aral_varya_paired_recovery_45298,
+        aral_varya_paired_recovery_53274,
+        aral_gwen_paired_recovery_12779,
+        aral_gwen_paired_recovery_19800,
+        aral_gwen_paired_recovery_29088,
+        aral_gwen_paired_recovery_43064,
+        aral_skye_paired_recovery_13618,
+        aral_skye_paired_recovery_18145,
+        aral_skye_paired_recovery_26661,
+        aral_ylva_paired_recovery_8974,
+        aral_ylva_paired_recovery_15872,
+        aral_ylva_paired_recovery_19794,
+        aral_ylva_paired_recovery_26451,
+    );
+    traces!(
+        assert_upgrade_receipt,
+        aral_idris_purchase_4204,
+        aral_idris_purchase_4255,
+        aral_alpha_purchase_15613,
+        aral_alpha_purchase_71003,
+        aral_alpha_purchase_73429,
+        aral_lyra_purchase_82933,
+        aral_ringo_purchase_1745,
+        aral_ringo_purchase_45191,
+        aral_ringo_purchase_58893,
+        aral_hero009_purchase_5928,
+        aral_varya_purchase_4636,
+        aral_blackfeather_purchase_29444,
+    );
+    traces!(
+        assert_trace_group,
+        aral_idris_chakram_cast_14266,
+        aral_idris_chakram_cast_39212,
+        aral_idris_chakram_cast_43426,
+        aral_idris_chakram_cast_44484,
+        aral_idris_chakram_cast_72613,
+        aral_idris_chakram_cast_75379,
+        aral_idris_chakram_cast_77075,
+        aral_idris_chakram_cast_85605,
+        aral_idris_chakram_cast_99129,
+    );
 }
