@@ -736,23 +736,39 @@ impl Snapshot {
         effects
             .children
             .append(self.tick, &mut visible, &mut out, deltas);
-        // A later Ace refresh can address a lane unit without another
-        // spawn (8033dd36, 250.35). Restore only an observed declaration
-        // still bound to its slot. Never resume private movement under fog.
-        for (&actor, last) in &self.masked_units {
-            if let Some(spawn) = effects.unit_spawns.get(&actor)
-                && spawn.slot == last.slot
-                && effects
-                    .buffs
-                    .range((actor, 0)..=(actor, u32::MAX))
-                    .any(|(_, b)| {
-                        b.active_at(seconds(self.tick))
-                            && (b.prefix.definition == BuffDefinition::MinionAce.as_raw()
-                                || (b.masked_counter()
-                                    && (visible.contains(&b.prefix.source)
-                                        || masked.contains(&b.prefix.source))))
-                    })
+        // A later 0441/0443 can refer to either endpoint without another
+        // declaration (Fold +1009, 930.40). Only reuse this seat's last
+        // observed spawn while the same actor still owns the slot.
+        let known_unit = |actor: u32| {
+            let last = self.masked_units.get(&actor)?;
+            let spawn = effects.unit_spawns.get(&actor)?;
+            (spawn.slot == last.slot).then_some((last, spawn))
+        };
+        let declared = |id| visible.contains(&id) || masked.contains(&id);
+        let mut required = BTreeSet::new();
+        for b in effects
+            .buffs
+            .values()
+            .filter(|b| b.active_at(seconds(self.tick)))
+        {
+            let BuffPrefix {
+                target,
+                source,
+                definition,
+                ..
+            } = b.prefix;
+            // Ace carries a world source (8033dd36, 250.35).
+            if definition == BuffDefinition::MinionAce.as_raw() {
+                required.insert(target);
+            } else if b.masked_counter()
+                && (declared(target) || known_unit(target).is_some())
+                && (declared(source) || known_unit(source).is_some())
             {
+                required.extend([target, source]);
+            }
+        }
+        for actor in required {
+            if let Some((last, spawn)) = known_unit(actor) {
                 let mut body = spawn.clone();
                 body.position[0] = last.position.x;
                 body.position[2] = last.position.y;
@@ -991,19 +1007,44 @@ impl ActiveBuff {
     // Keep only that instance and its last published deadline, never a
     // fresh copy of the simulation's private status list.
     fn masked_counter(&self) -> bool {
-        matches!(
-            BuffDefinition::from_raw(self.prefix.definition),
-            Some(
-                BuffDefinition::TalentBonusDamageAttackSpeed
-                    | BuffDefinition::KoshkaHeroicPerkBloodRush
-                    | BuffDefinition::TakaHeroicPerkKi
-                    | BuffDefinition::AlphaCoreOverloadStacksBuff
-                    | BuffDefinition::AlphaCoreOverloadStacksDebuff
-                    | BuffDefinition::AdagioArcaneFire
-                    | BuffDefinition::AdagioAgentOfWrath
-                    | BuffDefinition::BlackfeatherHeartThrob
-                    | BuffDefinition::ReimFrostSlow
+        let Some(def) = BuffDefinition::from_raw(self.prefix.definition) else {
+            return false;
+        };
+        // Ordinary finite combat effects expire on the client and are
+        // retired on death. Visibility and movement belong to the seat's
+        // mirror, not to the masked declaration. Keep the separately
+        // witnessed counters below even when their native flags differ.
+        let flags = def.native_flags();
+        if self.end.is_some()
+            && flags.client_expires_on_timeout()
+            && flags.cleared_by_death()
+            && !matches!(
+                def,
+                BuffDefinition::FlatSpeedBoost
+                    | BuffDefinition::GloballyVisible
+                    | BuffDefinition::GloballyVisibleTrueSight
+                    | BuffDefinition::GloballyVisibleTrueSight5v5Boss
+                    | BuffDefinition::ShowGloballyVisible
+                    | BuffDefinition::BlitzGloballyVisible
+                    | BuffDefinition::Revealed
+                    | BuffDefinition::RevealToBestowersTeam
+                    | BuffDefinition::RevealToBestowersTeamTrueSight
+                    | BuffDefinition::RevealedThroughBrushAndWalls
             )
+        {
+            return true;
+        }
+        matches!(
+            def,
+            BuffDefinition::TalentBonusDamageAttackSpeed
+                | BuffDefinition::KoshkaHeroicPerkBloodRush
+                | BuffDefinition::TakaHeroicPerkKi
+                | BuffDefinition::AlphaCoreOverloadStacksBuff
+                | BuffDefinition::AlphaCoreOverloadStacksDebuff
+                | BuffDefinition::AdagioArcaneFire
+                | BuffDefinition::AdagioAgentOfWrath
+                | BuffDefinition::BlackfeatherHeartThrob
+                | BuffDefinition::ReimFrostSlow
         )
     }
 
@@ -1686,10 +1727,12 @@ impl Effects {
             let masked = roster_rule
                 || dead_path
                 || (buff.masked_counter()
-                    && (masked_blitz.contains(&buff.prefix.target)
+                    && (visible.contains(&buff.prefix.target)
+                        || masked_blitz.contains(&buff.prefix.target)
                         || declared_units.contains(&buff.prefix.target))
                     && (visible.contains(&buff.prefix.source)
-                        || masked_blitz.contains(&buff.prefix.source)))
+                        || masked_blitz.contains(&buff.prefix.source)
+                        || declared_units.contains(&buff.prefix.source)))
                 || (roster_hp.contains_key(&buff.prefix.target)
                     && (blitz::observed_controller(buff) || buff.infusion()))
                 || (buff.prefix.target == buff.prefix.source
@@ -2425,6 +2468,65 @@ mod tests {
         }
     }
 
+    #[test]
+    fn fold_masked_combat_timers_keep_only_witnessed_handles_until_expiry() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use halcyon_protocol::BuffMutation;
+
+        let mut effects = Effects::default();
+        let refresh = BuffMutation {
+            target: 1503,
+            instance: 19770,
+            change: BuffChange::Duration(6.),
+            padding: &[],
+        };
+        effects.observe(
+            900 * TICK_HZ,
+            &[apply_buff(1503, 1503, 19770, BuffDefinition::KestrelAdrenaline, 6.).unwrap()],
+        );
+        effects.observe(905 * TICK_HZ, &[refresh.to_message().unwrap()]);
+        effects.observe(
+            909 * TICK_HZ,
+            &[
+                apply_buff(1501, 1500, 25887, BuffDefinition::MortalWound, 3.).unwrap(),
+                apply_buff(1503, 1503, 19771, BuffDefinition::GloballyVisible, 2.2).unwrap(),
+            ],
+        );
+        let seek = |effects: &Effects, second, masked: &[u32]| {
+            let mut out = Vec::new();
+            effects.append_observed(
+                second * TICK_HZ,
+                TickPhase::After,
+                &BTreeSet::new(),
+                &masked.iter().copied().collect(),
+                &mut out,
+                false,
+            );
+            out.iter()
+                .map(|m| {
+                    let Fields::BuffApplication(b) = m.fields().unwrap() else {
+                        panic!()
+                    };
+                    (b.prefix.instance, b.prefix.duration())
+                })
+                .collect::<Vec<_>>()
+        };
+        let both = &[1500, 1501, 1503];
+        assert_eq!(seek(&effects, 910, both), [(25887, 2.), (19770, 1.)]);
+        assert!(seek(&effects, 910, &[1501]).is_empty());
+        assert_eq!(seek(&effects, 911, both), [(25887, 1.)]);
+        effects.observe(
+            910 * TICK_HZ,
+            &[BuffMutation {
+                change: BuffChange::Cancel,
+                ..refresh
+            }
+            .to_message()
+            .unwrap()],
+        );
+        assert_eq!(seek(&effects, 910, both), [(25887, 2.)]);
+    }
+
     #[tokio::test]
     async fn masked_unit_uses_only_its_last_observed_spawn_until_slot_reuse() {
         use crate::abilities::hero_wire::packets::apply_buff;
@@ -2455,6 +2557,34 @@ mod tests {
                 .find(|b| b.actor == actor)
         };
         assert!(declared(&snap.render(&effects)).is_none());
+        // Fold +1009 R1. A hidden minion receives stacks 4..6 before
+        // another spawn. Restore the last observed count after its 03F2.
+        let bleed = apply_buff(actor, 1500, 20360, BuffDefinition::FortressBleeding, 4.).unwrap();
+        let stack = halcyon_protocol::BuffStack {
+            target: actor,
+            instance: 20360,
+            count: 3,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap();
+        effects.observe(0, &[bleed, stack.clone()]);
+        let out = snap.render(&effects);
+        let spawn_at = out
+            .iter()
+            .position(|m| declared(std::slice::from_ref(m)).is_some())
+            .unwrap();
+        let apply_at = out
+            .iter()
+            .position(|m| {
+                matches!(m.fields(), Ok(Fields::BuffApplication(b))
+            if b.prefix.instance == 20360 && b.prefix.duration() == 3.)
+            })
+            .unwrap();
+        assert!(spawn_at < apply_at);
+        assert_eq!(out[apply_at + 1], stack);
+        assert_eq!(declared(&out).unwrap().visibility_mask[1], 0);
+        assert!(!snap.visible.contains(&actor));
         effects.observe(
             0,
             &[apply_buff(actor, actor, 9603, BuffDefinition::MinionAce, 4.).unwrap()],
