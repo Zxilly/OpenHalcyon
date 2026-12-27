@@ -31,6 +31,42 @@ fn aral(name: &str) -> World {
 }
 
 #[test]
+fn knockback_during_jump_jets_replaces_the_arc_but_keeps_the_landing_bonus() {
+    // Blitz 20261426, 143.85 and 144.20. The second slide owns the
+    // position even when it finishes before the original jump.
+    let mut w = aral("Baron");
+    let target = Point(Position { x: -8., y: 4. });
+    let release = w.preview_cast(1, B, target).unwrap().release_tick;
+    w.command(1, Command::Cast { slot: B, target }).unwrap();
+    while w.tick < release + 2 {
+        w.step();
+    }
+    let landing = w.entities.combat_clock(0).dashing_until;
+    assert!(landing > w.tick);
+    let position = w.entities.position(0);
+    let mut events = Vec::new();
+    HeroKitContext::new(&mut w, &mut events, 1).knockback(
+        0,
+        Position {
+            x: position.x - 1.,
+            ..position
+        },
+        2.,
+        0.,
+    );
+    w.hold_aral_pushes(&events);
+    let pushed = w.entities.position(0);
+    assert!(pushed.x > position.x);
+    assert_eq!(w.entities.combat_clock(0).dashing_until, 0);
+    while w.tick < landing {
+        assert_eq!(w.baron_quick_attack_charges(1), 0);
+        w.step();
+        assert_eq!(w.entities.position(0), pushed);
+    }
+    assert_eq!(w.baron_quick_attack_charges(1), 2);
+}
+
+#[test]
 fn old_cast_start_replays_omit_the_new_debit_and_still_round_trip() {
     #[derive(serde::Serialize)]
     enum Archived {

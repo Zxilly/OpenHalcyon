@@ -53,6 +53,30 @@ pub struct Displacement {
 }
 
 impl Room<'_> {
+    /// A speed-driven arc emits Bounce but, like a dash, still owns a
+    /// flight that writes positions on later ticks. An instant bounce has
+    /// already placed its caster at the destination by the end of release.
+    pub(crate) fn track_cast_arc(&mut self, index: usize, events: &[Event]) {
+        let caster = self.entities[index].id;
+        let Some(Event::Combat(CombatEvent::ForcedMove {
+            kind: crate::ForcedMoveKind::Bounce,
+            origin,
+            destination,
+            duration_seconds,
+            ..
+        })) = events.iter().rev().find(|e| {
+            matches!(e, Event::Combat(CombatEvent::ForcedMove { actor, .. }) if *actor == caster)
+        }) else {
+            return;
+        };
+        if origin != destination && self.entities.position(index) == *origin {
+            // Travel::arc takes a final partial step. Its walk lock also
+            // covers that tick, but a push can only break an unfinished arc.
+            let ticks = (*duration_seconds * TICK_HZ as f32).ceil() as u64;
+            self.entities.combat_clock_mut(index).dashing_until = self.tick + ticks;
+        }
+    }
+
     /// ARAL pushes without a stun controller still have a flight. Commit
     /// their walk deadline before actor orders run. A later motion in this
     /// phase owns the actor even if it ends at the same point.
@@ -305,6 +329,38 @@ impl Room<'_> {
 #[cfg(test)]
 mod tests {
     use crate::{CombatEvent, Command, Event, Position, World};
+
+    #[test]
+    fn only_an_unfinished_cast_arc_sets_the_dash_clock() {
+        let mut world = World::new(3, 2);
+        let origin = world.entities.position(0);
+        let destination = Position {
+            x: origin.x + 2.,
+            ..origin
+        };
+        let movement = |kind| {
+            Event::Combat(CombatEvent::ForcedMove {
+                actor: 1,
+                source: 1,
+                kind,
+                origin,
+                destination,
+                speed: 10.,
+                height: 1.,
+                duration_seconds: 0.2,
+                lock: None,
+            })
+        };
+        let bounce = || movement(crate::ForcedMoveKind::Bounce);
+        world.entities.set_position(0, destination);
+        world.track_cast_arc(0, &[bounce()]);
+        assert_eq!(world.entities.combat_clock(0).dashing_until, 0);
+        world.entities.set_position(0, origin);
+        world.track_cast_arc(0, &[bounce(), movement(crate::ForcedMoveKind::Knockback)]);
+        assert_eq!(world.entities.combat_clock(0).dashing_until, 0);
+        world.track_cast_arc(0, &[bounce()]);
+        assert_eq!(world.entities.combat_clock(0).dashing_until, world.tick + 4);
+    }
 
     #[test]
     fn a_native_pull_supersedes_only_its_targets_timed_dash() {

@@ -733,6 +733,7 @@ impl Room<'_> {
         let start = events.len();
         self.release_cast(i, events);
         let cast_events = &mut events[start..];
+        self.track_cast_arc(i, cast_events);
         self.hold_aral_pushes(cast_events);
         if let Some(cast) = cast_events
             .iter()
