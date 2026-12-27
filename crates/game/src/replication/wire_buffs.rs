@@ -146,6 +146,14 @@ struct Grant {
 }
 
 impl Grant {
+    // Withdraw's countdown is only the channel indicator. Its explicit
+    // 0445 still owns the removal after 0446, just like native f24=0.
+    fn timeout_removes(&self) -> Option<bool> {
+        let def = self.definition?;
+        let flags = halcyon_protocol::NativeBuffFlags::from_raw(def)?;
+        Some(def != BuffDefinition::Withdraw.as_raw() && flags.client_expires_on_timeout())
+    }
+
     fn expired_at_seek(&self, tick: u64) -> bool {
         use crate::transport::recording::CHUNK_TICKS;
         let start = tick - tick % CHUNK_TICKS;
@@ -875,10 +883,7 @@ impl WireBuffInstances {
             let expired = opcode == Opcode::CancelBuff
                 && known.is_some_and(|(key, index)| {
                     let grant = &self.grants[&key][index];
-                    grant
-                        .definition
-                        .and_then(halcyon_protocol::NativeBuffFlags::from_raw)
-                        .is_some_and(halcyon_protocol::NativeBuffFlags::client_expires_on_timeout)
+                    grant.timeout_removes() == Some(true)
                         && grant.expires.is_some_and(|end| end < self.current_tick)
                         && index + 1 == self.grants[&key].len()
                 });
@@ -927,6 +932,13 @@ impl WireBuffInstances {
                 },
             });
             let Some((key, index)) = slot else { continue };
+            // Forward the timeout itself, but retain the seat's handle when
+            // that notification cannot cancel the effect.
+            if opcode == Opcode::TimeoutBuff
+                && self.grants[&key][index].timeout_removes() == Some(false)
+            {
+                continue;
+            }
             if let Some(viewer) = viewer {
                 if matches!(subject.role, Role::Application { .. } | Role::End) {
                     self.cursor.insert((viewer, key), index);
@@ -1573,6 +1585,23 @@ mod tests {
         );
         reservation.rewrite(&mut receipt).unwrap();
         assert_eq!(wire(&receipt), [original[0], original[0], original[1]]);
+    }
+
+    #[test]
+    fn withdraw_timeout_leaves_one_explicit_cancel_for_the_original_handle() {
+        let table = SharedWireBuffInstances::default();
+        let grant = application(1500, 7913, BuffDefinition::Withdraw.as_raw(), THREE_SECONDS);
+        let original = send(&table, &[grant]);
+        table.set_tick(3 * TICK_HZ);
+        assert_eq!(
+            send(&table, &[reference(Opcode::TimeoutBuff, 1500, 7913)]),
+            original
+        );
+        let end = reference(Opcode::CancelBuff, 1500, 7913);
+        table.set_tick(3 * TICK_HZ + 1);
+        assert_eq!(send(&table, std::slice::from_ref(&end)), original);
+        table.set_tick(3 * TICK_HZ + 2);
+        assert!(send(&table, &[end]).is_empty());
     }
 
     #[test]
