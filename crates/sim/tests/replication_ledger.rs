@@ -4568,6 +4568,50 @@ mod encounters {
     }
 
     #[test]
+    fn owner_death_retires_the_surviving_pack_without_a_second_bounty() {
+        for arena in Arena::ALL {
+            let mut world = arena.world_with_heroes(&[(0, "Fortress")]);
+            world.tick = 60 * TICK_HZ;
+            world.entities.set_position(0, Position { x: 0., y: 5. });
+            world.entities.set_ability_ranks(0, [1, 1, 1]);
+            let mut ledger = NonHeroLedger::observe(world, format!("{arena:?} owner death"), false);
+            cast(&mut ledger, AbilitySlot::C, CastTarget::SelfCast);
+            for _ in 0..TICK_HZ {
+                checked_step(&mut ledger);
+            }
+            let wolves: Vec<_> = ledger
+                .actors
+                .iter()
+                .filter_map(|(&id, a)| {
+                    (a.alive && a.type_id == Child::FortressMinion.as_raw()).then_some(id)
+                })
+                .collect();
+            assert!(!wolves.is_empty(), "{arena:?}");
+            let mut roster = ledger::Roster::observe(&ledger.world, arena, "Fortress");
+            let death = ledger.apply_direct_damage(1, 100_000.);
+            roster.check(&ledger.world, &death);
+            assert_eq!(ledger.world.entities.hp(0), 0.);
+            let mut retired = Vec::new();
+            for _ in 0..TICK_HZ {
+                let events = checked_step(&mut ledger);
+                roster.check(&ledger.world, &events);
+                assert!(bounty(&events).is_empty());
+                for event in events {
+                    if let Event::Lifecycle(LifecycleEvent::Death { id, killer }) = event
+                        && wolves.contains(&id)
+                    {
+                        assert_eq!(killer, id);
+                        retired.push(id);
+                    }
+                }
+            }
+            retired.sort_unstable();
+            assert_eq!(retired, wolves, "{arena:?}");
+            assert!(wolves.iter().all(|id| !ledger.actors[id].alive));
+        }
+    }
+
+    #[test]
     fn petal_combustion_retires_only_the_consumed_munion_and_reseeds() {
         let mut ledger = NonHeroLedger::observe(ledger::field("Petal"), "munion", false);
         let origin = ledger.world.entities.position(0);
@@ -4684,5 +4728,437 @@ mod encounters {
                 .active_combat_children()
                 .any(|c| c.template == Child::LorelaiFishFood)
         );
+    }
+}
+
+mod hero_contacts {
+    use super::*;
+    use halcyon_sim::{HealKind, ImpactEffect};
+    use ledger::Duel;
+
+    fn damage(d: &mut Duel, amount: f32) -> Vec<Event> {
+        let events = d.world.apply_true_damage(d.heroes[0].actor_id, amount);
+        d.check(&events);
+        events
+    }
+
+    #[test]
+    fn idris_sells_each_path_independently_without_changing_stamina_capacity() {
+        for arena in Arena::ALL {
+            let mut w = arena.world_with_heroes(&[(0, "Idris")]);
+            w.entities.set_gold(0, STARTING_GOLD);
+            let mut run = LedgerRun::from_world(w, arena, 0, "Idris", format!("{arena:?}"));
+            let id = run.shadow.actor_id;
+            let start = run.shadow.secondary_resource.unwrap();
+            assert_eq!(
+                run.world.idris_paths_with_crystal_delta(id, 0.),
+                (false, false)
+            );
+            let cp = run.purchase_and_apply(BasicItem::Shatterglass);
+            run.assert_frame(&[]);
+            assert_eq!(
+                run.world.idris_paths_with_crystal_delta(id, 0.),
+                (false, true)
+            );
+            let wp = run.purchase_and_apply(BasicItem::Sorrowblade);
+            run.assert_frame(&[]);
+            assert_eq!(
+                run.world.idris_paths_with_crystal_delta(id, 0.),
+                (true, true)
+            );
+            run.sell_and_apply(cp.granted.instance);
+            run.assert_frame(&[]);
+            assert_eq!(
+                run.world.idris_paths_with_crystal_delta(id, 0.),
+                (true, false)
+            );
+            run.sell_and_apply(wp.granted.instance);
+            run.assert_frame(&[]);
+            assert_eq!(
+                run.world.idris_paths_with_crystal_delta(id, 0.),
+                (false, false)
+            );
+            assert_eq!(run.shadow.secondary_resource, Some(start));
+        }
+    }
+
+    #[test]
+    fn idris_crystal_path_adds_one_component_per_basic_hit() {
+        for item in [BasicItem::Shatterglass, BasicItem::Sorrowblade] {
+            let mut w = lane_duel("Idris", [1, 1, 1]);
+            w.purchase(1, item).unwrap();
+            let mut d = face_enemy(w, "Idris");
+            d.world.command(1, Command::Attack(2)).unwrap();
+            let mut components = 0;
+            let mut basics = 0;
+            for _ in 0..4 * TICK_HZ {
+                for e in d.step() {
+                    if let Event::Combat(CombatEvent::Damage {
+                        source: 1,
+                        target: 2,
+                        effect,
+                        amount,
+                        ..
+                    }) = e
+                    {
+                        assert!(amount > 0.);
+                        if effect == ImpactEffect::IdrisCrystalAttack {
+                            components += 1;
+                        } else {
+                            basics += 1;
+                        }
+                    }
+                }
+                if basics == 2 {
+                    break;
+                }
+            }
+            assert_eq!(basics, 2);
+            assert_eq!(
+                components,
+                if item == BasicItem::Shatterglass {
+                    2
+                } else {
+                    0
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn hostile_shimmer_debits_latch_four_portions_and_one_sweep() {
+        let mut d = face_enemy(lane_duel("Idris", [1, 1, 1]), "Idris");
+        d.cast(AbilitySlot::C, CastTarget::Entity(2));
+        let mut contacts = vec![];
+        for _ in 0..3 * TICK_HZ {
+            for e in d.step() {
+                if let Event::Combat(CombatEvent::Damage {
+                    source: 1,
+                    target: 2,
+                    effect,
+                    amount,
+                    ..
+                }) = e
+                {
+                    contacts.push((effect, amount));
+                }
+            }
+        }
+        assert_eq!(contacts[0], (ImpactEffect::IdrisLatch, 1.));
+        assert_eq!(contacts.len(), 6);
+        assert!(
+            contacts[1..5]
+                .iter()
+                .all(|&(effect, amount)| effect == ImpactEffect::IdrisPulse
+                    && amount == contacts[1].1
+                    && amount > 0.)
+        );
+        assert_eq!(contacts[5].0, ImpactEffect::IdrisSweep);
+    }
+
+    fn glaive() -> Duel {
+        let mut w = lane_duel("Glaive", [1, 1, 1]);
+        w.entities.set_hp(0, 300.);
+        let mut d = face_enemy(w, "Glaive");
+        d.world.entities.set_position(1, Position { x: 1., y: 4. });
+        d
+    }
+
+    fn next_stack(d: &mut Duel) -> Vec<Event> {
+        (0..3 * TICK_HZ)
+            .map(|_| d.step())
+            .find(|events| {
+                events.iter().any(|e| {
+                    matches!(
+                        e,
+                        Event::HeroAbility(HeroAbilityEvent::BloodsongStack { source: 1, .. })
+                    )
+                })
+            })
+            .expect("hero basic must grant Bloodsong")
+    }
+
+    #[test]
+    fn bloodsong_leech_uses_the_count_before_the_hit() {
+        let mut d = glaive();
+        d.world.command(1, Command::Attack(2)).unwrap();
+        for old in 0..3 {
+            let events = next_stack(&mut d);
+            let mut lost = 0.;
+            let mut healed = vec![];
+            for e in events {
+                match e {
+                    Event::Combat(CombatEvent::Damage {
+                        target: 2,
+                        source: 1,
+                        amount,
+                        ..
+                    }) => lost += amount,
+                    Event::Combat(CombatEvent::Heal {
+                        target: 1,
+                        kind: HealKind::Lifesteal,
+                        amount,
+                        ..
+                    }) => healed.push(amount),
+                    Event::HeroAbility(HeroAbilityEvent::BloodsongStack {
+                        stacks,
+                        lifesteal,
+                        ..
+                    }) => assert_eq!((stacks, lifesteal), (old + 1, 0.012)),
+                    _ => {}
+                }
+            }
+            assert!(lost > 0.);
+            if old == 0 {
+                assert!(healed.is_empty());
+            } else {
+                assert_eq!(healed.len(), 1);
+                assert!((healed[0] - lost * f32::from(old) * 0.012).abs() < 0.0001);
+            }
+        }
+    }
+
+    #[test]
+    fn incoming_basic_builds_bloodsong_without_leeching_the_victim() {
+        let mut d = glaive();
+        d.world.command(2, Command::Attack(1)).unwrap();
+        let events = next_stack(&mut d);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::HeroAbility(HeroAbilityEvent::BloodsongStack {
+                attack_source: 2,
+                attack_target: 1,
+                stacks: 1,
+                ..
+            })
+        )));
+        assert!(d.heroes[0].hp < 300.);
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            Event::Combat(CombatEvent::Heal {
+                target: 1,
+                kind: HealKind::Lifesteal,
+                ..
+            })
+        )));
+    }
+
+    #[test]
+    fn bloodsong_spends_one_stack_after_three_separate_vamp_credits() {
+        let mut d = glaive();
+        d.world.command(1, Command::Attack(2)).unwrap();
+        next_stack(&mut d);
+        d.world.command(1, Command::Stop).unwrap();
+        d.cast(AbilitySlot::C, CastTarget::SelfCast);
+        let mut hits = vec![];
+        let mut credits = vec![];
+        let mut spent = vec![];
+        for _ in 0..2 * TICK_HZ {
+            for e in d.step() {
+                match e {
+                    Event::Combat(CombatEvent::Damage {
+                        source: 1,
+                        target: 2,
+                        ..
+                    }) => hits.push(d.world.tick),
+                    Event::Combat(CombatEvent::Heal {
+                        target: 1,
+                        amount,
+                        kind: HealKind::Lifesteal,
+                        ..
+                    }) if amount > 0. => credits.push(d.world.tick),
+                    Event::HeroAbility(HeroAbilityEvent::BloodsongSpent {
+                        source: 1,
+                        stacks,
+                        lifesteal,
+                    }) => spent.push((d.world.tick, stacks, lifesteal)),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(hits.len(), 3);
+        assert_eq!(hits, credits);
+        assert_eq!(hits[1] - hits[0], TICK_HZ / 5);
+        assert_eq!(hits[2] - hits[1], TICK_HZ / 10);
+        assert_eq!(spent, [(hits[2] + TICK_HZ / 5, 1, 0.012)]);
+    }
+
+    fn arc(enemies: usize) -> (Duel, Vec<f32>) {
+        let mut w = lane_duel("Varya", [1, 2, 0]);
+        w.entities.set_max_hp(0, 1200.);
+        w.entities.set_max_energy(0, 2000.);
+        w.entities.set_energy(0, 2000.);
+        if enemies == 2 {
+            w.entities.set_position(3, Position { x: 5., y: 4. });
+        }
+        let mut d = face_enemy(w, "Varya");
+        d.cast(AbilitySlot::B, CastTarget::SelfCast);
+        let mut credits = vec![];
+        for tick in 0..TICK_HZ {
+            if tick == 4 {
+                d.world
+                    .command(1, Command::MoveTo(Position { x: 4., y: 4. }))
+                    .unwrap();
+            }
+            for e in d.step() {
+                if let Event::HeroAbility(HeroAbilityEvent::VaryaArcHit {
+                    energy,
+                    charges,
+                    barrier,
+                    ..
+                }) = e
+                {
+                    assert_eq!((charges, barrier), (2, 36.));
+                    credits.push(energy);
+                }
+            }
+            if !credits.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(credits.len(), enemies);
+        (d, credits)
+    }
+
+    #[test]
+    fn arc_at_energy_cap_keeps_second_targets_shield_without_another_opener() {
+        let (d, credits) = arc(2);
+        assert!(credits[0] > 0.);
+        assert_eq!(credits[1], 0.);
+        assert_eq!(d.heroes[0].energy, 2000.);
+        assert_eq!(d.heroes[0].barrier, 5. * 36.);
+    }
+
+    #[test]
+    fn partially_spent_arc_expires_on_the_original_deadline() {
+        let (mut d, _) = arc(1);
+        let deadline = d.world.tick + 2 * TICK_HZ;
+        damage(&mut d, 40.);
+        while d.world.tick < deadline {
+            assert_eq!(d.heroes[0].barrier, 68.);
+            d.step();
+        }
+        assert_eq!(d.heroes[0].barrier, 0.);
+        assert_eq!(d.paid[0].barrier_absorbed, 40.);
+    }
+
+    #[test]
+    fn exact_arc_break_and_followup_in_one_tick_debit_different_pools() {
+        let (mut d, _) = arc(1);
+        let hp = d.heroes[0].hp;
+        damage(&mut d, 108.);
+        assert_eq!(d.heroes[0].hp, hp);
+        damage(&mut d, 10.);
+        assert_eq!(d.heroes[0].hp, hp - 10.);
+        assert_eq!(d.paid[0].barrier_absorbed, 108.);
+    }
+
+    #[test]
+    fn core_charge_cannot_spend_the_last_point_of_health() {
+        for (hp, cost) in [(1., 0.), (1.01, 1.01_f32 - 1.), (100., 2.)] {
+            let mut w = lane_duel("Alpha", [1, 1, 0]);
+            w.entities.set_hp(0, hp);
+            let mut d = face_enemy(w, "Alpha");
+            d.cast(AbilitySlot::B, CastTarget::Entity(2));
+            let events = d.step();
+            assert!(
+                events.contains(&Event::HeroAbility(
+                    HeroAbilityEvent::AlphaCoreChargeStarted {
+                        source: 1,
+                        health_cost: cost
+                    }
+                )),
+                "{events:?}"
+            );
+            assert_eq!(d.heroes[0].hp, hp - cost);
+        }
+    }
+
+    fn termination() -> Duel {
+        let mut d = face_enemy(lane_duel("Alpha", [1, 1, 1]), "Alpha");
+        d.cast(AbilitySlot::C, CastTarget::SelfCast);
+        for _ in 0..TICK_HZ {
+            if d.step().iter().any(|e| {
+                matches!(
+                    e,
+                    Event::HeroAbility(HeroAbilityEvent::AlphaTerminationStarted { source: 1, .. })
+                )
+            }) {
+                assert_eq!(d.heroes[0].hp, 1.);
+                assert!(d.heroes[0].barrier > 0.);
+                return d;
+            }
+        }
+        panic!("no Termination grant");
+    }
+
+    #[test]
+    fn lethal_during_termination_startup_does_not_consume_reboot_twice() {
+        let mut d = termination();
+        let deadline = d.world.alpha_detonation_deadline(1).unwrap();
+        let barrier = d.heroes[0].barrier;
+        damage(&mut d, barrier - 1.);
+        assert_eq!(d.heroes[0].barrier, 1.);
+        let release = damage(&mut d, 1.);
+        assert!(
+            release.contains(&Event::HeroAbility(HeroAbilityEvent::AlphaSelfDestruct {
+                source: 1
+            }))
+        );
+        assert!(d.world.tick < deadline);
+        assert!(!d.heroes[0].rebooting);
+        assert_eq!(d.paid[0].barrier_absorbed, barrier);
+        // ARAL 00 #88965..89005: lethal during the half-second
+        // explosion startup. The delayed impact cannot consume reboot again.
+        damage(&mut d, 1.);
+        assert!(d.heroes[0].rebooting);
+        let mut resolved = 0;
+        while d.world.tick <= deadline {
+            resolved += d
+                .step()
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        Event::HeroAbility(HeroAbilityEvent::AlphaExplosionResolved { source: 1 })
+                    )
+                })
+                .count();
+        }
+        assert_eq!(resolved, 1);
+        assert_eq!(d.paid[0].reboots_started, 1);
+        assert_eq!(d.paid[0].deaths, 0);
+    }
+
+    #[test]
+    fn timed_termination_then_destroyed_reboot_yields_one_death() {
+        let mut d = termination();
+        let deadline = d.world.alpha_detonation_deadline(1).unwrap();
+        let grant = d.heroes[0].barrier;
+        while d.world.tick + 1 < deadline {
+            d.step();
+        }
+        let events = d.world.step();
+        assert!(
+            events.contains(&Event::HeroAbility(HeroAbilityEvent::AlphaSelfDestruct {
+                source: 1
+            }))
+        );
+        // This duel has only the Termination grant. SelfDestruct retires
+        // that grant before the delayed blast, without any damage debit.
+        d.heroes[0].barrier -= grant;
+        d.check(&events);
+        assert_eq!(d.heroes[0].barrier, 0.);
+        assert_eq!(d.paid[0].barrier_absorbed, 0.);
+        for _ in 0..TICK_HZ / 2 {
+            assert!(!d.heroes[0].rebooting);
+            d.step();
+        }
+        assert_eq!(d.paid[0].reboots_started, 1);
+        let hp = d.heroes[0].hp;
+        damage(&mut d, hp);
+        assert_eq!(d.paid[0].deaths, 1);
+        assert_eq!(d.paid[0].reboots_recovered, 0);
+        assert_eq!(d.heroes[0].hp, 0.);
     }
 }

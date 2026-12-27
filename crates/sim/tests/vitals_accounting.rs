@@ -2512,3 +2512,368 @@ mod encounters {
         }
     }
 }
+
+mod recovery {
+    use super::{
+        ledger::{self, Arena, Duel, Roster},
+        *,
+    };
+    use halcyon_sim::{
+        CombatEvent, EquipmentHeal, Event, HealKind, HeroAbilityEvent, ItemEvent, LifecycleEvent,
+        ProgressionEvent,
+    };
+
+    fn equipped(hero: &str, item: BasicItem, missing: f32) -> Duel {
+        let mut w = aral_accounting_world(hero);
+        w.purchase(1, item).unwrap();
+        w.entities.set_hp(0, w.entities.max_hp(0) - missing);
+        w.entities.set_position(0, Position { x: 0., y: 5. });
+        w.entities.set_position(1, Position { x: 2., y: 5. });
+        Duel::new(w, Arena::Aral, hero)
+    }
+
+    fn first_vamp(d: &mut Duel) -> (f32, Vec<f32>, f32) {
+        d.world.command(1, Command::Attack(2)).unwrap();
+        for _ in 0..2 * TICK_HZ {
+            let events = d.step();
+            let mut shown = vec![];
+            let mut actual = vec![];
+            let mut damage = 0.;
+            for e in events {
+                match e {
+                    Event::Combat(CombatEvent::Damage {
+                        source: 1,
+                        target: 2,
+                        amount,
+                        ..
+                    }) => damage += amount,
+                    Event::Combat(CombatEvent::Heal {
+                        target: 1,
+                        kind: HealKind::Lifesteal,
+                        ..
+                    }) => panic!("separate lifesteal alongside equipment vamp"),
+                    Event::Item(ItemEvent::EquipmentHeal {
+                        actor: 1,
+                        kind: EquipmentHeal::Vampirism,
+                        amount,
+                    }) => shown.push(amount),
+                    Event::Combat(CombatEvent::Heal {
+                        source: 1,
+                        target: 1,
+                        amount,
+                        kind: HealKind::Equipment(EquipmentHeal::Vampirism),
+                        ..
+                    }) => actual.push(amount),
+                    _ => {}
+                }
+            }
+            if !shown.is_empty() {
+                assert_eq!(shown.len(), 1);
+                assert!(damage > 0.);
+                return (shown[0], actual, damage);
+            }
+            assert!(actual.is_empty());
+        }
+        panic!("no equipment vamp");
+    }
+
+    #[test]
+    fn full_health_displays_vamp_but_never_credits_the_ledger() {
+        let mut d = equipped("Ringo", BasicItem::BarbedNeedle, 0.);
+        let (display, credits, _) = first_vamp(&mut d);
+        assert!(display > 0.);
+        assert!(credits.is_empty());
+        assert_eq!(d.paid[0].hp_gained, 0.);
+    }
+
+    #[test]
+    fn near_full_serpent_mask_credits_only_the_missing_fraction() {
+        let mut d = equipped("Ringo", BasicItem::SerpentMask, 0.25);
+        let (display, credits, _) = first_vamp(&mut d);
+        assert!(display > 0.25);
+        assert_eq!(credits, [0.25]);
+        assert_eq!(d.heroes[0].hp, d.heroes[0].max_hp);
+    }
+
+    #[test]
+    fn bloodsong_and_barbed_needle_publish_one_combined_equipment_heal() {
+        let mut d = equipped("Glaive", BasicItem::BarbedNeedle, 300.);
+        d.world.entities.set_ability_ranks(0, [1, 1, 1]);
+        d.world.command(2, Command::Attack(1)).unwrap();
+        assert!((0..2 * TICK_HZ).any(|_| d.step().iter().any(|e| matches!(
+            e,
+            Event::HeroAbility(HeroAbilityEvent::BloodsongStack {
+                source: 1,
+                attack_source: 2,
+                stacks: 1,
+                ..
+            })
+        ))));
+        d.world.command(2, Command::Stop).unwrap();
+        let (display, credits, damage) = first_vamp(&mut d);
+        let mut control = equipped("Glaive", BasicItem::BarbedNeedle, 300.);
+        let (needle, _, base) = first_vamp(&mut control);
+        // ARAL 02 #28434..38: one grant at the sum of the two rates.
+        assert!((display / damage - needle / base - 0.012).abs() < 0.000001);
+        assert_eq!(credits.len(), 1);
+        assert!((credits[0] - display).abs() < 0.0001);
+        assert!(display > 0.);
+    }
+
+    fn shimmer(host: u32, missing: f32) -> (Vec<u32>, Vec<(u32, f32)>) {
+        let mut w = ledger::field("Idris");
+        w.set_named_talent(
+            1,
+            Some((
+                "Talent_Idris_ShimmerHeal",
+                std::num::NonZeroU8::new(5).unwrap(),
+            )),
+            GameData::builtin(),
+        )
+        .unwrap();
+        w.entities.set_position(2, Position { x: 1., y: 5. });
+        w.entities.set_hp(0, w.entities.max_hp(0) - missing);
+        w.entities.set_hp(2, w.entities.max_hp(2) - missing * 2.);
+        let mut roster = Roster::observe(&w, Arena::Aral, "Idris");
+        w.command(
+            1,
+            Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::Entity(host),
+            },
+        )
+        .unwrap();
+        let mut shown = vec![];
+        let mut credits = vec![];
+        for _ in 0..TICK_HZ {
+            let events = w.step();
+            roster.check(&w, &events);
+            for e in events {
+                match e {
+                    Event::HeroAbility(HeroAbilityEvent::IdrisHeal {
+                        source: 1,
+                        target,
+                        amount,
+                    }) => {
+                        assert!(amount > missing);
+                        shown.push(target);
+                    }
+                    Event::Combat(CombatEvent::Heal {
+                        source: 1,
+                        target,
+                        amount,
+                        kind: HealKind::ShimmerStrike,
+                        ..
+                    }) => credits.push((target, amount)),
+                    _ => {}
+                }
+            }
+        }
+        (shown, credits)
+    }
+
+    #[test]
+    fn ally_shimmer_clamps_host_and_caster_separately() {
+        let (shown, credits) = shimmer(3, 10.);
+        assert_eq!(shown, [3, 1]);
+        assert_eq!(credits, [(3, 20.), (1, 10.)]);
+    }
+
+    #[test]
+    fn hostile_shimmer_only_heals_the_caster() {
+        let (shown, credits) = shimmer(2, 20.);
+        assert_eq!(shown, [1]);
+        assert_eq!(credits, [(1, 20.)]);
+    }
+
+    #[test]
+    fn full_health_shimmer_displays_two_heals_without_hp_income() {
+        let (shown, credits) = shimmer(3, 0.);
+        assert_eq!(shown, [3, 1]);
+        assert!(credits.is_empty());
+    }
+
+    #[test]
+    fn lifespring_displays_pulses_while_dead_without_shortening_respawn() {
+        let mut d = equipped("Ringo", BasicItem::Lifespring, 100.);
+        d.world.tick = 60 * TICK_HZ;
+        let events = d.world.apply_true_damage(1, 100_000.);
+        d.check(&events);
+        assert_eq!(d.paid[0].deaths, 1);
+        let until = d.world.entities.respawn_tick(0);
+        let mut count = 0;
+        let mut map_pulses = 0.;
+        assert!((d.world.tick + 1..=d.world.tick + 60 * TICK_HZ).contains(&until));
+        while d.world.tick + 1 < until {
+            for e in d.step() {
+                // ARAL 06 #11523..27 includes nominal map regen on dead actors.
+                if let Event::Progression(ProgressionEvent::HealthRegenerated { id: 1, delta }) = e
+                {
+                    map_pulses += delta;
+                }
+                assert!(!matches!(
+                    e,
+                    Event::Combat(CombatEvent::Heal { target: 1, .. })
+                ));
+                if let Event::Item(ItemEvent::LifespringPulse {
+                    actor: 1,
+                    during_respawn,
+                    amount,
+                }) = e
+                {
+                    assert!(during_respawn && amount > 0.);
+                    count += 1;
+                }
+            }
+            assert_eq!(d.heroes[0].hp, 0.);
+        }
+        assert!(count > 0 && map_pulses > 0.);
+        assert_eq!(d.paid[0].hp_gained, map_pulses);
+        assert!(
+            d.step()
+                .iter()
+                .any(|e| matches!(e, Event::Lifecycle(LifecycleEvent::Respawn { id: 1, .. })))
+        );
+    }
+
+    #[test]
+    fn dead_aral_energy_reports_do_not_charge_the_next_life() {
+        let mut w = ledger::field("Ringo");
+        w.tick = 60 * TICK_HZ;
+        w.entities.set_energy(0, 10.);
+        let mut d = Duel::new(w, Arena::Aral, "Ringo");
+        let events = d.world.apply_true_damage(1, 100_000.);
+        d.check(&events);
+        let mut pulses = 0;
+        for _ in 0..3 * TICK_HZ {
+            for e in d.step() {
+                if let Event::Progression(ProgressionEvent::EnergyRestored {
+                    id: 1, amount, ..
+                }) = e
+                {
+                    assert!(amount > 0.);
+                    pulses += 1;
+                }
+            }
+            assert_eq!(d.heroes[0].energy, 10.);
+        }
+        assert!(pulses > 0);
+        assert_eq!(d.paid[0].respawns, 0);
+    }
+
+    #[test]
+    fn reim_two_hits_share_one_fortification_pool_without_reusing_absorption() {
+        let mut d = Duel::new(ledger::field("Reim"), Arena::Aral, "Reim");
+        d.world.command(1, Command::Attack(2)).unwrap();
+        for _ in 0..2 * TICK_HZ {
+            d.step();
+            if d.heroes[0].fortified_health > 0. {
+                break;
+            }
+        }
+        let fort = d.heroes[0].fortified_health;
+        assert!(fort > 0.);
+        let hp = d.heroes[0].hp;
+        for (hit, left) in [(fort, fort / 2.), (fort + 10., 0.)] {
+            let events = d.world.apply_true_damage(1, hit);
+            d.check(&events);
+            assert_eq!(d.heroes[0].fortified_health, left);
+        }
+        assert_eq!(d.paid[0].fortified_absorbed, fort);
+        assert!((d.heroes[0].hp - (hp - fort - 10.)).abs() < 0.001);
+    }
+
+    #[test]
+    fn lethal_julias_gift_shows_before_death_without_reviving_ardan() {
+        let mut w = ledger::field("Ardan");
+        w.tick = 50 * TICK_HZ;
+        w.entities.set_hp(0, 1.);
+        let mut d = Duel::new(w, Arena::Aral, "Ardan");
+        let events = d.world.apply_true_damage(1, 100.);
+        d.check(&events);
+        let gift=events.iter().position(|e| matches!(e,Event::HeroAbility(HeroAbilityEvent::JuliasGift{source:1,amount,..}) if *amount>0.)).unwrap();
+        let death = events
+            .iter()
+            .position(|e| matches!(e, Event::Lifecycle(LifecycleEvent::Death { id: 1, .. })))
+            .unwrap();
+        assert!(gift < death);
+        assert_eq!((d.heroes[0].hp, d.paid[0].hp_gained), (0., 0.));
+    }
+
+    #[test]
+    fn flask_energy_and_healing_stop_at_independent_caps() {
+        let mut w = ledger::field("Ringo");
+        w.entities.set_hp(0, w.entities.max_hp(0) - 0.5);
+        w.entities.set_energy(0, w.entities.max_energy(0) - 0.25);
+        let mut d = Duel::new(w, Arena::Aral, "Ringo");
+        d.world.activate_healing_flask(1, 2000).unwrap();
+        let mut shown = 0.;
+        let mut pulses = vec![];
+        let start = d.heroes[0].energy;
+        for _ in 0..6 * TICK_HZ {
+            for e in d.step() {
+                if let Event::Item(ItemEvent::FlaskPulse {
+                    actor: 1,
+                    energy,
+                    heal,
+                    ..
+                }) = e
+                {
+                    shown += heal;
+                    if energy > 0. {
+                        pulses.push(energy);
+                    }
+                }
+            }
+        }
+        // ARAL 01 #9921..10922 publishes the operand even at the cap.
+        assert_eq!(pulses.len(), 17);
+        assert!(pulses.iter().all(|&n| n == pulses[0] && n > 0.25));
+        assert_eq!(d.heroes[0].energy - start, 0.25);
+        assert_eq!(d.heroes[0].energy, d.heroes[0].max_energy);
+        assert!(shown > 0.5);
+        assert_eq!(d.paid[0].hp_gained, 0.5);
+        assert_eq!(d.heroes[0].barrier, 0.);
+    }
+
+    #[test]
+    fn absorbed_scout_trap_still_reveals_its_only_victim() {
+        let mut w = aral_accounting_world("Ringo");
+        let trap = w.purchase(2, BasicItem::ScoutTrap).unwrap().granted;
+        for seat in 0..2 {
+            w.entities.set_position(seat, Position { x: 0., y: 5. });
+        }
+        w.command(
+            2,
+            Command::DeployScoutTrap {
+                instance: trap.instance,
+            },
+        )
+        .unwrap();
+        let mut d = Duel::new(w, Arena::Aral, "Ringo");
+        d.world.activate_healing_flask(1, 2000).unwrap();
+        let mut reveals = vec![];
+        let mut hits = 0;
+        for _ in 0..4 * TICK_HZ {
+            for e in d.step() {
+                match e {
+                    Event::Item(ItemEvent::ScoutTrapReveal { target, .. }) => reveals.push(target),
+                    Event::Combat(CombatEvent::Damage {
+                        target: 1,
+                        effect: halcyon_sim::ImpactEffect::ScoutTrap,
+                        presentation: Some(p),
+                        ..
+                    }) => {
+                        assert!(p.absorbed > 0.);
+                        assert_eq!(p.unclamped_hp_damage, 0.);
+                        hits += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(reveals, [1]);
+        assert_eq!(hits, 1);
+        assert_eq!(d.heroes[0].hp, d.heroes[0].max_hp);
+    }
+}
