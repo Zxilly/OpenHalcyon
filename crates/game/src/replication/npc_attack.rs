@@ -605,6 +605,52 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn solo_rise_stationary_turret_releases_distinguish_the_owner_from_bots() {
+        // c65272bb #19254 and #26170. Tony is the local player. Replaying
+        // either attacker in that seat changes the anchor policy even when
+        // both scenes have been stationary for the same 25 ticks.
+        for hero in ["Inara", "Varya"] {
+            let (_rooms, _, shared, _rx, _) = crate::protocol_invariants_tests::confirm_solo_roster(
+                "5v5_bots_solo",
+                Some(&["Tony", hero]),
+                Some(halcyon_types::BotDifficulty::VeryEasy),
+                None,
+            );
+            let mut room = shared.lock().unwrap();
+            room.world.tick += 25;
+            let bot = room.world.entities[1].id;
+            assert!(room.world.entities[1].bot);
+            assert!(
+                !room.scene_views[0]
+                    .mirror
+                    .recent_hero_corr(bot, room.world.tick)
+            );
+            assert_eq!(release_origin(&room, bot), None, "{hero}");
+
+            let (_rooms, _, shared, _rx, _) = crate::protocol_invariants_tests::confirm_solo_roster(
+                "5v5_bots_solo",
+                Some(&[hero]),
+                Some(halcyon_types::BotDifficulty::VeryEasy),
+                None,
+            );
+            let mut room = shared.lock().unwrap();
+            room.world.tick += 25;
+            let owner = &room.world.entities[0];
+            assert!(!owner.bot);
+            assert!(
+                !room.scene_views[0]
+                    .mirror
+                    .recent_hero_corr(owner.id, room.world.tick)
+            );
+            assert_eq!(
+                release_origin(&room, owner.id),
+                Some(room.world.entities.position(0)),
+                "{hero}"
+            );
+        }
+    }
+
     fn dashing_hero() -> (World, View) {
         let mut world = World::new(3, 6);
         world.use_six_human_roster().unwrap();
