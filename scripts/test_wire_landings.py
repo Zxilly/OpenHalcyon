@@ -90,6 +90,26 @@ class GlimmershotTests(unittest.TestCase):
 
 
 class SamuelBoltTests(unittest.TestCase):
+    def test_two_step_contacts_require_both_endpoints_and_the_victim(self):
+        from wire_landings import twin_bolt_contacts
+
+        def shot(pid, origin=0.):
+            return struct.pack(">II8fHBB", pid, 0x3e3270a0, origin, 0., 0., 1., 0., 1., 0., 30., 98, 19, 19)
+
+        def end(pid, x=3.):
+            return struct.pack(">I3fB", pid, x, .5, 0., 1)
+
+        for second, ends, victim, valid in [
+            (shot(12), [end(11), end(12)], (3., .5), True),
+            (shot(12), [end(11), end(12)], (3., 1.56), False),
+            (shot(12), [end(11), end(11)], (3., .5), False),
+            (shot(12), [end(11), end(12, 3.01)], (3., .5), False),
+            (shot(12), [end(11, 1.5), end(12)], (3., .5), False),
+            (shot(12, .1), [end(11), end(12)], (3., .5), False),
+            (shot(11), [end(11), end(11)], (3., .5), False),
+        ]:
+            self.assertEqual(twin_bolt_contacts(shot(11), second, ends, (7., 0.), victim, 19, 20), valid)
+
     def test_first_bolt_needs_both_headings_and_exact_first_step(self):
         # Samuel A fires two bolts, one second apart (ability table +2800).
         def shot(pid, direction=1., speed=30., definition=98, owner=23):

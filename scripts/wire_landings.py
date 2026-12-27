@@ -169,23 +169,32 @@ def first_gust_contact(shot, tick, position, slow, hz):
                  math.dist(offset, [(front-step) * d for d in shot.direction]) > GUST_REACH)))
 
 
-def paired_bolts(first, second, end, aim, slot, hz):
-    """Match both wands and the terminal point of the first Malice & Verdict bolt."""
+def _samuel_rays(first, second, aim, slot):
     rays = []
     for body in (first, second):
         if len(body) < LAUNCH.size or body[LAUNCH.size:] not in (b"", b"\0\0"):
-            return False
+            return None
         pid, muzzle, x, _, z, dx, dz, ax, az, speed, definition, owner, source = LAUNCH.unpack_from(body)
         if (not pid or muzzle != SAMUEL_MUZZLE or definition != SAMUEL_BOLT
                 or speed != SAMUEL_SPEED or (owner, source) != (slot, slot)
                 or (dx, dz) != (ax, az) or not math.isclose(math.hypot(dx, dz), 1., abs_tol=1e-5)):
-            return False
+            return None
         rays.append((pid, (x, z), (dx, dz)))
     (pid, origin, direction), (other, _, heading) = rays
     distance = math.dist(origin, aim)
     if (pid == other or not 0 < distance <= 10. or math.dist(direction, heading) > 1e-5
             or math.dist(direction, [(a-o)/distance for a, o in zip(aim, origin)]) > 1e-5):
+        return None
+    return rays
+
+
+def paired_bolts(first, second, end, aim, slot, hz):
+    """Match both wands and the terminal point of the first Malice & Verdict bolt."""
+    rays = _samuel_rays(first, second, aim, slot)
+    if not rays:
         return False
+    pid, origin, direction = rays[0]
+    distance = math.dist(origin, aim)
     if len(end) < END.size or any(end[END.size:]):
         return False
     terminal, x, _, z, flag = END.unpack_from(end)
@@ -193,6 +202,22 @@ def paired_bolts(first, second, end, aim, slot, hz):
     expected = tuple(o + d * step for o, d in zip(origin, direction))
     return (terminal == pid and flag == 1 and math.dist(expected, (x, z)) < 1e-5
             and step < distance <= step + .85 + .7)
+
+
+def twin_bolt_contacts(first, second, ends, aim, victim, slot, hz):
+    """Both wands fired from rest and ended on the same two-step contact."""
+    rays = _samuel_rays(first, second, aim, slot)
+    if not rays or rays[0][1] != rays[1][1] or len(ends) != 2:
+        return False
+    for (pid, origin, direction), end in zip(rays, ends):
+        if len(end) != END.size or not all(map(math.isfinite, (*origin, *direction, *aim, *victim))):
+            return False
+        terminal, x, y, z, flag = END.unpack(end)
+        point = tuple(o + d * SAMUEL_SPEED * 2 / hz for o, d in zip(origin, direction))
+        if (terminal != pid or y != .5 or flag != 1 or not math.dist(point, (x, z)) < 1e-5
+                or not math.dist(point, victim) <= .85 + .7):
+            return False
+    return True
 
 
 class LandingEvidence:

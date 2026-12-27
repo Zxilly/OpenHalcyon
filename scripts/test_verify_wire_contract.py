@@ -524,6 +524,166 @@ class AralWireTests(unittest.TestCase):
             start = label(22 if change == "pursuit" else 21)
             self.assertEqual(ev.rally_pursuit(1503, moves, 1., start), not change, change)
 
+    def test_fold_second_bolt_needs_distinct_payments_and_live_miho_defense(self):
+        from verify_wire_contract import fold_second_bolt
+        # Fold R10, offset 613. Miho was hidden in the last checkpoint.
+        # Use the wire bytes independently of the decoder and ability constants.
+        miho = bytearray(hero(919, 1501, 2, 18))
+        struct.pack_into(">f", miho, 202, 32.727996826171875)
+        samuel = bytearray(hero(276, 1502, 1, 19))
+        struct.pack_into(">I", samuel, 566, 3)
+        rows = [(33, 330., 0x3f3, bytes(miho))]
+        for t, op, body in [
+            (348.45, 0x41c, "000005ddffffffff415a2e8c08010000000000000000"),
+            (350., 0x41c, "000005ddffffffff3f68ba2008010000000000000000"),
+            (350., 0x434, "000005dd00000001000000000000"),
+            (360., 0x3f3, samuel.hex()),
+            (364.4, 0x416, "000005de41b812803be7a8f840baf66c01"),
+            (364.45, 0x416, "000005dd4185b96c3be7a8f840b4b7df00"),
+            (364.45, 0x428, "000005de81077edd408000000100"),
+            (364.45, 0x40f, "00000d763e3270a0415b58e00000000040a650dc3f7f62d83d8dbf2e3f7f62d83d8dbf2e41f0000000621313"),
+            (364.5, 0x403, "000005dd418000004185b96c3be7a8f840b4b7df0000"),
+            (364.55, 0x41e, "000005dd000005dec29f8403000a0100000000000000"),
+            (364.55, 0x410, "00000d7641859db43f00000040acf5d201"),
+            (364.95, 0x416, "000005dd4185b96c3be7a8f840b4b7df01"),
+            (365.05, 0x43e, "000005dd000005dd3e0000002ae00002"),
+            (365.45, 0x416, "000005dd4185b96c3be7a8f840b4b7df03"),
+            (365.45, 0x40f, "00000d813e3270a0415b58e00000000040a650dc3f7f62d83d8dbf323f7f62d83d8dbf3241f0000000621313"),
+            (365.55, 0x40d, "00000d8245f6bf5800000000005f1313120000000000"),
+            (365.55, 0x41e, "000005dd000005dec26f4604000a0100000000000000"),
+            (365.55, 0x410, "00000d8141859db43f00000040acf5d201"),
+            (365.75, 0x41e, "000005dd000005dec2ddd85200050000000000000000"),
+        ]:
+            when = struct.unpack(">f", struct.pack(">f", t))[0]
+            rows.append((int(t // 10), when, op, bytes.fromhex(body)))
+
+        def valid(records):
+            fire = next(i for i, row in enumerate(records) if row[2] == 0x40d)
+            return fold_second_bolt(records, fire, 1502, 1501, -59.81837463378906, 365.75)
+
+        self.assertTrue(valid(rows))
+        for j, offset in enumerate([202, 8, 13, 7, 569, 16, 16, 5, 42, 8, 8, 3, 16, 8, 16, 41, 16, 8, 3, 13]):
+            with self.subTest(index=j):
+                body = bytearray(rows[j][3])
+                body[offset] ^= 1
+                changed = rows.copy()
+                changed[j] = (*rows[j][:3], bytes(body))
+                self.assertFalse(valid(changed))
+        self.assertFalse(valid(rows[:14] + [(36, 365.25, 0x445, bytes.fromhex("000005dd00002ae0"))] + rows[14:]))
+        self.assertFalse(valid(rows[:17] + rows[17:18] + rows[17:]))
+        self.assertFalse(valid(rows[:15] + [(36, 365.5, *rows[15][2:])] + rows[16:]))
+
+    def test_hidden_chargers_requires_the_same_live_grant_at_reveal(self):
+        from verify_wire_contract import AralEvidence, MATCH_VIEWER, ARAL_MODE, OP_MATCH_SETTINGS
+        # ff8a37e1 #62051 and #73938..39. Model a reveal 2.5 s into the sprint.
+        for change in ("", "item", "activation", "source", "duration", "end", "hash", "visibility",
+                       "restore", "missing", "remaining", "expired", "fog", "definition"):
+            with self.subTest(change=change), TemporaryDirectory() as tmp:
+                ev = AralEvidence([self.scene], {})
+                ev.viewer, ev.viewer_team = 1500, 1
+                ev.sides.update({1500: 1, 1502: 2})
+                ev.hidden.add(1502)
+                ev.lost_sight[1502] = 3. if change == "fog" else 1.
+                item = bytes.fromhex("000005de000001ea000007d90000")
+                ev.observe([(0, 0., 0x43d, item)], 0)
+                if change == "item":
+                    ev.equipment[1502][2009] = 489
+                owner = frame(0., OP_MATCH_SETTINGS, MATCH_VIEWER.pack(1502, ARAL_MODE, 2))
+                if change != "activation":
+                    owner += frame(2., 0x44c, bytes.fromhex("000005de000007d9ffffffff00000000000000000200"))
+                grant = bytearray.fromhex("000005de000005de4200000033240119000000000000")
+                if change in ("source", "duration", "definition"):
+                    grant[{"source": 7, "duration": 8, "definition": 15}[change]] ^= 1
+                owner += frame(2., 0x43e, bytes(grant))
+                if change == "end":
+                    owner += frame(3., 0x445, struct.pack(">II", 1502, 0x3324))
+                at = 5. if change == "expired" else 4.5
+                rows = [(0, at, 0x42e, struct.pack(">Iff", 1502, 10., 2.))]
+                if change != "missing":
+                    rows.append((0, at, 0x43e, self.grant(1502, 1502, 281, .55 if change == "remaining" else .5,
+                                                          0x3324 + (change == "restore"))))
+                rows.append((0, at, 0x42b, struct.pack(">I4B", 1502, 1, 1, change != "visibility", 0)))
+                root = Path(tmp)
+                seats = root / "outcome-seats"
+                seats.mkdir()
+                viewer = root / "live.vgr"
+                viewer.write_bytes(b"".join(frame(*row[1:]) for row in rows))
+                (seats / "1502.vgr").write_bytes(owner)
+                hashes = [""] * 6
+                hashes[0] = hashlib.sha256(viewer.read_bytes()).hexdigest()
+                hashes[2] = "" if change == "hash" else hashlib.sha256(owner).hexdigest()
+                (seats / "index.json").write_text(json.dumps(dict(viewer=1500, seat_sha256=hashes)))
+                ev.recover_sprint(viewer, rows, 0)
+                self.assertEqual(ev.sprint_distance(1502, 1., 6.), 0. if change else 7.5)
+
+    def test_hidden_sprint_history_only_crosses_an_unbroken_masked_checkpoint(self):
+        from verify_wire_contract import AralEvidence, MATCH_VIEWER, ARAL_MODE
+
+        # A 282 cast at 839.65 spans the seek at 840. The owner was
+        # last hidden at 838.25, before the seat's six player declarations.
+        header = MATCH_VIEWER.pack(1503, ARAL_MODE, 1)
+        for change in ("", "viewer", "team", "chunk", "gap", "roster", "visible", "no loss", "scene"):
+            spawn = bytearray(hero(269, 1502, 2, 19))
+            spawn[714], spawn[723] = 1, 15
+            spawn[722] = int(change == "visible")
+            previous = 82 if change == "chunk" else 83
+            when = struct.unpack(">f", struct.pack(">f", 839.9 if change == "gap" else 839.95))[0]
+            new = MATCH_VIEWER.pack(1500 if change == "viewer" else 1503, ARAL_MODE, 2 if change == "team" else 1)
+            rows = [
+                (previous, 830., 0x3e9, header),
+                (previous, 830., 0x3f3, hero(269, 1502, 2, 19)),
+                (previous, 838.25, 0x42b, struct.pack(">I4B", 1502, 1, 1, change == "no loss", 0)),
+                (previous, when, 0x41d, bytes(14)),
+                *[(84, 840., 0x3ee, bytes(216))] * (5 if change == "roster" else 6),
+                (84, 840., 0x3e9, new),
+                (84, 840., 0x46f, bytes(70) if change == "scene" else self.scene[3]),
+                (84, 840., 0x3f3, bytes(spawn)),
+                (84, 840., 0x470, b"\0"),
+            ]
+            ev = AralEvidence(rows, {})
+            for i in range(len(rows)):
+                ev.observe(rows, i)
+            self.assertEqual(ev.lost_sight, {} if change else {1502: 838.25}, change)
+
+    def test_expired_solo_war_treads_requires_three_matching_seats(self):
+        from unittest.mock import patch
+        from verify_wire_contract import AralEvidence, MATCH_VIEWER, ARAL_MODE, OP_MATCH_SETTINGS
+
+        # ff8a37e1 #78343, owner-only 282 following the 61 grant.
+        activation = frame(2., 0x44c, bytes.fromhex("000005de000007d6ffffffff00000000000000000200"))
+        first = frame(2., 0x43e, bytes.fromhex("000005de000005de4066000018cb003d000000000000"))
+        speed = frame(2., 0x43e, bytes.fromhex("000005de000005de42000000dacb011a000000000000"))
+        for change in ("", "viewer", "missing", "item", "order", "handle", "cancel", "early", "source"):
+            ev = AralEvidence([self.scene], {})
+            ev.viewer, ev.viewer_team = 1500, 1
+            ev.sides.update({1500: 1, 1502: 2, 1504: 2, 1505: 2})
+            ev.equipment[1502][2006] = 490 if change == "item" else 497
+            ev.hidden.add(1502)
+            ev.lost_sight[1502] = 1.
+            streams = {}
+            for actor in (1502, 1504, 1505):
+                viewer = 1502 if change == "viewer" and actor == 1504 else actor
+                data = frame(0., OP_MATCH_SETTINGS, MATCH_VIEWER.pack(viewer, ARAL_MODE, 2))
+                pair = first + speed
+                if actor == 1505:
+                    if change == "order":
+                        pair = speed + first
+                    if change == "source":
+                        pair = first + frame(2., 0x43e, self.grant(1502, 1505, 282, 3., 0xdacb))
+                    if change == "handle":
+                        pair = first + frame(2., 0x43e, self.grant(1502, 1502, 282, 3., 0xdacc))
+                streams[actor] = data + activation + pair
+            if change == "missing":
+                del streams[1504]
+            if change == "cancel":
+                streams[1502] += frame(4., 0x445, struct.pack(">II", 1502, 0xdacb))
+            at = 4.5 if change == "early" else 6.
+            rows = [(0, at, 0x42e, struct.pack(">Iff", 1502, 10., 2.)),
+                    (0, at, 0x42b, struct.pack(">I4B", 1502, 1, 1, 1, 0))]
+            with patch.object(ev, "owner_stream", side_effect=lambda _, actor: streams.get(actor)):
+                ev.recover_sprint(None, rows, 0)
+            self.assertEqual(ev.sprint_intervals[1502], set() if change else {(2., 5., 282)}, change)
+
     def test_hidden_sprints_require_matching_activations_durations_and_reveals(self):
         from verify_wire_contract import AralEvidence, MATCH_VIEWER, ARAL_MODE, OP_MATCH_SETTINGS
         # Self activation in ff8a37e1 #17048..49, team grant order in
@@ -754,6 +914,25 @@ class AralWireTests(unittest.TestCase):
             e.sides = {1504: 1, 1505: 1 if change == "ally" else 2}
             positions = {1504: (2. if change == "stale" else 2.5, 1., 3. if change == "position" else 2., "042E")}
             self.assertEqual(e.devour_arrival(rows, len(rows)-1, positions), not change, change)
+
+            rows.insert(1, (0, 1.5 if change == "stale" else 2.5, 0x403,
+                            struct.pack(">Iffff", 1504, 16., 1., .037, 3. if change == "position" else 2.)))
+            rows[-1:] = [
+                (0, tick, 0x43e, self.grant(1505, 1504, 32, .1, 57)),
+                (0, tick, 0x43e, self.grant(1505, 1504, 22, .1, 58)),
+                (0, tick, 0x42e, struct.pack(">Iff", 1505, 1., 2.)),
+            ]
+            heroes = {1504: dict(slot=20), 1505: dict(slot=21)}
+            self.assertEqual(e.devour_stun_anchor(rows, len(rows)-1, heroes), not change, change)
+            if not change:
+                for extra in [(0, 2.75, 0x3f9, bytes([20]) + bytes(15)),
+                              (0, 2.75, 0x403, struct.pack(">Iffff", 1504, 15., 1., .037, 2.))]:
+                    altered = rows[:2] + [extra] + rows[2:]
+                    self.assertFalse(e.devour_stun_anchor(altered, len(altered)-1, heroes))
+                for stun in [(1505, 1504, 22, .1, 57), (1505, 1504, 22, .2, 58),
+                             (1505, 1504, 32, .1, 58), (1505, 1503, 22, .1, 58)]:
+                    rows[-2] = (0, tick, 0x43e, self.grant(*stun))
+                    self.assertFalse(e.devour_stun_anchor(rows, len(rows)-1, heroes), stun)
 
     def test_crystal_item_and_split_sigil_heals_need_matched_payments(self):
         for word, expected in [(1, True), (5, False)]:

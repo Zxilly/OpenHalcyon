@@ -110,12 +110,13 @@ from rise_entities import (
 )
 from wire_landings import (
     GUST, ISHTAR, KARAS, KARAS_BASICS, MAGNUS, SAMUEL, SAMUEL_BASIC, SAMUEL_BOLT,
-    LandingEvidence, first_gust_contact, ground_gust, moving_tendril, paired_bolts,
+    LandingEvidence, first_gust_contact, ground_gust, moving_tendril, paired_bolts, twin_bolt_contacts,
 )
 from wire_piercing import PiercingEvidence
 
 
 OP_MATCH_SETTINGS = 0x03E9
+OP_PLAYER_INFO = 0x03EE
 OP_ENTITY_SPAWN = 0x03F2
 OP_HERO_SPAWN = 0x03F3
 OP_MOVE_TO = 0x03F8
@@ -2951,6 +2952,9 @@ WEAPON_VAMP, CRYSTAL_VAMP = 23, 24
 BOOK_OF_EULOGIES, BARBED_NEEDLE, SERPENT_MASK, POISONED_SHIV = 499, 500, 479, 520
 WAR_TREADS, WAR_TREADS_SPEED = 497, 282
 JOURNEY_BOOTS, JOURNEY_SPEED = 489, 280
+HALCYON_CHARGERS, CHARGERS_SPEED = 490, 281
+CHARGERS_SECONDS = 3
+SPRINT_GRANTS = (WAR_TREADS_SPEED, JOURNEY_SPEED, CHARGERS_SPEED)
 WAR_TREADS_SECONDS = 3.
 VAMP_RATES = {BOOK_OF_EULOGIES: .05, BARBED_NEEDLE: .10, SERPENT_MASK: .15, POISONED_SHIV: .10}
 ARAL_KESTREL, ARAL_INARA = 267, 440
@@ -3263,6 +3267,133 @@ def samuel_first_bolt(rows, i, actor, target, slot, damage, template, position):
     return (len(ends) == 1 and ends[0] > hits[0] and rows[ends[0]][1] == t
             and zero_padded(rows[ends[0]][3], 17)
             and paired_bolts(launch, rows[second][3], rows[ends[0]][3], aim, slot, REPLAY_TICK_HZ))
+
+
+MIHO_TEMPLATE = 919
+MIHO_SHIELD_GROWTH = 3.182  # delivery/units.json
+BONUS_DEFENSE = 2
+MIHO_B_DAMAGE_REDUCTION = .25
+SAMUEL_A_RANK_THREE_DAMAGE = 120.
+
+
+def fold_second_bolt(rows, i, actor, target, damage, followup):
+    """Samuel A +2072/+2424/+2720/+2800: 120 at rank three, 4 s cooldown,
+    100 ms contact, 1 s between wands. Miho enters Shingetsu (+2712)
+    between contacts. Require both payments, both ends and the live defense.
+    """
+    ci, at, opcode, basic = rows[i]
+    tick = simulation_tick(at)
+    caster = recent_declaration(rows, i, actor)
+    if (tick is None or opcode != OP_FIRE_PROJ or not caster or aral_actor(caster) != SAMUEL
+            or aral_actor(caster[HERO_RANKS_OFFSET:]) != 3
+            or any(struct.unpack_from(">3f", caster, HERO_CRYSTAL_OFFSET))
+            or not zero_padded(basic, 17) or not aral_actor(basic)):
+        return False
+    slot = caster[HERO_SLOT_OFFSET]
+    # Hidden opponents can be absent from a Fold checkpoint. Replay the
+    # flat shield and level changes since the last public declaration.
+    shield = 0.
+    for j in range(i-1, -1, -1):
+        _, _, op, b = rows[j]
+        if op == OP_HERO_SPAWN and aral_actor(b[8:]) == target:
+            if len(b) <= HERO_SLOT_OFFSET or aral_actor(b) != MIHO_TEMPLATE:
+                return False
+            base, flat, pct = struct.unpack_from(">3f", b, HERO_SHIELD_OFFSET)
+            if not (base > 0 and flat >= 0 and pct == 0):
+                return False
+            shield += base + flat
+            victim_slot = b[HERO_SLOT_OFFSET]
+            break
+        if aral_actor(b) == target:
+            if op == OP_LEVEL_UP and zero_padded(b, 8):
+                shield += MIHO_SHIELD_GROWTH * aral_actor(b[4:])
+            elif op == OP_MOD_ATTR and len(b) >= 14 and b[12] == 8:
+                if b[13] != 1:
+                    return False
+                shield += struct.unpack_from(">f", b, 8)[0]
+            elif op == OP_ACTOR_DEATH:
+                return False
+    else:
+        return False
+    if not (math.isfinite(shield) and shield > 0 and basic[14:17] == bytes([slot, slot, victim_slot])
+            and struct.unpack_from(">H", basic, 12)[0] == SAMUEL_BASIC):
+        return False
+    full = SAMUEL_A_RANK_THREE_DAMAGE * 100 / (100 + shield)
+    if not math.isclose(-damage, full * (1 - MIHO_B_DAMAGE_REDUCTION), abs_tol=.001):
+        return False
+    pulse = REPLAY_TICK_HZ // 10
+    previous = tick - REPLAY_TICK_HZ
+    casts, bolts, ends, hits, slides, guards, basics = [], [], defaultdict(list), [], [], [], []
+    victim_casts = []
+    left = i
+    while left and rows[left-1][0] == ci and at - rows[left-1][1] < 1.2:
+        left -= 1
+    for j in range(left, len(rows)):
+        chunk, when, op, b = rows[j]
+        if chunk != ci or when > followup:
+            break
+        step = simulation_tick(when)
+        if step is None:
+            return False
+        if op == OP_PLAY_PT_ABILITY and aral_actor(b) == actor:
+            casts.append((step, b))
+        elif op == OP_PLAY_PT_ABILITY and aral_actor(b) == target:
+            victim_casts.append((step, b))
+        elif op == OP_FIRE_DIR_PROJ and b[42:43] == bytes([slot]):
+            bolts.append((step, j, b))
+        elif op == OP_DETONATE_PROJ:
+            ends[b[:4]].append((step, j, b))
+        elif op == OP_AUTO_MOVE and aral_actor(b) == target:
+            slides.append((step, b))
+        elif slides and ((op in (OP_MOVE_TO, OP_SRV_MOVE) and b[:1] == bytes([victim_slot]))
+                         or (op in (OP_MOVE_CORR, OP_TELEPORT_TO, OP_STOP_ACTOR, OP_MOVE_AND_FACE)
+                             and aral_actor(b) == target)):
+            return False
+        elif op == OP_APPLY_BUFF_COMPACT and (g := aral_grant(b)) and g[0] == target and g[4] == BONUS_DEFENSE:
+            guards.append((step, g))
+        elif (guards and op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF, OP_MOD_BUFF_DURATION)
+              and b[:8] == struct.pack(">II", target, guards[0][1][3])):
+            return False
+        elif op in (OP_ACTOR_DEATH, OP_ACTOR_DEAD, OP_ACTOR_RESPAWN) and aral_actor(b) in (actor, target):
+            return False
+        elif op == OP_HEALTH_IMPACT and aral_actor(b[4:]) == actor:
+            if step in (previous, tick):
+                hits.append((step, j, b))
+            elif when == followup and aral_actor(b) == target:
+                basics.append(b)
+    if not all(len(group) == 1 for group in (casts, slides, guards, basics)):
+        return False
+    cast, play = casts[0]
+    dash, move = slides[0]
+    start, guard = guards[0]
+    if (cast != previous - pulse - 1 or not zero_padded(play, 17) or play[16] != 1
+            or dash != previous - 1 or not zero_padded(move, 20) or struct.unpack_from(">f", move, 4)[0] != 16.
+            or len(victim_casts) != 3
+            or any(s != expected or not zero_padded(b, 17) or b[4:16] != move[8:20] or b[16] != selector
+                   for (s, b), (expected, selector) in zip(victim_casts, ((dash-1, 0), (start-pulse, 1), (tick-pulse, 3))))
+            or not previous < start < tick < start + 3 * REPLAY_TICK_HZ // 2
+            or guard[1:3] != (target, 0x3e00) or not guard[3]
+            or not zero_padded(basics[0], ARAL_IMPACT.size) or basics[0][12:16] != bytes.fromhex("00050000")
+            or not struct.unpack_from(">f", basics[0], 8)[0] < 0
+            or [s for s, _, _ in bolts] != [previous-pulse, tick-pulse]
+            or [s for s, _, _ in hits] != [previous, tick] or hits[1][1] <= i):
+        return False
+    debit = [b for _, t, op, b in rows[left:bolts[0][1]]
+             if op == OP_MOD_COOLDOWN and aral_actor(b) == actor and simulation_tick(t) == previous-pulse]
+    if (len(debit) != 1 or not zero_padded(debit[0], 13)
+            or struct.unpack_from(">IIfB", debit[0]) != (actor, SAMUEL_A_COOLDOWN, 4., 1)):
+        return False
+    terminals = []
+    for (_, _, bolt), (step, index, hit), expected in zip(bolts, hits, (-full, damage)):
+        finish = ends[bolt[:4]]
+        if (bolt[:4] == basic[:4] or len(finish) != 1 or finish[0][0] != step or finish[0][1] <= index
+                or not zero_padded(hit, ARAL_IMPACT.size) or aral_actor(hit) != target
+                or hit[12:16] != struct.pack(">HBB", CRYSTAL_IMPACT_WORD, 1, 0)
+                or not math.isclose(struct.unpack_from(">f", hit, 8)[0], expected, abs_tol=.001)):
+            return False
+        terminals.append(finish[0][2])
+    return twin_bolt_contacts(bolts[0][2], bolts[1][2], terminals, struct.unpack_from(">f4xf", play, 4),
+                              struct.unpack_from(">f4xf", move, 8), slot, REPLAY_TICK_HZ)
 
 
 def kraken_gust_hit(rows, i, actor, target, damage, templates, landings, followup):
@@ -3843,6 +3974,7 @@ class AralEvidence:
         self.owner_sprints = {}
         self.sprint_intervals = defaultdict(set)
         self.lost_sight = {}
+        self.pending_fog = {}
 
     def masked_spawn(self, body):
         # An enemy outside the recording seat's sight carries the last
@@ -3859,7 +3991,7 @@ class AralEvidence:
         ci, t, op, b = records[i]
         if op == OP_ITEM_GRANT and zero_padded(b, 12):
             actor, template, instance = struct.unpack_from(">III", b)
-            if instance and template in (*VAMP_RATES, WAR_TREADS, JOURNEY_BOOTS):
+            if instance and template in (*VAMP_RATES, WAR_TREADS, JOURNEY_BOOTS, HALCYON_CHARGERS):
                 self.equipment[actor][instance] = template
         elif op == OP_CONSUME_ITEM and len(b) >= 8:
             actor, instance = struct.unpack_from(">II", b)
@@ -3875,21 +4007,36 @@ class AralEvidence:
             if self.checkpoint == (ci, t):
                 self.platform_seeks.update(self.pending_platform_seeks)
             self.checkpoint = None
+            self.pending_fog.clear()
         if op == OP_MATCH_SETTINGS:
+            previous_view = self.viewer, self.viewer_team
             self.viewer_team = None
             self.viewer = None
             self.hidden.clear()
-            self.lost_sight.clear()
+            self.pending_fog.clear()
             if len(b) >= MATCH_VIEWER.size and b[MATCH_VIEWER.size:] in (b"", b"\0"):
                 viewer, mode, team = MATCH_VIEWER.unpack_from(b)
                 if viewer and mode == ARAL_MODE and team in ARAL_PADS:
                     self.viewer = viewer
                     self.viewer_team = team
+                    # A seek header is not a sight gain. Carry a witnessed
+                    # loss only over adjacent chunks for the same seat and
+                    # only if the new declaration independently confirms fog.
+                    tick = simulation_tick(t)
+                    if (previous_view == (viewer, team) and i >= 7 and records[i-7][0] == ci-1
+                            and tick is not None and simulation_tick(records[i-7][1]) == tick-1
+                            and all(row[:3] == (ci, t, OP_PLAYER_INFO) for row in records[i-6:i])
+                            and i+1 < len(records) and records[i+1][:3] == (ci, t, OP_SCENE_SETTINGS)
+                            and records[i+1][3][:64] == ARAL_MODE):
+                        self.pending_fog.update(self.lost_sight)
+            self.lost_sight.clear()
         elif op == OP_HERO_SPAWN and len(b) in (746, 750):
             actor, side = struct.unpack_from(">II", b, 8)
             self.sides[actor] = side
             if self.checkpoint == (ci, t) and self.masked_spawn(b):
                 self.hidden.add(actor)
+                if actor in self.pending_fog:
+                    self.lost_sight[actor] = self.pending_fog.pop(actor)
             else:
                 self.hidden.discard(actor)
                 self.lost_sight.pop(actor, None)
@@ -4495,9 +4642,9 @@ class AralEvidence:
                     action = None
                     continue
                 grants[g[3]] = g
-                if g[0] == actor and g[4] in (WAR_TREADS_SPEED, JOURNEY_SPEED):
+                if g[0] == actor and g[4] in SPRINT_GRANTS:
                     history.append((*action, list(grants.values())))
-                    if g[4] == JOURNEY_SPEED:
+                    if g[4] != WAR_TREADS_SPEED:
                         action = None
                 elif (history and history[-1][:2] == action and g[4] == WAR_TREADS_SPEED
                       and g[2] == 0x4200):
@@ -4512,7 +4659,7 @@ class AralEvidence:
             (t, handle, group) for t, handle, group in history
             if not any(t <= when < t + struct.unpack(">e", struct.pack(">H", bits))[0]
                        for target, _, bits, instance, definition in group
-                       if definition in (WAR_TREADS_SPEED, JOURNEY_SPEED)
+                       if definition in SPRINT_GRANTS
                        for when in ended[target, instance])
         ]
         return history
@@ -4523,16 +4670,37 @@ class AralEvidence:
         if (code != OP_MOVE_CORR or simulation_tick(at) is None
                 or actor not in self.hidden or actor not in self.lost_sight or self.checkpoint
                 or not zero_padded(b, 12) or self.sides.get(actor) == self.viewer_team
-                or not {WAR_TREADS, JOURNEY_BOOTS}.intersection(self.equipment[actor].values())):
+                or not {WAR_TREADS, JOURNEY_BOOTS, HALCYON_CHARGERS}.intersection(self.equipment[actor].values())):
             return
         for start, handle, group in self.sprint_history(path, actor):
             if not self.lost_sight[actor] <= start < at:
                 continue
             item = self.equipment[actor].get(handle)
+            # ff8a37e1 #62051, #73938..39 and b98d3255 #3559, #29166..67:
+            # item 490 activates a three-second self grant. Only count the
+            # hidden part if the identical handle resumes at sight gain.
+            if (item == HALCYON_CHARGERS and len(group) == 1
+                    and group[0] == (actor, actor, 0x4200, group[0][3], CHARGERS_SPEED)
+                    and i + 2 < len(rows) and rows[i+1][:3] == (ci, at, OP_APPLY_BUFF_COMPACT)
+                    and rows[i+2][:3] == (ci, at, OP_MOD_VIS) and self.sight_anchor(rows, i)):
+                remaining = CHARGERS_SECONDS * REPLAY_TICK_HZ - (simulation_tick(at) - simulation_tick(start))
+                if remaining > 0:
+                    bits = int.from_bytes(struct.pack(">e", remaining / REPLAY_TICK_HZ), "big")
+                    if aral_grant(rows[i+1][3]) == (actor, actor, bits, group[0][3], CHARGERS_SPEED):
+                        self.sprint_intervals[actor].add((start, at, CHARGERS_SPEED))
             if (item == JOURNEY_BOOTS and len(group) == 1 and group[0][2] == 0x4000
                     and group[0][4] == JOURNEY_SPEED and start + 2 <= at
                     and self.sight_anchor(rows, i)):
                 self.sprint_intervals[actor].add((start, start + 2., JOURNEY_SPEED))
+            # ff8a37e1 #78343: War Treads also gives its owner 282.
+            # When only the owner was affected and it ran out in fog,
+            # require the same activation and both grants on all three seats.
+            if (item == WAR_TREADS and len(group) == 2 and start + WAR_TREADS_SECONDS <= at
+                    and group[0][:3] == (actor, actor, 0x4066) and group[0][4] == 61
+                    and group[1][:3] == (actor, actor, 0x4200) and group[1][4] == WAR_TREADS_SPEED
+                    and self.sight_anchor(rows, i)
+                    and self.team_witnessed_sprint(path, actor, start, handle, group)):
+                self.sprint_intervals[actor].add((start, start + WAR_TREADS_SECONDS, WAR_TREADS_SPEED))
             if (item != WAR_TREADS or len(group) < 3 or start + WAR_TREADS_SECONDS <= at
                     or group[0][:3] != (actor, actor, 0x4066) or group[0][4] != 61
                     or len({g[0] for g in group[1:]}) != len(group)-1
@@ -4569,6 +4737,32 @@ class AralEvidence:
             for recipient, *_ in group[1:]:
                 if self.sides.get(recipient) == self.sides[actor]:
                     self.sprint_intervals[recipient].add((start, at, WAR_TREADS_SPEED))
+
+    def team_witnessed_sprint(self, path, actor, start, handle, group):
+        team = self.sides[actor]
+        allies = [a for a, side in self.sides.items() if side == team and a != actor]
+        if len(allies) != 2:
+            return False
+        activation = struct.pack(">III8xH", actor, handle, 0xffffffff, 0x200)
+        for ally in allies:
+            data = self.owner_stream(path, ally)
+            if not data:
+                return False
+            viewer = None
+            sequence = []
+            for t, op, b in vgr_records(data):
+                if t > start:
+                    break
+                if op == OP_MATCH_SETTINGS and len(b) >= MATCH_VIEWER.size:
+                    viewer = MATCH_VIEWER.unpack_from(b)
+                if t == start:
+                    if op == OP_ITEM_ACTIVATED and aral_actor(b) == actor:
+                        sequence.append(b)
+                    elif op == OP_APPLY_BUFF_COMPACT and aral_actor(b[4:]) == actor:
+                        sequence.append(aral_grant(b))
+            if viewer != (ally, ARAL_MODE, team) or sequence != [activation, *group]:
+                return False
+        return True
 
     def recover_team_sprint(self, path, rows, i, actor, start, group):
         # 8454884c #94356..64 includes creeps. Some are dead by re-entry.
@@ -4685,11 +4879,15 @@ class AralEvidence:
         anchor, cx, cz, _ = positions[source]
         if not 0 < t - anchor <= 1. or (cx, cz) != (x, z):
             return False
+        return self.devour_pair(rows, i-1, source, target, tick)
+
+    def devour_pair(self, rows, play_index, source, target, tick):
+        ci, t, _, play = rows[play_index]
         # Kindred 847/848 are the paired eating/eaten timers. Require
         # the targeted Devour and both halves on the preceding tick.
         paired = False
         ended = set()
-        for j in range(i-2, -1, -1):
+        for j in range(play_index-1, -1, -1):
             chunk, at, op, body = rows[j]
             if (chunk, at, op) == (ci, t, OP_MOD_RES) and aral_actor(body) == source:
                 continue
@@ -4709,6 +4907,55 @@ class AralEvidence:
                         or (source, own[3]) in ended or (target, g[3]) in ended):
                     return False
                 paired = True
+        return False
+
+    def devour_stun_anchor(self, rows, i, heroes):
+        # Ability__Grumpjaw__C +5232. The first silence/stun can place
+        # a stationary victim at the carrier's previous 0403 destination.
+        ci, t, code, body = rows[i]
+        tick = simulation_tick(t)
+        if code != OP_MOVE_CORR or i < 3 or tick is None or not zero_padded(body, 12):
+            return False
+        target = aral_actor(body)
+        source = aral_actor(rows[i-1][3][4:])
+        if (source not in heroes or target not in heroes or self.templates.get(source) != GRUMPJAW_TEMPLATE
+                or self.sides.get(source) not in ARAL_PADS
+                or self.sides.get(target) != 3 - self.sides[source]):
+            return False
+        instances = set()
+        for j, definition in ((i-2, FieldContacts.SILENCE), (i-1, FieldContacts.STUN)):
+            g = aral_grant(rows[j][3])
+            if (rows[j][:3] != (ci, t, OP_APPLY_BUFF_COMPACT) or not g
+                    or g[:3] != (target, source, 0x2e66) or not g[3] or g[4] != definition):
+                return False
+            instances.add(g[3])
+        if len(instances) != 2:
+            return False
+        play = None
+        for j in range(i-3, -1, -1):
+            chunk, when, op, b = rows[j]
+            step = simulation_tick(when)
+            if chunk != ci or step is None or not 0 <= tick - step <= REPLAY_TICK_HZ + 1:
+                return False
+            if op in (OP_MOVE_TO, OP_SRV_MOVE) and b and b[0] in (heroes[source]["slot"], heroes[target]["slot"]):
+                return False
+            if op in (OP_ACTOR_DEATH, OP_ACTOR_DEAD, OP_ACTOR_RESPAWN) and aral_actor(b) in (source, target):
+                return False
+            if when == t and op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF, OP_MOD_BUFF_DURATION) and aral_actor(b) in (source, target):
+                return False
+            if aral_actor(b) != source:
+                continue
+            if op == OP_PLAY_TGT_ABILITY and when == t:
+                if play is not None or not zero_padded(b, 9) or b[4:9] != struct.pack(">IB", target, 2):
+                    return False
+                play = j
+            if op in (OP_MOVE_CORR, OP_STOP_ACTOR, OP_TELEPORT_TO, OP_MOVE_AND_FACE):
+                return False
+            if op == OP_AUTO_MOVE:
+                return (play is not None and step < tick - 1 and zero_padded(b, 20)
+                        and struct.unpack_from(">f", b, 4)[0] == 16.
+                        and all(map(math.isfinite, struct.unpack_from(">3f", b, 8)))
+                        and b[8:12] + b[16:20] == body[4:12] and self.devour_pair(rows, play, source, target, tick))
         return False
 
     def sight_anchor(self, records, i):
@@ -7083,7 +7330,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                             "walk_budget": round(walk_budget, 2),
                         })
                 update_known_pos(a, t, x, z, "042E")
-                auth_pts[a].append((t, x, z, "042E reveal" if reveal else "042E", eff_ms(a)))
+                carried_fix = aral.enabled and aral.devour_stun_anchor(records, record_index, hero_meta)
+                origin = "042E carried" if carried_fix else "042E reveal" if reveal else "042E"
+                auth_pts[a].append((t, x, z, origin, eff_ms(a)))
             else:
                 corr_nonhero += 1
                 key = (ci, round(t, 4), a)
@@ -7396,7 +7645,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             t1, x1, z1, op1, ms1 = pts[i + 1]
             # The pad is public registration data. The first visible fix
             # starts the next ordinary walk at its actual coordinates.
-            if op1 in ("042E reveal", "03FB carried"):
+            if op1 in ("042E reveal", "03FB carried", "042E carried"):
                 continue
             seg_ms = max(ms0, ms1)
             dt = t1 - t0
@@ -7411,7 +7660,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             if any(b0 - 0.2 <= t1 and b1 + 0.2 >= t0 for b0, b1 in local_spd_list):
                 continue
             walk_t0 = t0
-            if op0 in ("03FB", "03FB carried", "042E", "042E reveal"):
+            if op0 in ("03FB", "03FB carried", "042E", "042E reveal", "042E carried"):
                 first_move, command = next(((mt, action) for mt, action, *_ in mv_list
                                             if t0 <= mt <= t1), (None, None))
                 if first_move is not None and first_move > t0:
@@ -7994,7 +8243,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             continue
         # A single non-empowered Samuel bolt cannot account for a second
         # crystal payment on the same victim.
-        single_bolt = (source_kind == "manifest:5v5_bots_solo"
+        single_bolt = ((source_kind == "manifest:5v5_bots_solo" or fold)
                        and entity_tpl[sh] == SAMUEL and cur_opd == SAMUEL_BASIC)
         if len(bonuses) >= 2 and not (single_bolt or ((aral.enabled or fold) and hero_meta[sh]["template"] == KARAS)):
             continue
@@ -8024,7 +8273,10 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         if (not has_intervening_fire and not piercing.confirms(sh, tg, tp, *bonuses[0])
                 and not (len(bonuses) == 1 and landings.confirms(sh, tg, tp, cur_opd, bonuses[0][1]))):
             if len(bonuses) == 1 and bonuses[0][1] == 1:
-                if (single_bolt and tg in hero_set
+                if (single_bolt and fold and entity_tpl.get(tg) == MIHO_TEMPLATE
+                        and fold_second_bolt(records, fire_index, sh, tg, bonuses[0][0], tf_first)):
+                    continue
+                if (single_bolt and not fold and tg in hero_set
                         and samuel_first_bolt(records, fire_index, sh, tg, hero_meta[sh]["slot"],
                                               bonuses[0][0], entity_tpl[tg],
                                               landings.positions.get((tg, simulation_tick(tp))))):
