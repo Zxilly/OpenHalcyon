@@ -894,3 +894,9 @@ mod rank_transitions;
 
 #[path = "witnessed_motion.rs"]
 mod witnessed_motion;
+
+#[path = "ranked_effects.rs"]
+mod ranked_effects;
+
+#[path = "aral_boundaries.rs"]
+mod aral_boundaries;
