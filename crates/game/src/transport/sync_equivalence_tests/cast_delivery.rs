@@ -876,3 +876,15 @@ mod standalone_chunks;
 
 #[path = "native_motion.rs"]
 mod native_motion;
+
+#[path = "rank_windows.rs"]
+mod rank_windows;
+
+#[path = "rise_contacts.rs"]
+mod rise_contacts;
+
+#[path = "scene_changes.rs"]
+mod scene_changes;
+
+#[path = "masked_timers.rs"]
+mod masked_timers;

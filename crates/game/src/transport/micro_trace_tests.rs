@@ -1243,10 +1243,15 @@ pub(super) struct Observer {
 
 impl Observer {
     fn join(client: &Client, observer: usize) -> Self {
+        Self::join_with_opening(client, observer).0
+    }
+
+    pub(super) fn join_with_opening(client: &Client, observer: usize) -> (Self, Vec<Message>) {
         let mut room = client.room.lock().unwrap();
         let (tx, rx) = mpsc::channel(DELIVERY_DEPTH);
         let player = room.players[observer];
-        let (seat, channel, _, _) = room.attach(player, tx, watch::channel(false).0).unwrap();
+        let (seat, channel, _, mut opening) =
+            room.attach(player, tx, watch::channel(false).0).unwrap();
         assert_eq!((seat, channel), (observer, 0));
         let actor = wire_id(room.world.entities[observer].id).into();
         for frame in [
@@ -1254,7 +1259,7 @@ impl Observer {
             ConfirmSceneOwnerBody { actor, flag: 1 }.encode_padded(),
             Message::known(Opcode::SceneReadyConfirm, [0; 6]),
         ] {
-            room.receive(seat, channel, frame).unwrap();
+            opening.extend(room.receive(seat, channel, frame).unwrap());
         }
         room.seats[seat].world_actor_written = true;
         if room.world.tick == 0 && room.legacy_aral() {
@@ -1262,11 +1267,14 @@ impl Observer {
             room.scene_views[seat].accept_guard_links(&opening);
         }
         room.world_connected(seat, channel);
-        Self {
-            seat,
-            rx,
-            wire_instances: false,
-        }
+        (
+            Self {
+                seat,
+                rx,
+                wire_instances: false,
+            },
+            opening,
+        )
     }
 
     pub(super) fn join_wire(client: &Client, seat: usize) -> Self {
