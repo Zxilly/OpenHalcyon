@@ -10349,3 +10349,223 @@ fn check_grumpjaw_swallow(mut world: World, index: usize) {
             ..
         }) if *actor == victim && destination.dist(belly) < 0.5)));
 }
+
+mod hydrated_casts {
+    use super::super::{CATHERINE, GRACE, GRUMPJAW, IDRIS, JOULE, KENSEI, PHINN, REZA, YATES};
+    use super::*;
+    use crate::heroes::engine::BuffStatKind;
+    use AbilitySlot::{A, B, C};
+
+    // Change only rank two in the loaded data. All other ranks must
+    // still match the independent abilities.json row.
+    fn release(
+        hero: &HeroKitSpec,
+        slot: AbilitySlot,
+        vars: &[(&str, f32, f32)],
+    ) -> (World, usize, usize) {
+        let ab = match slot {
+            A => &hero.a,
+            B => &hero.b,
+            C => &hero.c,
+        };
+        let mut book = HeroKitBook::load(GameData::builtin()).unwrap().unwrap();
+        let loaded = book
+            .heroes
+            .get_mut(hero.hero_id)
+            .unwrap()
+            .abilities
+            .get_mut(ab.ability_id)
+            .unwrap();
+        for &(name, native, replacement) in vars {
+            let row = loaded.vars.get_mut(name).unwrap();
+            assert_eq!(
+                row.ranks,
+                vec![native; usize::from(loaded.max_rank)],
+                "{name}"
+            );
+            row.ranks[1] = replacement;
+        }
+        let (mut w, _, ally, enemy) = prepare_hero_matchup(hero, 117);
+        std::sync::Arc::make_mut(&mut w.abilities).hero_kits = Some(book);
+        w.entities.set_ability_ranks(0, [2; 3]);
+        let target = match ab.targeting {
+            CastTargeting::TargetAllyOrSelf => CastTarget::Entity(ally),
+            CastTargeting::TargetEnemy => CastTarget::Entity(enemy),
+            CastTargeting::InstantSelf => CastTarget::SelfCast,
+            _ => CastTarget::Point(w.entities.position(0)),
+        };
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        assert!(ab.custom_exec.unwrap()(&mut ctx, slot, 2, target).unwrap());
+        let friend = w.entities.gameplay_index(ally).unwrap();
+        let victim = w.entities.gameplay_index(enemy).unwrap();
+        (w, friend, victim)
+    }
+
+    #[test]
+    fn shroudstep_barrier_and_attack_have_distinct_loaded_deadlines() {
+        let (w, ..) = release(
+            &IDRIS,
+            A,
+            &[
+                ("Barrier Duration", 2., 1.),
+                ("Empowered Available Duration", 4., 5.),
+            ],
+        );
+        assert_eq!(w.entities.status(0).barrier_until, w.tick + crate::TICK_HZ);
+        assert_eq!(
+            w.entities.hero_kit(0).unwrap().empowered_until,
+            w.tick + 5 * crate::TICK_HZ
+        );
+    }
+
+    #[test]
+    fn reza_hidden_time_does_not_change_the_fortification_window() {
+        let (w, ..) = release(&REZA, C, &[("TELEPORT_HIDDEN_TIME", 0.6, 0.25)]);
+        let kit = w.entities.hero_kit(0).unwrap();
+        assert_eq!(kit.untargetable_until, w.tick + crate::TICK_HZ / 4);
+        assert_eq!(kit.fortified_until, w.tick + 6 * crate::TICK_HZ);
+    }
+
+    #[test]
+    fn merciless_pursuit_uses_loaded_attack_reach() {
+        let (w, ..) = release(&CATHERINE, A, &[("BonusBasicAttackRange", 1., 2.5)]);
+        assert_eq!(w.kit_bonus_stats(0).attack_range, 2.5);
+    }
+
+    #[test]
+    fn benediction_uses_loaded_durations_and_crystal_scaling() {
+        let (w, ally, _) = release(
+            &GRACE,
+            A,
+            &[
+                ("SELF_DURATION", 3., 4.),
+                ("ALLY_DURATION", 2., 1.),
+                ("ACTIVE_DR", 0.4, 0.25),
+            ],
+        );
+        let buff = |i| {
+            w.entities
+                .hero_kit(i)
+                .unwrap()
+                .buffs
+                .iter()
+                .find(|b| b.stat == BuffStatKind::DamageReduction)
+                .unwrap()
+        };
+        assert_eq!(buff(0).until, w.tick + 4 * crate::TICK_HZ);
+        assert_eq!(buff(0).amount, 0.25);
+        assert_eq!(
+            w.kit_bonus_stats(0).damage_reduction,
+            0.25 + (0.08 + 150. * 0.0005)
+        );
+        assert_eq!(
+            buff(ally).until,
+            w.tick + crate::heroes::engine::seconds_to_ticks(1. + 150. * 0.006)
+        );
+    }
+
+    #[test]
+    fn intervention_applies_the_loaded_channel_window_to_both_recipients() {
+        let (w, ally, _) = release(&GRACE, C, &[("CHANNEL_DURATION", 1.8, 1.25)]);
+        for i in [0, ally] {
+            assert!(
+                w.entities
+                    .hero_kit(i)
+                    .unwrap()
+                    .buffs
+                    .iter()
+                    .any(|b| b.stat == BuffStatKind::DamageReduction && b.until == w.tick + 25)
+            );
+        }
+    }
+
+    #[test]
+    fn polite_company_adds_the_loaded_health_and_defense_shares() {
+        let (w, ..) = release(
+            &PHINN,
+            B,
+            &[
+                ("MaxHealthScaling", 0.05, 0.1),
+                ("DefenseFinnStatScaling", 0.18, 0.25),
+            ],
+        );
+        let stats = &w.entities[0].stats;
+        let expected = 125. + w.entities.max_hp(0) * 0.1 + (stats.armor + stats.shield) * 0.25;
+        assert_eq!(w.entities.shield_state(0).fortified_health, expected);
+    }
+
+    #[test]
+    fn yates_landing_barrier_and_slow_have_independent_loaded_timers() {
+        let (w, ally, enemy) = release(
+            &YATES,
+            C,
+            &[("BARRIER_DURATION", 3., 2.), ("SLOW_DURATION", 3., 1.)],
+        );
+        for i in [0, ally] {
+            assert_eq!(
+                w.entities.status(i).barrier_until,
+                w.tick + 2 * crate::TICK_HZ
+            );
+            assert_eq!(
+                w.entities.hero_kit(i).unwrap().marks[&marks::YATES_LANDING_BARRIER].until,
+                w.tick + 2 * crate::TICK_HZ
+            );
+        }
+        assert_eq!(
+            w.entities.status(enemy).generic_slow_until(),
+            w.tick + crate::TICK_HZ
+        );
+    }
+
+    #[test]
+    fn grumpy_swipe_checks_the_loaded_radius_before_applying_slow() {
+        for (radius, hit) in [(2., false), (3., true)] {
+            let (w, _, enemy) = release(
+                &GRUMPJAW,
+                A,
+                &[
+                    ("Damage Radius", 3.5, radius),
+                    ("Victim Slow Amount", 0.65, 0.25),
+                ],
+            );
+            assert_eq!(w.entities.hp(enemy) < 4000., hit);
+            if hit {
+                assert_eq!(w.entities.status(enemy).active_slow_factor(w.tick), 0.75);
+            }
+        }
+    }
+
+    #[test]
+    fn rocket_leap_uses_loaded_inner_and_outer_rings() {
+        let damage = |inner, outer| {
+            let (w, _, enemy) = release(
+                &JOULE,
+                A,
+                &[
+                    ("Pop Up Range", 2.3, inner),
+                    ("KNOCK_AWAY_RANGE", 3.9, outer),
+                    ("KNOCK_AWAY_DAMAGE", 0.5, 0.25),
+                ],
+            );
+            4000. - w.entities.hp(enemy)
+        };
+        assert_eq!(damage(1., 2.), 0.);
+        let full = damage(3., 4.);
+        assert!(full > 0.);
+        assert!((damage(2., 4.) - full * 0.25).abs() < 0.001);
+    }
+
+    #[test]
+    fn kensho_duration_scales_both_capacity_and_expiry() {
+        let (w, ..) = release(&KENSEI, B, &[("FORT_HEALTH_GEN_DURATION", 4., 2.)]);
+        assert_eq!(
+            w.entities.hero_kit(0).unwrap().fortified_until,
+            w.tick + 2 * crate::TICK_HZ
+        );
+        assert_eq!(
+            w.entities.shield_state(0).fortified_health,
+            (50. + w.entities[0].weapon_power() * 0.5) * 2.
+        );
+    }
+}

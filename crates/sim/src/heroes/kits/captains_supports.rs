@@ -413,18 +413,19 @@ fn catherine_a_cast(
 ) -> Result<bool, &'static str> {
     ctx.reset_attack_cd();
     let d_mult = ctx.talent_dmg_mult(slot);
-    let (ms, dur, win, stun, dmg) = {
+    let (ms, dur, win, reach, stun, dmg) = {
         let v = ctx.vars("Ability__Catherine__A", rank);
         (
             v.var("SpeedBoostStrength", [2.75; 5]),
             v.var("SpeedBoostDuration", [1.5, 1.5, 1.5, 1.5, 2.0]),
             v.var("StunWindow", [1.5, 1.5, 1.5, 1.5, 2.0]),
+            v.var("BonusBasicAttackRange", [1.; 5]),
             v.var("StunDuration", [0.7, 0.7, 0.7, 0.7, 0.8]),
             v.dmg_cp(0, [35.0, 60.0, 85.0, 110.0, 135.0], 1.0) * d_mult,
         )
     };
     ctx.add_action_speed_boost(ctx.caster, ms, dur);
-    ctx.add_buff(ctx.caster, BuffStatKind::AttackRange, 1.0, win);
+    ctx.add_buff(ctx.caster, BuffStatKind::AttackRange, reach, win);
     ctx.empower_next_attacks(1, dmg, true, stun, 0.0, 0.0, 0.0, win);
     Ok(true)
 }
@@ -1042,12 +1043,24 @@ fn grace_a_cast(
         ) * ctx.talent_dmg_mult(slot);
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
     }
-    let dr = (0.4 * ctx.talent_mod("DAMAGE_REDUCTION_MODIFIER").unwrap_or(1.0)).clamp(0.0, 0.9);
-    ctx.add_buff(ctx.caster, BuffStatKind::DamageReduction, dr, 3.0);
-    ctx.add_mark(ctx.caster, marks::GRACE_HOLY_SHIELD, 1, 1, 3.0);
-    for aj in ctx.allies_in_radius(ctx.caster_pos(), 12.0, false, true) {
-        ctx.add_buff(aj, BuffStatKind::DamageReduction, dr * 0.65, 2.0);
-        ctx.add_mark(aj, marks::GRACE_HOLY_SHIELD, 1, 1, 2.0);
+    let v = ctx.vars("Ability__Grace__A", rank);
+    let self_duration = v.var("SELF_DURATION", [3.; 5]);
+    let ally_duration = v.var_cp("ALLY_DURATION", [2.; 5], 0.006);
+    let radius = v.var("NEARBY_ALLY_RADIUS", [12.; 5]);
+    // PASSIVE_DR already contributes the capped crystal scaling while the guard is up.
+    let active_base = ctx.eval_with_inputs(
+        "Ability__Grace__A",
+        rank,
+        ValueSpec::var("ACTIVE_DR", [0.4; 5]),
+        Default::default(),
+    );
+    let dr =
+        (active_base * ctx.talent_mod("DAMAGE_REDUCTION_MODIFIER").unwrap_or(1.0)).clamp(0.0, 0.9);
+    ctx.add_buff(ctx.caster, BuffStatKind::DamageReduction, dr, self_duration);
+    ctx.add_mark(ctx.caster, marks::GRACE_HOLY_SHIELD, 1, 1, self_duration);
+    for aj in ctx.allies_in_radius(ctx.caster_pos(), radius, false, true) {
+        ctx.add_buff(aj, BuffStatKind::DamageReduction, dr * 0.65, ally_duration);
+        ctx.add_mark(aj, marks::GRACE_HOLY_SHIELD, 1, 1, ally_duration);
     }
     Ok(true)
 }
@@ -1073,10 +1086,11 @@ fn grace_c_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    let duration = ctx.var3("Ability__Grace__C", rank, "CHANNEL_DURATION", [1.8; 3]);
     let ally = ctx.resolve_target_idx(target).unwrap_or(ctx.caster);
-    ctx.add_buff(ctx.caster, BuffStatKind::DamageReduction, 0.4, 1.8);
-    ctx.add_buff(ally, BuffStatKind::DamageReduction, 0.4, 1.8);
-    ctx.add_mark(ally, marks::GRACE_HOLY_SHIELD, 1, 1, 1.8);
+    ctx.add_buff(ctx.caster, BuffStatKind::DamageReduction, 0.4, duration);
+    ctx.add_buff(ally, BuffStatKind::DamageReduction, 0.4, duration);
+    ctx.add_mark(ally, marks::GRACE_HOLY_SHIELD, 1, 1, duration);
     let heal = ctx.var3_cp(
         "Ability__Grace__C",
         rank,
@@ -1913,21 +1927,19 @@ fn phinn_b_cast(
     let origin = ctx.caster_pos();
     let d_mult = ctx.talent_dmg_mult(slot);
     let b_mult = ctx.talent_barrier_mult(slot);
+    let v = ctx.vars("Ability__Phinn__B", rank);
     let e = &ctx.room.entities[ctx.caster];
-    let hp_scale = ctx.room.entities.max_hp(ctx.caster) * 0.05;
-    let res_scale = (e.stats.armor + e.stats.shield) * 0.18;
-    let (rad, dmg, fort, dur) = {
-        let v = ctx.vars("Ability__Phinn__B", rank);
-        (
-            v.var("Range", [8.0; 5]),
-            v.dmg_cp(0, [75.0, 125.0, 175.0, 225.0, 275.0], 1.2) * d_mult,
-            (v.var("Fortified Health Base", [100.0, 125.0, 150.0, 175.0, 225.0])
-                + hp_scale
-                + res_scale)
-                * b_mult,
-            v.var("Duration", [2.0, 2.0, 2.0, 2.0, 3.0]),
-        )
-    };
+    let hp_scale = ctx.room.entities.max_hp(ctx.caster) * v.var("MaxHealthScaling", [0.05; 5]);
+    let res_scale = (e.stats.armor + e.stats.shield) * v.var("DefenseFinnStatScaling", [0.18; 5]);
+    let (rad, dmg, fort, dur) = (
+        v.var("Range", [8.0; 5]),
+        v.dmg_cp(0, [75.0, 125.0, 175.0, 225.0, 275.0], 1.2) * d_mult,
+        (v.var("Fortified Health Base", [100.0, 125.0, 150.0, 175.0, 225.0])
+            + hp_scale
+            + res_scale)
+            * b_mult,
+        v.var("Duration", [2.0, 2.0, 2.0, 2.0, 3.0]),
+    );
     for j in ctx.enemies_in_radius(origin, rad, false) {
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
         ctx.pull_toward(j, origin, 3.0);
@@ -2445,17 +2457,20 @@ fn yates_c_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    let v = ctx.vars("Ability__Yates__C", rank);
+    let reach = v.var3("RANGE", [180.; 3]);
+    let duration = v.var3("BARRIER_DURATION", [3.; 3]);
+    let slow_duration = v.var3("SLOW_DURATION", [3.; 3]);
     let target_ally = ctx
         .resolve_target_idx(target)
         .filter(|&idx| ctx.room.entities[idx].team == ctx.caster_team());
     let dest = target_ally
         .map(|idx| ctx.room.entities.position(idx))
-        .unwrap_or_else(|| ctx.resolve_target_pos(target, 180.0));
+        .unwrap_or_else(|| ctx.resolve_target_pos(target, reach));
     let d_mult = ctx.talent_dmg_mult(slot);
     let b_mult = ctx.talent_barrier_mult(slot);
     let max_hp = ctx.room.entities.max_hp(ctx.caster);
     let (dmg, rad, slow, bar) = {
-        let v = ctx.vars("Ability__Yates__C", rank);
         let bbase = v.var_cp(
             "BARRIER_STRENGTH",
             [250.0, 375.0, 500.0, 500.0, 500.0],
@@ -2469,16 +2484,16 @@ fn yates_c_cast(
             (bbase + max_hp * b_ratio) * b_mult,
         )
     };
-    ctx.grant_barrier(ctx.caster, bar, 3.0, None);
-    ctx.add_mark(ctx.caster, marks::YATES_LANDING_BARRIER, 1, 1, 3.0);
+    ctx.grant_barrier(ctx.caster, bar, duration, None);
+    ctx.add_mark(ctx.caster, marks::YATES_LANDING_BARRIER, 1, 1, duration);
     if let Some(ally_idx) = target_ally {
-        ctx.grant_barrier(ally_idx, bar, 3.0, None);
-        ctx.add_mark(ally_idx, marks::YATES_LANDING_BARRIER, 1, 1, 3.0);
+        ctx.grant_barrier(ally_idx, bar, duration, None);
+        ctx.add_mark(ally_idx, marks::YATES_LANDING_BARRIER, 1, 1, duration);
     }
     for a in ctx.allies_in_radius(dest, rad, true, false) {
-        ctx.grant_barrier(a, bar, 3.0, None);
+        ctx.grant_barrier(a, bar, duration, None);
         if ctx.room.entities[a].kind == Kind::Hero {
-            ctx.add_mark(a, marks::YATES_LANDING_BARRIER, 1, 1, 3.0);
+            ctx.add_mark(a, marks::YATES_LANDING_BARRIER, 1, 1, duration);
         }
     }
     ctx.move_self_forced(dest, crate::ForcedMoveKind::Bounce, 30.0, 5.0);
@@ -2488,7 +2503,7 @@ fn yates_c_cast(
             ctx.apply_stun(j, 0.8);
             ctx.knockback(j, dest, 3.0, 0.0);
         }
-        ctx.apply_slow(j, slow, 3.0);
+        ctx.apply_slow(j, slow, slow_duration);
     }
     Ok(true)
 }

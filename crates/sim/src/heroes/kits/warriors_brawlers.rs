@@ -877,11 +877,12 @@ fn grumpjaw_a_cast(
 ) -> Result<bool, &'static str> {
     let stacks = ctx.mark_stacks(ctx.caster, marks::LIVING_ARMOR);
     let start = ctx.caster_pos();
-    let goal = ctx.resolve_target_pos(target, 8.0);
+    let reach = ctx.var("Ability__Grumpjaw__A", rank, "Range", [8.; 5]);
+    let goal = ctx.resolve_target_pos(target, reach);
     ctx.move_self(goal);
     let end = ctx.caster_pos();
     let d_mult = ctx.talent_dmg_mult(slot);
-    let (dmg, slow_dur) = {
+    let (dmg, slow_dur, slow, radius) = {
         let v = ctx.vars("Ability__Grumpjaw__A", rank);
         let base = v.var_cp("Damage", [75.0, 110.0, 145.0, 180.0, 250.0], 0.75);
         let per = v.var_cp(
@@ -892,12 +893,14 @@ fn grumpjaw_a_cast(
         (
             (base + per * f32::from(stacks)) * d_mult,
             v.var("Victim Slow Duration", [1.0, 1.3, 1.6, 1.9, 2.5]),
+            v.var("Victim Slow Amount", [0.65; 5]),
+            v.var("Damage Radius", [3.5; 5]),
         )
     };
-    let hits = ctx.enemies_in_radius(end, 3.5, false);
+    let hits = ctx.enemies_in_radius(end, radius, false);
     for &j in &hits {
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
-        ctx.apply_slow(j, 0.65, slow_dur);
+        ctx.apply_slow(j, slow, slow_dur);
     }
     if ctx.talent_special() == TalentSpecial::GrumpjawGrumpyPathDamage {
         let ratio = ctx.talent_mod("SWIPE_TO_CHARGE_DAMAGE").unwrap_or(0.9);
@@ -917,7 +920,7 @@ fn grumpjaw_a_cast(
             .collect();
         for pj in path_hits {
             ctx.deal_damage(pj, path_dmg, DamageSchool::Crystal, 0.0, false);
-            ctx.apply_slow(pj, 0.65, slow_dur);
+            ctx.apply_slow(pj, slow, slow_dur);
         }
     }
     Ok(true)
@@ -1165,28 +1168,31 @@ fn joule_a_cast(
     let goal = ctx.resolve_target_pos(target, 10.0);
     ctx.move_self_forced(goal, crate::ForcedMoveKind::Bounce, 18.0, 3.0);
     let d_mult = ctx.talent_dmg_mult(slot);
-    let (dmg, stun, slow) = {
+    let (dmg, stun, slow, outer, inner, knock_damage) = {
         let v = ctx.vars("Ability__Joule__A", rank);
         (
             v.dmg_cp(0, [150.0, 200.0, 250.0, 300.0, 350.0], 1.0) * d_mult,
             v.var("Stun Duration", [0.7, 0.8, 0.9, 1.0, 1.5]),
             v.var("SLOW_STRENGTH", [0.3, 0.35, 0.4, 0.45, 0.6]),
+            v.var("KNOCK_AWAY_RANGE", [3.9; 5]),
+            v.var("Pop Up Range", [2.3; 5]),
+            v.var("KNOCK_AWAY_DAMAGE", [0.5; 5]),
         )
     };
     let no_stun = ctx.talent_special() == TalentSpecial::JouleLeapResetNoStun;
     let mut hit_hero = false;
-    for j in ctx.enemies_in_radius(goal, 3.9, false) {
+    for j in ctx.enemies_in_radius(goal, outer, false) {
         let d = ctx.room.entities.position(j).dist(goal);
         if ctx.room.entities[j].kind == Kind::Hero {
             hit_hero = true;
         }
-        if d <= 2.3 {
+        if d <= inner {
             ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
             if !no_stun {
                 ctx.apply_stun(j, stun);
             }
         } else {
-            ctx.deal_damage(j, dmg * 0.5, DamageSchool::Crystal, 0.0, false);
+            ctx.deal_damage(j, dmg * knock_damage, DamageSchool::Crystal, 0.0, false);
             ctx.apply_slow(j, slow, 1.5);
             ctx.knockback(j, goal, 3.0, 0.0);
         }
@@ -1315,17 +1321,18 @@ fn kensei_b_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let aim = ctx.resolve_target_pos(target, 3.5);
+    let v = ctx.vars("Ability__Kensei__B", rank);
+    let duration = v.var("FORT_HEALTH_GEN_DURATION", [4.; 5]);
+    let aim = ctx.resolve_target_pos(target, v.var("RANGE", [3.5; 5]));
     let d_mult = ctx.talent_dmg_mult(slot);
     let (dmg, fort, decay_spd, decay_dur) = {
-        let v = ctx.vars("Ability__Kensei__B", rank);
         (
             v.dmg_wp(0, [20.0, 35.0, 50.0, 65.0, 110.0], 1.0) * d_mult,
             v.var_wp(
                 "FORT_HEALTH_PER_SECOND",
                 [30.0, 50.0, 70.0, 90.0, 110.0],
                 0.5,
-            ) * 4.0,
+            ) * duration,
             v.var("DECAYING_SPEED_AFTER_CAST", [1.0; 5]),
             v.var("DECAYING_SPEED_DURATION", [2.5; 5]),
         )
@@ -1333,7 +1340,7 @@ fn kensei_b_cast(
     for j in ctx.enemies_in_radius(aim, 2.5, false) {
         ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, false);
     }
-    ctx.grant_fortified(ctx.caster, fort, 4.0);
+    ctx.grant_fortified(ctx.caster, fort, duration);
     ctx.add_decaying_buff(
         ctx.caster,
         BuffStatKind::MoveSpeedFlat,

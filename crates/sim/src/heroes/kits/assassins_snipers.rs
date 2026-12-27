@@ -833,16 +833,21 @@ fn idris_a_cast(
     let last_dmg = ctx.kit().map_or(0, |k| k.last_damaged_tick);
     let lockout = ctx.room.idris_barrier_lockout_ticks(ctx.caster);
     if last_dmg == 0 || ctx.tick >= last_dmg + lockout {
-        let bar = ctx.vars("Ability__Idris__A", rank).var_wp(
-            "Barrier Strength",
-            [90.0, 130.0, 170.0, 210.0, 250.0],
-            1.2,
-        ) * ctx.talent_barrier_mult(AbilitySlot::A);
-        ctx.grant_barrier(ctx.caster, bar, 2.0, None);
+        let v = ctx.vars("Ability__Idris__A", rank);
+        let bar = v.var_wp("Barrier Strength", [90.0, 130.0, 170.0, 210.0, 250.0], 1.2)
+            * ctx.talent_barrier_mult(AbilitySlot::A);
+        let duration = v.var("Barrier Duration", [2.; 5]);
+        ctx.grant_barrier(ctx.caster, bar, duration, None);
     }
     let emp_amp = if rank >= 5 { 0.5 } else { 0.3 };
     let bonus_wp = ctx.room.entities[ctx.caster].weapon_power() * emp_amp;
-    ctx.empower_next_attacks(1, bonus_wp, false, 0.0, 0.0, 0.0, 0.0, 4.0);
+    let window = ctx.var(
+        "Ability__Idris__A",
+        rank,
+        "Empowered Available Duration",
+        [4.; 5],
+    );
+    ctx.empower_next_attacks(1, bonus_wp, false, 0.0, 0.0, 0.0, 0.0, window);
     Ok(true)
 }
 
@@ -1875,7 +1880,8 @@ fn reza_c_cast(
 ) -> Result<bool, &'static str> {
     let dest = ctx.resolve_target_pos(target, 7.5);
     ctx.cleanse_cc(ctx.caster);
-    ctx.set_untargetable(ctx.caster, 0.6);
+    let hidden = ctx.var3("Ability__Reza__C", rank, "TELEPORT_HIDDEN_TIME", [0.6; 3]);
+    ctx.set_untargetable(ctx.caster, hidden);
     ctx.move_self(dest);
     let v = ctx.vars("Ability__Reza__C", rank);
     let rad = v.var3("RADIUS", [5.0; 3]);
