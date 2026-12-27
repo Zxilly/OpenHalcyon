@@ -765,12 +765,52 @@ class SkaarfBurns:
             elif op == OP_APPLY_BUFF_COMPACT and (g := aral_grant(b)):
                 if g[:3] == (target, actor, 0x3666) and g[4] in (cls.OIL_SLOW, cls.GOOP_SLOW):
                     slows.append((j, step, g[3], g[4]))
-        if len(pools) != 1 or len(hits) != 4 or len(slows) != 2:
+        if len(pools) != 1 or len(hits) not in (4, 5) or len(slows) != 2:
             return False
         spawn, pool, point = pools[0]
-        burn, blast, pulse, weapon = hits
+        if len(hits) == 5:
+            # A fresh Spitfire can establish the burn before the oil
+            # lands. Its first half-second payment then follows ignition.
+            # Ability__Skaarf__A +1888 and +2096, B +3000/+3064.
+            spit, blast, burn, pulse, weapon = hits
+            if (spit[1] != tick-7 or spit[3:] != (CRYSTAL_IMPACT_WORD, 1, 0)
+                    or not spit[0] + 2 < spawn < i or burn[1] != spit[1] + REPLAY_TICK_HZ//2
+                    or burn[0] <= blast[0] or burn[0] >= pulse[0]
+                    or aral_actor(caster) != cls.TEMPLATE or aral_actor(caster[HERO_RANKS_OFFSET:]) != 5
+                    or basic[14:16] != bytes([caster[HERO_SLOT_OFFSET]]) * 2):
+                return False
+            mark, meter, terminal = rows[spit[0]+1:spit[0]+4]
+            g = aral_grant(mark[3])
+            if (mark[:3] != (*rows[spit[0]][:2], OP_APPLY_BUFF_COMPACT)
+                    or not g or g[:3] != (target, actor, 0x4400) or not g[3] or g[4] != cls.FAN_THE_FLAMES
+                    or meter[:3] != (*mark[:2], OP_MOD_RES) or not zero_padded(meter[3], 11)
+                    or aral_actor(meter[3]) in (target, actor) or meter[3][4:11] != struct.pack(">fBBB", 100., 3, 1, 1)
+                    or terminal[:3] != (*mark[:2], OP_DETONATE_PROJ)
+                    or not zero_padded(terminal[3], END.size) or terminal[3][16] != 1):
+                return False
+            start = left
+            while start and rows[start-1][0] == ci and rows[start-1][1] > t-1:
+                start -= 1
+            launches = [(simulation_tick(at), b) for chunk, at, code, b in rows[start:spit[0]]
+                        if chunk == ci and code == OP_FIRE_DIR_PROJ and b[:4] == terminal[3][:4]]
+            if (len(launches) != 1 or launches[0][0] != spit[1] - REPLAY_TICK_HZ//2
+                    or not zero_padded(launches[0][1], LAUNCH.size)):
+                return False
+            pid, muzzle, x, _, z, _, _, ax, az, speed, definition, owner, source = LAUNCH.unpack_from(launches[0][1])
+            slot = caster[HERO_SLOT_OFFSET]
+            # The projectile uses its definition's 14.5 speed (zero override).
+            endpoint = struct.unpack_from(">f4xf", terminal[3], 4)
+            if (not pid or pid == aral_actor(basic) or muzzle != SAMUEL_MUZZLE
+                    or (speed, definition, owner, source) != (0., cls.BASIC, slot, slot)
+                    or not math.dist(endpoint, (x + ax * 7.25, z + az * 7.25)) < 1e-5
+                    or not math.isclose(math.hypot(ax, az), 1., abs_tol=1e-5)
+                    or not math.isclose(-spit[2], -damage * (275 + 1.1 * power) / (195 + .7 * power),
+                                        abs_tol=.001)):
+                return False
+        else:
+            burn, blast, pulse, weapon = hits
         transition = blast[0] - 3
-        if burn[0] < spawn:
+        if len(hits) == 4 and burn[0] < spawn:
             # D3A0BC installs a half-second timer per victim. Refreshing
             # Fan the Flames does not reset it (2becf48d #5637..5951).
             # Prove the prior period and the intervening refresh before
@@ -788,9 +828,10 @@ class SkaarfBurns:
                     or not 0 < amount < math.inf):
                 return False
             transition -= 1
-        elif burn[1] != tick - 2:
+        elif len(hits) == 4 and burn[1] != tick - 2:
             return False
-        if (not pool or casts != [point] or debits != [tick - 7] or not max(spawn, burn[0]) < i < transition
+        if (not pool or casts != [point] or debits != [tick - 7] or not spawn < i < transition
+                or (len(hits) == 4 and burn[0] >= i)
                 or rows[burn[0]][3][12:16] != cls.BURN
                 or blast[1:] != (tick, damage, CRYSTAL_IMPACT_WORD, 1, 0)
                 or pulse[1] != tick + 4 or pulse[3:] != (CRYSTAL_IMPACT_WORD, 1, 0)
@@ -2969,6 +3010,90 @@ def verified_note_charges(records, heroes):
     return bool(balances) and not recharging
 
 
+def verified_mixed_charges(records, heroes):
+    """Separate independently paid ammunition from a complete Viola cycle."""
+    # abilities.json: Petal C +4992/+5064, Silvernail A +3000/+3216.
+    # Action selectors are wire slots (both 2). Petal commands a munion
+    # three ticks before payment. Silvernail plants the stake immediately.
+    petal = 246
+    profiles = {
+        petal: (3, OP_PLAY_TGT_ABILITY, 3, 0xBA69E7AC, 0.4, 20),
+        FieldContacts.SILVERNAIL: (2, OP_PLAY_PT_ABILITY, 0, 0x5F70E4BF, 0.5, 7),
+    }
+    casts, balances, started, spent, deaths, respawns = {}, {}, {}, {}, {}, {}
+    restored = set()
+    for i, (_, t, op, body) in enumerate(records):
+        if op not in (OP_PLAY_PT_ABILITY, OP_PLAY_TGT_ABILITY, OP_ACTOR_DEATH, OP_ACTOR_RESPAWN, OP_MOD_CHARGES):
+            continue
+        if len(body) < 4:
+            return False
+        actor = aral_actor(body)
+        template = heroes.get(actor, {}).get("template")
+        if template == VIOLA_TEMPLATE:
+            continue
+        if template not in profiles:
+            if op == OP_MOD_CHARGES:
+                return False
+            continue
+        capacity, play, delay, key, lock, recharge = profiles[template]
+        tick = simulation_tick(t)
+        if tick is None:
+            return False
+        if op == OP_ACTOR_DEATH:
+            deaths[actor] = tick
+        elif op == OP_ACTOR_RESPAWN:
+            deaths.pop(actor, None)
+            respawns[actor] = tick
+        elif op == play:
+            offset = 8 if template == petal else 16
+            if zero_padded(body, offset + 1) and body[offset] == 2:
+                if template == petal and body[4:8] != b"\xff" * 4:
+                    return False
+                casts[actor] = tick
+        elif op == OP_MOD_CHARGES:
+            if not i or not zero_padded(body, CHARGE_BODY.size):
+                return False
+            _, slot, new, mode = CHARGE_BODY.unpack_from(body)
+            old = balances.get(actor, capacity)
+            if slot != 2 or mode != CHARGE_SET_MODE or new > capacity or actor in deaths:
+                return False
+            if new == old - 1:
+                _, at, opcode, debit = records[i-1]
+                if (casts.pop(actor, None) != tick - delay or at != t or opcode != OP_MOD_COOLDOWN
+                        or not zero_padded(debit, NOTE_COOLDOWN.size)
+                        or debit[:13] != struct.pack(">IIfB", actor, key, lock, CHARGE_SET_MODE)
+                        or actor in spent and tick - spent[actor] < round(lock * REPLAY_TICK_HZ)):
+                    return False
+                started.setdefault(actor, tick)
+                spent[actor] = tick
+            elif new == old + 1 and actor in started:
+                # A death can postpone a refill, never advance one.
+                elapsed = tick - started[actor]
+                minimum = recharge * (1 - .35) if template == petal else recharge
+                maximum = 30 if template == petal else recharge
+                if (elapsed < round(minimum * REPLAY_TICK_HZ)
+                        or elapsed > maximum * REPLAY_TICK_HZ and respawns.get(actor) != tick-1):
+                    return False
+                if new == capacity:
+                    del started[actor]
+                    restored.add(template)
+                else:
+                    started[actor] = tick
+            else:
+                return False
+            balances[actor] = new
+    # Do not accept truncated streams or an unobserved first refill.
+    if restored != profiles.keys() or records[-1][2] != 0x03F1:
+        return False
+    end = simulation_tick(records[-1][1])
+    for actor, start in started.items():
+        recharge = profiles[heroes[actor]["template"]][-1]
+        if end is None or deaths.get(actor, end+1) - start > recharge * REPLAY_TICK_HZ:
+            return False
+    return verified_note_charges(
+        (r for r in records if r[2] != OP_MOD_CHARGES or aral_actor(r[3]) not in balances), heroes)
+
+
 def outside_channel_window(previous, now):
     start, end = simulation_tick(previous), simulation_tick(now)
     if start is not None and end is not None:
@@ -3861,6 +3986,61 @@ def ribbon_miner_exchange(rows, i, victim, caster, slot):
     return None
 
 
+def ribbon_across_seek(rows, i, victim, caster, slot, correction):
+    """A miner stops on the first Light Ribbon step after a checkpoint."""
+    # Ability__Malene__A1 +1496, +1808, +2016, +2080, +2152. Same
+    # two-prism mitigation as ribbon_miner_exchange, with the aim in
+    # the preceding chunk and the cooldown after 0470.
+    ci, t, _, hit = rows[i]
+    tick = simulation_tick(t)
+    hero = recent_declaration(rows, i, caster)
+    if (not ci or tick is None or tick != ci * REPLAY_CHUNK_SECONDS * REPLAY_TICK_HZ + 5
+            or i < 10 or not hero or aral_actor(hero) != ARAL_MALENE
+            or hero[HERO_SLOT_OFFSET] != slot or aral_actor(hero[HERO_RANKS_OFFSET:]) != 2
+            or ARAL_IMPACT.unpack_from(hit)[2] != -(105 + 1.1 * (30 + 45)) * .7 / 2):
+        return False
+    count, *items = HERO_ITEM_TABLE.unpack_from(hero, HERO_ITEM_COUNT_OFFSET)
+    if count != 2 or set(items[:count]) != {ECLIPSE_PRISM, HEAVY_PRISM}:
+        return False
+    stop, face, play, fix, basic = rows[i-6:i-1]
+    if ([r[:3] for r in rows[i-6:i-1]] != [(ci, t, op) for op in (
+            OP_STOP_ACTOR, OP_MOVE_AND_FACE, OP_PLAY_TGT_ABILITY, OP_MOVE_CORR, OP_FIRE_PROJ)]
+            or not zero_padded(stop[3], 17) or stop[3][16] or aral_actor(stop[3]) != victim
+            or not zero_padded(face[3], 20) or face[3][:4] != stop[3][:4] or face[3][8:20] != stop[3][4:16]
+            or not zero_padded(play[3], 9) or play[3][:9] != struct.pack(">IIB", caster, victim, 6)
+            or not zero_padded(fix[3], 12) or aral_actor(fix[3]) != caster
+            or not zero_padded(basic[3], 17) or not aral_actor(basic[3])
+            or basic[3][12:16] != struct.pack(">HBB", MALENE_LIGHT_BASIC, slot, slot)):
+        return False
+    casts, debits, checkpoint = [], [], []
+    for j in range(i-7, -1, -1):
+        chunk, at, op, b = rows[j]
+        if t-at > .35:
+            break
+        if op == OP_PLAY_PT_ABILITY and aral_actor(b) == caster:
+            if chunk != ci-1 or simulation_tick(at) != tick-6 or not zero_padded(b, 17) or b[16]:
+                return False
+            casts.append(struct.unpack_from(">f4xf", b, 4))
+        elif op == OP_SCENE_LOADED_DISMISS and chunk == ci:
+            checkpoint.append(simulation_tick(at))
+        elif op == OP_MOD_COOLDOWN and aral_actor(b) == caster:
+            if not zero_padded(b, 13) or struct.unpack_from(">IIfB", b) != (caster, RIBBON_COOLDOWN, 15., 1):
+                return False
+            debits.append(simulation_tick(at))
+    if len(casts) != 1 or debits != [tick-1] or checkpoint != [tick-5]:
+        return False
+    origin = struct.unpack_from(">ff", fix[3], 4)
+    position = struct.unpack_from(">f4xf", stop[3], 4)
+    endpoint = rows[i+1][3]
+    reach = RIBBON_RADIUS + PROJECTILE_HIT_PADDING
+    if (basic[3][:4] == endpoint[:4] or not 0 < math.dist(position, casts[0]) <= 7.5 * .3
+            or not math.dist(position, correction) <= 7.5 * .1
+            or not math.dist(position, origin) > reach
+            or not math.dist(position, struct.unpack_from(">f4xf", endpoint, 4)) <= reach):
+        return False
+    return origin, casts[0]
+
+
 def ribbon_landing(rows, i, slot, templates=None):
     """Prove a first-step Light Ribbon contact independently of the new basic.
 
@@ -3922,6 +4102,12 @@ def ribbon_landing(rows, i, slot, templates=None):
                     or b[20:28] != b[28:36]):
                 return False
             launch = struct.unpack_from(">f4x3f", b, 8)
+    crossing = None
+    if (not aim and launch and position and templates and templates.get(victim) == HF_CRYSTAL_MINER
+            and before == after == 1):
+        crossing = ribbon_across_seek(rows, i, victim, caster, slot, position)
+        if crossing and crossing[0] == launch[:2]:
+            aim = crossing[1]
     if not launch or not aim or not position:
         return False
     x, z, dx, dz = launch
@@ -3934,7 +4120,7 @@ def ribbon_landing(rows, i, slot, templates=None):
                 or not math.dist((x, z), position) > RIBBON_RADIUS
                 or not math.dist(tip, position) <= RIBBON_RADIUS):
             return False
-    elif aim != position:
+    elif not crossing and aim != position:
         return False
     # A stopped miner's centre is known exactly. Prove first contact
     # across its edge using the projectile's 0.55 unit collision padding.
@@ -3942,7 +4128,7 @@ def ribbon_landing(rows, i, slot, templates=None):
         reach = RIBBON_RADIUS + PROJECTILE_HIT_PADDING
         if not (reach < distance and math.dist(position, END.unpack_from(end)[1:4:2]) <= reach):
             return False
-    elif not step < distance <= step + RIBBON_RADIUS:
+    elif not crossing and not step < distance <= step + RIBBON_RADIUS:
         return False
     return (step < distance <= 9.  # Ability__Malene__A1 RANGE
             and math.dist((dx, dz), ((aim[0]-x)/distance, (aim[1]-z)/distance)) < 1e-5
@@ -4568,6 +4754,107 @@ def fold_empowered_bolt(rows, i, actor, target, damage, followup):
             and left[0][1:] == (target, damage*.7) and right[1][1:] == (target, damage)
             and left[1][1:] == right[0][1:] and left[2][2] == damage
             and len({actor, target, left[1][1], left[2][1]}) == 4)
+
+
+def second_wand_lane_hit(rows, i, actor, target, damage, followup, lane):
+    """A second Malice & Verdict bolt reaches a minion as a new basic leaves."""
+    # Ability__Samuel__A +2424/+2568/+2720/+2800, A_Empowered
+    # +3728/+3792. At rank five without CP the two minion payments
+    # are 70% of 210 and 225. A full-range miss and a first-step hit
+    # have different 0410 positions even though the headings agree.
+    ci, t, _, basic = rows[i]
+    tick = simulation_tick(t)
+    caster = recent_declaration(rows, i, actor)
+    empowered = lane == 288
+    bolt, selector, cooldown, raw = (
+        (SAMUEL_EMPOWERED_BOLT, 2, 1.5, 225.) if empowered else (SAMUEL_BOLT, 1, 3., 210.))
+    if (tick is None or lane not in (288, 336) or not caster or aral_actor(caster) != SAMUEL
+            or aral_actor(caster[HERO_RANKS_OFFSET:]) != 5
+            or any(caster[HERO_CRYSTAL_OFFSET:HERO_CRYSTAL_OFFSET+12])
+            or not zero_padded(basic, 17) or not aral_actor(basic) or damage != binary32(-raw * .7)):
+        return False
+    slot = caster[HERO_SLOT_OFFSET]
+    if basic[12:16] != struct.pack(">HBB", SAMUEL_BASIC, slot, slot):
+        return False
+    first = tick - REPLAY_TICK_HZ - 1
+    casts, debits, rays, ends, hits = [], [], [], defaultdict(list), []
+    left = i
+    while left and rows[left-1][0] == ci:
+        left -= 1
+    declared = False
+    for j in range(left, len(rows)):
+        chunk, when, op, b = rows[j]
+        if chunk != ci or when > followup:
+            break
+        if op == OP_ENTITY_SPAWN and len(b) > ENTITY_SLOT_OFFSET and aral_actor(b[8:]) == target:
+            declared = aral_actor(b) == lane and b[ENTITY_SLOT_OFFSET] == basic[16]
+        if (op in (OP_ACTOR_DEATH, OP_DESTROY_ENTITY) and aral_actor(b) == target
+                and not (when == followup and hits and hits[-1][0] == followup)):
+            declared = False
+        if t - when > 1.15:
+            continue
+        step = simulation_tick(when)
+        if op == OP_PLAY_PT_ABILITY and aral_actor(b) == actor:
+            casts.append((step, b))
+        elif op == OP_MOD_COOLDOWN and aral_actor(b) == actor:
+            if not zero_padded(b, 13):
+                return False
+            debits.append((step, *struct.unpack_from(">IIfB", b)))
+        elif op == OP_FIRE_DIR_PROJ and b[42:43] == bytes([slot]):
+            if not zero_padded(b, LAUNCH.size):
+                return False
+            rays.append((step, LAUNCH.unpack_from(b)))
+        elif op == OP_DETONATE_PROJ:
+            ends[aral_actor(b)].append((step, j, b))
+        elif op == OP_HEALTH_IMPACT and b[:8] == struct.pack(">II", target, actor):
+            if not zero_padded(b, ARAL_IMPACT.size):
+                return False
+            payment = ARAL_IMPACT.unpack_from(b)[2:]
+            if when in (t, followup):
+                hits.append((when, j, *payment))
+            elif t < when < followup:
+                # Drifting Dark pulses every half second. Only an exact
+                # continuation of both preceding payments is independent.
+                if not empowered or payment != (-12.5, CRYSTAL_IMPACT_WORD, 1, 0) or step is None:
+                    return False
+                if [simulation_tick(at) for _, at, code, prior in rows[left:j]
+                        if code == op and prior == b and when-at < 1.1] != [
+                            step-REPLAY_TICK_HZ, step-REPLAY_TICK_HZ//2]:
+                    return False
+    if (not declared or len(casts) != 1 or casts[0][0] != first-1 or not zero_padded(casts[0][1], 17)
+            or casts[0][1][16] != selector or debits != [(first, actor, SAMUEL_A_COOLDOWN, cooldown, 1)]
+            or [step for step, _ in rays] != [first, tick-1]
+            or len(hits) != 2 or hits[0][1] <= i or hits[0][0] != t
+            or hits[0][2:] != (damage, CRYSTAL_IMPACT_WORD, 1, 0)
+            or hits[1][0] != followup or not -math.inf < hits[1][2] < 0
+            or hits[1][3:] != (BASIC_ATTACK_IMPACT_WORD, 0, 0)):
+        return False
+    aim = struct.unpack_from(">f4xf", casts[0][1], 4)
+    ids = {aral_actor(basic)}
+    heading = None
+    for step, (pid, muzzle, x, _, z, dx, dz, ax, az, speed, definition, owner, source) in rays:
+        if (not pid or pid in ids or len(ends[pid]) != 1 or muzzle != SAMUEL_MUZZLE
+                or (speed, definition, owner, source) != (SAMUEL_SPEED, bolt, slot, slot)
+                or (dx, dz) != (ax, az)):
+            return False
+        ids.add(pid)
+        if heading is None:
+            distance = math.dist((x, z), aim)
+            # A point command can aim beyond range. The normal bolt
+            # must stop at the range limit, before reaching that aim.
+            if not 0 < distance < math.inf or (distance <= 10.) != empowered:
+                return False
+            heading = ((aim[0]-x)/distance, (aim[1]-z)/distance)
+        at, terminal, body = ends[pid][0]
+        travel = 10. if step == first and not empowered else SAMUEL_SPEED / REPLAY_TICK_HZ
+        if (not math.dist(heading, (dx, dz)) < 1e-5 or not zero_padded(body, END.size)
+                or at != step + math.ceil(travel * REPLAY_TICK_HZ / speed)
+                or step == tick-1 and terminal <= hits[0][1]):
+            return False
+        _, ex, ey, ez, flag = END.unpack_from(body)
+        if (ey, flag) != (.5, 1) or not math.dist((ex, ez), (x+travel*dx, z+travel*dz)) < 1e-5:
+            return False
+    return True
 
 
 def fold_overdrive_wands(rows, i, actor, target, damage, followup):
@@ -5675,10 +5962,14 @@ def fold_gust_across_seek(rows, i, actor):
     j = i
     while j and rows[j-1][0] == ci:
         j -= 1
+    return next_karas_build(rows, j, actor, ci, boundary + REPLAY_CHUNK_SECONDS)
+
+
+def next_karas_build(rows, j, actor, ci, checkpoint):
     for j in range(j, len(rows)):
         chunk, when, op, b = rows[j]
         if chunk != ci:
-            if chunk != ci+1 or when != boundary + REPLAY_CHUNK_SECONDS or op == OP_SCENE_LOADED_DISMISS:
+            if chunk != ci+1 or when != checkpoint or op == OP_SCENE_LOADED_DISMISS:
                 return None
             if op == OP_HERO_SPAWN and len(b) >= 746 and aral_actor(b[8:]) == actor:
                 return b if aral_actor(b) == KARAS else None
@@ -5686,6 +5977,85 @@ def fold_gust_across_seek(rows, i, actor):
                      OP_ACTOR_DEATH, OP_ACTOR_RESPAWN) and aral_actor(b) == actor):
             return None
     return None
+
+
+def phinn_gust(rows, i, actor, target, damage, followup):
+    """Resolve a first-step Gust against Phinn without relying on a slow."""
+    # 8454884c #5470..5521 and Ability__Karas__A +1504/+1672/+1808.
+    # Trading before the cast invalidates the opening CP. Read back the
+    # build at the next seek, rejecting any intervening change.
+    ci, t, _, basic = rows[i]
+    tick = simulation_tick(t)
+    victim = recent_declaration(rows, i, target)
+    if (tick is None or simulation_tick(followup) != tick + 2 or not victim
+            or aral_actor(victim) != PHINN_TEMPLATE or not zero_padded(basic, 17)
+            or not aral_actor(basic) or struct.unpack_from(">H", basic, 12)[0] not in KARAS_BASICS):
+        return False
+    left = i
+    while left and rows[left-1][0] == ci and rows[left-1][1] > t-.5:
+        left -= 1
+    caster = next_karas_build(rows, left, actor, ci, (ci+1)*REPLAY_CHUNK_SECONDS)
+    if not caster or aral_actor(caster[HERO_RANKS_OFFSET:]) != 5:
+        return False
+    slot = caster[HERO_SLOT_OFFSET]
+    count, *items = HERO_ITEM_TABLE.unpack_from(caster, HERO_ITEM_COUNT_OFFSET)
+    base, bonus, amp = struct.unpack_from(">3f", victim, HERO_SHIELD_OFFSET)
+    if (basic[14:17] != bytes([slot, slot, victim[HERO_SLOT_OFFSET]])
+            or count != 5 or set(items[:count]) != {465, 490, BROKEN_MYTH, 511, 470}
+            or struct.unpack_from(">3f", caster, HERO_CRYSTAL_OFFSET) != (240., 0., 0.)
+            or not (base > 0 and bonus >= 0 and amp == 0)):
+        return False
+    shield = base + bonus
+    expected = (290 + 1.2 * 240) * (100 + .45 * shield) / (100 + shield)
+    if not math.isclose(-damage, expected, abs_tol=.001):
+        return False
+    casts, shots, hits, stops, attacks = [], [], [], [], []
+    for j in range(left, len(rows)):
+        chunk, when, op, b = rows[j]
+        if chunk != ci or when > t+.18:
+            break
+        if op == OP_PLAY_PT_ABILITY and aral_actor(b) == actor:
+            casts.append(j)
+        elif op == OP_FIRE_DIR_PROJ and b[42:43] == bytes([slot]):
+            shots.append(j)
+        elif op == OP_PLAY_TGT_ABILITY and aral_actor(b) == actor:
+            attacks.append(j)
+        elif op == OP_STOP_ACTOR and aral_actor(b) == target:
+            stops.append(j)
+        elif op == OP_HEALTH_IMPACT and b[:8] == struct.pack(">II", target, actor):
+            if not zero_padded(b, ARAL_IMPACT.size):
+                return False
+            hits.append((j, when, *ARAL_IMPACT.unpack_from(b)[2:]))
+    if (any(len(group) != 1 for group in (casts, shots, attacks, stops)) or len(hits) != 2
+            or not casts[0] < shots[0] < attacks[0] < i < hits[0][0] < hits[1][0] < stops[0]
+            or hits[0][1:] != (t, damage, CRYSTAL_IMPACT_WORD, 1, 0)
+            or hits[1][1] != followup or not -math.inf < hits[1][2] < 0
+            or hits[1][3:] != (BASIC_ATTACK_IMPACT_WORD, 1, 0)):
+        return False
+    _, at, _, play = rows[casts[0]]
+    debit = rows[casts[0]+1]
+    attack, fix = rows[attacks[0]:attacks[0]+2]
+    stop, face, corr = rows[stops[0]:stops[0]+3]
+    if (simulation_tick(at) != tick-8 or not zero_padded(play, 17) or play[16]
+            or debit[:3] != (ci, at, OP_MOD_COOLDOWN) or not zero_padded(debit[3], 13)
+            or NOTE_COOLDOWN.unpack_from(debit[3]) != (actor, GUST_COOLDOWN_KEY, GUST_OVERDRIVE_COOLDOWN_BITS, 1)
+            or attack[1] != t or not zero_padded(attack[3], 9)
+            or attack[3][:9] != struct.pack(">IIB", actor, target, 8)
+            or fix[:3] != (ci, t, OP_MOVE_CORR) or not zero_padded(fix[3], 12) or aral_actor(fix[3]) != actor
+            or simulation_tick(stop[1]) != tick+3 or not zero_padded(stop[3], 17) or stop[3][16]
+            or face[:3] != (ci, stop[1], OP_MOVE_AND_FACE) or not zero_padded(face[3], 20)
+            or face[3][:4] != stop[3][:4] or face[3][8:20] != stop[3][4:16]
+            or corr[:3] != (ci, stop[1], OP_MOVE_CORR) or not zero_padded(corr[3], 12)
+            or corr[3][:12] != stop[3][:8]+stop[3][12:16]):
+        return False
+    start = simulation_tick(rows[shots[0]][1])
+    if start != tick-2:
+        return False
+    shot = ground_gust(rows[shots[0]][3], start, struct.unpack_from(">ff", fix[3], 4),
+                       struct.unpack_from(">f4xf", play, 4), 2.5)
+    return (shot is not None and shot.pid != aral_actor(basic)
+            and first_gust_contact(shot, tick, struct.unpack_from(">f4xf", stop[3], 4),
+                                   2.5, REPLAY_TICK_HZ, victim_template=PHINN_TEMPLATE))
 
 
 def fold_hero_gust_hit(rows, i, actor, target, damage, landings, followup):
@@ -11138,7 +11508,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
     impact_microheal_per_min = impact_microheal_total / duration_min
     impact_self_small_heal_per_min = impact_self_small_heal / duration_min
     charges_0429_per_min = charges_0429_total / duration_min
-    verified_notes = charges_0429_per_min > 30.0 and verified_note_charges(records, hero_meta)
+    verified_notes = charges_0429_per_min > 30.0 and (
+        verified_note_charges(records, hero_meta)
+        or standard_blitz and verified_mixed_charges(records, hero_meta))
     word_0005_pct = (
         impact_word_hist.get(0x0005, 0) / sum(impact_word_hist.values()) * 100.0
         if impact_word_hist else 0.0
@@ -11546,6 +11918,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 if (single_bolt and fold and entity_tpl.get(tg) == TANK_MINION
                         and fold_empowered_bolt(records, fire_index, sh, tg, bonuses[0][0], tf_first)):
                     continue
+                if (single_bolt and entity_tpl.get(tg) == (288 if fold else 336)
+                        and second_wand_lane_hit(records, fire_index, sh, tg, bonuses[0][0], tf_first, entity_tpl[tg])):
+                    continue
                 if (single_bolt and fold and tg in hero_set
                         and (fold_split_wands(records, fire_index, sh, tg, bonuses[0][0], tf_first)
                              or fold_overdrive_wands(records, fire_index, sh, tg, bonuses[0][0], tf_first))):
@@ -11576,7 +11951,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                                           tf_first, landings)):
                     continue
                 if (fold and entity_tpl[sh] == KARAS and tg in hero_set and cur_opd in KARAS_BASICS
-                        and fold_hero_gust_hit(records, fire_index, sh, tg, bonuses[0][0], landings, tf_first)):
+                        and (fold_hero_gust_hit(records, fire_index, sh, tg, bonuses[0][0], landings, tf_first)
+                             or entity_tpl.get(tg) == PHINN_TEMPLATE and len(bonuses) == 1
+                             and phinn_gust(records, fire_index, sh, tg, bonuses[0][0], tf_first))):
                     continue
                 if (fold and entity_tpl[sh] == KARAS and entity_tpl.get(tg) == HF_CAPTURED_KRAKEN
                         and cur_opd in KARAS_BASICS and kraken_gust_hit(
@@ -11737,7 +12114,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         "charges_0429_no_spam": {
             "pass": charges_0429_per_min <= 30.0 or verified_notes,
             "value": f"{charges_0429_total} total ({charges_0429_per_min:.1f}/min)",
-            "threshold": "<= 30.0/min or all Viola spends and recharges verified",
+            "threshold": "<= 30.0/min or verified Viola cycles with every other ammunition change accounted for",
             "verified_note_cycles": verified_notes,
         },
         "impact_crystal_ty_official": {

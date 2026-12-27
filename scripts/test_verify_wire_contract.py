@@ -283,6 +283,216 @@ class CrossingPaymentTests(unittest.TestCase):
                     changed[index] = ci, t, op, bytes(bad)
                     self.assertFalse(check(changed))
 
+    @staticmethod
+    def packets(*rows):
+        return [(int(t // 10), wire.binary32(t), op, bytes.fromhex(b)) for t, op, b in rows]
+
+    def test_spitfire_burn_after_goop_explosion(self):
+        # Blitz 20261526. Skaarf A +1888/+2096, B +3000/+3064.
+        caster = bytearray(hero(255, 1503, 2, 20))
+        struct.pack_into(">II", caster, 566, 5, 4)
+        struct.pack_into(">f", caster, 158, 180.)
+        struct.pack_into(">f", caster, 294, 11.)
+        rows = [(10, 100., 0x03F3, bytes(caster))] + self.packets(
+            (102.20, 0x040F,
+             "0000093a3e3270a0c11841113be7a8f83ff7070dbf800000379b4443bf78e8733e6f5bf50000000000681414"),
+            (102.60, 0x0416, "000005dfc18d3f2e3be7a8f84089804101"),
+            (102.70, 0x0428, "000005df5099652940d800000100"),
+            (102.70, 0x041E, "000005dc000005dfc39fc4fc000a0100000000000000"),
+            (102.70, 0x043E, "000005dc000005df44000000211101ed"),
+            (102.70, 0x041D, "000005e042c80000030101000000"),
+            (102.70, 0x0410, "0000093ac18485323f6835b84067f93101"),
+            (102.95, 0x03F2, "0000017709eaf99f00009c44c18d3f2e3be7a8f840898041"),
+            (102.95, 0x043E, "00009c44000005dfbc000000211b01eb"),
+            (103.05, 0x040D, "0000093d4620047c0000000000681414110000000000"),
+            (103.05, 0x043E, "00009c44000005dfbc000000212001ec"),
+            (103.05, 0x043E, "00009c44000005df4500000021210027"),
+            (103.05, 0x0445, "00009c440000211b"),
+            (103.05, 0x041E, "000005dc000005dfc358daa7000a0100000000000000"),
+            (103.05, 0x043E, "000005dc000005df36660000212201e8"),
+            (103.20, 0x041E, "000005dc000005dfc19f6e8300100100000000000000"),
+            (103.25, 0x041E, "000005dc000005dfc1edcbe1000a0100000000000000"),
+            (103.25, 0x043F, "000005dc000005df44000000212701ed000000000000000000000000000000000000"),
+            (103.25, 0x043E, "000005dc000005df36660000212801e9"),
+            (103.40, 0x041E, "000005dc000005dfc2a471c700050000000000000000"),
+        )
+
+        def check(r):
+            return wire.SkaarfBurns.blitz_ignition(
+                r, 10, 1503, 1500, -216.85411071777344, wire.binary32(103.4))
+
+        self.check_mutations(rows, check, [
+            (0, [569, 573, 158, 294]), (1, [3, 7, 8, 28, 41, 42]), (2, [4, 16]),
+            (3, [7, 9]), (4, [7, 8, 13]), (5, [3, 7, 8, 15]), (6, [4, 8]), (7, [3, 4, 16]),
+            (8, [3, 11, 12]), (9, [15]), (13, [7]), (14, [8]), (16, [8, 13]), (17, [8, 14]),
+            (18, [15]), (19, [15]), (20, [13]),
+        ])
+
+    def wand_rows(self, actor, slot, template, target, destination, t):
+        caster = bytearray(hero(276, actor, 1, slot))
+        struct.pack_into(">I", caster, 566, 5)
+        lane = bytearray(122)
+        struct.pack_into(">III", lane, 0, template, 0, target)
+        lane[116] = destination
+        return [(t//10, t, 0x03F3, bytes(caster)), (t//10, t, 0x03F2, bytes(lane))]
+
+    def test_empowered_wand_requires_both_terminals_and_two_prior_pulses(self):
+        # Fold R10. Samuel A_Empowered +3728/+3792.
+        rows = self.wand_rows(1502, 19, 288, 4114, 76, 870) + self.packets(
+            (873.90, 0x0416, "000005dec0a7856d3be7a8f840afc53202"),
+            (873.95, 0x0428, "000005de81077edd3fc000000100"),
+            (873.95, 0x040F,
+             "0000137d3e3270a0c14c1e1e0000000040b4bdbf3f7ff208bca922553f7ff208bca9225541f0000000631313"),
+            (874.00, 0x0410, "0000137dc1341f6d3f00000040b3c00c01"),
+            (874.15, 0x041E, "00001012000005dec1480000000a0100000000000000"),
+            (874.65, 0x041E, "00001012000005dec1480000000a0100000000000000"),
+            (874.95, 0x040F,
+             "000013823e3270a0c14c1e1e0000000040b4bdbf3f7ff208bca922553f7ff208bca9225541f0000000631313"),
+            (875.00, 0x040D, "000013837c33646200000000005f13134c0000000000"),
+            (875.00, 0x041E, "00001012000005dec31d8000000a0100000000000000"),
+            (875.00, 0x0410, "00001382c1341f6d3f00000040b3c00c01"),
+            (875.15, 0x041E, "00001012000005dec1480000000a0100000000000000"),
+            (875.20, 0x041E, "00001012000005dec3d7ffff00050000000000000000"),
+        )
+
+        def check(r):
+            return wire.second_wand_lane_hit(r, 9, 1502, 4114, -157.5, wire.binary32(875.2), 288)
+
+        self.check_mutations(rows, check, [
+            (0, [569, 158, 745]), (1, [3, 11, 116]), (2, [4, 16]), (3, [7, 8]),
+            (4, [3, 4, 20, 36, 41, 42]), (5, [3, 4, 16]), (6, [7, 8]), (7, [7, 8]),
+            (8, [3, 28, 41, 43]), (9, [14, 16]), (10, [7, 8, 13]), (11, [3, 4, 16]),
+            (12, [8, 14]), (13, [7, 13, 14]),
+        ])
+
+    def test_normal_wand_requires_range_miss_and_separate_minion_payment(self):
+        # Rise. Samuel A +2424/+2568/+2720/+2800.
+        rows = self.wand_rows(1505, 21, 336, 8967, 65, 790) + self.packets(
+            (796.50, 0x0416, "000005e1c1be8c7100000000424dd914010000000000"),
+            (796.55, 0x0428, "000005e181077edd404000000100"),
+            (796.55, 0x040F,
+             "000024843e3270a0c147825f000000004256501ebf7ba98cbe3bb4b4bf7ba98cbe3bb4b441f00000006215150000"),
+            (796.90, 0x0410, "00002484c1b2662b3f000000424efb0f010000000000"),
+            (797.55, 0x040F,
+             "0000248b3e3270a0c14c447500000000425627a4bf7ba98dbe3bb49bbf7ba98dbe3bb49b41f00000006215150000"),
+            (797.60, 0x040D, "0000248d45f6bf5800000000005f1515410000000000"),
+            (797.60, 0x041E, "00002307000005e1c3130000000a0100000000000000"),
+            (797.60, 0x0410, "0000248bc163dc5a3f00000042550e15010000000000"),
+            (797.70, 0x041E, "00002307000005e1c3964ccc00050000000000000000"),
+        )
+
+        def check(r):
+            return wire.second_wand_lane_hit(r, 7, 1505, 8967, -147., wire.binary32(797.7), 336)
+
+        self.check_mutations(rows, check, [
+            (0, [569, 158]), (1, [3, 116]), (2, [4, 16]), (3, [7, 8]), (4, [3, 8, 20, 41]),
+            (5, [3, 4, 16]), (6, [3, 8, 20, 41]), (7, [14, 16]), (8, [7, 8, 14]),
+            (9, [3, 4, 16]), (10, [7, 13, 14]),
+        ])
+
+    def test_ribbon_requires_prior_aim_checkpoint_and_miner_stop(self):
+        # Fold R9. Malene A1 +1496/+1808/+2016/+2080/+2152.
+        caster = bytearray(hero(281, 1505, 2, 22))
+        struct.pack_into(">I", caster, 566, 2)
+        struct.pack_into(">III", caster, 350, 2, 462, 512)
+        rows = self.packets(
+            (309.95, 0x0416, "000005e1420cc0ed3be7a8f8420cc85300"),
+            (310.15, 0x042E, "00000bc6420cbe64420c9471"),
+            (310.20, 0x0428, "000005e1b66b221b417000000100"),
+            (310.20, 0x040F,
+             "00000dd83e3270a0420c71bd000000004205da513d36a78e3f7fbece3d36a78e3f7fbece41400000004c1616"),
+            (310.25, 0x03FB, "00000bc6420cbd0c3be7a8f8420c81fd000000000000"),
+            (310.25, 0x03FA, "00000bc6000005df420cbd0c3be7a8f8420c81fd0000"),
+            (310.25, 0x0415, "000005e100000bc606"),
+            (310.25, 0x042E, "000005e1420c71bd4205da51"),
+            (310.25, 0x040D, "00000dd92bd51ff70000000000441616390000000000"),
+            (310.25, 0x043E, "00000bc6000005e13c0000002bd60061"),
+            (310.25, 0x041E, "00000bc6000005e1c2834000000a0100000000000000"),
+            (310.25, 0x0410, "00000dd8420c8d233f0000004208401b01"),
+        )
+        rows[1:1] = [(31, 310., 0x03F3, bytes(caster)), (31, 310., 0x0470, b"")]
+
+        def check(r):
+            return wire.ribbon_landing(r, 12, 22, {3014: 361})
+
+        self.check_mutations(rows, check, [
+            (0, [4, 16]), (1, [569, 357, 361, 745]), (3, [4]), (4, [7, 8]), (5, [3, 8, 20, 41, 42]),
+            (6, [3, 4, 16]), (7, [3, 8]), (8, [7, 8]), (9, [4]), (10, [13, 14]),
+            (11, [7, 8, 15]), (12, [7, 8, 14]), (13, [3, 4, 16]),
+        ])
+        rows[2] = (31, 310., 0x0471, b"")
+        self.assertFalse(check(rows))
+
+    def test_gust_requires_phinn_contact_and_unchanged_next_build(self):
+        # Fold R7. Karas A +1504/+1672/+1808, Broken Myth +912.
+        victim = bytearray(hero(279, 1500, 1, 17))
+        struct.pack_into(">3f", victim, 202, 61.367996, 70., 0.)
+        caster = bytearray(hero(926, 1501, 2, 18))
+        struct.pack_into(">I", caster, 566, 5)
+        struct.pack_into(">f", caster, 158, 240.)
+        struct.pack_into(">6I", caster, 350, 5, 465, 490, 496, 511, 470)
+        rows = [(78, 780., 0x03F3, bytes(victim))] + self.packets(
+            (788.20, 0x0416, "000005dd428b389e3dab55be3fe5688c00"),
+            (788.20, 0x0428, "000005dd6caed08840e666660100"),
+            (788.50, 0x040F,
+             "00001546b3858017428c28763d3532544092bb77be295f67bf7c7950be295f67bf7c79500000000000e21212"),
+            (788.60, 0x0415, "000005dd000005dc08"),
+            (788.60, 0x042E, "000005dd428c28764092bb77"),
+            (788.60, 0x040D, "00001547ec4de3f10000000000de1212110000000000"),
+            (788.60, 0x041E, "000005dc000005ddc3c6c006000a0100000000000000"),
+            (788.70, 0x041E, "000005dc000005ddc3384edb00050100000000000000"),
+            (788.75, 0x03FB, "000005dc428dc71c3df22c1840541f9a000000000000"),
+            (788.75, 0x03FA, "000005dc000005df428dc71c3df22c1840541f9a0000"),
+            (788.75, 0x042E, "000005dc428dc71c40541f9a"),
+        )
+        rows.append((79, 790., 0x03F3, bytes(caster)))
+
+        def check(r):
+            return wire.phinn_gust(r, 6, 1501, 1500, -397.50018310546875, wire.binary32(788.7))
+
+        self.check_mutations(rows, check, [
+            (0, [3, 202, 206, 745]), (1, [4, 16]), (2, [7, 8]), (3, [4, 20, 41, 42]),
+            (4, [7, 8]), (5, [4]), (6, [14, 16]), (7, [7, 8, 14]), (8, [3, 13, 14]),
+            (9, [4, 16]), (10, [8]), (11, [3, 4]), (12, [3, 158, 365, 569, 745]),
+        ])
+        rows.insert(-1, (78, 789., 0x043D, struct.pack(">III", 1501, 470, 40100)))
+        self.assertFalse(check(rows))
+
+    def test_mixed_ammunition_requires_three_independent_cycles(self):
+        # Petal C +4992/+5064, Silvernail A +3000/+3216 and Viola A.
+        heroes = {1501: {"template": 246}, 1504: {"template": 432}, 1505: {"template": 924}}
+        rows = [
+            (0, 1., 0x0416, struct.pack(">I3fB", 1505, 1., 0., 1., 0)),
+            (0, 1., 0x0428, struct.pack(">IIfB", 1505, 385504777, .3, 1)),
+            (0, 1., 0x0429, struct.pack(">IIIB", 1505, 0, 1, 1)),
+            (0, 2., 0x0415, struct.pack(">IIB", 1501, 0xffffffff, 2)),
+            (0, 2.15, 0x0428, struct.pack(">IIfB", 1501, 0xba69e7ac, .4, 1)),
+            (0, 2.15, 0x0429, struct.pack(">IIIB", 1501, 2, 2, 1)),
+            (0, 3., 0x0416, struct.pack(">I3fB", 1504, 1., 0., 1., 2)),
+            (0, 3., 0x0428, struct.pack(">IIfB", 1504, 0x5f70e4bf, .5, 1)),
+            (0, 3., 0x0429, struct.pack(">IIIB", 1504, 2, 1, 1)),
+            (0, 4., 0x0429, struct.pack(">IIIB", 1505, 0, 2, 1)),
+            (1, 10., 0x0429, struct.pack(">IIIB", 1504, 2, 2, 1)),
+            (3, 32.15, 0x0429, struct.pack(">IIIB", 1501, 2, 3, 1)),
+            (3, 33., 0x03F1, b""),
+        ]
+
+        rows = [(ci, wire.binary32(t), op, b) for ci, t, op, b in rows]
+
+        def check(r):
+            return wire.verified_mixed_charges(r, heroes)
+
+        self.check_mutations(rows, check, [
+            (0, [16]), (1, [7, 8]), (2, [7, 11, 12]), (3, [7, 8]), (4, [7, 8, 12]),
+            (5, [3, 7, 11, 12]), (6, [16]), (7, [7, 8, 12]), (8, [7, 11, 12]),
+            (9, [11]), (10, [7, 11]), (11, [7, 11]),
+        ])
+        self.assertFalse(check(rows[:-1]))
+        for index in (9, 10, 11):
+            changed = rows.copy()
+            changed[index] = (0, 4.5 if index != 9 else 2., *rows[index][2:])
+            self.assertFalse(check(changed))
+
     def test_split_wands_need_both_terminals_and_the_minion_payment(self):
         # Blitz 79f67f77. Samuel A +2072/+2720/+2800. The second wand
         # starts at a different point and hits a different target.
