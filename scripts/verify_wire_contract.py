@@ -7398,6 +7398,7 @@ class AralEvidence:
             return
         if actor in self.sides and self.sight_anchor(rows, i):
             self.expired_team_sprint(path, actor, at)
+            self.witnessed_ally_sprint(path, rows, i, actor)
         if not {WAR_TREADS, JOURNEY_BOOTS, HALCYON_CHARGERS}.intersection(self.equipment[actor].values()):
             return
         history = self.sprint_history(path, actor)
@@ -7478,6 +7479,84 @@ class AralEvidence:
             for recipient, *_ in group[1:]:
                 if self.sides.get(recipient) == self.sides[actor]:
                     self.sprint_intervals[recipient].add((start, at, WAR_TREADS_SPEED))
+
+    def witnessed_ally_sprint(self, path, rows, i, recipient):
+        """8454884c #94356..64: 044C, self 61, then three-second 282
+        grants to lane units, an ally and the wearer. A visible wearer
+        can sprint while the recipient is hidden, then leave sight before
+        the recipient returns. Require all three friendly streams and
+        the same recipient handle when the viewer sees both heroes.
+        """
+        ci, at = rows[i][:2]
+        team = self.sides[recipient]
+        lost = self.lost_sight[recipient]
+        for j in range(i+1, len(rows)):
+            chunk, when, op, body = rows[j]
+            if chunk != ci or when >= at + WAR_TREADS_SECONDS:
+                return
+            if op != OP_APPLY_BUFF_COMPACT or aral_actor(body) != recipient:
+                continue
+            restored = aral_grant(body)
+            if not restored or restored[4] != WAR_TREADS_SPEED:
+                continue
+            _, source, _, instance, _ = restored
+            tick = simulation_tick(when)
+            if (tick is None or source == recipient or self.sides.get(source) != team
+                    or source not in self.hidden or not instance
+                    or rows[j-1][:3] != (ci, when, OP_MOVE_CORR)
+                    or aral_actor(rows[j-1][3]) != source
+                    or not zero_padded(rows[j-1][3], 12)):
+                return
+            for start, handle, group in self.sprint_history(path, source):
+                if (not lost <= start < at or not start < self.lost_sight.get(source, 0.) < at
+                        or self.equipment[source].get(handle) != WAR_TREADS
+                        or not group or group[0][:3] != (source, source, 0x4066) or group[0][4] != 61
+                        or any(g[1:3] != (source, 0x4200) or g[4] != WAR_TREADS_SPEED for g in group[1:])
+                        or len({g[0] for g in group[1:]}) != len(group)-1
+                        or (recipient, source, 0x4200, instance, WAR_TREADS_SPEED) not in group):
+                    continue
+                remaining = WAR_TREADS_SECONDS - (tick - simulation_tick(start)) / REPLAY_TICK_HZ
+                if remaining <= 0 or body[8:10] != struct.pack(">e", remaining):
+                    continue
+                # Re-entry restores the recipients before revealing the wearer.
+                for chunk, t, code, b in rows[j+1:j+len(group)+1]:
+                    if (chunk, t) != (ci, when):
+                        return
+                    if code == OP_MOD_VIS and zero_padded(b, 8) and aral_actor(b) == source:
+                        side, state, mask, aux = b[4:8]
+                        if side != self.viewer_team or not state or (mask | aux) & state != state:
+                            return
+                        break
+                    g = aral_grant(b) if code == OP_APPLY_BUFF_COMPACT else None
+                    if (not g or g[0] == recipient or g[2] != restored[2]
+                            or (*g[:2], 0x4200, *g[3:]) not in group[1:]):
+                        return
+                else:
+                    return
+                k = i - 1
+                while k >= 0 and rows[k][0] == ci and rows[k][1] >= start:
+                    k -= 1
+                activation = struct.pack(">III8xH", source, handle, 0xffffffff, 0x0200)
+                delivered = []
+                witnessed = False
+                for n in range(k+1, i):
+                    _, t, code, b = rows[n]
+                    if t != start:
+                        break
+                    if code == OP_ITEM_ACTIVATED and aral_actor(b) == source:
+                        delivered.append(b)
+                    elif code == OP_APPLY_BUFF_COMPACT and aral_actor(b[4:]) == source:
+                        delivered.append(aral_grant(b))
+                        if len(delivered) == 3:
+                            witnessed = self.owner_war_treads(rows, n)
+                wearer = next((g for g in group[1:] if g[0] == source), None)
+                if (witnessed and wearer and delivered[:3] == [activation, group[0], wearer]
+                        and len(set(delivered)) == len(delivered)
+                        and all(g in group[1:] and g[0] not in self.sides for g in delivered[3:])
+                        and self.team_witnessed_sprint(path, source, start, handle, group)):
+                    self.sprint_intervals[recipient].add((start, at, WAR_TREADS_SPEED))
+                    return
+            return
 
     def team_witnessed_sprint(self, path, actor, start, handle, group):
         team = self.sides[actor]

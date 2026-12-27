@@ -1847,6 +1847,56 @@ class AralWireTests(unittest.TestCase):
             for actor in (1500, 1501, 1502):
                 self.assertEqual(ev.sprint_distance(actor, 2., 4.), 0. if change else 6., change)
 
+    def test_hidden_ally_sprint_needs_the_wearer_all_three_seats_and_exact_restore(self):
+        from verify_wire_contract import AralEvidence, ARAL_MODE, MATCH_VIEWER, OP_MATCH_SETTINGS
+        # 8454884c #94356..64 includes the wearer's 61, lane recipients
+        # and a three-second 282 on a teammate with its own handle.
+        for change in ("", "item", "owner", "ally", "other seat", "different grant", "cancel",
+                       "late loss", "sight", "wrong caster", "wrong handle", "timer",
+                       "viewer activation", "viewer grant", "viewer handle", "viewer reveal",
+                       "wearer sight", "chunk"):
+            ev = AralEvidence([self.scene], {})
+            ev.viewer, ev.viewer_team = 1500, 1
+            ev.sides.update({1500: 1, 1501: 2, 1502: 2, 1504: 2})
+            ev.hidden.update((1501, 1502))
+            ev.lost_sight.update({1501: 2.5 if change == "late loss" else 1., 1502: 2.5})
+            ev.equipment[1502][2006] = 490 if change == "item" else 497
+            activation = struct.pack(">III8xH", 1502, 2006, 0xffffffff, 0x0200)
+            reveal = self.grant(1502, 1502, 61, 2.2, 14)
+            wearer = self.grant(1502, 1502, 282, 3., 15)
+            streams = {}
+            for actor in (1501, 1502, 1504):
+                stream = frame(0., OP_MATCH_SETTINGS, MATCH_VIEWER.pack(actor, ARAL_MODE, 2))
+                stream += frame(2., 0x44c, activation) + frame(2., 0x43e, reveal)
+                stream += frame(2., 0x43e, wearer)
+                handle = 17 if actor == 1504 and change == "different grant" else 16
+                stream += frame(2., 0x43e, self.grant(1501, 1502, 282, 3., handle))
+                if change == "cancel":
+                    stream += frame(3., 0x445, struct.pack(">II", 1501, handle))
+                streams[actor] = stream
+            for key, seat in (("owner", 1502), ("ally", 1501), ("other seat", 1504)):
+                if change == key:
+                    streams.pop(seat)
+            restore = self.grant(1501, 1504 if change == "wrong caster" else 1502, 282,
+                                 .95 if change == "timer" else 1., 16 + (change == "wrong handle"))
+            if change == "viewer handle":
+                ev.equipment[1502][2007] = 497
+                activation = struct.pack(">III8xH", 1502, 2007, 0xffffffff, 0x0200)
+            if change == "viewer reveal":
+                reveal = self.grant(1502, 1502, 61, 2.2, 19)
+            rows = [(0, 2., 0x44c, b"" if change == "viewer activation" else activation),
+                    (0, 2., 0x43e, reveal),
+                    (0, 2., 0x43e, b"" if change == "viewer grant" else wearer),
+                    (0, 3., 0x42e, struct.pack(">Iff", 1501, 1., 2.)),
+                    (0, 3., 0x42b, struct.pack(">I4B", 1501, 1, 1, change != "sight", 0)),
+                    (0, 4., 0x42e, struct.pack(">Iff", 1502, 2., 3.)),
+                    (int(change == "chunk"), 4., 0x43e, restore),
+                    (0, 4., 0x42b, struct.pack(">I4B", 1502, 1, 1, change != "wearer sight", 0))]
+            with patch.object(ev, "owner_stream", side_effect=lambda path, a: streams.get(a)):
+                ev.recover_sprint(None, rows, 3)
+            self.assertEqual(ev.sprint_distance(1501, 1., 5.), 0. if change else 3., change)
+            self.assertEqual(ev.sprint_distance(1504, 1., 5.), 0.)
+
     def test_checkpoint_preserves_only_the_matching_live_timer_and_mine(self):
         from verify_wire_contract import AralEvidence
         for owner, seconds, valid in [(1500, 1.5, True), (1501, 2., False)]:
