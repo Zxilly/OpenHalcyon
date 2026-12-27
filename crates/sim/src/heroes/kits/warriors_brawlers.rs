@@ -216,7 +216,7 @@ fn alpha_a_cast(
     let (range, base_dmg, per_stack, slow, radius, slow_duration) = {
         let v = ctx.vars("Ability__Alpha__A", rank);
         (
-            v.var("Range", [10.0, 10.0, 10.0, 10.0, 12.0]),
+            v.ranked("Range"),
             v.dmg(0, [80.0, 100.0, 120.0, 140.0, 160.0], 1.8, 0.6, 0.0),
             v.var_scaled(
                 "Damage Per Stack",
@@ -226,9 +226,9 @@ fn alpha_a_cast(
                 0.0,
                 0.0,
             ),
-            v.var("Slow", [0.4, 0.5, 0.6, 0.7, 0.8]),
-            v.var("AOE Radius", [4.5; 5]),
-            v.var("Slow Duration", [1.5; 5]),
+            v.ranked("Slow"),
+            v.ranked("AOE Radius"),
+            v.ranked("Slow Duration"),
         )
     };
     // Other modes retain the immediate ray and leap.
@@ -417,16 +417,16 @@ fn alpha_c_cast(
     let lvl = f32::from(level - 6) / 6.0;
     let (barrier, delay, radius, speed, midpoint, slow, startup) = {
         let vars = ctx.vars("Ability__Alpha__C", rank);
-        let base = vars.var3("Barrier Amount Level06", [400.; 3]);
-        let max = vars.var3("Barrier Amount Level12", [1000.; 3]);
+        let base = vars.ranked("Barrier Amount Level06");
+        let max = vars.ranked("Barrier Amount Level12");
         (
             (base + (max - base) * lvl) * ctx.talent_barrier_mult(AbilitySlot::C),
-            vars.var3("Explosion Delay", [3.; 3]),
-            vars.var3("Explosion Radius", [4.5; 3]),
-            vars.var3("Self Speed Boost Amount", [2.; 3]),
-            vars.var3("Speed/Slow Duration Middle Point", [0.5; 3]),
-            vars.var3("Self Slow Amount", [0.5; 3]),
-            vars.var3("Explosion Startup", [0.5; 3]),
+            vars.ranked("Explosion Delay"),
+            vars.ranked("Explosion Radius"),
+            vars.ranked("Self Speed Boost Amount"),
+            vars.ranked("Speed/Slow Duration Middle Point"),
+            vars.ranked("Self Slow Amount"),
+            vars.ranked("Explosion Startup"),
         )
     };
     let spd = if ctx.talent_special() == TalentSpecial::AlphaAccelerationMoveSpeed {
@@ -637,7 +637,7 @@ fn bf_a_cast(
         let origin = ctx.caster_pos();
         let lunge_speed = ctx
             .vars("Ability__Blackfeather__A", rank)
-            .var("LungeSpeed", [30.; 5]);
+            .ranked("LungeSpeed");
         if ctx.room.is_aral_lane() {
             super::TargetedStrike::FeintOfHeart {
                 rank,
@@ -656,11 +656,11 @@ fn bf_a_cast(
 
 pub(super) fn land_feint(ctx: &mut HeroKitContext<'_, '_>, rank: u8, j: usize, origin: Position) {
     let vars = ctx.vars("Ability__Blackfeather__A", rank);
-    let speed = vars.var("MoveSpeed", [2.2; 5]);
-    let duration = vars.var("SpeedDuration", [3.0; 5]);
+    let speed = vars.ranked("MoveSpeed");
+    let duration = vars.ranked("SpeedDuration");
     let aral = ctx.room.is_aral_lane();
     let apply = vars
-        .var("NumHeartThrobStacksApplied", [1., 2., 3., 4., 5.])
+        .ranked("NumHeartThrobStacksApplied")
         .round()
         .clamp(1., 5.) as u8;
     let dur = heartthrob_seconds(ctx);
@@ -947,9 +947,9 @@ fn grumpjaw_a_cast(
 ) -> Result<bool, &'static str> {
     let stacks = ctx.mark_stacks(ctx.caster, marks::LIVING_ARMOR);
     let start = ctx.caster_pos();
-    let reach = ctx.var("Ability__Grumpjaw__A", rank, "Range", [8.; 5]);
+    let reach = ctx.vars("Ability__Grumpjaw__A", rank).ranked("Range");
     let goal = ctx.resolve_target_pos(target, reach);
-    let speed = ctx.var("Ability__Grumpjaw__A", rank, "Dash Speed", [14.; 5]);
+    let speed = ctx.vars("Ability__Grumpjaw__A", rank).ranked("Dash Speed");
     super::dash_at_speed(ctx, goal, speed);
     let end = ctx.caster_pos();
     let d_mult = ctx.talent_dmg_mult(slot);
@@ -963,9 +963,9 @@ fn grumpjaw_a_cast(
         );
         (
             (base + per * f32::from(stacks)) * d_mult,
-            v.var("Victim Slow Duration", [1.0, 1.3, 1.6, 1.9, 2.5]),
-            v.var("Victim Slow Amount", [0.65; 5]),
-            v.var("Damage Radius", [3.5; 5]),
+            v.ranked("Victim Slow Duration"),
+            v.ranked("Victim Slow Amount"),
+            v.ranked("Damage Radius"),
             v.var("Minion Damage Multiplier", [0.5; 5]),
         )
     };
@@ -1014,14 +1014,14 @@ fn grumpjaw_b_cast(
 ) -> Result<bool, &'static str> {
     if let Some(j) = ctx.resolve_target_idx(target) {
         let dest = ctx.room.entities.position(j);
-        let speed = ctx.var("Ability__Grumpjaw__B", rank, "Dash Speed", [16.; 5]);
+        let speed = ctx.vars("Ability__Grumpjaw__B", rank).ranked("Dash Speed");
         super::dash_at_speed(ctx, dest, speed);
     }
     let (dur, aspd, bonus) = {
         let v = ctx.vars("Ability__Grumpjaw__B", rank);
         (
-            v.var("Buff Duration", [5.0, 5.0, 5.0, 5.0, 6.0]),
-            v.var("Attack Speed Bonus", [0.25, 0.3, 0.35, 0.4, 0.45]),
+            v.ranked("Buff Duration"),
+            v.ranked("Attack Speed Bonus"),
             v.dmg(0, [40.0, 60.0, 80.0, 100.0, 120.0], 0.9, 1.0, 0.0),
         )
     };
@@ -1255,12 +1255,12 @@ fn joule_a_cast(
         let v = ctx.vars("Ability__Joule__A", rank);
         (
             v.dmg_cp(0, [150.0, 200.0, 250.0, 300.0, 350.0], 1.0) * d_mult,
-            v.var("Stun Duration", [0.7, 0.8, 0.9, 1.0, 1.5]),
-            v.var("SLOW_STRENGTH", [0.3, 0.35, 0.4, 0.45, 0.6]),
-            v.var("KNOCK_AWAY_RANGE", [3.9; 5]),
-            v.var("Pop Up Range", [2.3; 5]),
-            v.var("KNOCK_AWAY_DAMAGE", [0.5; 5]),
-            v.var("Knockaway Speed", [8.; 5]),
+            v.ranked("Stun Duration"),
+            v.ranked("SLOW_STRENGTH"),
+            v.ranked("KNOCK_AWAY_RANGE"),
+            v.ranked("Pop Up Range"),
+            v.ranked("KNOCK_AWAY_DAMAGE"),
+            v.ranked("Knockaway Speed"),
         )
     };
     let no_stun = ctx.talent_special() == TalentSpecial::JouleLeapResetNoStun;
@@ -1373,18 +1373,18 @@ fn kensei_a_cast(
     }
     let v = ctx.vars("Ability__Kensei__A", rank);
     let range = if kensho {
-        v.var("EMPOWERED_DASH_RANGE", [5.5; 5])
+        v.ranked("EMPOWERED_DASH_RANGE")
     } else {
-        v.var("RANGE", [3.1; 5])
+        v.ranked("RANGE")
     };
-    let slow_duration = v.var("SLOW_DURATION", [1.2; 5]);
-    let timeout = v.var("ABILITY_TIMEOUT", [7.5; 5]);
-    let delay = v.var("COOLDOWN_OVERRIDE", [0.1; 5]);
+    let slow_duration = v.ranked("SLOW_DURATION");
+    let timeout = v.ranked("ABILITY_TIMEOUT");
+    let delay = v.ranked("COOLDOWN_OVERRIDE");
     let goal = ctx.resolve_target_pos(target, range);
     let travel = if kensho {
-        v.var("EMPOWERED_DASH_DURATION", [0.1; 5])
+        v.ranked("EMPOWERED_DASH_DURATION")
     } else {
-        v.var("DASH_DURATION", [0.1; 5])
+        v.ranked("DASH_DURATION")
     };
     super::dash_over_time(ctx, goal, travel);
     let d_mult = ctx.talent_dmg_mult(slot);
@@ -1392,7 +1392,7 @@ fn kensei_a_cast(
         let v = ctx.vars("Ability__Kensei__A", rank);
         (
             v.dmg_wp(0, [20.0, 40.0, 60.0, 80.0, 100.0], 0.65) * d_mult,
-            v.var("SLOW_STRENGTH", [0.3, 0.35, 0.4, 0.45, 0.5]),
+            v.ranked("SLOW_STRENGTH"),
         )
     };
     for j in ctx.enemies_in_radius(goal, 2.8, false) {
@@ -1423,9 +1423,9 @@ fn kensei_b_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Kensei__B", rank);
-    let duration = v.var("FORT_HEALTH_GEN_DURATION", [4.; 5]);
-    let empower = v.var("ABIL_EMP_DURATION", [2.5; 5]);
-    let aim = ctx.resolve_target_pos(target, v.var("RANGE", [3.5; 5]));
+    let duration = v.ranked("FORT_HEALTH_GEN_DURATION");
+    let empower = v.ranked("ABIL_EMP_DURATION");
+    let aim = ctx.resolve_target_pos(target, v.ranked("RANGE"));
     let d_mult = ctx.talent_dmg_mult(slot);
     let (dmg, fort, decay_spd, decay_dur) = {
         (
@@ -1435,8 +1435,8 @@ fn kensei_b_cast(
                 [30.0, 50.0, 70.0, 90.0, 110.0],
                 0.5,
             ) * duration,
-            v.var("DECAYING_SPEED_AFTER_CAST", [1.0; 5]),
-            v.var("DECAYING_SPEED_DURATION", [2.5; 5]),
+            v.ranked("DECAYING_SPEED_AFTER_CAST"),
+            v.ranked("DECAYING_SPEED_DURATION"),
         )
     };
     for j in ctx.enemies_in_radius(aim, 2.5, false) {
@@ -1469,14 +1469,14 @@ fn kensei_c_cast(
     }
     let range = super::eval_native_range(ctx, "Ability__Kensei__C", rank);
     let goal = ctx.resolve_target_pos(target, range);
-    let travel = ctx.var3("Ability__Kensei__C", rank, "DASH_DURATION", [0.2; 3]);
+    let travel = ctx.vars("Ability__Kensei__C", rank).ranked("DASH_DURATION");
     super::dash_over_time(ctx, goal, travel);
     let d_mult = ctx.talent_dmg_mult(slot);
     let (dmg, stun) = {
         let v = ctx.vars("Ability__Kensei__C", rank);
         (
             v.dmg3_wp(0, [200.0, 300.0, 400.0], 1.0) * d_mult,
-            v.var3("STUN_DURATION", [0.6, 0.8, 1.0]),
+            v.ranked("STUN_DURATION"),
         )
     };
     let mut hit_hero = false;
@@ -1636,7 +1636,7 @@ fn krul_c_cast(
             .clamp(1.0, 12.0) as u8
     } else {
         ctx.vars("Ability__Krul__C", rank)
-            .var3("Stacks Applied", [2., 3., 4.])
+            .ranked("Stacks Applied")
             .round() as u8
     };
     let d_mult = ctx.talent_dmg_mult(slot);
@@ -1644,8 +1644,8 @@ fn krul_c_cast(
         let v = ctx.vars("Ability__Krul__C", rank);
         (
             v.var3_cp("Damage", [250.0, 450.0, 650.0], 1.2) * d_mult,
-            v.var3("Stun Duration", [1.6, 1.8, 2.0]),
-            v.var3("Slow Duration", [2.6, 3.3, 4.0]),
+            v.ranked("Stun Duration"),
+            v.ranked("Slow Duration"),
         )
     };
     let (origin, _, end) = ctx.aim_ray(target, 12.0);
@@ -1662,7 +1662,7 @@ fn krul_c_cast(
         .with_impact(crate::heroes::engine::ProjectileImpact::KrulHellrazor {
             base_damage: dmg,
             base_stun: stun,
-            slow_magnitude: ctx.var3("Ability__Krul__C", rank, "Slow Magnitude", [0.45; 3]),
+            slow_magnitude: ctx.vars("Ability__Krul__C", rank).ranked("Slow Magnitude"),
             slow_duration: slow_dur,
             apply_stacks,
             traveled: 0.0,

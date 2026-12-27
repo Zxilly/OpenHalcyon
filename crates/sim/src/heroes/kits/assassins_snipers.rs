@@ -1975,16 +1975,18 @@ fn reza_c_cast(
 ) -> Result<bool, &'static str> {
     let dest = ctx.resolve_target_pos(target, 7.5);
     ctx.cleanse_cc(ctx.caster);
-    let hidden = ctx.var3("Ability__Reza__C", rank, "TELEPORT_HIDDEN_TIME", [0.6; 3]);
+    let hidden = ctx
+        .vars("Ability__Reza__C", rank)
+        .ranked("TELEPORT_HIDDEN_TIME");
     ctx.set_untargetable(ctx.caster, hidden);
     ctx.move_self(dest);
     let v = ctx.vars("Ability__Reza__C", rank);
-    let rad = v.var3("RADIUS", [5.0; 3]);
+    let rad = v.ranked("RADIUS");
     let dmg = v.dmg3_cp(0, [200.0, 300.0, 400.0], 0.8) * ctx.talent_dmg_mult(slot);
     let fort = v.var_cp("FORTIFIED_HEALTH", [50.0, 100.0, 150.0, 150.0, 150.0], 1.5);
-    let speed = v.var3("DECAYING_SPEED_AFTER_CAST", [1.; 3]);
-    let speed_duration = v.var3("DECAYING_SPEED_DURATION", [6.; 3]);
-    let mut dur = v.var3("DURATION", [6.0; 3]);
+    let speed = v.ranked("DECAYING_SPEED_AFTER_CAST");
+    let speed_duration = v.ranked("DECAYING_SPEED_DURATION");
+    let mut dur = v.ranked("DURATION");
     let mut extra = 0.;
     if ctx.talent_special() == TalentSpecial::RezaUltAttackSpeedDuration {
         extra = ctx.talent_mod("BONUS_DURATION").unwrap_or(2.0);
@@ -2586,13 +2588,13 @@ fn silvernail_a_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Silvernail__A", rank);
-    let range = v.var("RANGE", [8.5; 5]) + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
-    let span = v.var("TRIPWIRE_ACTIVE_RANGE", [8.0; 5]);
-    let dur = v.var("TRIPWIRE_DURATION", [4.0, 4.5, 5.0, 5.5, 7.0])
-        * (1.0 + ctx.talent_mod("DURATION_MODIFIER").unwrap_or(0.0));
-    let arm = v.var("TRIPWIRE_ARM_TIME", [0.4; 5]);
+    let range = v.ranked("RANGE") + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
+    let span = v.ranked("TRIPWIRE_ACTIVE_RANGE");
+    let dur =
+        v.ranked("TRIPWIRE_DURATION") * (1.0 + ctx.talent_mod("DURATION_MODIFIER").unwrap_or(0.0));
+    let arm = v.ranked("TRIPWIRE_ARM_TIME");
     let dmg = v.dmg_cp(0, [80.0, 120.0, 160.0, 200.0, 240.0], 1.2) * ctx.talent_dmg_mult(slot);
-    let slow = v.var("TRIPWIRE_SLOW_STRENGTH", [0.4; 5]);
+    let slow = v.ranked("TRIPWIRE_SLOW_STRENGTH");
     let triangle = ctx.talent_special() == TalentSpecial::SilvernailTripwireTriangle;
     let max_barriers = if triangle {
         4
@@ -2930,8 +2932,8 @@ fn taka_a_cast(
     let (dodge, range, dmg) = {
         let v = ctx.vars("Ability__Taka__A", rank);
         (
-            v.var("DodgeDuration", [0.6; 5]),
-            v.var("Range", [3.5; 5]) + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0),
+            v.ranked("DodgeDuration"),
+            v.ranked("Range") + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0),
             v.dmg_cp(0, [80.0, 120.0, 160.0, 200.0, 240.0], 1.4) * ctx.talent_dmg_mult(slot),
         )
     };
@@ -2965,14 +2967,14 @@ fn taka_b_cast(
     let (dur, spd, grace) = {
         let v = ctx.vars("Ability__Taka__B", rank);
         (
-            v.var("KakuDuration", [4.0, 4.5, 5.0, 5.5, 6.0])
+            v.ranked("KakuDuration")
                 + if ctx.talent_special() == TalentSpecial::TakaKakuHealInvuln {
                     ctx.talent_mod("DURATION").unwrap_or(0.8)
                 } else {
                     0.0
                 },
-            v.var("SpeedBoostStrength", [1.7, 1.8, 1.9, 2.0, 2.6]),
-            v.var("Grace Period Duration", [0.7; 5]),
+            v.ranked("SpeedBoostStrength"),
+            v.ranked("Grace Period Duration"),
         )
     };
     ctx.set_stealth(
@@ -2998,16 +3000,13 @@ fn taka_c_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Taka__C", rank);
-    let stacks = v
-        .var3("PerkStacksGranted", [1.0, 2.0, 3.0])
-        .round()
-        .max(1.0) as u8;
-    let wound = v.var3("WOUND_DURATION", [3.0; 3]);
+    let stacks = v.ranked("PerkStacksGranted").round().max(1.0) as u8;
+    let wound = v.ranked("WOUND_DURATION");
     let burst = v.dmg3(0, [250.0, 300.0, 350.0], 1.8, 1.0, 0.0) * ctx.talent_dmg_mult(slot);
     let dot_tick = v.var3("WoundDamagePerSecond", [30.0, 35.0, 40.0]) + ctx.eval_inputs().cp * 0.85;
     if let Some(j) = ctx.resolve_target_idx(target) {
         let tpos = ctx.room.entities.position(j);
-        let speed = v.var3("DashSpeed", [80.; 3]);
+        let speed = v.ranked("DashSpeed");
         ctx.move_self_forced(tpos, crate::ForcedMoveKind::Dash, speed, 0.0);
         ctx.deal_damage(j, burst, DamageSchool::Crystal, 0.0, true);
         ctx.apply_mortal_wound(j, wound);
@@ -3273,10 +3272,10 @@ fn vox_b_cast(
         return Ok(true);
     }
     let v = ctx.vars("Ability__Vox__B", rank);
-    let rad = v.var("Pulse Max Range Radius", [10.0; 5]);
-    let slow_center = v.var("SlowAtCenter", [0.15, 0.17, 0.19, 0.21, 0.25]);
-    let slow_edge = v.var("SlowAtEdge", [0.10, 0.12, 0.14, 0.16, 0.20]);
-    let sdur = v.var("Slow Duration", [1.2; 5]);
+    let rad = v.ranked("Pulse Max Range Radius");
+    let slow_center = v.ranked("SlowAtCenter");
+    let slow_edge = v.ranked("SlowAtEdge");
+    let sdur = v.ranked("Slow Duration");
     let origin = ctx.caster_pos();
     for j in ctx.enemies_in_radius(origin, rad, false) {
         if ctx.room.is_untargetable(j) {
@@ -3299,8 +3298,8 @@ fn vox_c_cast(
     let v = ctx.vars("Ability__Vox__C", rank);
     let initial = v.dmg3_cp(0, [100.0, 175.0, 250.0], 0.6);
     let shockwave = v.var_cp("ShockwaveDamage", [200.0, 350.0, 500.0, 500.0, 500.0], 1.2);
-    let silence = v.var3("Silence Duration", [0.6, 0.8, 1.0]);
-    let delay = v.var3("Delay", [1.0; 3]);
+    let silence = v.ranked("Silence Duration");
+    let delay = v.ranked("Delay");
     if ctx.room.is_aral_lane() {
         vox::wait_for_it(
             ctx,
