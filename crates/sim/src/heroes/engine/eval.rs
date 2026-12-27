@@ -177,6 +177,20 @@ impl ValueSpec {
         self.eval_fallback(rank, inputs)
     }
 
+    /// Apply the generic minimum only to the compiled fallback. A positive
+    /// loaded distance or duration already has the correct physical units.
+    pub(super) fn measure(self, minimum: f32, eval: impl FnOnce(Self) -> f32) -> f32 {
+        let value = eval(Self {
+            clamp_min: self.clamp_min.max(minimum),
+            ..self
+        });
+        if value.is_finite() && value > 0. {
+            value
+        } else {
+            minimum
+        }
+    }
+
     pub(crate) fn eval_fallback(self, rank: u8, inputs: EvalInputs) -> f32 {
         let idx = usize::from(rank.saturating_sub(1)).min(4);
         let raw = self.ranks[idx]

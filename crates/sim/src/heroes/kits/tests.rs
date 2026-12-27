@@ -10351,6 +10351,8 @@ fn check_grumpjaw_swallow(mut world: World, index: usize) {
 }
 
 mod hydrated_casts {
+    mod reach;
+
     use super::super::{ADAGIO, CHURNWALKER, HERO057, KESTREL, KOSHKA, OZO, SILVERNAIL};
     use super::super::{ALPHA, AMAEL, BLACKFEATHER, LORELAI, SAMUEL, SKAARF, VIOLA};
     use super::super::{ANKA, BARON, FORTRESS, RONA, SANFENG, SAW, YLVA};

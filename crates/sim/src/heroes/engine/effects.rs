@@ -2903,17 +2903,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         spec: ValueSpec,
         default_min: f32,
     ) -> f32 {
-        // Only eval_fallback applies clamp_min. Hydrated ranks bypass it.
-        let fallback = ValueSpec {
-            clamp_min: spec.clamp_min.max(default_min),
-            ..spec
-        };
-        let value = self.eval_var(ability, rank, fallback);
-        if value.is_finite() && value > 0. {
-            value
-        } else {
-            default_min
-        }
+        spec.measure(default_min, |spec| self.eval_var(ability, rank, spec))
     }
 
     /// Execute a slice of declarative effects for this ability.
@@ -3005,7 +2995,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 applies_mark,
                 destroys_enemy_projectiles,
             } => {
-                let r = self.eval_var(ability_id, rank, range).max(1.0);
+                let r = self.effect_measure(ability_id, rank, range, 1.0);
                 let goal = self.resolve_target_pos(target, r);
                 let mojo = self.caster_type() == EntityTemplate::Baptiste.as_raw()
                     && slot == AbilitySlot::A;
@@ -3019,9 +3009,8 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                     })
                 };
                 let spd = self.effect_measure(ability_id, rank, speed, 5.0) / TICK_HZ as f32;
-                let rad = self
-                    .eval_var(ability_id, rank, radius)
-                    .max(if mojo { 0. } else { 0.6 });
+                let rad =
+                    self.effect_measure(ability_id, rank, radius, if mojo { 0. } else { 0.6 });
                 let raw_dmg = self.eval_var(ability_id, rank, damage);
                 let splash = splash_damage.map_or(0.0, |s| self.eval_var(ability_id, rank, s));
                 let stun_t = seconds_to_ticks(self.eval_var(ability_id, rank, stun_seconds));
@@ -3193,7 +3182,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 minion_mult,
                 applies_mark,
             } => {
-                let r = self.eval_var(ability_id, rank, range).max(1.0);
+                let r = self.effect_measure(ability_id, rank, range, 1.0);
                 let aim = self.resolve_target_pos(target, r);
                 use super::context::{Cone, Coverage};
                 let cone = Cone::wave(origin, aim, r, half_angle_deg);
@@ -3254,7 +3243,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 backward_hop,
                 applies_mark,
             } => {
-                let r = self.eval_var(ability_id, rank, range).max(1.0);
+                let r = self.effect_measure(ability_id, rank, range, 1.0);
                 let raw_goal = self.resolve_target_pos(target, r);
                 let afterburn =
                     self.caster_type() == EntityTemplate::Glaive.as_raw() && slot == AbilitySlot::A;
@@ -3559,7 +3548,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                         1. - self.eval_var(ability_id, rank, reduction)
                     }
                 };
-                let r = self.eval_var(ability_id, rank, range).max(1.0);
+                let r = self.effect_measure(ability_id, rank, range, 1.0);
                 let aim = self.resolve_target_pos(target, r);
                 let target_id = if let CastTarget::Entity(id) = target {
                     if stun_target { id } else { 0 }

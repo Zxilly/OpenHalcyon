@@ -189,7 +189,15 @@ impl Room<'_> {
         radius: Option<f32>,
     ) -> f32 {
         let inputs = values.inputs;
-        let mut range = radius.unwrap_or_else(|| values.eval(values.ability.range));
+        // Explicit aim policies own their projection radius. For table-driven
+        // casts the generic fallback must not extend a shorter loaded rank.
+        const DEFAULT_REACH: f32 = 1.5;
+        let range = radius.unwrap_or_else(|| {
+            values
+                .ability
+                .range
+                .measure(DEFAULT_REACH, |spec| values.eval(spec))
+        });
         if let Some(t) = self.entities.hero_kit(i).and_then(|k| k.talent.as_ref()) {
             let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
             if slot == AbilitySlot::A
@@ -199,9 +207,12 @@ impl Room<'_> {
             {
                 return 9.;
             }
-            range += talents::talent_bonus_range(t, slot, inputs.cp, inputs.wp, loaded);
+            // Heavy Hitter subtracts reach. Retain the reduction floor
+            // without extending an already shorter authored range.
+            let bonus = talents::talent_bonus_range(t, slot, inputs.cp, inputs.wp, loaded);
+            return (range + bonus).max(range.min(DEFAULT_REACH));
         }
-        range.max(1.5)
+        range
     }
 
     pub(crate) fn kit_instant_self_radius(&self, i: usize, slot: AbilitySlot) -> Option<f32> {
