@@ -932,13 +932,6 @@ impl WireBuffInstances {
                 },
             });
             let Some((key, index)) = slot else { continue };
-            // Forward the timeout itself, but retain the seat's handle when
-            // that notification cannot cancel the effect.
-            if opcode == Opcode::TimeoutBuff
-                && self.grants[&key][index].timeout_removes() == Some(false)
-            {
-                continue;
-            }
             if let Some(viewer) = viewer {
                 if matches!(subject.role, Role::Application { .. } | Role::End) {
                     self.cursor.insert((viewer, key), index);
@@ -953,7 +946,12 @@ impl WireBuffInstances {
                                 travel_death: None,
                             },
                         );
-                    } else if let Some(delivery) = self.delivered.get_mut(&(viewer, key)) {
+                    } else if let Some(delivery) = self.delivered.get_mut(&(viewer, key))
+                        && (opcode != Opcode::TimeoutBuff
+                            || self.grants[&key][index].timeout_removes() != Some(false))
+                    {
+                        // A timeout releases the producer slot for the next
+                        // application, even if this client still awaits 0445.
                         delivery.ended = Some(self.current_tick);
                     }
                 }
