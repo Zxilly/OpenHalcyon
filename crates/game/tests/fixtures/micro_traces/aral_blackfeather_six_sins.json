@@ -1,0 +1,97 @@
+{
+  "id": "aral_blackfeather_six_sins",
+  "wire_instances": true,
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    81294,
+    81299
+  ],
+  "mode": "aral",
+  "subject_hero": "Blackfeather",
+  "viewer": "enemy",
+  "level": 10,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": 5000,
+    "position": null,
+    "items": [
+      505,
+      500,
+      460,
+      463,
+      458
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "buy_item",
+    "item_id": 461
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionBuyItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 461
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": -1,
+        "exact_delta": -350.0
+      },
+      "delta_bits": 3283025920,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 4,
+        "layer": 1,
+        "exact_delta": -10.0
+      },
+      "delta_bits": 3240099840
+    },
+    {
+      "opcode": "ActionConsumeItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      },
+      "item_instance": 2006
+    },
+    {
+      "opcode": "ActionGrantItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 461
+      },
+      "item_instance": 2007
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 4,
+        "layer": 1,
+        "exact_delta": 25.0
+      },
+      "delta_bits": 1103626240
+    }
+  ],
+  "forbidden_opcodes": []
+}

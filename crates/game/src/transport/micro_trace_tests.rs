@@ -187,6 +187,8 @@ struct MicroTraceFixture {
     pre_state: MicroPreState,
     action: MicroAction,
     step_ticks: u64,
+    #[serde(default)]
+    wire_instances: bool,
     expected_sequence: Vec<ExpectedPacket>,
     forbidden_opcodes: Vec<ForbiddenPacket>,
 }
@@ -253,6 +255,7 @@ struct MicroPreState {
     active_buffs: Vec<u16>,
     #[serde(default)]
     target_items: Vec<u32>,
+    infusion_before_upgrade: Option<(u8, u32)>,
     target_consumed_infusion: Option<u32>,
     #[serde(default)]
     target_shroud_spent: bool,
@@ -1167,9 +1170,10 @@ fn check(fixture: &MicroTraceFixture, actual: &[ActualPacket]) -> Result<(), Str
 }
 
 /// A second client in the same room.
-struct Observer {
+pub(super) struct Observer {
     seat: usize,
     rx: mpsc::Receiver<Delivery>,
+    wire_instances: bool,
 }
 
 impl Observer {
@@ -1193,13 +1197,33 @@ impl Observer {
             room.scene_views[seat].accept_guard_links(&opening);
         }
         room.world_connected(seat, channel);
-        Self { seat, rx }
+        Self {
+            seat,
+            rx,
+            wire_instances: false,
+        }
     }
 
-    fn drain(&mut self) -> Vec<Message> {
+    pub(super) fn join_wire(client: &Client, seat: usize) -> Self {
+        Self {
+            wire_instances: true,
+            ..Self::join(client, seat)
+        }
+    }
+
+    pub(super) fn drain(&mut self) -> Vec<Message> {
         let mut messages = Vec::new();
         while let Ok(delivery) = self.rx.try_recv() {
-            messages.extend(delivery.messages().iter().cloned());
+            // An internal slot can be cancelled and regranted in one batch.
+            // Resolve references with the reservation made for this delivery.
+            let batch = delivery.messages();
+            if self.wire_instances
+                && let Some(reservation) = delivery.reservation()
+            {
+                messages.extend(reservation.rewritten(batch).unwrap().into_owned());
+            } else {
+                messages.extend_from_slice(batch);
+            }
         }
         messages
     }
@@ -1319,14 +1343,19 @@ impl Replay {
                 entities[seat(SECOND_TARGET_SEAT)].id,
             )
         };
+        let join = if fixture.wire_instances {
+            Observer::join_wire
+        } else {
+            Observer::join
+        };
         let observer = match fixture.viewer {
             Viewer::Subject if seated_respawn && subject_seat != SUBJECT_SEAT => {
-                Some(Observer::join(&client, subject_seat))
+                Some(join(&client, subject_seat))
             }
             Viewer::Subject => None,
             Viewer::Teammate if seated_respawn && seat(TEAMMATE_SEAT) == SUBJECT_SEAT => None,
-            Viewer::Teammate => Some(Observer::join(&client, seat(TEAMMATE_SEAT))),
-            Viewer::Enemy => Some(Observer::join(&client, ENEMY_SEAT)),
+            Viewer::Teammate => Some(join(&client, seat(TEAMMATE_SEAT))),
+            Viewer::Enemy => Some(join(&client, ENEMY_SEAT)),
         };
         let base_position = {
             let room = client.room.lock().unwrap();
@@ -1448,16 +1477,19 @@ impl Replay {
                 }
             }
         }
-        if fixture.level > 1 {
+        let purchase_level = state
+            .infusion_before_upgrade
+            .map_or(fixture.level, |(level, _)| level);
+        if purchase_level > 1 {
             let mut room = self.client.room.lock().unwrap();
             // ARAL heroes do not start at level one.
             let start = room.world.entities.level(self.subject_seat);
-            if fixture.level > start {
+            if purchase_level > start {
                 room.world
-                    .practice_add_levels(self.subject, fixture.level - start)
+                    .practice_add_levels(self.subject, purchase_level - start)
                     .unwrap();
             }
-            assert_eq!(room.world.entities.level(self.subject_seat), fixture.level);
+            assert_eq!(room.world.entities.level(self.subject_seat), purchase_level);
         }
         if matches!(fixture.action, MicroAction::FishFoodInterrupt { .. }) {
             // The room drops movement requests during the opening countdown.
@@ -1514,6 +1546,19 @@ impl Replay {
             } else {
                 self.command(Command::Buy(BasicItem::from_template(item).unwrap()));
             }
+        }
+        if let Some((level, instance)) = state.infusion_before_upgrade {
+            assert_eq!(
+                self.held_instance(BasicItem::CrystalInfusion.template()),
+                instance
+            );
+            self.activate_instance(instance);
+            let mut room = self.client.room.lock().unwrap();
+            assert_eq!(room.world.idris_unlocked_paths(self.subject), (false, true));
+            room.world
+                .practice_add_levels(self.subject, fixture.level - level)
+                .unwrap();
+            assert_eq!(room.world.entities.level(self.subject_seat), fixture.level);
         }
         for &definition in &state.active_buffs {
             assert_eq!(
@@ -11325,4 +11370,364 @@ async fn micro_trace_aral_ringo_twin_bit_shatterglass() {
 #[tokio::test]
 async fn micro_trace_aral_caine_first_salvo_bonesaw() {
     assert_micro_trace("aral_caine_first_salvo_bonesaw");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_infused_current() {
+    let fixture = load("aral_idris_infused_current");
+    let (mut replay, start) = run_action(&fixture);
+    let original: Vec<_> = replay
+        .definitions
+        .iter()
+        .filter_map(|(&id, &def)| (def == 823).then_some(id))
+        .collect();
+    let packets = replay.packets_since(start);
+    check(&fixture, &packets).unwrap();
+    let receipt = &packets[..12];
+    assert_eq!(fixture.expected_sequence.len(), receipt.len());
+    for (expected, actual) in fixture.expected_sequence.iter().zip(receipt) {
+        assert!(expected.accepts(*actual), "{actual:?}");
+    }
+    // The next tick includes independent stamina income and shop renewals.
+    assert!(
+        !packets[12..]
+            .iter()
+            .any(|p| p.actor == ActorRoleOnWire::Subject
+                && (matches!(
+                    p.opcode,
+                    Opcode::ModifyActorAttribute | Opcode::ConsumeItem | Opcode::ItemGrant
+                ) || matches!(
+                    p.detail,
+                    PacketDetail::Buff {
+                        definition: Some(823 | 296)
+                    }
+                )))
+    );
+    assert_eq!(original, [receipt[3].instance.unwrap()]);
+    assert_ne!(receipt[3].instance, receipt[8].instance);
+    assert_eq!(
+        [receipt[8].buff_source, receipt[11].buff_source],
+        [Some(1500); 2]
+    );
+    assert_eq!(
+        receipt
+            .iter()
+            .filter_map(|p| match p.detail {
+                PacketDetail::Attribute { value, .. } => Some(value.to_bits()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [
+            0xc234_0000,
+            0xc073_3333,
+            0x4234_0000,
+            0x4073_3333,
+            0x3ecc_cccd
+        ]
+    );
+}
+
+fn assert_upgrade_receipt(id: &str) {
+    let fixture = load(id);
+    let packets = replay(&fixture);
+    check(&fixture, &packets).unwrap();
+    let subject: Vec<_> = packets
+        .iter()
+        .filter(|p| p.actor == ActorRoleOnWire::Subject)
+        .collect();
+    for (index, expected) in fixture.expected_sequence.iter().enumerate() {
+        let actual = subject[index];
+        assert!(
+            expected.accepts(*actual),
+            "{id} receipt step {index}: {actual:?}"
+        );
+        if actual.opcode == Opcode::ApplyBuffCompact {
+            assert_eq!(actual.buff_source, Some(1500));
+        }
+    }
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_lance_tank_payout() {
+    assert_shared_wave("aral_lyra_lance_tank_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_alpha_lead_payout() {
+    assert_shared_wave("aral_idris_alpha_lead_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_varya_tank_payout() {
+    assert_shared_wave("aral_lance_varya_tank_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_varya_lead_payout() {
+    assert_shared_wave("aral_lance_varya_lead_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_amael_tank_payout() {
+    assert_shared_wave("aral_caine_amael_tank_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_reim_ylva_tank_payout() {
+    assert_shared_wave("aral_reim_ylva_tank_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_amael_ranged_payout() {
+    assert_shared_wave("aral_celeste_amael_ranged_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_celeste_ranged_payout() {
+    assert_shared_wave("aral_caine_celeste_ranged_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_ringo_tank_payout() {
+    assert_shared_wave("aral_lance_ringo_tank_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_inara_lead_payout() {
+    assert_shared_wave("aral_ringo_inara_lead_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_ringo_ranged_payout() {
+    assert_shared_wave("aral_lance_ringo_ranged_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_karas_tank_payout() {
+    assert_shared_wave("aral_ardan_karas_tank_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_lorelai_tank_payout() {
+    assert_shared_wave("aral_ringo_lorelai_tank_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_karas_lead_payout() {
+    assert_shared_wave("aral_blackfeather_karas_lead_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_ardan_lead_payout() {
+    assert_shared_wave("aral_karas_ardan_lead_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_ringo_lead_payout() {
+    assert_shared_wave("aral_lorelai_ringo_lead_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_vox_magnus_ranged_payout() {
+    assert_shared_wave("aral_vox_magnus_ranged_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_vox_magnus_lead_payout() {
+    assert_shared_wave("aral_vox_magnus_lead_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_magnus_vox_tank_payout() {
+    assert_shared_wave("aral_magnus_vox_tank_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_skaarf_ranged_payout() {
+    assert_shared_wave("aral_ylva_skaarf_ranged_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_ylva_tank_payout() {
+    assert_shared_wave("aral_varya_ylva_tank_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_skaarf_lead_payout() {
+    assert_shared_wave("aral_ylva_skaarf_lead_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_ylva_tank_payout() {
+    assert_shared_wave("aral_gwen_ylva_tank_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_gwen_ranged_payout() {
+    assert_shared_wave("aral_ylva_gwen_ranged_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skye_idris_tank_payout() {
+    assert_shared_wave("aral_skye_idris_tank_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_infusion_prism() {
+    assert_upgrade_receipt("aral_idris_infusion_prism");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_shroud() {
+    assert_upgrade_receipt("aral_alpha_shroud");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_battery_upgrade() {
+    assert_upgrade_receipt("aral_varya_battery_upgrade");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_salvo() {
+    assert_upgrade_receipt("aral_ylva_salvo");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_shroud() {
+    assert_upgrade_receipt("aral_amael_shroud");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_lifespring() {
+    assert_upgrade_receipt("aral_amael_lifespring");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_current() {
+    assert_upgrade_receipt("aral_karas_current");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_shatterglass() {
+    assert_upgrade_receipt("aral_karas_shatterglass");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_chargers() {
+    assert_upgrade_receipt("aral_karas_chargers");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_six_sins() {
+    assert_upgrade_receipt("aral_blackfeather_six_sins");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_shroud() {
+    assert_upgrade_receipt("aral_karas_shroud");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_bonesaw() {
+    assert_upgrade_receipt("aral_rona_bonesaw");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_sorrowblade() {
+    assert_upgrade_receipt("aral_caine_sorrowblade");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_prism_shatterglass() {
+    assert_upgrade_receipt("aral_varya_prism_shatterglass");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_shooter_salvo() {
+    assert_upgrade_receipt("aral_varya_shooter_salvo");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_spellfire() {
+    assert_upgrade_receipt("aral_ylva_spellfire");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_warmail() {
+    assert_upgrade_receipt("aral_varya_warmail");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skye_shatterglass() {
+    assert_upgrade_receipt("aral_skye_shatterglass");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_stops_level_six_idris() {
+    assert_stun_interrupts("aral_varya_stops_level_six_idris", 20);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_stops_alpha_twin_shooters() {
+    assert_stun_interrupts("aral_varya_stops_alpha_twin_shooters", 14);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_stops_alpha_after_battery() {
+    assert_stun_interrupts("aral_varya_stops_alpha_after_battery", 14);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_stops_alpha_full_mask() {
+    assert_stun_interrupts("aral_varya_stops_alpha_full_mask", 14);
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_late_recharge() {
+    assert_respawn_pulses("aral_ylva_late_recharge");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_late_recharge() {
+    assert_respawn_pulses("aral_karas_late_recharge");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_late_recharge() {
+    assert_respawn_pulses("aral_ringo_late_recharge");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_rona_late_recharge() {
+    assert_respawn_pulses("aral_rona_late_recharge");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_varya_level_two_lane_payout() {
+    assert_micro_trace("rise_solo_varya_level_two_lane_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_idris_siege_payout() {
+    assert_micro_trace("rise_solo_idris_siege_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_tony_ranged_payout() {
+    assert_micro_trace("rise_solo_tony_ranged_payout");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_rediscovers_lance() {
+    assert_reentry("aral_lorelai_rediscovers_lance");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_rediscovers_blackfeather() {
+    assert_reentry("aral_lorelai_rediscovers_blackfeather");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_yates_rediscovers_ylva() {
+    assert_reentry("aral_yates_rediscovers_ylva");
 }
