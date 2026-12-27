@@ -1,0 +1,73 @@
+{
+  "id": "aral_karas_lane_ranged_41786",
+  "wire_instances": true,
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    41786,
+    41788
+  ],
+  "mode": "aral",
+  "subject_hero": "Karas",
+  "viewer": "enemy",
+  "level": 8,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -16.968698501586914,
+      4.4458208084106445
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      -15.968698501586914,
+      4.4458208084106445
+    ],
+    "target_hp": null,
+    "world_template": 287,
+    "alternate_swing": false
+  },
+  "action": {
+    "kind": "attack_from_rest"
+  },
+  "step_ticks": 5,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 8
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          3246899173,
+          1083065386
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 7896
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "definition": 66
+    }
+  ]
+}

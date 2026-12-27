@@ -1,0 +1,73 @@
+{
+  "id": "aral_blackfeather_reveal_lead_6563",
+  "wire_instances": true,
+  "source_capture": "20260404_200352_2f7085e8/packets.bin",
+  "source_lines": [
+    6563,
+    6565
+  ],
+  "mode": "aral",
+  "subject_hero": "Blackfeather",
+  "viewer": "enemy",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -2.4161174297332764,
+      4.759678840637207
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      -1.4161174297332764,
+      4.759678840637207
+    ],
+    "target_hp": null,
+    "world_template": 288,
+    "alternate_swing": false
+  },
+  "action": {
+    "kind": "attack_from_rest"
+  },
+  "step_ticks": 5,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 7
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          3222970795,
+          1083723594
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 5048
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "definition": 66
+    }
+  ]
+}
