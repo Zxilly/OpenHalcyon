@@ -5561,4 +5561,152 @@ mod cast_accounting {
         let fort = 100. + d.heroes[0].max_hp * 0.05 + (caster.armor() + caster.shield()) * 0.18;
         fortified_hit(d, AbilitySlot::B, CastTarget::SelfCast, fort);
     }
+
+    fn through_impact(d: &mut Duel, slot: AbilitySlot, x: f32) -> Vec<Event> {
+        let mut events = cast(d, slot, point(x));
+        for _ in 0..2 * TICK_HZ {
+            events.extend(d.step());
+        }
+        events
+    }
+
+    #[test]
+    fn heliogenesis_miss_still_debits_one_star() {
+        let mut d = face_enemy(lane_duel("Celeste", [3, 1, 1]), "Celeste");
+        let events = through_impact(&mut d, AbilitySlot::A, -6.);
+        assert_payment(&events, 40.);
+        assert!(impacts(&events).is_empty());
+        assert_eq!(d.heroes[1].hp, d.heroes[1].max_hp);
+    }
+
+    #[test]
+    fn overdriven_core_collapse_still_hits_at_zero_energy() {
+        let mut w = lane_duel("Celeste", [1, 5, 1]);
+        w.entities.set_energy(0, 0.);
+        let mut d = face_enemy(w, "Celeste");
+        let events = through_impact(&mut d, AbilitySlot::B, 3.);
+        assert_eq!(impacts(&events).len(), 1);
+        assert_eq!(d.heroes[0].energy, d.paid[0].energy_gained);
+    }
+
+    #[test]
+    fn buckshot_charges_for_the_cone_once_per_cast() {
+        for (rank, cost) in [(1, 50.), (5, 70.)] {
+            let mut d = face_enemy(lane_duel("Gwen", [rank, 1, 1]), "Gwen");
+            let events = through_impact(&mut d, AbilitySlot::A, 5.);
+            assert_payment(&events, cost);
+            assert_eq!(impacts(&events).len(), 1);
+        }
+    }
+
+    #[test]
+    fn fish_food_debits_before_the_delayed_blast() {
+        let mut d = face_enemy(lane_duel("Lorelai", [2, 1, 1]), "Lorelai");
+        let events = cast(&mut d, AbilitySlot::A, point(3.));
+        assert_payment(&events, 70.);
+        assert!(impacts(&events).is_empty());
+        let mut all = events;
+        all.extend((0..2 * TICK_HZ).flat_map(|_| d.step()));
+        assert_payment(&all, 70.);
+        let snaps: Vec<_> = all
+            .iter()
+            .filter_map(|event| match event {
+                Event::Combat(CombatEvent::Damage {
+                    source: 1,
+                    target: 2,
+                    effect: halcyon_sim::ImpactEffect::LorelaiFishFood { snap, .. },
+                    ..
+                }) => Some(*snap),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            snaps,
+            [true, false, false, false, false, false, false, false]
+        );
+    }
+
+    #[test]
+    fn discord_note_and_hit_share_a_single_debit() {
+        let mut d = face_enemy(lane_duel("Viola", [1, 2, 1]), "Viola");
+        let events = through_impact(&mut d, AbilitySlot::B, 6.);
+        assert_payment(&events, 25.);
+        assert_eq!(impacts(&events).len(), 1);
+    }
+
+    #[test]
+    fn spear_prepayment_falls_at_overdrive_even_when_the_projectile_misses() {
+        for (rank, expected) in [(4, 475.), (5, 375.)] {
+            let mut d = face_enemy(lane_duel("Varya", [rank, 1, 1]), "Varya");
+            let events = through_impact(&mut d, AbilitySlot::A, -6.);
+            let costs: Vec<_> = events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::HeroAbility(HeroAbilityEvent::VaryaSpearStarted {
+                        source: 1,
+                        cost,
+                        ..
+                    }) => Some(*cost),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(costs, [expected]);
+            assert!(impacts(&events).is_empty());
+        }
+    }
+
+    #[test]
+    fn on_point_refund_and_barrier_are_each_applied_once_on_contact() {
+        let mut d = duel("Blackfeather");
+        d.cast(AbilitySlot::B, point(5.));
+        let mut changes = Vec::new();
+        for _ in 0..TICK_HZ {
+            let frame = d.world.step();
+            let released = released_slot(&frame, AbilitySlot::B);
+            if released {
+                d.heroes[0].barrier = 125.;
+            }
+            d.check(&frame);
+            for event in frame {
+                if let Event::Progression(ProgressionEvent::SecondaryResource {
+                    id: 1, delta, ..
+                }) = event
+                    && delta.abs() > 1.
+                {
+                    changes.push(delta);
+                }
+            }
+            if released {
+                break;
+            }
+        }
+        assert_eq!(changes, [-60., 40.]);
+        let hp = d.heroes[0].hp;
+        let hit = d.world.apply_true_damage(1, 150.);
+        d.check(&hit);
+        assert_eq!(d.paid[0].barrier_absorbed, 125.);
+        assert_eq!(d.heroes[0].hp, hp - 25.);
+    }
+
+    #[test]
+    fn combat_roll_only_spends_ranked_stamina_on_an_empty_lane() {
+        for (rank, cost) in [(1, 25.), (2, 20.), (3, 15.)] {
+            let mut d = face_enemy(lane_duel("Lance", [1, 1, rank]), "Lance");
+            let events = through_impact(&mut d, AbilitySlot::C, -3.);
+            let charges: Vec<_> = events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Progression(ProgressionEvent::SecondaryResource {
+                        id: 1,
+                        delta,
+                        ..
+                    }) if *delta < 0. => Some(*delta),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(charges, [-cost]);
+            assert_eq!(d.heroes[0].energy, d.heroes[0].max_energy);
+            assert!(impacts(&events).is_empty());
+        }
+    }
 }

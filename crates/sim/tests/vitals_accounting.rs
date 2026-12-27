@@ -2884,9 +2884,16 @@ mod dead_inventory {
     use halcyon_sim::{Event, ItemEvent, LifecycleEvent};
 
     fn fallen(hero: &str, equipped: &[BasicItem]) -> Duel {
+        fallen_with_balance(hero, equipped, None)
+    }
+
+    fn fallen_with_balance(hero: &str, equipped: &[BasicItem], balance: Option<u32>) -> Duel {
         let mut w = aral_accounting_world(hero);
         for &item in equipped {
             w.purchase(1, item).unwrap();
+        }
+        if let Some(gold) = balance {
+            w.entities.set_gold(0, gold);
         }
         w.tick = 60 * TICK_HZ;
         w.entities.set_position(0, Position { x: 0., y: 4. });
@@ -3093,6 +3100,100 @@ mod dead_inventory {
             |e| matches!(e, Event::Item(ItemEvent::ItemSold(s)) if s.sold.instance == battery)
         ));
         assert_eq!(d.heroes[0].max_energy, max - 100.);
+        respawn(&mut d);
+    }
+
+    fn sell(d: &mut Duel, item: BasicItem) {
+        let id = d.world.entities[0]
+            .inventory
+            .iter()
+            .find(|i| i.kind == item)
+            .unwrap()
+            .instance;
+        let deadline = d.world.entities.respawn_tick(0);
+        d.world.sell_item(1, id).unwrap();
+        let events = d.step();
+        assert_eq!(
+            events
+                .iter()
+                .filter(
+                    |e| matches!(e, Event::Item(ItemEvent::ItemSold(s)) if s.sold.instance == id)
+                )
+                .count(),
+            1
+        );
+        assert_eq!(d.world.entities.respawn_tick(0), deadline);
+        assert_eq!(d.heroes[0].hp, 0.);
+    }
+
+    #[test]
+    fn dead_chargers_sale_removes_both_pools_in_one_receipt() {
+        let mut d = fallen("Gwen", &[BasicItem::HalcyonChargers]);
+        let h = d.heroes[0];
+        sell(&mut d, BasicItem::HalcyonChargers);
+        assert_eq!(
+            (d.heroes[0].max_hp, d.heroes[0].max_energy),
+            (h.max_hp - 150., h.max_energy - 250.)
+        );
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn dead_crucible_upgrade_then_sale_removes_only_the_original_components() {
+        let mut d = fallen("Phinn", &[BasicItem::ReflexBlock, BasicItem::Dragonheart]);
+        let hp = d.heroes[0].max_hp;
+        upgrade(&mut d, BasicItem::Crucible, BasicItem::ReflexBlock);
+        sell(&mut d, BasicItem::Crucible);
+        assert_eq!(d.heroes[0].max_hp, hp - 500.);
+        assert_eq!(d.heroes[0].barrier, 0.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn dead_reflex_block_conversion_preserves_health_without_activating_a_shield() {
+        let mut d = fallen("Gwen", &[BasicItem::Oakheart]);
+        let hp = d.heroes[0].max_hp;
+        upgrade(&mut d, BasicItem::ReflexBlock, BasicItem::Oakheart);
+        assert_eq!(d.heroes[0].max_hp, hp);
+        assert_eq!(d.heroes[0].barrier, 0.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn selling_one_of_two_health_components_keeps_one_copy_through_respawn() {
+        let mut d = fallen("Lance", &[BasicItem::Oakheart, BasicItem::Oakheart]);
+        let hp = d.heroes[0].max_hp;
+        sell(&mut d, BasicItem::Oakheart);
+        assert_eq!(d.heroes[0].max_hp, hp - 150.);
+        upgrade(&mut d, BasicItem::Dragonheart, BasicItem::Oakheart);
+        assert_eq!(d.heroes[0].max_hp, hp + 50.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn clockwork_sale_on_last_dead_tick_precedes_the_energy_refill() {
+        let mut d = fallen("Celeste", &[BasicItem::Clockwork]);
+        let max = d.heroes[0].max_energy;
+        while d.world.tick + 2 < d.world.entities.respawn_tick(0) {
+            d.step();
+        }
+        sell(&mut d, BasicItem::Clockwork);
+        assert_eq!(d.heroes[0].max_energy, max - 400.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn dead_upgrade_rejected_for_gold_preserves_the_health_component() {
+        let mut d = fallen_with_balance("Ringo", &[BasicItem::Oakheart], Some(0));
+        let before = d.heroes[0];
+        let items = d.world.entities[0].inventory.clone();
+        let deadline = d.world.entities.respawn_tick(0);
+        assert!(d.world.purchase(1, BasicItem::Dragonheart).is_err());
+        assert_eq!(d.world.entities[0].inventory, items);
+        assert_eq!(d.world.entities.respawn_tick(0), deadline);
+        assert_eq!(d.world.entities.max_hp(0), before.max_hp);
+        assert_eq!(d.world.entities.hp(0), 0.);
+        d.check(&[]);
         respawn(&mut d);
     }
 }
