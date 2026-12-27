@@ -5303,6 +5303,135 @@ mod hero_contacts {
     }
 }
 
+mod rise_income {
+    use super::*;
+    use Credit::*;
+    use ledger::Duel;
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Credit {
+        Health(u32),
+        Gold(u32),
+        Xp(u32),
+        Energy(u32),
+        Level(u8),
+    }
+
+    fn subject(hero: &str, items: &[BasicItem], xp: f32) -> Duel {
+        let mut w = Arena::SovereignsRise.world_with_heroes(&[(0, hero)]);
+        w.configure_solo_rise_owner(0);
+        w.entities.set_gold(0, 1000);
+        let actor = w.entities[0].id;
+        for &item in items {
+            w.purchase(actor, item).unwrap();
+        }
+        w.entities.set_position(0, Position::default());
+        w.entities.set_hp(0, 300.);
+        w.entities.set_energy(0, 50.);
+        w.entities.set_xp(0, xp);
+        w.tick = 798;
+        Duel::new(w, Arena::SovereignsRise, hero)
+    }
+
+    // Expand a fractional pair to the two consecutive 041D operands.
+    fn step(d: &mut Duel) -> Vec<Credit> {
+        let actor = d.heroes[0].actor_id;
+        let mut credits = Vec::new();
+        for event in d.step() {
+            let Event::Progression(p) = event else {
+                continue;
+            };
+            match p {
+                ProgressionEvent::HealthRegenerated { id, delta } if id == actor => {
+                    credits.push(Health(delta.to_bits()))
+                }
+                ProgressionEvent::GoldAward { id, amount, .. } if id == actor => {
+                    credits.push(Gold((amount as f32).to_bits()))
+                }
+                ProgressionEvent::XpGain { id, amount, .. } if id == actor => {
+                    credits.push(Xp(amount.to_bits()))
+                }
+                ProgressionEvent::PassiveIncomePulse { id, gold, xp } if id == actor => {
+                    credits.extend([Gold(gold.to_bits()), Xp(xp.to_bits())])
+                }
+                ProgressionEvent::EnergyRestored { id, amount, .. } if id == actor => {
+                    credits.push(Energy(amount.to_bits()))
+                }
+                ProgressionEvent::Level { id, level } if id == actor => credits.push(Level(level)),
+                _ => {}
+            }
+        }
+        assert_eq!(d.heroes[0].hp.to_bits(), d.world.entities.hp(0).to_bits());
+        assert_eq!(
+            d.heroes[0].energy.to_bits(),
+            d.world.entities.energy(0).to_bits()
+        );
+        credits
+    }
+
+    #[test]
+    fn baron_c65272bb_10579_pays_health_before_non_leveling_income() {
+        let mut d = subject("Baron", &[], 0.);
+        assert!(step(&mut d).is_empty());
+        assert_eq!(
+            step(&mut d),
+            [
+                Health(0x408947ae),
+                Gold(0x40400000),
+                Xp(0x3f19999a),
+                Energy(0x40f570a4)
+            ]
+        );
+        for _ in 801..820 {
+            assert!(step(&mut d).is_empty());
+        }
+    }
+
+    #[test]
+    fn varya_c65272bb_10342_repeats_all_four_operands_every_two_ticks() {
+        let mut d = subject("Varya", &[BasicItem::CrystalBit; 2], 0.);
+        let gold = d.world.entities.gold(0);
+        for tick in (800..=820).step_by(2) {
+            assert!(step(&mut d).is_empty());
+            assert_eq!(
+                step(&mut d),
+                [
+                    Health(0x3e8fdf3b),
+                    Gold(0x3e99999a),
+                    Xp(0x3d75c290),
+                    Energy(0x40666667)
+                ]
+            );
+            assert_eq!(d.world.tick, tick);
+            assert_eq!(
+                d.world.entities.gold(0),
+                gold + if tick == 820 { 6 } else { 3 }
+            );
+        }
+    }
+
+    #[test]
+    fn inara_c65272bb_24514_credits_old_pools_before_level_two() {
+        let mut d = subject("Inara", &[BasicItem::StormguardBanner], 68.);
+        let before = d.heroes[0].max_hp;
+        assert!(step(&mut d).is_empty());
+        assert_eq!(
+            step(&mut d),
+            [
+                Health(0x40700000),
+                Gold(0x40400000),
+                Xp(0x3f19999a),
+                Energy(0x4021eb85),
+                Level(2)
+            ]
+        );
+        // units_full.json gives Inara 137 HP per level. The 041C/39
+        // operand at #24519 sets the next XP threshold.
+        assert_eq!(d.heroes[0].max_hp - before, 137.);
+        assert_eq!(d.world.native_xp_required(2).unwrap().to_bits(), 0x42a80000);
+    }
+}
+
 #[test]
 fn varya_pulses_fund_a_level_before_the_remaining_xp_and_gold_settle() {
     // Rise c65272bb: ten 0.3 / 0.06 pairs per second. The third
@@ -6324,5 +6453,88 @@ mod cast_accounting {
         let events = through_impact(&mut d, AbilitySlot::C, -6.);
         assert_payment(&events, 70.);
         assert_eq!(impacts(&events).len(), 0);
+    }
+
+    fn ranked_dash(hero: &str, slot: AbilitySlot, target: CastTarget, cost: f32) {
+        let mut ranks = [1; 3];
+        ranks[slot as usize] = 2;
+        let mut d = face_enemy(lane_duel(hero, ranks), hero);
+        let events = cast(&mut d, slot, target);
+        assert_payment(&events, cost);
+        let moves: Vec<_> = events
+            .iter()
+            .filter_map(|e| match *e {
+                Event::Combat(CombatEvent::ForcedMove {
+                    actor: 1,
+                    speed,
+                    duration_seconds,
+                    ..
+                }) => Some((speed, duration_seconds)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(moves, [(16., 3. / 16.)], "{hero} {slot:?}");
+        for _ in 0..TICK_HZ {
+            let frame = d.step();
+            assert!(!released_slot(&frame, slot));
+        }
+    }
+
+    #[test]
+    fn grumpy_charges_once_before_the_rank_two_dash() {
+        ranked_dash("Grumpjaw", AbilitySlot::A, point(3.), 60.);
+    }
+
+    #[test]
+    fn hangry_lunge_spends_energy_without_a_second_attack_debit() {
+        ranked_dash("Grumpjaw", AbilitySlot::B, CastTarget::Entity(2), 40.);
+    }
+
+    #[test]
+    fn pouncy_fun_accounts_for_the_entire_lunge_and_impact() {
+        ranked_dash("Koshka", AbilitySlot::A, CastTarget::Entity(2), 35.);
+    }
+
+    #[test]
+    fn jet_cyclone_keeps_the_dash_and_damage_on_one_payment() {
+        ranked_dash("Leo", AbilitySlot::B, point(3.), 50.);
+    }
+
+    #[test]
+    fn lotus_strike_first_lunge_pays_once_before_recast() {
+        ranked_dash("Kensei", AbilitySlot::A, point(3.), 25.);
+    }
+
+    #[test]
+    fn path_of_the_ronin_pays_once_after_windup() {
+        ranked_dash("Kensei", AbilitySlot::C, point(3.), 120.);
+    }
+
+    #[test]
+    fn hook_and_chain_has_one_debit_on_a_miss() {
+        let mut d = face_enemy(lane_duel("Churnwalker", [2, 1, 1]), "Churnwalker");
+        let events = through_impact(&mut d, AbilitySlot::A, -6.);
+        assert_payment(&events, 20.);
+        assert!(impacts(&events).is_empty());
+    }
+
+    #[test]
+    fn wolfs_maw_charges_once_for_contact_and_pull() {
+        let mut d = face_enemy(lane_duel("Yates", [2, 1, 1]), "Yates");
+        let events = through_impact(&mut d, AbilitySlot::A, 5.);
+        assert_payment(&events, 80.);
+        assert_eq!(impacts(&events).len(), 1);
+        assert!(d.world.entities.position(1).x < 3.);
+    }
+
+    #[test]
+    fn active_camo_does_not_rebill_on_arming_or_expiration() {
+        let mut d = face_enemy(lane_duel("Kestrel", [1, 2, 1]), "Kestrel");
+        let mut events = cast(&mut d, AbilitySlot::B, CastTarget::SelfCast);
+        for _ in 0..7 * TICK_HZ {
+            events.extend(d.step());
+        }
+        assert_payment(&events, 110.);
+        assert!(impacts(&events).is_empty());
     }
 }
