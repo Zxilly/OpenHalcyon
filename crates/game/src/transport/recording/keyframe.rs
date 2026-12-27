@@ -144,6 +144,10 @@ impl Snapshot {
                     masked_units.insert(
                         u32::from(wire),
                         MaskedUnit {
+                            aral_lane: aral
+                                && actor.kind == Kind::Minion
+                                && halcyon_data::EntityTemplate::from_raw(actor.type_id)
+                                    .is_some_and(halcyon_data::EntityTemplate::is_aral_lane_minion),
                             slot,
                             position: sent.last_known_pos,
                             hp: sent.last_known_hp,
@@ -745,15 +749,19 @@ impl Snapshot {
             // A pristine ARAL birth (287..289) delegates vitals to the
             // client. Its zero HP field is not a death. Only the recorded
             // declaration can establish that exception, never live HP.
-            let pristine_lane = spawn.stat_mask() == halcyon_protocol::EntityStatMask::Pristine
-                && u16::try_from(spawn.template)
-                    .ok()
-                    .and_then(halcyon_data::EntityTemplate::from_raw)
-                    .is_some_and(halcyon_data::EntityTemplate::is_aral_lane_minion);
+            let pristine_lane =
+                last.aral_lane && spawn.stat_mask() == halcyon_protocol::EntityStatMask::Pristine;
             (spawn.slot == last.slot && (last.hp > 0. || pristine_lane)).then_some((last, spawn))
         };
         let declared = |id| visible.contains(&id) || masked.contains(&id);
-        let mut required = BTreeSet::new();
+        // ARAL also delivers a first Ace grant in fog, without a new
+        // spawn (1106a106 +1093, 3040 at 372.15). Preserve witnessed
+        // lane slots before either an application or a refresh.
+        let mut required: BTreeSet<_> = self
+            .masked_units
+            .iter()
+            .filter_map(|(&id, last)| last.aral_lane.then_some(id))
+            .collect();
         for b in effects
             .buffs
             .values()
@@ -939,6 +947,7 @@ impl SharedEffects {
 }
 
 struct MaskedUnit {
+    aral_lane: bool,
     slot: u8,
     position: halcyon_sim::Position,
     hp: f32,
@@ -2825,6 +2834,7 @@ mod tests {
         snap.masked_units.insert(
             actor,
             MaskedUnit {
+                aral_lane: false,
                 slot,
                 position: halcyon_sim::Position { x: 9., y: 4. },
                 hp: 99.,
@@ -2984,6 +2994,7 @@ mod tests {
         let mut slots = aral::spawn::WaveSlots::default();
         let mut effects = Effects::default();
         let mut expected = Vec::new();
+        let mut grants = Vec::new();
         // +1093 1106a106, three observed 45s grants at 512.10.
         for (index, instance) in wave.into_iter().zip([3325, 3326, 3327]) {
             let actor = room.world.entities.view(index);
@@ -3001,19 +3012,22 @@ mod tests {
             let spawn = EntitySpawnBody::read_body(&msg.body).unwrap();
             assert_eq!(spawn.stat_mask(), EntityStatMask::Pristine);
             room.scene_views[0].declarations(std::slice::from_ref(&msg));
-            effects.observe(
-                512 * TICK_HZ + 2,
-                &[
-                    msg,
-                    apply_buff(wire, wire, instance, BuffDefinition::MinionAce, 45.).unwrap(),
-                ],
-            );
+            effects.observe(509 * TICK_HZ, &[msg]);
+            grants.push(apply_buff(wire, wire, instance, BuffDefinition::MinionAce, 45.).unwrap());
             room.world.entities.set_hp(index, 17.);
             room.world
                 .entities
                 .set_position(index, halcyon_sim::Position { x: 56., y: 2. });
             expected.push((spawn, instance));
         }
+        // The first 043E can arrive before another sight gain.
+        let before = Snapshot::capture(&room, 0, 510 * TICK_HZ).render(&effects);
+        for (spawn, _) in &expected {
+            let mut hidden = spawn.clone();
+            hidden.set_team_visibility(0, EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
+            assert_eq!(before.iter().filter(|m| **m == hidden.encode()).count(), 1);
+        }
+        effects.observe(512 * TICK_HZ + 2, &grants);
         let snapshot = Snapshot::capture(&room, 0, 520 * TICK_HZ);
         let out = snapshot.render(&effects);
         for (mut spawn, instance) in expected {
