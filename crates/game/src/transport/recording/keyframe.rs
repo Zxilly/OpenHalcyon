@@ -1762,7 +1762,17 @@ impl Effects {
             // ARAL 01 #640..39768 and 02 #14390..27951: public
             // counters keep their original instance through fog and death.
             // A tower's 0447 likewise consumes its opening protection.
+            // ARAL 1107a107, chunk 62. Viola's shield can be refreshed
+            // while both heroes are hidden. Require the seat's original
+            // timed grant and both declarations, even for an allied shield.
+            let shield = buff.prefix.definition == BuffDefinition::ViolaAShield.as_raw()
+                && buff.end.is_some_and(|end| end > now)
+                && roster_hp
+                    .get(&buff.prefix.target)
+                    .is_some_and(|&hp| hp > 0.)
+                && roster_hp.contains_key(&buff.prefix.source);
             let masked = roster_rule
+                || shield
                 || dead_path
                 || (masked_blitz.contains(&buff.prefix.target)
                     && buff.prefix.target == buff.prefix.source
@@ -3033,6 +3043,67 @@ mod tests {
         spawn.actor += 1;
         effects.observe(TICK_HZ, &[spawn.encode()]);
         assert!(declared(&snap.render(&effects)).is_none());
+    }
+
+    #[tokio::test]
+    async fn aral_masked_viola_shields_keep_separate_witnessed_deadlines() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use halcyon_protocol::BuffMutation;
+        let (rooms, id) = aral_seek_room();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        let opening = aral::opening(&mut room, 0, None);
+        room.scene_views[0].declarations(&opening);
+        let seek = |tick, effects: &Effects| {
+            let snap = Snapshot::capture(&room, 0, tick);
+            assert!(!snap.visible.contains(&1503) && !snap.visible.contains(&1505));
+            snap.render(effects)
+                .iter()
+                .filter_map(|m| match m.fields() {
+                    Ok(Fields::BuffApplication(b))
+                        if b.prefix.definition == BuffDefinition::ViolaAShield.as_raw() =>
+                    {
+                        Some((
+                            b.prefix.target,
+                            b.prefix.source,
+                            b.prefix.instance,
+                            b.prefix.duration_bits,
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut effects = Effects::default();
+        let boundary = 620 * TICK_HZ;
+        let refresh = BuffMutation {
+            target: 1503,
+            instance: 31751,
+            change: BuffChange::Duration(8.15),
+            padding: &[],
+        }
+        .to_message()
+        .unwrap();
+        let mut unwitnessed = Effects::default();
+        unwitnessed.observe(boundary - 10, std::slice::from_ref(&refresh));
+        assert!(seek(boundary, &unwitnessed).is_empty());
+        effects.observe(
+            613 * TICK_HZ + 8,
+            &[
+                apply_buff(1503, 1503, 31751, BuffDefinition::ViolaAShield, 10.).unwrap(),
+                apply_buff(1505, 1503, 31754, BuffDefinition::ViolaAShield, 10.).unwrap(),
+            ],
+        );
+        effects.observe(boundary - 10, &[refresh]);
+        assert_eq!(
+            seek(boundary, &effects),
+            [(1503, 1503, 31751, 0x47a6), (1505, 1503, 31754, 0x42cd),]
+        );
+        assert_eq!(
+            seek(623 * TICK_HZ + 8, &effects),
+            [(1503, 1503, 31751, 0x4440)]
+        );
+        assert!(seek(627 * TICK_HZ + 13, &effects).is_empty());
     }
 
     #[tokio::test]
