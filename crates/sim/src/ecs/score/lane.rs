@@ -32,8 +32,8 @@ impl AmbientPayout {
 
 #[derive(Clone, Default, Serialize)]
 pub struct AmbientGold {
-    /// Whole coins credited by 043F/44, excluding proximity rewards from camps.
-    coins: u64,
+    /// Nominal 043F/44 half-coins reported in 048D, excluding camp proximity awards.
+    nominal_half_coins: u64,
     pub half_coin: bool,
     pub first_instance: u32,
     pub stacks: u16,
@@ -42,7 +42,7 @@ pub struct AmbientGold {
 
 impl AmbientGold {
     pub fn total(&self) -> f32 {
-        self.coins as f32 + if self.half_coin { 0.5 } else { 0. }
+        self.nominal_half_coins as f32 * 0.5
     }
 
     /// Recover the grant paired with this wallet event, even when several
@@ -119,9 +119,12 @@ impl Room<'_> {
             account.first_instance = payout.stack_instance;
         }
         account.stacks = account.stacks.saturating_add(nominal.stacks());
+        // ff8a37e1 actor 1505 (048D=1875.0 == sum 44 != 2212.5) and
+        // 8033dd36 actor 1502 (048D=780.0 == sum 44 != 712.5): 048D sums
+        // the nominal 043F/44 awards, while 041D and wallet carry use credit.
+        account.nominal_half_coins += u64::from(nominal.half_coins);
         let previous = account.half_coin;
         let half_coins = payout.credited_half_coins() + u32::from(previous);
-        account.coins += u64::from(half_coins / 2);
         account.half_coin = !half_coins.is_multiple_of(2);
         let current = account.half_coin;
         let income = &mut self.state.scores[index].gold_income;
@@ -333,20 +336,22 @@ mod tests {
     fn awards(sequence: &[(u64, u32, u32)], stacks: u16) {
         let mut w = aral();
         let initial = w.entities.gold(5);
-        let mut total = 0;
+        let mut nominal_total = 0;
+        let mut credited_total = 0;
         for &(tick, nominal, credit) in sequence {
             w.tick = ARAL_PREP_TICKS + tick;
             let payout = w.award_ambient_gold(5, nominal);
             let account = w.ambient_gold(6).unwrap();
             assert_eq!(account.nominal(payout).unwrap().half_coins, nominal);
             assert_eq!(payout.credited_half_coins(), credit);
-            total += credit;
-            assert_eq!(account.total(), total as f32 * 0.5);
-            assert_eq!(account.half_coin, total % 2 == 1);
-            assert_eq!(w.entities.gold(5), initial + total / 2);
+            nominal_total += nominal;
+            credited_total += credit;
+            assert_eq!(account.total(), nominal_total as f32 * 0.5);
+            assert_eq!(account.half_coin, credited_total % 2 == 1);
+            assert_eq!(w.entities.gold(5), initial + credited_total / 2);
             assert_eq!(
                 w.player_score(6).unwrap().gold_income.lane_proximity_awards,
-                u64::from(total / 2)
+                u64::from(credited_total / 2)
             );
         }
         assert_eq!(w.ambient_gold(6).unwrap().stacks, stacks);
