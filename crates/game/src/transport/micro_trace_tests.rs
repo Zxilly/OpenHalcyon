@@ -215,6 +215,7 @@ enum Viewer {
 #[serde(deny_unknown_fields)]
 struct MicroPreState {
     xp: Option<f32>,
+    prior_ranks: Option<[u8; 3]>,
     talent_level: Option<std::num::NonZeroU8>,
     /// Follow the spawned ability entity and the buffs addressed to its allocated actor.
     #[serde(default)]
@@ -1585,6 +1586,23 @@ impl Replay {
             self.command(Command::ActivateHealingFlask {
                 instance: STARTER_FLASK_INSTANCE,
             });
+        }
+        if let Some(ranks) = state.prior_ranks {
+            for (slot, rank) in (0..3).zip(ranks) {
+                for _ in 0..rank {
+                    self.command(Command::Learn(ability_slot(slot)));
+                }
+            }
+            assert_eq!(
+                self.client
+                    .room
+                    .lock()
+                    .unwrap()
+                    .world
+                    .entities
+                    .ability_ranks(self.subject_seat),
+                ranks
+            );
         }
         let learned = match fixture.action {
             MicroAction::FishFoodInterrupt { .. } => Some((0, 2)),
@@ -12220,4 +12238,426 @@ async fn micro_trace_aral_amael_flask_at_7() {
 #[tokio::test]
 async fn micro_trace_aral_ringo_flask_at_12() {
     assert_flask_group("aral_ringo_flask_at_12");
+}
+
+fn assert_rank_up(id: &str) {
+    let fixture = load(id);
+    let (mut replay, start) = run_action(&fixture);
+    let packets = replay.packets_since(start);
+    check(&fixture, &packets).unwrap();
+    let mut ranks = fixture.pre_state.prior_ranks.unwrap();
+    let MicroAction::GrantXp {
+        learn: Some(slot), ..
+    } = fixture.action
+    else {
+        unreachable!()
+    };
+    ranks[slot as usize] += 1;
+    let room = replay.client.room.lock().unwrap();
+    assert_eq!(
+        room.world.entities.ability_ranks(replay.subject_seat),
+        ranks
+    );
+    assert_eq!(
+        room.world.entities.level(replay.subject_seat),
+        fixture.level + 1
+    );
+    let group: Vec<_> = packets
+        .iter()
+        .filter(|p| {
+            p.actor == ActorRoleOnWire::Subject
+                && fixture
+                    .expected_sequence
+                    .iter()
+                    .any(|e| e.opcode == p.opcode)
+        })
+        .collect();
+    assert_eq!(
+        group.len(),
+        fixture.expected_sequence.len(),
+        "{id}: {group:?}"
+    );
+    for (p, expected) in group.into_iter().zip(&fixture.expected_sequence) {
+        assert!(expected.accepts(*p), "{id}: {p:?}");
+    }
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_inara_siege_17639() {
+    assert_trace_group("rise_solo_inara_siege_17639");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_inara_lane_33292() {
+    assert_trace_group("rise_solo_inara_lane_33292");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_varya_lane_33658() {
+    assert_trace_group("rise_solo_varya_lane_33658");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_inara_lane_42169() {
+    assert_trace_group("rise_solo_inara_lane_42169");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_8033_level_7_a() {
+    assert_rank_up("aral_caine_8033_level_7_a");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_8033_level_8_a() {
+    assert_rank_up("aral_caine_8033_level_8_a");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_8033_level_7_a() {
+    assert_rank_up("aral_ylva_8033_level_7_a");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_8033_level_9_c() {
+    assert_rank_up("aral_amael_8033_level_9_c");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_8454_level_10_a() {
+    assert_rank_up("aral_ardan_8454_level_10_a");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ardan_8454_level_11_a() {
+    assert_rank_up("aral_ardan_8454_level_11_a");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_hero016_8454_level_8_b() {
+    assert_rank_up("aral_hero016_8454_level_8_b");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_hero016_8454_level_9_c() {
+    assert_rank_up("aral_hero016_8454_level_9_c");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_hero016_8454_level_12_c() {
+    assert_rank_up("aral_hero016_8454_level_12_c");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_8454_level_7_b() {
+    assert_rank_up("aral_lorelai_8454_level_7_b");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_8454_level_12_c() {
+    assert_rank_up("aral_ringo_8454_level_12_c");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_2bec_level_9_b() {
+    assert_rank_up("aral_caine_2bec_level_9_b");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_2bec_level_8_b() {
+    assert_rank_up("aral_ylva_2bec_level_8_b");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_a_rank_3_at_20215() {
+    assert_trace_group("aral_celeste_a_rank_3_at_20215");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_b_rank_2_at_15036() {
+    assert_trace_group("aral_amael_b_rank_2_at_15036");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_reim_a_rank_3_at_12201() {
+    assert_trace_group("aral_reim_a_rank_3_at_12201");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_amael_b_rank_1_at_20919() {
+    assert_trace_group("aral_amael_b_rank_1_at_20919");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_b_rank_3_at_24589() {
+    assert_trace_group("aral_lorelai_b_rank_3_at_24589");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_b_rank_2_at_16356() {
+    assert_trace_group("aral_blackfeather_b_rank_2_at_16356");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_a_rank_4_at_87276() {
+    assert_trace_group("aral_karas_a_rank_4_at_87276");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_a_rank_2_at_6592() {
+    assert_trace_group("aral_baptiste_a_rank_2_at_6592");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_baptiste_a_rank_4_at_21288() {
+    assert_trace_group("aral_baptiste_a_rank_4_at_21288");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_magnus_b_rank_2_at_14660() {
+    assert_trace_group("aral_magnus_b_rank_2_at_14660");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_magnus_a_rank_3_at_15111() {
+    assert_trace_group("aral_magnus_a_rank_3_at_15111");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_hero010_b_rank_2_at_39200() {
+    assert_trace_group("aral_hero010_b_rank_2_at_39200");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_hero010_b_rank_4_at_53834() {
+    assert_trace_group("aral_hero010_b_rank_4_at_53834");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_a_rank_3_at_29291() {
+    assert_trace_group("aral_varya_a_rank_3_at_29291");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_c_rank_1_at_42236() {
+    assert_trace_group("aral_gwen_c_rank_1_at_42236");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_a_rank_3_at_11483() {
+    assert_trace_group("aral_gwen_a_rank_3_at_11483");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_tank_assist_24724() {
+    assert_shared_wave("aral_lyra_tank_assist_24724");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_tank_assist_70766() {
+    assert_shared_wave("aral_lyra_tank_assist_70766");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_lead_assist_71194() {
+    assert_shared_wave("aral_lyra_lead_assist_71194");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_ranged_assist_71536() {
+    assert_shared_wave("aral_lyra_ranged_assist_71536");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_tank_assist_94969() {
+    assert_shared_wave("aral_varya_tank_assist_94969");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_ranged_assist_16982() {
+    assert_shared_wave("aral_celeste_ranged_assist_16982");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_tank_assist_20353() {
+    assert_shared_wave("aral_celeste_tank_assist_20353");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_tank_assist_24304() {
+    assert_shared_wave("aral_caine_tank_assist_24304");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_lead_assist_24593() {
+    assert_shared_wave("aral_caine_lead_assist_24593");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_lead_assist_26602() {
+    assert_shared_wave("aral_celeste_lead_assist_26602");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_tank_assist_17039() {
+    assert_shared_wave("aral_lance_tank_assist_17039");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_inara_tank_assist_27371() {
+    assert_shared_wave("aral_inara_tank_assist_27371");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_ranged_assist_28903() {
+    assert_shared_wave("aral_lance_ranged_assist_28903");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lance_tank_assist_29247() {
+    assert_shared_wave("aral_lance_tank_assist_29247");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_tank_assist_8870() {
+    assert_shared_wave("aral_karas_tank_assist_8870");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_tank_assist_10198() {
+    assert_shared_wave("aral_ringo_tank_assist_10198");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_tank_assist_17277() {
+    assert_shared_wave("aral_blackfeather_tank_assist_17277");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ringo_ranged_assist_21469() {
+    assert_shared_wave("aral_ringo_ranged_assist_21469");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_ranged_assist_41845() {
+    assert_shared_wave("aral_karas_ranged_assist_41845");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_vox_tank_assist_8000() {
+    assert_shared_wave("aral_vox_tank_assist_8000");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_vox_lead_assist_20275() {
+    assert_shared_wave("aral_vox_lead_assist_20275");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_ranged_assist_12833() {
+    assert_shared_wave("aral_varya_ranged_assist_12833");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_ranged_assist_22445() {
+    assert_shared_wave("aral_ylva_ranged_assist_22445");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_hero010_lead_assist_22927() {
+    assert_shared_wave("aral_hero010_lead_assist_22927");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_varya_ranged_assist_30240() {
+    assert_shared_wave("aral_varya_ranged_assist_30240");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_tank_assist_42272() {
+    assert_shared_wave("aral_ylva_tank_assist_42272");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_tank_assist_45865() {
+    assert_shared_wave("aral_ylva_tank_assist_45865");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_lead_assist_13827() {
+    assert_shared_wave("aral_ylva_lead_assist_13827");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_ranged_assist_35083() {
+    assert_shared_wave("aral_blackfeather_ranged_assist_35083");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_blackfeather_tank_assist_36787() {
+    assert_shared_wave("aral_blackfeather_tank_assist_36787");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_gwen_tank_assist_40981() {
+    assert_shared_wave("aral_gwen_tank_assist_40981");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_karas_receipt_496() {
+    assert_upgrade_receipt("aral_karas_receipt_496");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_caine_receipt_491() {
+    assert_upgrade_receipt("aral_caine_receipt_491");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_skye_receipt_538() {
+    assert_upgrade_receipt("aral_skye_receipt_538");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_receipt_486() {
+    assert_upgrade_receipt("aral_ylva_receipt_486");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_receipt_501() {
+    assert_upgrade_receipt("aral_idris_receipt_501");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lorelai_reacquires_lyra_17135() {
+    assert_reentry("aral_lorelai_reacquires_lyra_17135");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_yates_reacquires_ylva_10909() {
+    assert_reentry("aral_yates_reacquires_ylva_10909");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_flask_barrier_10368() {
+    assert_trace_group("aral_alpha_flask_barrier_10368");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_flask_barrier_44666() {
+    assert_trace_group("aral_alpha_flask_barrier_44666");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_flask_barrier_78505() {
+    assert_trace_group("aral_alpha_flask_barrier_78505");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ylva_flask_barrier_31418() {
+    assert_trace_group("aral_ylva_flask_barrier_31418");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_inara_flask_barrier_28513() {
+    assert_trace_group("aral_inara_flask_barrier_28513");
 }

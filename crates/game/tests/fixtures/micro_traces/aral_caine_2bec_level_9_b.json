@@ -1,0 +1,77 @@
+{
+  "id": "aral_caine_2bec_level_9_b",
+  "source_capture": "20260404_195459_2becf48d/packets.bin",
+  "source_lines": [
+    36316,
+    36513
+  ],
+  "mode": "aral",
+  "subject_hero": "Caine",
+  "viewer": "teammate",
+  "level": 8,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "xp": 159.0,
+    "prior_ranks": [
+      5,
+      3,
+      0
+    ]
+  },
+  "action": {
+    "kind": "grant_xp",
+    "amount": 1.8,
+    "learn": 1
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 1.8
+      },
+      "delta_bits": 1072064102,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionLevelUp",
+      "actor": "subject",
+      "matcher": {
+        "kind": "level_delta",
+        "delta": 1
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 39,
+        "layer": 0,
+        "exact_delta": 170.0
+      },
+      "delta_bits": 1126825984
+    },
+    {
+      "opcode": "ActionGrantAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "ability_grant",
+        "slot": 1
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

@@ -1,0 +1,54 @@
+{
+  "id": "aral_yates_reacquires_ylva_10909",
+  "source_capture": "20260404_195459_2becf48d/packets.bin",
+  "source_lines": [
+    10909,
+    11503
+  ],
+  "mode": "aral",
+  "subject_hero": "Yates",
+  "viewer": "subject",
+  "level": 5,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Ylva",
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "reenter_sight"
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyVisibility",
+      "actor": "target",
+      "matcher": {
+        "kind": "visibility",
+        "state": 1
+      }
+    },
+    {
+      "opcode": "ActionModifyVisibility",
+      "actor": "target",
+      "matcher": {
+        "kind": "visibility",
+        "state": 0
+      }
+    },
+    {
+      "opcode": "ActionModifyVisibility",
+      "actor": "target",
+      "matcher": {
+        "kind": "visibility",
+        "state": 1
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

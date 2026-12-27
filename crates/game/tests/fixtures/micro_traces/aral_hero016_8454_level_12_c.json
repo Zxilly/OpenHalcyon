@@ -1,0 +1,77 @@
+{
+  "id": "aral_hero016_8454_level_12_c",
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    59447,
+    59558
+  ],
+  "mode": "aral",
+  "subject_hero": "Hero016",
+  "viewer": "teammate",
+  "level": 11,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "xp": 189.0,
+    "prior_ranks": [
+      4,
+      5,
+      2
+    ]
+  },
+  "action": {
+    "kind": "grant_xp",
+    "amount": 1.8,
+    "learn": 2
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 1.8
+      },
+      "delta_bits": 1072064102,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionLevelUp",
+      "actor": "subject",
+      "matcher": {
+        "kind": "level_delta",
+        "delta": 1
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 39,
+        "layer": 0,
+        "exact_delta": 200.0
+      },
+      "delta_bits": 1128792064
+    },
+    {
+      "opcode": "ActionGrantAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "ability_grant",
+        "slot": 2
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

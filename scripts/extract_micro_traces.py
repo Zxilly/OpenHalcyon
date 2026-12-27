@@ -436,6 +436,14 @@ def component_upgrade(name: str, capture: str, rows: tuple[int, int], actor: int
                  resources=frozenset({(GOLD, -1)}), check_resource_mode=True, check_delta_bits=True)
 
 
+# Wave 34 CX1 repros outside SLICES. Use anchored_cast with the recorded absolute
+# aim and origin, no purchases, enemy view and STAMINA for Lance. ff8a37e1
+# 1505 #9517..9520 (L4 B3), #14866..14869 (L5 A2) and b98d3255 1501
+# #9455..9458 (L5 B2), #11138..11141 (L5 A3) have 041D -30, 0416, 042E,
+# 043E Reveal 61. Local replay goes directly from 0416 to 043E. Also check
+# teammate casts ff8a37e1 #27551..27555 (1500 Idris L7 A2, -70 stamina)
+# and 36d93919 #20951..20955 (1505 SAW L6 B2, -50 energy) for the missing
+# post-aim correction. SAW's earlier teleport correction precedes the debit.
 def anchored_cast(name: str, capture: str, row: int, actor: int, hero: str, level: int, viewer: str,
                   slot: int, rank: int, *, resource: int = ENERGY, grants: tuple[int, ...] = (),
                   launch: int | None = None, double: bool = False, **setup) -> Slice:
@@ -461,6 +469,37 @@ def alpha_level(row: int, level: int) -> Slice:
                  state(xp=89. if level == 4 else 129. + 10. * (level - 5)),
                  {"kind": "grant_xp", "amount": 1.8}, 1, viewer="teammate",
                  exact_resources=(XP, ALTERNATE_HP), check_delta_bits=True, check_resource_mode=True)
+
+
+def rank_up(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str, level: int,
+            viewer: str, ranks: list[int], slot: int) -> Slice:
+    """Recreate the learned ranks before the XP pulse, including overdrives."""
+    xp = 89. if level == 4 else 129. + 10. * (level - 5)
+    spec = aral_unlock(name, capture, rows, actor, hero, slot, viewer, level=level)
+    return spec._replace(pre_state=state(xp=xp, prior_ranks=ranks), check_resource_mode=True)
+
+
+# Wave 34 CX1 component_upgrade repro, b98d3255 #26513..26520. Enemy Ringo
+# 1505 L7 buys 508 after [472, 500, 458, 460, 517, 464, 463, 478, 474, 490].
+# Retail sends 0439, 041D -600, two 041C reversals, 044B 2006, 043D 508/2012,
+# two 041C. Local inserts 0445 for definition 304 handle 7061 before 044B.
+def shop_receipt(name: str, capture: str, rows: tuple[int, int], actor: int, hero: str, level: int,
+                 viewer: str, items: list[int], purchase: int, buffs: tuple[int, ...], **setup) -> Slice:
+    spec = component_upgrade(name, capture, rows, actor, hero, level, viewer, items, purchase, buffs, **setup)
+    ops = (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, ITEM_GRANT)
+    if buffs:
+        ops += (APPLY_BUFF_COMPACT,)
+    return spec._replace(opcodes=ops, forbidden=((CONSUME_ITEM, None),))
+
+
+def flask_barrier(name: str, capture: str, row: int, actor: int, hero: str, level: int,
+                  viewer: str, items: list[int]) -> Slice:
+    """Resolve the flask before subsequent incoming damage or independent healing."""
+    return Slice(name, capture, (row, row + 2), actor, (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, MODIFY_RESOURCE),
+                 "aral", hero, level, state(hp=300., items=items), {"kind": "activate_item", "item_id": 2000},
+                 1, viewer=viewer, check_item_instances=True, check_activation=True,
+                 bind_instances=frozenset({259}), check_grant_durations=True, exact_resources=(BARRIER,),
+                 check_delta_bits=True, check_resource_mode=True)
 
 
 SLICES = (
@@ -3622,6 +3661,150 @@ SLICES = (
                  [502, 518, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495, 495], check_activation=True)._replace(check_resource_mode=True),
     flask_pulses("aral_ringo_flask_at_12", ARAL_8454, (100148, 100345), 1503, "Ringo", 12, "teammate",
                  [490, 459, 459, 465, 465, 463, 494, 499, 522, 494, 485, 500, 493, 539, 520, 493], check_activation=True)._replace(check_resource_mode=True),
+    wave_credit("rise_solo_inara_siege_17639", RISE, 17639, 1515, "Inara", 1,
+                "subject", 8468, "kill_siege_minion"),
+    wave_credit("rise_solo_inara_lane_33292", RISE, 33292, 1515, "Inara", 2,
+                "subject", 11579, "kill_lane_minion"),
+    wave_credit("rise_solo_varya_lane_33658", RISE, 33658, 1518, "Varya", 2,
+                "subject", 11672, "kill_lane_minion"),
+    wave_credit("rise_solo_inara_lane_42169", RISE, 42169, 1515, "Inara", 2,
+                "subject", 13885, "kill_lane_minion"),
+    rank_up("aral_caine_8033_level_7_a", ARAL_8033, (24749, 25120), 1500, "Caine",
+            6, "enemy", [3, 2, 1], 0),
+    rank_up("aral_caine_8033_level_8_a", ARAL_8033, (31623, 31882), 1500, "Caine",
+            7, "enemy", [4, 2, 1], 0),
+    rank_up("aral_ylva_8033_level_7_a", ARAL_8033, (25498, 25514), 1503, "Ylva",
+            6, "teammate", [3, 2, 1], 0),
+    rank_up("aral_amael_8033_level_9_c", ARAL_8033, (45038, 45241), 1504, "Amael",
+            8, "enemy", [5, 2, 1], 2),
+    rank_up("aral_ardan_8454_level_10_a", ARAL_8454, (45580, 45692), 1500, "Ardan",
+            9, "enemy", [2, 5, 2], 0),
+    rank_up("aral_ardan_8454_level_11_a", ARAL_8454, (57907, 58328), 1500, "Ardan",
+            10, "enemy", [3, 5, 2], 0),
+    rank_up("aral_hero016_8454_level_8_b", ARAL_8454, (30053, 30196), 1501, "Hero016",
+            7, "teammate", [2, 4, 1], 1),
+    rank_up("aral_hero016_8454_level_9_c", ARAL_8454, (39177, 39486), 1501, "Hero016",
+            8, "teammate", [2, 5, 1], 2),
+    rank_up("aral_hero016_8454_level_12_c", ARAL_8454, (59447, 59558), 1501, "Hero016",
+            11, "teammate", [4, 5, 2], 2),
+    rank_up("aral_lorelai_8454_level_7_b", ARAL_8454, (30881, 31198), 1502, "Lorelai",
+            6, "subject", [2, 3, 1], 1),
+    rank_up("aral_ringo_8454_level_12_c", ARAL_8454, (64314, 64537), 1503, "Ringo",
+            11, "teammate", [5, 4, 2], 2),
+    rank_up("aral_caine_2bec_level_9_b", ARAL_2BEC, (36316, 36513), 1503, "Caine",
+            8, "teammate", [5, 3, 0], 1),
+    rank_up("aral_ylva_2bec_level_8_b", ARAL_2BEC, (38997, 39295), 1505, "Ylva",
+            7, "enemy", [4, 2, 1], 1),
+    anchored_cast("aral_celeste_a_rank_3_at_20215", ARAL_8033, 20215, 1502, "Celeste", 6, "enemy", 0, 3),
+    anchored_cast("aral_amael_b_rank_2_at_15036", ARAL_8033, 15036, 1504, "Amael", 5, "enemy", 1, 2),
+    anchored_cast("aral_reim_a_rank_3_at_12201", ARAL_8033, 12201, 1505, "Reim", 5, "teammate", 0, 3,
+                  launch=86),
+    anchored_cast("aral_amael_b_rank_1_at_20919", ARAL_B98D, 20919, 1500, "Amael", 6, "teammate", 1, 1),
+    anchored_cast("aral_lorelai_b_rank_3_at_24589", ARAL_8454, 24589, 1502, "Lorelai", 6, "subject", 1, 3),
+    anchored_cast("aral_blackfeather_b_rank_2_at_16356", ARAL_8454, 16356, 1505, "Blackfeather", 5, "enemy", 1, 2,
+                  resource=STAMINA),
+    anchored_cast("aral_karas_a_rank_4_at_87276", ARAL_8454, 87276, 1504, "Karas", 12, "enemy", 0, 4,
+                  grants=(1346,), talent_slot=2),
+    anchored_cast("aral_baptiste_a_rank_2_at_6592", ARAL_36D9, 6592, 1500, "Baptiste", 4, "enemy", 0, 2),
+    anchored_cast("aral_baptiste_a_rank_4_at_21288", ARAL_36D9, 21288, 1500, "Baptiste", 7, "enemy", 0, 4),
+    anchored_cast("aral_magnus_b_rank_2_at_14660", ARAL_36D9, 14660, 1502, "Magnus", 6, "enemy", 1, 2),
+    anchored_cast("aral_magnus_a_rank_3_at_15111", ARAL_36D9, 15111, 1502, "Magnus", 6, "enemy", 0, 3),
+    anchored_cast("aral_hero010_b_rank_2_at_39200", ARAL_2BEC, 39200, 1501, "Hero010", 8, "enemy", 1, 2),
+    anchored_cast("aral_hero010_b_rank_4_at_53834", ARAL_2BEC, 53834, 1501, "Hero010", 10, "enemy", 1, 4),
+    anchored_cast("aral_varya_a_rank_3_at_29291", ARAL_2BEC, 29291, 1502, "Varya", 6, "enemy", 0, 3,
+                  grants=(965,), double=True, talent_slot=0, talent_level=1),
+    anchored_cast("aral_gwen_c_rank_1_at_42236", ARAL_2F70, 42236, 1503, "Gwen", 8, "enemy", 2, 1),
+    anchored_cast("aral_gwen_a_rank_3_at_11483", ARAL_2F70, 11483, 1503, "Gwen", 5, "enemy", 0, 3,
+                  talent_slot=0, talent_level=1),
+    shared_wave("aral_lyra_tank_assist_24724", ARAL, (24724, 24734), 1502, "Lyra", 6, "enemy",
+                6489, "kill_tank_minion", ((1504, "Varya"), (1505, "Lance")), ()),
+    shared_wave("aral_lyra_tank_assist_70766", ARAL, (70766, 70777), 1502, "Lyra", 10, "enemy",
+                12434, "kill_tank_minion", ((1504, "Varya"), (1505, "Lance")), (1505,)),
+    shared_wave("aral_lyra_lead_assist_71194", ARAL, (71194, 71205), 1502, "Lyra", 10, "enemy",
+                12442, "kill_lead_minion", ((1504, "Varya"), (1505, "Lance")), (1505,)),
+    shared_wave("aral_lyra_ranged_assist_71536", ARAL, (71536, 71546), 1502, "Lyra", 10, "enemy",
+                12449, "kill_ranged_minion", ((1504, "Varya"), (1505, "Lance")), ()),
+    shared_wave("aral_varya_tank_assist_94969", ARAL, (94969, 94980), 1504, "Varya", 12, "enemy",
+                15790, "kill_tank_minion", ((1502, "Lyra"), (1505, "Lance")), (1502,)),
+    shared_wave("aral_celeste_ranged_assist_16982", ARAL_8033, (16982, 16992), 1502, "Celeste", 6, "enemy",
+                5870, "kill_ranged_minion", ((1500, "Caine"), (1504, "Amael")), ()),
+    shared_wave("aral_celeste_tank_assist_20353", ARAL_8033, (20353, 20364), 1502, "Celeste", 6, "enemy",
+                6237, "kill_tank_minion", ((1500, "Caine"), (1504, "Amael")), (1500,)),
+    shared_wave("aral_caine_tank_assist_24304", ARAL_8033, (24304, 24315), 1500, "Caine", 6, "enemy",
+                6688, "kill_tank_minion", ((1502, "Celeste"), (1504, "Amael")), (1502,)),
+    shared_wave("aral_caine_lead_assist_24593", ARAL_8033, (24593, 24604), 1500, "Caine", 6, "enemy",
+                6698, "kill_lead_minion", ((1502, "Celeste"), (1504, "Amael")), (1502,)),
+    shared_wave("aral_celeste_lead_assist_26602", ARAL_8033, (26602, 26612), 1502, "Celeste", 7, "enemy",
+                7198, "kill_lead_minion", ((1500, "Caine"), (1504, "Amael")), ()),
+    shared_wave("aral_lance_tank_assist_17039", ARAL_B98D, (17039, 17049), 1501, "Lance", 6, "enemy",
+                6373, "kill_tank_minion", ((1505, "Ringo"),), (1505,)),
+    shared_wave("aral_inara_tank_assist_27371", ARAL_B98D, (27371, 27380), 1503, "Inara", 7, "enemy",
+                7814, "kill_tank_minion", ((1501, "Lance"),), ()),
+    shared_wave("aral_lance_ranged_assist_28903", ARAL_B98D, (28903, 28913), 1501, "Lance", 7, "enemy",
+                8610, "kill_ranged_minion", ((1503, "Inara"),), (1503,)),
+    shared_wave("aral_lance_tank_assist_29247", ARAL_B98D, (29247, 29257), 1501, "Lance", 7, "enemy",
+                8493, "kill_tank_minion", ((1503, "Inara"),), (1503,)),
+    shared_wave("aral_karas_tank_assist_8870", ARAL_8454, (8870, 8882), 1504, "Karas", 5, "enemy",
+                4107, "kill_tank_minion", ((1500, "Ardan"), (1505, "Blackfeather")), (1505, 1500)),
+    shared_wave("aral_ringo_tank_assist_10198", ARAL_8454, (10198, 10209), 1503, "Ringo", 5, "teammate",
+                4106, "kill_tank_minion", ((1501, "Hero016"), (1502, "Lorelai")), (1501,)),
+    shared_wave("aral_blackfeather_tank_assist_17277", ARAL_8454, (17277, 17288), 1505, "Blackfeather", 6, "enemy",
+                4975, "kill_tank_minion", ((1500, "Ardan"), (1504, "Karas")), (1500,)),
+    shared_wave("aral_ringo_ranged_assist_21469", ARAL_8454, (21469, 21479), 1503, "Ringo", 7, "teammate",
+                5577, "kill_ranged_minion", ((1501, "Hero016"), (1502, "Lorelai")), ()),
+    shared_wave("aral_karas_ranged_assist_41845", ARAL_8454, (41845, 41855), 1504, "Karas", 9, "enemy",
+                7320, "kill_ranged_minion", ((1500, "Ardan"),), (1500,)),
+    shared_wave("aral_vox_tank_assist_8000", ARAL_36D9, (8000, 8011), 1503, "Vox", 4, "enemy",
+                4633, "kill_tank_minion", ((1500, "Baptiste"), (1502, "Magnus")), (1502,)),
+    shared_wave("aral_vox_lead_assist_20275", ARAL_36D9, (20275, 20285), 1503, "Vox", 6, "enemy",
+                8495, "kill_lead_minion", ((1500, "Baptiste"), (1502, "Magnus")), ()),
+    shared_wave("aral_varya_ranged_assist_12833", ARAL_2BEC, (12833, 12843), 1502, "Varya", 5, "enemy",
+                4531, "kill_ranged_minion", ((1501, "Hero010"), (1505, "Ylva")), ()),
+    shared_wave("aral_ylva_ranged_assist_22445", ARAL_2BEC, (22445, 22455), 1505, "Ylva", 6, "enemy",
+                5728, "kill_ranged_minion", ((1501, "Hero010"),), (1501,)),
+    shared_wave("aral_hero010_lead_assist_22927", ARAL_2BEC, (22927, 22937), 1501, "Hero010", 6, "enemy",
+                5699, "kill_lead_minion", ((1505, "Ylva"),), (1505,)),
+    shared_wave("aral_varya_ranged_assist_30240", ARAL_2BEC, (30240, 30250), 1502, "Varya", 7, "enemy",
+                7464, "kill_ranged_minion", ((1501, "Hero010"),), (1501,)),
+    shared_wave("aral_ylva_tank_assist_42272", ARAL_2BEC, (42272, 42282), 1505, "Ylva", 8, "enemy",
+                9985, "kill_tank_minion", ((1501, "Hero010"), (1502, "Varya")), ()),
+    shared_wave("aral_ylva_tank_assist_45865", ARAL_2BEC, (45865, 45876), 1505, "Ylva", 8, "enemy",
+                10947, "kill_tank_minion", ((1501, "Hero010"), (1502, "Varya")), (1502,)),
+    shared_wave("aral_ylva_lead_assist_13827", ARAL_2F70, (13827, 13836), 1504, "Ylva", 5, "enemy",
+                5772, "kill_lead_minion", ((1501, "Blackfeather"),), ()),
+    shared_wave("aral_blackfeather_ranged_assist_35083", ARAL_2F70, (35083, 35092), 1501, "Blackfeather", 8, "enemy",
+                9936, "kill_ranged_minion", ((1504, "Ylva"),), ()),
+    shared_wave("aral_blackfeather_tank_assist_36787", ARAL_2F70, (36787, 36796), 1501, "Blackfeather", 8, "enemy",
+                10453, "kill_tank_minion", ((1504, "Ylva"),), ()),
+    shared_wave("aral_gwen_tank_assist_40981", ARAL_2F70, (40981, 40990), 1503, "Gwen", 8, "enemy",
+                11223, "kill_tank_minion", ((1501, "Blackfeather"),), ()),
+    shop_receipt("aral_karas_receipt_496", ARAL_8454, (70244, 70252), 1504, "Karas", 12,
+                 "enemy", [459, 460, 477, 463, 509, 467, 485, 523, 512, 462, 465], 496, (319, 320)),
+    shop_receipt("aral_caine_receipt_491", ARAL_8033, (45125, 45131), 1500, "Caine", 9,
+                 "enemy", [477, 505, 499, 473, 479], 491, ()),
+    shop_receipt("aral_skye_receipt_538", ARAL_2F70, (11407, 11411), 1502, "Skye", 5,
+                 "teammate", [512, 475], 538, ()),
+    shop_receipt("aral_ylva_receipt_486", ARAL_2BEC, (30170, 30176), 1505, "Ylva", 7,
+                 "enemy", [512, 462, 472, 522, 478], 486, (321,)),
+    shop_receipt("aral_idris_receipt_501", ARAL, (35176, 35181), 1500, "Idris", 7,
+                 "teammate", [477, 459, 459, 459, 459, 494, 512], 501, (),
+                 infusion_before_upgrade=(5, 2007), purchases_after_infusion=[509, 478]),
+    Slice("aral_lorelai_reacquires_lyra_17135", ARAL, (17135, 19778), 1503,
+          (MODIFY_VISIBILITY,), "aral", "Lorelai", 5, state(target_hero="Lyra"),
+          {"kind": "reenter_sight"}, 1, target=1502, target_opcodes=(MODIFY_VISIBILITY,)),
+    Slice("aral_yates_reacquires_ylva_10909", ARAL_2BEC, (10909, 11503), 1504,
+          (MODIFY_VISIBILITY,), "aral", "Yates", 5, state(target_hero="Ylva"),
+          {"kind": "reenter_sight"}, 1, target=1505, target_opcodes=(MODIFY_VISIBILITY,)),
+    flask_barrier("aral_alpha_flask_barrier_10368", ARAL, 10368, 1501, "Alpha", 4,
+                  "teammate", [505, 500]),
+    flask_barrier("aral_alpha_flask_barrier_44666", ARAL, 44666, 1501, "Alpha", 8,
+                  "teammate", [505, 500, 502, 460, 460, 539]),
+    flask_barrier("aral_alpha_flask_barrier_78505", ARAL, 78505, 1501, "Alpha", 11,
+                  "teammate", [505, 500, 502, 460, 460, 539, 482, 507, 479, 502, 469]),
+    flask_barrier("aral_ylva_flask_barrier_31418", ARAL_8033, 31418, 1503, "Ylva", 7,
+                  "teammate", [505, 500, 460, 463]),
+    flask_barrier("aral_inara_flask_barrier_28513", ARAL_B98D, 28513, 1503, "Inara", 7,
+                  "enemy", [490, 459, 459]),
 )
 
 

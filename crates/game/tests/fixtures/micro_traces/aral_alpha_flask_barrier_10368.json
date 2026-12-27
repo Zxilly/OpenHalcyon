@@ -1,0 +1,64 @@
+{
+  "id": "aral_alpha_flask_barrier_10368",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    10368,
+    10370
+  ],
+  "mode": "aral",
+  "subject_hero": "Alpha",
+  "viewer": "teammate",
+  "level": 4,
+  "pre_state": {
+    "hp": 300.0,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [
+      505,
+      500
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "activate_item",
+    "item_id": 2000
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "untargeted_activation"
+      },
+      "item_instance": 2000
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 259
+      },
+      "duration_bits": 17664,
+      "capture_instance": 5161
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 4,
+        "sign": 1,
+        "exact_delta": 220.0
+      },
+      "delta_bits": 1130102784,
+      "resource_mode": 0
+    }
+  ],
+  "forbidden_opcodes": []
+}
