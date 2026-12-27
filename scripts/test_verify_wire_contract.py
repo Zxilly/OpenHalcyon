@@ -1082,6 +1082,21 @@ class AralWireTests(unittest.TestCase):
                 self.assertEqual(intervals[1502], set() if change else {(2., 2. + duration, df)},
                                  (df, change))
 
+    def test_journey_activation_across_two_orders_requires_one_shared_waypoint(self):
+        # ff8a37e1 #62051, Kindred 280. An unrelated order is not proof.
+        for change in ("", "item", "fog", "missing", "disagree", "cancel", "point",
+                       "source", "slot", "padding", "duration", "clock", "nan"):
+            seq = frame(2., 0x3f8, struct.pack(">Bff", 18 if change == "slot" else 17, 3., 1.))
+            order = struct.pack(">Bff", 28,
+                                math.nan if change == "nan" else 3., 1. + (change == "point"))
+            seq += frame(2., 0x3f8, order + bytes([change == "padding"]) + bytes(4))
+            seq += frame(2.05 if change == "clock" else 2., 0x43e, self.grant(
+                1502, 1504 if change == "source" else 1502, 280, 1. if change == "duration" else 2.))
+            rows = [(0, 6., 0x42e, struct.pack(">Iff", 1502, 1., 1.)),
+                    (0, 6., 0x42b, struct.pack(">I4B", 1502, 1, 1, 1, 0))]
+            intervals = self.sprint_views(489, seq, rows, change)
+            self.assertEqual(intervals[1502], set() if change else {(2., 4., 280)}, change)
+
     def test_chargers_across_allied_sight_requires_complete_masks_and_independent_walk(self):
         # ff8a37e1 #6165..72 and #73938..39. Mirror the sight channels for team two.
         for change in ("", "item", "fog", "missing", "disagree", "cancel", "source",
@@ -1713,6 +1728,39 @@ class AralWireTests(unittest.TestCase):
                 e.expired_team_sprint(None, 1504, 4.5 if change == "early" else 6.)
             for a in team:
                 self.assertEqual(e.sprint_distance(a, 1., 6.), 0. if change else 9., change)
+
+    def test_expired_war_treads_only_credits_named_heroes_between_lane_grants(self):
+        # 8454884c #94356..64. The other ally can witness without receiving.
+        for change in ("", "missing", "cancel", "witness", "duration", "target", "handle", "source"):
+            e, _ = self.evidence(244, [])
+            e.viewer, e.viewer_team = 1500, 1
+            team = (1502, 1504, 1505)
+            e.sides.update(dict.fromkeys(team, 2))
+            e.equipment[1502][2006] = 497
+            e.lost_sight.update(dict.fromkeys(team, 1.))
+            streams = {}
+            for a in team:
+                data = frame(0., wire.OP_MATCH_SETTINGS, wire.MATCH_VIEWER.pack(a, wire.ARAL_MODE, 2))
+                data += frame(2., 0x44c, struct.pack(">III8xH", 1502, 2006, 0xffffffff, 0x200))
+                data += frame(2., 0x43e, self.grant(1502, 1502, 61, 2.2, 41))
+                for handle, dest in enumerate((2001, 2002, 1502, 1504, 2003), 42):
+                    if dest == 1504:
+                        if change == "target":
+                            dest = 1505
+                        if change == "handle":
+                            handle = 44
+                        if change == "witness" and a == 1505:
+                            handle += 10
+                    data += frame(2., 0x43e, self.grant(
+                        dest, 1505 if change == "source" else 1502, 282, 2. if change == "duration" else 3., handle))
+                if change == "cancel":
+                    data += frame(3., 0x445, struct.pack(">II", 1504, 45))
+                if a != 1505 or change != "missing":
+                    streams[a] = data
+            with patch.object(e, "owner_stream", side_effect=lambda _, actor: streams.get(actor)):
+                e.expired_team_sprint(None, 1504, 6.)
+            for a in team:
+                self.assertEqual(e.sprint_distance(a, 1., 6.), 0. if change or a == 1505 else 9., change)
 
     def test_hidden_uppercut_requires_victim_wire_and_measured_knockaway(self):
         # Ability__Tony__C, KNOCKAWAY_DISTANCE and KNOCKAWAY_STUN_DURATION.
@@ -2708,6 +2756,18 @@ class RiverBoostTests(unittest.TestCase):
         self.assertAlmostEqual(r.distance(1522, 34., 36., 47., 52.), 1.5 * .05)
         r.apply(40., 0x043F, self.RENEW)
         self.assertEqual(r.distance(1522, 40., 41., 47., 52.), .75)
+
+    def test_only_continuous_outward_river_flow_separates_from_the_walk_cap(self):
+        r = RiverBoosts()
+        r.apply(5., 0x43e, self.CHECKER)
+        r.apply(31.75, 0x43f, self.NORTH)
+        r.apply(32.05, 0x43f, self.RENEW)
+        self.assertEqual(r.outward_distance(1522, 32., 32.5, 47., 51.), .75)
+        for z0, z1 in [(51., 47.), (-47., -51.), (-1., 1.), (1., 1.)]:
+            self.assertEqual(r.outward_distance(1522, 32., 32.5, z0, z1), 0.)
+        self.assertEqual(r.outward_distance(1522, 32., 32.6, 47., 51.), 0.)
+        r.apply(32.25, 0x43e, self.INCOMING)
+        self.assertEqual(r.outward_distance(1522, 32., 32.5, 47., 51.), 0.)
 
     def test_malformed_or_unregistered_pulses_never_raise_the_speed_bound(self):
         n = self.NORTH

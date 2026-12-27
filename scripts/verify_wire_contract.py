@@ -3371,6 +3371,15 @@ class RiverBoosts:
             if max(z0 * side, z1 * side) > 0.
         )
 
+    def outward_distance(self, actor, start, end, z0, z1):
+        # c65272bb #8189..8411. The 188 action is applied after the
+        # ARM64 0xc9ef0c..30 walk cap. Require uninterrupted coverage
+        # and an outward path entirely on the side named by the pulses.
+        if any(lo <= start < end <= hi and 0 < z0 * side < z1 * side
+               for lo, hi, _, side in self.windows.get(actor, ())):
+            return self.MAX_SPEED * (end - start)
+        return 0.
+
 
 def rise_scene_check(records, scene_chunks, *, simulation_clock=False):
     """Check the actual stream, including moves that never redeclare a reused id."""
@@ -6186,6 +6195,7 @@ class AralEvidence:
         pending_self = None
         interleaved = []
         sight = []
+        orders = []
         for t, op, b in vgr_records(data):
             if op == OP_MATCH_SETTINGS and len(b) >= MATCH_VIEWER.size:
                 owner = MATCH_VIEWER.unpack_from(b) == (actor, ARAL_MODE, self.sides[actor])
@@ -6201,7 +6211,21 @@ class AralEvidence:
             # sequence. It needs independent confirmation from both allies.
             if pending_self and pending_self[0] == t:
                 grant = aral_grant(b) if op == OP_APPLY_BUFF_COMPACT else None
-                if sight or (not interleaved and op == OP_MOD_VIS):
+                if orders or (not interleaved and not sight and op == OP_MOVE_TO):
+                    # ff8a37e1 #62051. Two units may receive the same
+                    # waypoint between 044C and the Journey self grant.
+                    # Both allied streams must also witness the pair.
+                    if (op == OP_MOVE_TO and zero_padded(b, 9)
+                            and all(map(math.isfinite, struct.unpack_from(">ff", b, 1)))
+                            and (not orders and b[0] == slot or len(orders) == 1
+                                 and b[0] != slot and b[1:9] == orders[0][1:9])):
+                        orders.append(b)
+                    else:
+                        if (len(orders) == 2 and grant and grant[:2] == (actor, actor)
+                                and grant[3] and grant[4] == JOURNEY_SPEED):
+                            self.split_sprints[actor].append((*pending_self, grant))
+                        pending_self = None
+                elif sight or (not interleaved and op == OP_MOD_VIS):
                     # 1102a102 +787: all three allied streams put a sight
                     # update between the same 044C and 281 (retail pair
                     # ff8a37e1 #73938..39). No sprint row reaches the enemy.
@@ -6235,6 +6259,7 @@ class AralEvidence:
                 pending_self = action
                 interleaved = []
                 sight = []
+                orders = []
                 grants = {}
             elif action and action[0] == t and op == OP_APPLY_BUFF_COMPACT:
                 g = aral_grant(b)
@@ -6315,15 +6340,22 @@ class AralEvidence:
             if WAR_TREADS not in self.equipment[actor].values():
                 continue
             for start, handle, group in self.sprint_history(path, actor):
+                recipients = {g[0] for g in group[1:] if g[0] in self.sides}
+                # 8454884c #94356..64 includes non-heroes. The caster
+                # can precede a second hero and a trailing lane unit.
+                # A third witness does not by itself receive the sprint.
+                full = recipients == team and group[-1][0] == actor
+                pair = (actor != recipient and recipients == {actor, recipient}
+                        and len(group) > 4 and group[-1][0] not in self.sides
+                        and [g[0] for g in group[1:] if g[0] in self.sides] == [actor, recipient])
                 if (hidden <= start and start + WAR_TREADS_SECONDS <= at
                         and self.equipment[actor].get(handle) == WAR_TREADS and len(group) > 4
                         and group[0][:3] == (actor, actor, 0x4066) and group[0][4] == 61
-                        and group[-1][0] == actor
+                        and (full or pair)
                         and all(g[1:3] == (actor, 0x4200) and g[4] == WAR_TREADS_SPEED for g in group[1:])
                         and len({g[0] for g in group[1:]}) == len(group)-1
-                        and team == {g[0] for g in group[1:] if g[0] in self.sides}
                         and self.team_witnessed_sprint(path, actor, start, handle, group)):
-                    for ally in team:
+                    for ally in recipients:
                         self.sprint_intervals[ally].add((start, start + WAR_TREADS_SECONDS, WAR_TREADS_SPEED))
 
     def recover_sprint(self, path, rows, i):
@@ -9622,6 +9654,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             if aral.enabled and obs_spd <= seg_ms_eff:
                 local_distance = max(aral.witnessed_rally_distance(a, walk_t0, t1),
                                      aral.witnessed_pad_distance(a, walk_t0, t1))
+            elif (source_kind == "manifest:5v5_bots_solo" and obs_spd <= seg_ms_eff
+                  and op0 == "042E" and op1 == "03F3" and (a, t1) in checkpoint_samples):
+                local_distance = river.outward_distance(a, walk_t0, t1, z0, z1)
             elif fold and round(obs_spd, 3) <= round(seg_ms_eff, 3):
                 # ARM64 0xc9ef0c..30 caps normal movement before adding
                 # ActionSpeedBoost. The same window is closed by 0445/0446.
