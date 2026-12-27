@@ -2226,6 +2226,113 @@ mod sequences {
         assert_eq!(d.heroes[0].energy, d.heroes[0].max_energy);
     }
 
+    // A partial recovery can exhaust one pool before the other. Debit
+    // between pulses, then reconcile the next credit and a full idle cycle.
+    fn staggered_caps(arena: Arena, hero: &str, items: &[BasicItem]) {
+        let mut d = near_cap(arena, hero, items);
+        let actor = d.heroes[0].actor_id;
+        for tick in 1..=3 * TICK_HZ {
+            if tick == TICK_HZ + 1 {
+                damage(&mut d, 0.25);
+            }
+            let events = d.step();
+            let credits = energy_credits(&events, actor);
+            assert_eq!(
+                credits,
+                (tick == TICK_HZ)
+                    .then_some((0.25, d.heroes[0].max_energy))
+                    .as_slice()
+            );
+            let health: Vec<_> = events
+                .iter()
+                .filter_map(|e| match *e {
+                    Event::Progression(ProgressionEvent::HealthRegenerated { id, delta })
+                        if id == actor =>
+                    {
+                        Some(delta)
+                    }
+                    _ => None,
+                })
+                .collect();
+            let expected = if tick == TICK_HZ {
+                Some(0.125)
+            } else if tick == 2 * TICK_HZ {
+                Some(0.25)
+            } else {
+                None
+            };
+            assert_eq!(health, expected.as_slice(), "{arena:?} {hero} tick {tick}");
+        }
+        assert_eq!(d.heroes[0].hp, d.heroes[0].max_hp);
+        assert_eq!(d.heroes[0].energy, d.heroes[0].max_energy);
+        assert_eq!(d.paid[0].energy_gained, 0.25);
+    }
+
+    #[test]
+    fn rise_ylva_keeps_battery_full_after_health_loss() {
+        staggered_caps(Arena::SovereignsRise, "Ylva", &[BasicItem::EnergyBattery]);
+    }
+
+    #[test]
+    fn rise_kinetic_repays_only_damage_to_expanded_health() {
+        staggered_caps(Arena::SovereignsRise, "Kinetic", &[BasicItem::Oakheart]);
+    }
+
+    #[test]
+    fn rise_gwen_settles_mixed_items_before_second_recovery() {
+        staggered_caps(
+            Arena::SovereignsRise,
+            "Gwen",
+            &[BasicItem::CrystalBit, BasicItem::EnergyBattery],
+        );
+    }
+
+    #[test]
+    fn fold_kestrel_keeps_both_item_bonuses_through_recovery() {
+        staggered_caps(
+            Arena::HalcyonFold,
+            "Kestrel",
+            &[BasicItem::Oakheart, BasicItem::EnergyBattery],
+        );
+    }
+
+    #[test]
+    fn fold_anka_recovers_health_without_repaying_energy() {
+        staggered_caps(Arena::HalcyonFold, "Anka", &[BasicItem::CrystalBit]);
+    }
+
+    #[test]
+    fn fold_skaarf_does_not_double_credit_stacked_batteries() {
+        staggered_caps(
+            Arena::HalcyonFold,
+            "Hero010",
+            &[BasicItem::EnergyBattery, BasicItem::EnergyBattery],
+        );
+    }
+
+    #[test]
+    fn blitz_karas_caps_stacked_health_after_delayed_damage() {
+        staggered_caps(
+            Arena::Blitz,
+            "Karas",
+            &[BasicItem::Oakheart, BasicItem::Oakheart],
+        );
+    }
+
+    #[test]
+    fn blitz_magnus_keeps_the_expanded_energy_pool_full() {
+        staggered_caps(Arena::Blitz, "Magnus", &[BasicItem::EnergyBattery]);
+    }
+
+    #[test]
+    fn blitz_silvernail_heals_only_the_second_deficit() {
+        staggered_caps(
+            Arena::Blitz,
+            "Silvernail",
+            &[BasicItem::CrystalBit, BasicItem::Oakheart],
+        );
+    }
+
     #[test]
     fn rise_varya_stops_split_credits_after_both_caps() {
         capped_pulse(Arena::SovereignsRise, "Varya", 2);

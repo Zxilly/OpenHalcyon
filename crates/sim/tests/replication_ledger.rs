@@ -5369,6 +5369,93 @@ mod rise_income {
         credits
     }
 
+    fn payment(d: &mut Duel) -> Vec<Credit> {
+        while !(d.world.tick + 1).is_multiple_of(TICK_HZ) {
+            assert!(step(d).is_empty());
+        }
+        let credits = step(d);
+        assert_eq!(d.heroes[0].xp.to_bits(), d.world.entities.xp(0).to_bits());
+        credits
+            .into_iter()
+            .filter(|c| matches!(c, Xp(_) | Level(_)))
+            .collect()
+    }
+
+    #[test]
+    fn rise_c65272bb_actor_1517_rounds_each_credit_before_spending() {
+        // 03F3 words at chunks 7 and 8, with nine ordinary payments
+        // before the pair immediately preceding 0434.
+        let mut d = subject("Tony", &[], f32::from_bits(0x427bfffb));
+        for _ in 0..9 {
+            assert_eq!(payment(&mut d), [Xp(0x3f19999a)]);
+        }
+        assert_eq!(payment(&mut d), [Xp(0x3f19999a), Level(2)]);
+        assert_eq!(d.heroes[0].xp.to_bits(), 0x3f7ffe00);
+    }
+
+    #[test]
+    fn rise_inara_one_ulp_short_waits_another_second() {
+        let mut d = subject("Inara", &[], 68_f32.next_down());
+        assert_eq!(payment(&mut d), [Xp(0x3f19999a)]);
+        assert_eq!(d.heroes[0].xp.to_bits(), 0x42893332);
+        assert_eq!(payment(&mut d), [Xp(0x3f19999a), Level(2)]);
+        assert_eq!(d.heroes[0].xp.to_bits(), 0x3f999940);
+    }
+
+    #[test]
+    fn rise_inara_1219_keeps_the_rounded_carry_at_level_eleven() {
+        // Easy +1219, actor 1502. The fifth 041D takes XP just above
+        // 212, but only the sixth can trigger level eleven.
+        let mut w = Arena::SovereignsRise.world_with_heroes(&[(0, "Inara")]);
+        w.configure_solo_rise_owner(0);
+        w.entities.set_level(0, 10);
+        w.entities.set_xp(0, 209.);
+        // Chunk 92 declares the balance immediately before paying at 920 s.
+        w.tick = 920 * TICK_HZ - 1;
+        let mut d = Duel::new(w, Arena::SovereignsRise, "Inara");
+        for word in [0x4351999a, 0x43523334, 0x4352ccce, 0x43536668, 0x43540002] {
+            assert_eq!(payment(&mut d), [Xp(0x3f19999a)]);
+            assert_eq!(d.heroes[0].xp.to_bits(), word);
+        }
+        assert_eq!(payment(&mut d), [Xp(0x3f19999a), Level(11)]);
+        assert_eq!(d.world.tick, 925 * TICK_HZ);
+        assert_eq!(d.heroes[0].xp.to_bits(), 0x3f199c00);
+    }
+
+    #[test]
+    fn rise_varya_1219_checkpoint_rounding_does_not_advance_the_level() {
+        let mut w = Arena::SovereignsRise.world_with_heroes(&[(0, "Varya")]);
+        w.configure_solo_rise_owner(0);
+        w.entities.set_level(0, 5);
+        w.entities.set_xp(0, f32::from_bits(0x430047ae));
+        // Begin 23 pulses before the checkpoint, including the 430.00
+        // payment immediately after the 03F3 declaration.
+        w.tick = 430 * TICK_HZ - 48;
+        let mut d = Duel::new(w, Arena::SovereignsRise, "Varya");
+        for pulse in 1..=64 {
+            assert!(step(&mut d).is_empty());
+            let credits = step(&mut d);
+            assert!(credits.contains(&Xp(0x3d75c290)));
+            assert_eq!(credits.contains(&Level(6)), pulse == 64);
+            assert_eq!(d.world.entities.level(0), if pulse < 64 { 5 } else { 6 });
+            if pulse == 23 {
+                let w = &d.world;
+                let (_, pending) = w.pending_passive_income(w.entities.view(0));
+                assert_eq!((w.entities.xp(0) + pending).to_bits(), 0x4301a8f6);
+            }
+        }
+        assert_eq!(d.world.tick, 434 * TICK_HZ);
+    }
+
+    #[test]
+    fn rise_second_cost_cannot_borrow_the_same_payment() {
+        let mut d = subject("Inara", &[], 151.75);
+        assert_eq!(payment(&mut d), [Xp(0x3f19999a), Level(2)]);
+        assert_eq!(d.heroes[0].xp.to_bits(), 0x42a8b334);
+        assert_eq!(payment(&mut d), [Xp(0x3f19999a), Level(3)]);
+        assert_eq!(d.heroes[0].xp.to_bits(), 0x3f733380);
+    }
+
     #[test]
     fn baron_c65272bb_10579_pays_health_before_non_leveling_income() {
         let mut d = subject("Baron", &[], 0.);
@@ -5718,6 +5805,79 @@ mod cast_accounting {
         events.extend((0..ticks).flat_map(|_| d.step()));
         assert_payment(&events, cost);
         impacts(&events)
+    }
+
+    #[test]
+    fn shimmer_blade_pays_before_the_blink_window() {
+        let hits = exact_balance("Anka", AbilitySlot::A, point(5.), 60., 60);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+    }
+
+    #[test]
+    fn knife_fan_pays_once_for_overlapping_daggers() {
+        let hits = exact_balance("Anka", AbilitySlot::B, point(5.), 70., 20);
+        assert!(hits.len() > 1, "{hits:?}");
+    }
+
+    #[test]
+    fn plasma_driver_whiff_spends_the_last_energy() {
+        let hits = exact_balance("Kinetic", AbilitySlot::A, point(-7.), 35., 20);
+        assert_eq!(hits.len(), 0, "{hits:?}");
+    }
+
+    #[test]
+    fn charged_blast_pays_before_homing_contact() {
+        // The one-second channel crosses an ARAL recovery pulse.
+        let hits = ranked_payment("Kinetic", AbilitySlot::C, CastTarget::Entity(2), 100., 30);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+    }
+
+    #[test]
+    fn aces_high_without_crystal_power_pays_for_one_weapon_hit() {
+        let hits = exact_balance("Gwen", AbilitySlot::C, point(6.), 70., 35);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+    }
+
+    #[test]
+    fn gust_miss_cannot_refund_the_last_energy() {
+        let hits = exact_balance("Karas", AbilitySlot::A, point(-6.), 80., 25);
+        assert_eq!(hits.len(), 0, "{hits:?}");
+    }
+
+    #[test]
+    fn devils_dust_spends_once_for_the_whole_volley() {
+        let hits = exact_balance("Karas", AbilitySlot::C, point(6.), 160., 65);
+        assert!(hits.len() > 1, "{hits:?}");
+    }
+
+    #[test]
+    fn rebuke_charges_once_before_contact_and_displacement() {
+        let hits = exact_balance("Silvernail", AbilitySlot::C, point(6.), 80., 35);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+    }
+
+    #[test]
+    fn mystic_missile_pays_before_the_mark_is_applied() {
+        let hits = exact_balance("Magnus", AbilitySlot::A, point(6.), 60., 30);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+    }
+
+    #[test]
+    fn light_ribbon_prepays_its_root() {
+        let hits = exact_balance("Malene", AbilitySlot::A, point(6.), 35., 40);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+    }
+
+    #[test]
+    fn glimmershot_miss_does_not_charge_for_splash() {
+        let hits = exact_balance("Kestrel", AbilitySlot::A, point(-6.), 50., 25);
+        assert_eq!(hits.len(), 0, "{hits:?}");
+    }
+
+    #[test]
+    fn charged_shot_expiry_cannot_refund_the_charge() {
+        let hits = exact_balance("Ylva", AbilitySlot::A, CastTarget::SelfCast, 45., 130);
+        assert_eq!(hits.len(), 0, "{hits:?}");
     }
 
     #[test]

@@ -52,7 +52,8 @@ class HeroXpTests(unittest.TestCase):
     def test_inara_1219_checks_the_exact_pulse_after_crossing_212(self):
         # Easy actor 1502. With retail credit order, the 910 s word
         # advances to exactly 209 at 920 s. The old carry is four ULP
-        # lower and would defer 0434 from 926 s to 927 s.
+        # lower and would defer 0434 from 925 s to 926 s. The 920 s
+        # payment is the first one after the checkpoint.
         def snapshot(word):
             return 0x03F3, struct.pack(">I4xI282xf20xI", 440, 1502, 10, word)
 
