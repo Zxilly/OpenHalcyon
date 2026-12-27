@@ -1056,6 +1056,21 @@ impl MirroredActor {
         (Some(current) != self.forced_move_dest).then_some((current, motion))
     }
 
+    /// A leap's horizontal leg uses the knockback wire mode. Only the
+    /// launch mirror can distinguish that leg from an actual knockback.
+    pub(crate) fn sight_entry_motion(
+        &self,
+        tick: u64,
+    ) -> Option<(Position, ForcedMove, ForcedMoveKind)> {
+        let (point, motion) = self.slide_snapshot(tick)?;
+        let kind = self.slide?.kind;
+        match (kind, motion.mode) {
+            (ForcedMoveKind::Dash, ForcedMoveMode::Dash)
+            | (ForcedMoveKind::Bounce, ForcedMoveMode::Knockback) => Some((point, motion, kind)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn effective_speed(&self) -> f32 {
         (self.move_speed_base + self.move_speed_flat) * (1.0 + self.move_speed_pct)
     }

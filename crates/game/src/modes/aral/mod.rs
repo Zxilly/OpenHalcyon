@@ -510,25 +510,25 @@ mod reroll_tests;
 mod shop_tests;
 #[cfg(test)]
 mod tests;
-/// Sight can open between the launch and arrival of a dash. Continue
-/// from the public reveal point, never replay the path through fog.
+/// Continue the remaining slide from the public reveal point. A leap
+/// already in flight must not restart its vertical bounce on sight gain.
 pub(crate) fn resume_visible_dashes(
     room: &mut Room,
     frames: &mut [crate::replication::SeatTickFrame],
 ) {
-    use halcyon_protocol::{ForcedMoveMode, PositionBody};
-    use halcyon_sim::{ForcedMoveKind, Position};
+    use halcyon_protocol::PositionBody;
+    use halcyon_sim::Position;
     let tick = room.world.tick;
     for (index, hero) in room.world.entities.iter().take(SEATS).enumerate() {
-        let Some((point, motion)) = room
+        let Some((point, motion, kind)) = room
             .scene_views
             .get(index)
             .and_then(|view| view.mirror.get(hero.id))
-            .and_then(|sent| sent.slide_snapshot(tick))
+            .and_then(|sent| sent.sight_entry_motion(tick))
         else {
             continue;
         };
-        if motion.mode != ForcedMoveMode::Dash || motion.speed <= 0. {
+        if motion.speed <= 0. {
             continue;
         }
         let dest = Position {
@@ -565,7 +565,7 @@ pub(crate) fn resume_visible_dashes(
             }
             view.mirror.mark_forced_move(
                 hero.id,
-                ForcedMoveKind::Dash,
+                kind,
                 origin,
                 dest,
                 motion.speed,
@@ -574,5 +574,63 @@ pub(crate) fn resume_visible_dashes(
             );
             frame.phase2_movement.insert(0, motion.encode_padded());
         }
+    }
+}
+
+#[tokio::test]
+async fn sight_entry_continues_jump_jets_without_replaying_the_bounce_or_a_knockback() {
+    use crate::replication::SeatTickFrame;
+    use halcyon_data::EntityTemplate;
+    use halcyon_protocol::{ForcedMove, ForcedMoveMode, HeroSpawnBody};
+    use halcyon_sim::{ForcedMoveKind, Position};
+
+    for kind in [ForcedMoveKind::Knockback, ForcedMoveKind::Bounce] {
+        crate::abilities::aral_input_tests::aral(EntityTemplate::Baron, |room, _| {
+            let slide = ForcedMove {
+                actor: 1500,
+                speed: 13.,
+                destination: [6.5, 0.037, 0.],
+                mode: ForcedMoveMode::Knockback,
+            };
+            let mut spawn =
+                HeroSpawnBody::new(EntityTemplate::Baron.as_raw().into(), 0, 1500, 1, 16);
+            spawn.hp = 100.;
+            for view in &mut room.scene_views[..2] {
+                view.mirror.observe_declaration(&spawn.encode(), 10, true);
+            }
+            let owner = &mut room.scene_views[0].mirror;
+            owner.mark_forced_move(
+                1,
+                kind,
+                Position::default(),
+                Position { x: 6.5, y: 0. },
+                13.,
+                0.5,
+                10,
+            );
+            owner.observe_flush(&[slide.encode_padded()], 10);
+            room.world.tick = 12;
+            let mut frames = [SeatTickFrame::default(), SeatTickFrame::default()];
+            frames[1]
+                .phase1_declare_aoi
+                .push(Message::position(1500, 1.3, 0.));
+            resume_visible_dashes(room, &mut frames);
+            resume_visible_dashes(room, &mut frames);
+            assert!(frames[0].phase2_movement.is_empty());
+            if kind == ForcedMoveKind::Bounce {
+                assert_eq!(frames[1].phase2_movement, [slide.encode_padded()]);
+                let mirror = &mut room.scene_views[1].mirror;
+                mirror.observe_flush(&frames[1].phase2_movement, 12);
+                assert!(
+                    mirror
+                        .get(1)
+                        .unwrap()
+                        .leap_covers(14, Position { x: 2.6, y: 0. })
+                );
+                assert!(!mirror.in_forced_move(1, 20));
+            } else {
+                assert!(frames[1].phase2_movement.is_empty());
+            }
+        });
     }
 }
