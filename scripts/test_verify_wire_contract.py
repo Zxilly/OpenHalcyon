@@ -4869,12 +4869,63 @@ class StatefulInvariantTests(unittest.TestCase):
         self.assertTrue(check["pass"], check)
         self.assertIn("orphan_cancels=0", check["value"])
 
+    def test_travel_controller_crosses_death_but_still_requires_cancel_before_reuse(self):
+        # 8454884c #736, #48268, #75391, #82227, #82233. The scene's
+        # extended Travel and the compact boot upgrade use actor 1500's 2089.
+        scene = frame(5., 0x043F, bytes.fromhex(
+            "000005dc 000005dc bc00 00000829 0111 0001 3f800000 00000000 00000000 00000000"
+        ))
+        compact = bytes.fromhex("000005dc 000005dc bc00 00000829 0111")
+        death = frame(6., 0x0430, bytes.fromhex("000005dc 000005df 000000000000"))
+        cancel = frame(7., 0x0445, bytes.fromhex("000005dc 00000829 000000000000"))
+        upgrade = frame(7., 0x043E, compact)
+        name = "buff_instance_lifecycle_valid"
+        for grant in (scene, frame(5., 0x043E, compact)):
+            with self.subTest(grant=grant):
+                check = self.audit(grant, death, cancel, upgrade, strict=True)[name]
+                self.assertTrue(check["pass"], check)
+                duplicate = self.audit(grant, death, upgrade, strict=True)[name]
+                self.assertFalse(duplicate["pass"])
+                self.assertIn("renewed_live=1", duplicate["value"])
+                extra = self.audit(grant, death, cancel, cancel, strict=True)[name]
+                self.assertEqual(extra["orphan_cancels_by_last_definition"], {"273": 1})
+
+    def test_only_the_permanent_aral_self_controller_survives_death(self):
+        name = "buff_instance_lifecycle_valid"
+        # Other post-death references include #48000 in 8454884c (Lifespring)
+        # and #19284..86 in b98d3255 (three vamp controllers).
+        for definition in (258, 273, 296, 300, 305, 307, 325, 326, 327, 329, 337):
+            with self.subTest(definition=definition):
+                self.assertIn(definition, BUFF_DEFS_CLEARED_BY_DEATH)
+                controller = self.grant(5., 7000, definition)
+                end = self.death(6.), self.cancel(7., 7000)
+                good = self.audit(controller, *end, strict=True)[name]
+                self.assertTrue(good["pass"], good)
+                finite = self.grant(5., 7000, definition, bits=0x4900)
+                foreign = frame(5., 0x043E, struct.pack(">IIHIH", self.ACTOR, 1501, self.INFINITE, 7000, definition))
+                for grant in (finite, foreign):
+                    bad = self.audit(grant, *end, strict=True)[name]
+                    self.assertEqual(bad["orphan_cancels_by_last_definition"], {str(definition): 1})
+                rise = self.audit(controller, *end, mode=b"*GameMode_5v5_SoloBots*", strict=True)[name]
+                self.assertFalse(rise["pass"])
+                sim = self.grant(5., 7, definition)
+                both = self.audit(controller, sim, *end, self.cancel(7., 7), strict=True)[name]
+                self.assertEqual(both["orphan_cancels_by_last_definition"], {str(definition): 1})
+
     def test_headerless_checkpoint_distinguishes_compact_and_extended_banner(self):
         prefix = struct.pack(">IIHIH", self.ACTOR, self.ACTOR, self.INFINITE, 7000, 333)
         compact = frame(5.0, 0x043E, prefix)
         extended = frame(5.0, 0x043F, prefix + struct.pack(">H16x", 1))
         for grant, orphans in [(compact, 0), (extended, 1)]:
             raw = grant + self.death(6.0) + self.cancel(7.0, 7000)
+            check = buff_lifecycle_check([(0, *row) for row in vgr_records(raw)])
+            self.assertIn(f"orphan_cancels={orphans}", check["value"])
+
+    def test_headerless_travel_requires_aral_scene_speed_word(self):
+        prefix = bytes.fromhex("000005dc 000005dc bc00 00000829 0111")
+        for speed, orphans in [(1., 0), (0., 1)]:
+            scene = frame(5., 0x043F, prefix + struct.pack(">Hf12x", 1, speed))
+            raw = scene + self.death(6.) + self.cancel(7., 2089)
             check = buff_lifecycle_check([(0, *row) for row in vgr_records(raw)])
             self.assertIn(f"orphan_cancels={orphans}", check["value"])
 

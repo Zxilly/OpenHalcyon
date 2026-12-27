@@ -214,6 +214,15 @@ BUFF_DEFS_CLEARED_BY_DEATH = (
 )
 # Sprint Boots, Stormguard Banner and Stormcrown also have inventory controllers.
 DEATH_CLEAR_INVENTORY_DEFS = frozenset({274, 333, 335})
+# f2c=0 describes the definition, not the lifetime of its equipment slot.
+# Keep only controllers with post-death handle evidence in the seven ARAL captures:
+# 8454884c #48000, #82227 and b98d3255 #19284..86 cancel them, ff8a37e1
+# #55677, #88401, #91217, #91520 mutate stacks and #95194 reuses 296.
+ITEM_TRAVEL = 273
+ARAL_CONTROLLER_DEFS = DEATH_CLEAR_INVENTORY_DEFS | {
+    258, ITEM_TRAVEL, 296, 300, 305, 307, 325, 326, 327, 329, 337,
+}
+ARAL_TRAVEL_EXTRAS = struct.pack(">H4f", 1, 1., 0., 0., 0.)
 # Self grants the captures keep across death although native f2c=0 (mirrors wire_buffs.rs::outlives_native_clear).
 OUTLIVES_NATIVE_SELF_DEFS = frozenset({275, 411, 684, 822, 823, 824})
 INFINITE_DURATION_BITS = 0xBC00
@@ -5975,21 +5984,25 @@ def buff_lifecycle_check(records):
                 elif previous != definition or not snapshot:
                     row = f"t={t:.2f} actor {actor} instance {instance} def {previous}->{definition}"
                     (renewed if previous == definition else invalid).append(row)
-            # equipment::append emits one permanent self controller per ARAL
-            # hero and definition. Checkpoints repeat its compact wire handle.
-            # Rise's simulation grants use the same duration but die with the hero.
-            # In a headerless checkpoint only ARAL declares these as compact
-            # grants. Rise promotes checkpoint grants to extended applications.
+            # One permanent self controller per ARAL hero and definition.
+            # Other handles, including Rise simulation grants, still clear.
             clears = (
                 definition in BUFF_DEFS_CLEARED_BY_DEATH
                 and not (actor == source and definition in OUTLIVES_NATIVE_SELF_DEFS)
             )
             if (
-                definition in DEATH_CLEAR_INVENTORY_DEFS
+                definition in ARAL_CONTROLLER_DEFS
                 and actor == source and bits == INFINITE_DURATION_BITS
-                and (aral or (aral is None and snapshot and op == OP_APPLY_BUFF_COMPACT))
             ):
-                clears = controllers.setdefault((actor, definition), instance) != instance
+                # Headerless checkpoints use compact inventory grants, but
+                # Travel starts in the scene with a 1.0 speed word (8454884c
+                # #736) and upgrades in compact form under the same handle.
+                travel_scene = (
+                    definition == ITEM_TRAVEL and op == OP_APPLY_BUFF_EXTENDED
+                    and body.startswith(ARAL_TRAVEL_EXTRAS, BUFF_PREFIX.size)
+                )
+                if aral or (aral is None and snapshot and (op == OP_APPLY_BUFF_COMPACT or travel_scene)):
+                    clears = controllers.setdefault((actor, definition), instance) != instance
             pending_deaths.pop(key, None)
             live[key] = definition, expires, clears
             last_definition[key] = definition
