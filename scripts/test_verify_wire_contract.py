@@ -1123,6 +1123,28 @@ class AralWireTests(unittest.TestCase):
             for actor, end in [(1502, at), (1504, later)]:
                 self.assertEqual(intervals[actor], set() if change else {(2., end, 282)}, change)
 
+    def test_owner_war_treads_predicts_only_a_witnessed_sprint(self):
+        from verify_wire_contract import AralDeparture, AralEvidence
+
+        for change in ("", "aligned", "owner", "item", "duration", "reveal", "handle", "time", "padding"):
+            ev = AralEvidence([self.scene], {})
+            ev.equipment[1500][2005] = 490 if change == "item" else 497
+            activation = bytes.fromhex("000005dc000007d5ffffffff000000000000000002")
+            activation += {"aligned": b"\0", "padding": b"\1"}.get(change, b"")
+            rows = [
+                (0, 239., 0x44c, activation),
+                (0, 239., 0x43e, self.grant(1500, 1500, 62 if change == "reveal" else 61, 2.2, 2869)),
+                (0, 239., 0x3f8, bytes.fromhex("1f4077dbfc4014c8c4")),
+                (0, 239., 0x43e, self.grant(2816, 1500, 282, 3., 16438)),
+                (0, 239.05 if change == "time" else 239., 0x43e,
+                 self.grant(1500, 1501 if change == "owner" else 1500, 282,
+                            2. if change == "duration" else 3., 16438 if change == "handle" else 16442)),
+            ]
+            boost = AralDeparture()
+            if ev.owner_war_treads(rows, 4):
+                boost.apply(16442, 282, 239., 3.)
+            self.assertEqual(boost.distance(239., 243.), 9. if change in ("", "aligned") else 0., change)
+
     def test_expired_solo_war_treads_requires_three_matching_seats(self):
         from unittest.mock import patch
         from verify_wire_contract import AralEvidence, MATCH_VIEWER, ARAL_MODE, OP_MATCH_SETTINGS
@@ -3469,7 +3491,66 @@ class RiseRecallWalkTests(unittest.TestCase):
         self.assertEqual(checkpoint_metrics(first, turned)["corr_042e_gt5u_jumps"], 1)
 
 
+class OblivionReleaseTests(unittest.TestCase):
+    def test_rise_oblivion_and_basic_require_distinct_payments_across_seek(self):
+        from verify_wire_contract import HERO_SHIELD_OFFSET, oblivion_release
+
+        for change in ("", "owner", "point", "debit", "timer", "early", "sleep", "victim",
+                       "damage", "shield", "duplicate", "cancel", "destroy", "slot", "basic",
+                       "seek", "remainder", "heal"):
+            child = bytearray(126)
+            struct.pack_into(">III", child, 0, 277, 0, 40456)
+            struct.pack_into(">fff", child, 12, 18., 0., 53.)
+            struct.pack_into(">I", child, 112, 1502 if change == "owner" else 1505)
+            victim = bytearray(hero(267, 1504, 1, 16))
+            struct.pack_into(">3f", victim, HERO_SHIELD_OFFSET, 55., 25. + (change == "shield"), 0.)
+            grant = AralWireTests.grant
+            damage = -249. if change == "damage" else -250.
+            rows = [
+                (145, 1459., 0x41d, struct.pack(">IfBBB", 1505, -159. if change == "debit" else -160., 2, 0, 1)),
+                (145, 1459., 0x3fb, struct.pack(">IfffB", 1505, 29., 0., 53., 0)),
+                (145, 1459., 0x416, struct.pack(">IfffB", 1505, 18. + (change == "point"), 0., 53., 4)),
+                (145, 1459.45, 0x3f2, child),
+                (145, 1459.45 if change != "early" else 1459.40, 0x43e,
+                 grant(40456, 1505, 770, .9 if change == "timer" else 1., 73275)),
+                (146, 1460., 0x3f3, hero(276, 1505, 2, 21)),
+                (146, 1460., 0x3f3, victim),
+                (146, 1460., 0x3f2, child),
+                (146, 1460., 0x43f, grant(40456, 1505, 770, .5 if change == "remainder" else .45,
+                                          73275 + (change == "seek")) + struct.pack(">H16x", 1)),
+                (146, 1460.45, 0x40d, struct.pack(">IIIH3B", 14330, 0x45f6bf58, 0, 95, 21, 21, 16 + (change == "slot"))),
+                (146, 1460.45, 0x43e, grant(1504 + (change == "victim"), 1505, 771, 3. - (change == "sleep"), 73323)),
+                (146, 1460.45, 0x41e, struct.pack(">IIfHBB", 1504, 1505, damage, 10, 1, 0)),
+                (146, 1460.45, 0x445, struct.pack(">II", 40456, 73275 + (change == "cancel"))),
+                (146, 1460.45, 0x40b, struct.pack(">I", 40456 + (change == "destroy"))),
+                (146, 1460.85, 0x41e, struct.pack(">IIfHBB", 1504, 1505, 198. if change == "heal" else -198.,
+                                                 5 + (change == "basic"), 0, 0)),
+            ]
+            if change == "duplicate":
+                rows.insert(12, rows[11])
+            rows = [(c, struct.unpack(">f", struct.pack(">f", t))[0], op, b) for c, t, op, b in rows]
+            self.assertEqual(oblivion_release(rows, 9, 1505, 1504, damage, rows[-1][1]), not change, change)
+
+
 class VanguardWalkTests(unittest.TestCase):
+    def test_fold_normal_cap_separates_only_the_paired_allied_vanguard(self):
+        for change in ("", "caster", "side", "barrier", "duration", "duplicate", "late", "cancel", "distance"):
+            ally = bytearray(hero(243, 1505, 2, 21))
+            struct.pack_into(">f", ally, 74, 5.9)
+            data = frame(660., 0x3f3, ally)
+            data += frame(660., 0x3f3, hero(397 if change == "caster" else 257, 1503,
+                                           1 if change == "side" else 2, 19))
+            data += frame(668.75, 0x43e, bytes.fromhex("000005e1000005df4000000039d80207"))
+            data += frame(668.8 if change == "late" else 668.75, 0x43e, AralWireTests.grant(
+                1505, 1503, 519 if change == "barrier" else 518, 1. if change == "duration" else 2.,
+                14808 if change == "duplicate" else 14809))
+            if change == "cancel":
+                data += frame(668.95, 0x445, struct.pack(">II", 1505, 14808))
+            data += frame(669., 0x42e, struct.pack(">Iff", 1505, 10., 10.))
+            data += frame(669.85, 0x3fb, struct.pack(">IfffB", 1505, 16.8 if change == "distance" else 16.715, 0., 10., 0))
+            result = replay_chunks(data, source="manifest:standard_bots_solo")
+            self.assertEqual(result["checks"]["abs_walk_speed_within_cap"]["pass"], not change, change)
+
     def test_empty_clip_needs_all_overrides_and_ends_with_the_speed_grant(self):
         for change in ("", "actor", "override", "late", "duration", "cancel", "speed"):
             actor = bytearray(hero(915 if change != "actor" else 397, 1500, 2, 16))
@@ -4016,6 +4097,34 @@ class BlitzBoostTests(unittest.TestCase):
 
 
 class TurretBarrierTests(unittest.TestCase):
+    def test_blitz_signed_barrier_switch_requires_all_four_contacts(self):
+        for change in ("", "armor", "owner", "delta", "zero", "windup", "duplicate", "target",
+                       "early", "opener", "peak", "last", "mode"):
+            tower = bytearray(120)
+            struct.pack_into(">III", tower, 0, 300, 0, 2102)
+            tower[116] = 32
+            data = frame(80., 0x3f2, tower)
+            for actor, slot in [(1502, 19), (1506, 17)]:
+                victim = bytearray(hero(397, actor, 1, slot))
+                struct.pack_into(">f", victim, 294, 10.)
+                struct.pack_into(">f", victim, 190, 100. + (change == "armor" and actor == 1502))
+                data += frame(83., 0x3f3, victim)
+            data += frame(83.85, *self.shield(150. if change == "zero" else 320., 1502))
+            events = [(84.6 if change == "early" else 85.35, 0x41d,
+                       struct.pack(">IfBB", 1506 if change == "owner" else 1502,
+                                   -149. if change == "delta" else -150., 4, 0))]
+            for j, t in enumerate([84.65, 85.65, 88.15, 91.65]):
+                if j or change != "windup":
+                    events.append((t-.3, 0x415, struct.pack(">IIB", 2102, 1506 if j else 1502, 0)))
+                events.append((t, *self.shot(2368 if change == "duplicate" else 2368+j,
+                                             17 if j or change == "target" else 19)))
+            for name, t, value in [("opener", 86.35, 243.75), ("peak", 88.85, 337.5), ("last", 92.15, 337.5)]:
+                events.append((t, *self.hit(value - (change == name))))
+            data += b"".join(frame(*row) for row in sorted(events))
+            source = "manifest:standard_bots_solo" if change == "mode" else "manifest:blitz_bots_solo"
+            result = replay_chunks(data, source=source)
+            self.assertEqual(result["checks"]["turret_damage_ramps_on_heroes"]["pass"], not change, change)
+
     def test_blitz_return_fire_requires_both_targets_and_the_absorbed_opener(self):
         # f57feffc 59.65..64.35. Turret 300 weapon from units_full,
         # retail ff8a37e1 #83706/84116/86328 for 1, 1.625, 2.25.

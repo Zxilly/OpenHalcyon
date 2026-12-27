@@ -1253,6 +1253,47 @@ class TurretEvidence:
         # in the regular >=1.4x check.
         return BLITZ_TURRET_WEAPON * 100 / (100 + self.armor_at(hero, first))
 
+    def blitz_shield_switch(self, tower, hero, burst, shots, hits, resets):
+        """A -> B -> B -> B. A's negative 041D measures the first shot."""
+        # Turret (units_full 300) and ff8a37e1 #83706/84116/86328.
+        # Use a signed shield delta leaving a positive balance, independent
+        # of when the previous absolute balance was published.
+        if len(burst) != 3:
+            return None
+        first, end = burst[0][0], burst[-1][0]
+        before = [s for s in shots if s[0] < first]
+        if len(before) < 2:
+            return None
+        chain = before[-2:] + [s for s in shots if first <= s[0] < end]
+        start, _, other = chain[0]
+        ticks = [simulation_tick(s[0]) for s in chain]
+        if (other == hero or [a for _, _, a in chain] != [other, hero, hero, hero]
+                or None in ticks or len({p for _, p, _ in chain if p}) != 4
+                or any(not 0 < b - a <= 5 * REPLAY_TICK_HZ for a, b in zip(ticks, ticks[1:]))
+                or any(start <= t <= end for t in resets)
+                or [(t, a, d) for t, a, d in hits if start <= t <= end]
+                != [(t, hero, d) for t, d in burst]):
+            return None
+        windups = {tick - BLITZ_TURRET_WINDUP_TICKS: s[2] for tick, s in zip(ticks, chain)}
+        left, right = min(windups), max(windups)
+        if (windups != {t: a for t, a in self.windups[tower].items() if left <= t <= right}
+                or any(left <= t <= right for t, _ in self.weapon_changes[tower])):
+            return None
+        drops = [(t, loss) for t, loss in self.shield_losses[other] if start < t < chain[1][0]]
+        if len(drops) != 1:
+            return None
+        for i, ((fired, _, target), (when, value)) in enumerate(zip(chain, drops + burst)):
+            armor = self.armor_at(target, when)
+            if (armor is None or simulation_tick(when) is None or not 0 < when - fired <= 1.
+                    or (i < 3 and when >= chain[i+1][0]) or self.reduction(target, when)
+                    or (i and (tower, hero, when) not in self.weapon_impacts)
+                    or (tower, target, when) in self.barrier_at_impact):
+                return None
+            expected = BLITZ_TURRET_WEAPON * 100 / (100 + armor) * (1., 1.625, 2.25, 2.25)[i]
+            if not math.isclose(value, expected, abs_tol=.001):
+                return None
+        return BLITZ_TURRET_WEAPON * 100 / (100 + self.armor_at(hero, first))
+
     def plated_opener(self, tower, hero, burst, shots, hits, resets, deaths):
         """Prove a Fold outer turret's absorbed first shot before two plated hits."""
         # units_full HF_OuterTurret (371), ff8a37e1 #83706/84116/86328.
@@ -3617,7 +3658,7 @@ class AralDeparture(ActionBoosts):
     # controller. The ARAL curve starts at 4 u/s (maps/aral.rs).
     DECAY = {ActionBoosts.MATCH_START: (ARAL_PLATFORM_SPEED, ARAL_PLATFORM_SECONDS),
              ActionBoosts.HOMEGUARD: ActionBoosts.DECAY[ActionBoosts.HOMEGUARD]}
-    SPRINT = {}
+    SPRINT = {WAR_TREADS_SPEED: ActionBoosts.SPRINT[WAR_TREADS_SPEED]}
 
 
 def aral_actor(body):
@@ -3772,6 +3813,97 @@ def blitz_retaliation(rows, i):
     vamp = .5 * (1.15 if CAPACITOR_PLATE in items[:count] else 1.)
     return (math.isclose(-reverse[2], expected, abs_tol=.001)
             and math.isclose(heal[2], expected * vamp, abs_tol=.001))
+
+
+OBLIVION_CHILD, OBLIVION_TIMER, OBLIVION_SLEEP = 277, 770, 771
+
+
+def oblivion_release(rows, i, actor, target, damage, followup):
+    # Ability__Samuel__C: warning 1 s, sleep 3 s, +5952 rank 3
+    # damage 450. Kindred 770 belongs to the zone, 771 to the victim.
+    ci, t, op, basic = rows[i]
+    tick = simulation_tick(t)
+    caster = recent_declaration(rows, i, actor)
+    victim = recent_declaration(rows, i, target)
+    if (tick is None or not caster or not victim or op != OP_FIRE_PROJ
+            or aral_actor(caster) != SAMUEL or caster[12:16] == victim[12:16]
+            or any(struct.unpack_from(">3f", caster, HERO_CRYSTAL_OFFSET))
+            or not zero_padded(basic, 17) or not aral_actor(basic)
+            or basic[12:17] != struct.pack(">HBBB", SAMUEL_BASIC, caster[HERO_SLOT_OFFSET],
+                                           caster[HERO_SLOT_OFFSET], victim[HERO_SLOT_OFFSET])):
+        return False
+    base, bonus, pct = struct.unpack_from(">3f", victim, HERO_SHIELD_OFFSET)
+    if (not (base > 0 and bonus >= 0 and pct == 0)
+            or not math.isclose(-damage, 450. * 100 / (100 + base + bonus), abs_tol=.001)):
+        return False
+    # The marker can cross a checkpoint. Only its original full second
+    # counts, never a keyframe's remaining duration.
+    casts, timers = [], []
+    for j in range(i-1, 0, -1):
+        _, when, opcode, body = rows[j]
+        if t - when > 1.5:
+            break
+        if opcode == OP_PLAY_PT_ABILITY and aral_actor(body) == actor and zero_padded(body, 17) and body[16] == 4:
+            casts.append((j, body))
+        if opcode == OP_APPLY_BUFF_COMPACT and (g := aral_grant(body)) and g[1] == actor and g[4] == OBLIVION_TIMER:
+            timers.append((j, g))
+    if len(timers) != 1 or len(casts) != 1:
+        return False
+    cast, point = casts[0]
+    timer, (child, _, bits, instance, _) = timers[0]
+    spawn = rows[timer-1][3]
+    # +6184 rank-three debit, +6256 half-second cast (inclusive
+    # first tick) and +6328 one full second of warning.
+    if (not child or not instance or bits != 0x3c00 or cast >= timer-1 or cast < 2
+            or simulation_tick(rows[cast][1]) != tick - (REPLAY_TICK_HZ * 3 // 2 - 1)
+            or rows[cast-2][:3] != (*rows[cast][:2], OP_MOD_RES)
+            or not zero_padded(rows[cast-2][3], 11)
+            or rows[cast-2][3][:11] != struct.pack(">IfBBB", actor, -160., 2, 0, 1)
+            or simulation_tick(rows[timer][1]) != tick - REPLAY_TICK_HZ
+            or rows[timer-1][:3] != (*rows[timer][:2], OP_ENTITY_SPAWN)
+            or len(spawn) <= ENTITY_SLOT_OFFSET or aral_actor(spawn) != OBLIVION_CHILD
+            or aral_actor(spawn[8:]) != child or aral_actor(spawn[ENTITY_OWNER_OFFSET:]) != actor
+            or spawn[12:16] != point[4:8] or spawn[20:24] != point[12:16]):
+        return False
+    sleeps, hits, ends, shots = [], [], [], []
+    restored = False
+    for j in range(timer+1, len(rows)):
+        chunk, when, opcode, body = rows[j]
+        if when > followup:
+            break
+        if opcode == OP_APPLY_BUFF_EXTENDED and aral_actor(body) == child:
+            # A seek must preserve the same owner and handle with just
+            # the remaining warning time, rounded to the binary16 field.
+            start = simulation_tick(when)
+            if (restored or chunk != ci or start is None or not start < tick
+                    or not zero_padded(body, 34) or body[16:18] != b"\x00\x01"
+                    or any(body[18:]) or body[:16] != struct.pack(
+                        ">IIeIH", child, actor, (tick - start) / REPLAY_TICK_HZ, instance, OBLIVION_TIMER)):
+                return False
+            restored = True
+        if (opcode in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF, OP_MOD_BUFF_DURATION, OP_DESTROY_ENTITY)
+                and aral_actor(body) == child):
+            ends.append(j)
+        if (chunk, when, opcode) == (ci, t, OP_APPLY_BUFF_COMPACT):
+            g = aral_grant(body)
+            if g and g[:2] == (target, actor) and g[4] == OBLIVION_SLEEP and g[3] and g[2] == 0x4200:
+                sleeps.append(j)
+        if opcode == OP_HEALTH_IMPACT and body[:8] == struct.pack(">II", target, actor):
+            if when == t:
+                hits.append(j)
+            if (when == followup and zero_padded(body, ARAL_IMPACT.size)
+                    and struct.unpack_from(">f", body, 8)[0] < 0 and body[12:16] == b"\x00\x05\x00\x00"):
+                shots.append(j)
+    if (restored != (rows[timer][0] != ci)
+            or len(sleeps) != 1 or len(hits) != 1 or len(ends) != 2 or len(shots) != 1):
+        return False
+    hit, end = hits[0], ends[0]
+    return (i < sleeps[0] < hit < end and ends[1] == end+1
+            and zero_padded(rows[hit][3], ARAL_IMPACT.size)
+            and ARAL_IMPACT.unpack_from(rows[hit][3]) == (target, actor, damage, CRYSTAL_IMPACT_WORD, 1, 0)
+            and rows[end][:3] == (ci, t, OP_CANCEL_BUFF) and zero_padded(rows[end][3], 8)
+            and rows[end][3][:8] == struct.pack(">II", child, instance)
+            and rows[end+1][:3] == (ci, t, OP_DESTROY_ENTITY) and zero_padded(rows[end+1][3], 4))
 
 
 def samuel_first_bolt(rows, i, actor, target, slot, damage, template, position):
@@ -6088,6 +6220,41 @@ class AralEvidence:
         ]
         return history
 
+    def owner_war_treads(self, rows, i):
+        # ff8a37e1 #78343, item 497 and Kindred 282. Owner's 044C,
+        # 61 and sprint can be separated by grants to nearby units.
+        ci, t, op, body = rows[i]
+        grant = aral_grant(body)
+        if (op != OP_APPLY_BUFF_COMPACT or not grant or not grant[3]
+                or grant[0] != grant[1] or grant[2] != 0x4200 or grant[4] != WAR_TREADS_SPEED
+                or simulation_tick(t) is None):
+            return False
+        actor = grant[0]
+        targets, handles = {actor}, {grant[3]}
+        while i >= 2:
+            i -= 1
+            # Movement orders are a separate phase between activation
+            # and grants. They cannot change the equipped item or owner.
+            if rows[i][:3] == (ci, t, OP_MOVE_TO) and zero_padded(rows[i][3], 9):
+                continue
+            if rows[i][:3] != (ci, t, op):
+                return False
+            g = aral_grant(rows[i][3])
+            if not g or g[1] != actor or not g[3] or g[3] in handles:
+                return False
+            if g[:3] == (actor, actor, 0x4066) and g[4] == 61:
+                activation = rows[i-1][3]
+                return (rows[i-1][:3] == (ci, t, OP_ITEM_ACTIVATED)
+                        and aral_actor(activation) == actor
+                        and zero_padded(activation, 21)
+                        and activation[8:21] == struct.pack(">I8xB", 0xffffffff, 2)
+                        and self.equipment[actor].get(aral_actor(activation[4:])) == WAR_TREADS)
+            if not g[0] or g[0] in targets or g[2] != grant[2] or g[4] != grant[4]:
+                return False
+            handles.add(g[3])
+            targets.add(g[0])
+        return False
+
     def expired_team_sprint(self, path, recipient, at):
         # 8454884c #94356..64. The first hero back in sight need not
         # own the boots. Require the entire group on every allied seat.
@@ -7560,6 +7727,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
     boot_sprint_times: Dict[int, List[float]] = defaultdict(list)
     local_speed_buff_windows: Dict[int, List[Tuple[float, float]]] = defaultdict(list)
     action_speed_windows = defaultdict(list)
+    allied_vanguard = defaultdict(list)
     action_speed_active = {}
     boot_passive_windows = defaultdict(list)
     boot_passive_active = {}
@@ -8084,6 +8252,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                                             and definition == ActionBoosts.MATCH_START
                                             and duration == ARAL_PLATFORM_SECONDS
                                             and body[ARAL_GRANT.size:] == ARAL_PLATFORM_CONTROLLER)))
+                    if definition == WAR_TREADS_SPEED:
+                        known_boost = aral.owner_war_treads(records, record_index)
                 if definition == ActionBoosts.PURSUIT:
                     known_boost = fold and source == actor and entity_tpl.get(actor) == CATHERINE_TEMPLATE
                 if known_boost and actor in hero_set:
@@ -8759,6 +8929,16 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     window = [t, t + duration, 1.0 if src == tgt else 2.0]
                     action_speed_windows[tgt].append(window)
                     action_speed_active[tgt, inst] = window
+                    # Ability__Ardan__A: SpeedBoostOnAlly=2, both durations
+                    # 2 s. Require the paired Kindred 519/518 on this ally.
+                    if (fold and src != tgt and not is_chunk_kf_buff and inst and duration == 2.
+                            and op == OP_APPLY_BUFF_COMPACT and aral_grant(body)
+                            and record_index + 1 < len(records)
+                            and records[record_index+1][:3] == (ci, t, op)):
+                        other = aral_grant(records[record_index+1][3])
+                        if (other and other[:3] == (tgt, src, dur_b) and other[3]
+                                and other[3] != inst and other[4] == VANGUARD_BARRIER):
+                            allied_vanguard[tgt].append(window)
             if src in hero_set and df == AdagioFires.BUFF_DEF and len(body) >= 10:
                 adagio_fires.observe_buff(
                     src, tgt, df, struct.unpack_from(">e", body, 8)[0], t, hero_dead_since.get(src)
@@ -9393,6 +9573,11 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             if aral.enabled and obs_spd <= seg_ms_eff:
                 local_distance = max(aral.witnessed_rally_distance(a, walk_t0, t1),
                                      aral.witnessed_pad_distance(a, walk_t0, t1))
+            elif fold and round(obs_spd, 3) <= round(seg_ms_eff, 3):
+                # ARM64 0xc9ef0c..30 caps normal movement before adding
+                # ActionSpeedBoost. The same window is closed by 0445/0446.
+                local_distance = max((speed * walk_dt for left, right, speed in allied_vanguard[a]
+                                      if left <= walk_t0 and t1 <= right), default=0.)
             ratio = obs_spd / seg_ms_eff
             excess_pct = (ratio - 1.0) * 100.0
             walk_segments.append({
@@ -9804,6 +9989,10 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 armored_opener = turret_evidence.blitz_return_fire(
                     turret_a, hero_a, b, shots, all_t_hits, resets, hero_barriers
                 )
+                if armored_opener is None:
+                    armored_opener = turret_evidence.blitz_shield_switch(
+                        turret_a, hero_a, b, shots, all_t_hits, resets
+                    )
                 if armored_opener is not None:
                     first_d = armored_opener
             if (absorbed is None and source_kind == "manifest:standard_bots_solo"
@@ -9971,6 +10160,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     continue
                 if (single_bolt and fold and entity_tpl.get(tg) == MIHO_TEMPLATE
                         and fold_second_bolt(records, fire_index, sh, tg, bonuses[0][0], tf_first)):
+                    continue
+                if (single_bolt and not fold and tg in hero_set
+                        and oblivion_release(records, fire_index, sh, tg, bonuses[0][0], tf_first)):
                     continue
                 if (single_bolt and not fold and tg in hero_set
                         and samuel_first_bolt(records, fire_index, sh, tg, hero_meta[sh]["slot"],
