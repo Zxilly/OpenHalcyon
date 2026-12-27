@@ -529,13 +529,8 @@ async fn volley(path: Route) {
 
 // Let the kit establish its own mark and wire reservation on the receiving
 // seat. Deliver the last stack and lethal damage in one simulation tick.
-// The room projects the damage/death pair before processing ability updates.
-//
-// Wave 34 CX1: separately check an observer kept connected across the kill.
-// Duel::new(CasualAral, hero, 1.5), target Baptiste 2/1501, same commands
-// and update below at ticks 707/713/707 (BF/Fortress/Krul), instances
-// 4194857/4194865/4194863, wire 7028/7028/7029. The attached observer gets
-// 041E, 0430, [0441 for Fortress], 0443. The victim gets 0430 after 0443.
+// Attach another TCP client before the lethal tick. A fresh post-death
+// snapshot cannot tell us whether the final update preceded the death.
 async fn lethal(path: Route, def: Def) {
     let (hero, tick, logical, wire, duration, amount) = match def {
         Def::BlackfeatherHeartThrob => ("Blackfeather", 706, 4194601, 7028, 7., -1095.3802),
@@ -601,6 +596,13 @@ async fn lethal(path: Route, def: Def) {
         (mark.prefix.source, mark.stacks, mark.expires),
         (ENEMY, 1, g.expires)
     );
+    let id = {
+        let mut room = d.seat.room.lock().unwrap();
+        room.tutorial_paused = true;
+        room.id
+    };
+    let (_socket, history) = d.seat.rooms.attach_test_spectator(id).await;
+    d.seat.room.lock().unwrap().tutorial_paused = false;
     let mut ev = d
         .seat
         .room
@@ -644,6 +646,75 @@ async fn lethal(path: Route, def: Def) {
     let s = b[j].buff_stack().unwrap();
     assert_eq!((s.target, s.instance, s.count), (OWNER, logical, 2));
     assert_eq!(b[j + 1], Message::actor_death(OWNER, u32::MAX));
+    {
+        let history = history.lock().unwrap();
+        let mut connected = WireClientModel::default();
+        let opening = &history.frames[0];
+        assert_eq!(opening.tick, tick);
+        connected.ingest(&opening.batch, tick);
+        let mark = active(&connected, OWNER, def).unwrap();
+        assert_eq!(
+            (
+                mark.prefix.instance,
+                mark.wire_instance,
+                mark.prefix.source,
+                mark.stacks,
+                mark.expires
+            ),
+            (wire, wire, ENEMY, 1, g.expires)
+        );
+        let frames: Batch = history
+            .frames
+            .iter()
+            .filter(|f| f.tick == tick + 1)
+            .flat_map(|f| f.batch.iter().cloned())
+            .collect();
+        let at = frames
+            .iter()
+            .position(|m| hit(m).is_some_and(|v| v.target == OWNER))
+            .unwrap();
+        // The observer projects world damage from actor 0 through wire_id.
+        let impact = hit(&frames[at]).unwrap();
+        assert_eq!(
+            (
+                impact.source,
+                impact.operand.to_bits(),
+                impact.word,
+                impact.byte,
+                impact.flag
+            ),
+            (u32::from(wire_id(0)), amount.to_bits(), 5, 2, 0)
+        );
+        let last = at + (j - i);
+        if def == Def::FortressBleeding {
+            assert!(frames[at + 1].is(Opcode::ModifyBuffDuration));
+            let refresh = frames[at + 1].buff_mutation().unwrap();
+            assert_eq!(
+                (refresh.target, refresh.instance, refresh.change),
+                (OWNER, wire, BuffChange::Duration(5.))
+            );
+        }
+        assert!(frames[last].is(Opcode::ModifyBuffStack));
+        let stack = frames[last].buff_stack().unwrap();
+        assert_eq!(
+            (stack.target, stack.instance, stack.count),
+            (OWNER, wire, 2)
+        );
+        assert_eq!(frames[last + 1], b[j + 1]);
+        assert_eq!(
+            frames
+                .iter()
+                .filter_map(Message::buff_stack)
+                .filter(|s| s.instance == wire)
+                .count(),
+            1
+        );
+        connected.ingest(&frames[..=last], tick + 1);
+        assert_eq!(active(&connected, OWNER, def).unwrap().stacks, 2);
+        connected.ingest(&frames[last + 1..], tick + 1);
+        assert_eq!(connected.actors[&OWNER].life, ClientLifeState::Dying);
+        assert!(active(&connected, OWNER, def).is_none());
+    }
     if path == Seek {
         // Advance the restored keyframe with the recorded seat messages.
         before.ingest(b, tick + 1);

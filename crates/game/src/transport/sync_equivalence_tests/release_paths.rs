@@ -1093,3 +1093,6 @@ async fn fold_intervention_retires_the_remaining_benediction_guard() {
         55,
     );
 }
+
+#[path = "release_windows.rs"]
+mod release_windows;
