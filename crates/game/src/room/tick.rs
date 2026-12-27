@@ -384,7 +384,9 @@ impl Room {
         let after_purchases = self.publish_aral_items(&events);
         self.record_combat_metrics(&events);
         discard_defeated_charge_indicators(&mut events);
+        let mut published_purchases = Vec::new();
         if legacy {
+            published_purchases = self.publish_pre_cast_purchases(&mut events);
             // Cast plays can be sent immediately or deferred. In both
             // cases the client has yet to receive this tick's pushes.
             for event in &events {
@@ -580,7 +582,55 @@ impl Room {
                 self.finish_world();
             }
         }
+        // Diagnostics still consume the complete simulation event sequence.
+        for (index, purchase) in published_purchases {
+            events.insert(index, purchase);
+        }
         events
+    }
+
+    /// Virtual players buy before casting. ARAL can send the cast immediately,
+    /// ahead of phase one's inventory updates. A component removal clamps the
+    /// current pool and an upgrade scales it, so neither commutes with a debit.
+    /// Use the same per-viewer transaction as a direct shop request and keep
+    /// that receipt out of the later seat and observer projections.
+    fn publish_pre_cast_purchases(&mut self, events: &mut Vec<Event>) -> Vec<(usize, Event)> {
+        use crate::replication::messages;
+        use halcyon_sim::{ItemEvent, NativeItemStat};
+
+        let mut published = Vec::new();
+        for index in 0..events.len() {
+            let at = index - published.len();
+            let Event::Item(ItemEvent::Purchase(receipt)) = &events[at] else {
+                continue;
+            };
+            if !events[at + 1..]
+                .iter()
+                .any(|event| cast_payment(event) == Some((receipt.actor, true)))
+                || !std::iter::once(&receipt.granted)
+                    .chain(&receipt.consumed)
+                    .any(|item| {
+                        self.world
+                            .item_modifiers(item.kind)
+                            .any(|(stat, value)| stat == NativeItemStat::Energy && value != 0.)
+                    })
+            {
+                continue;
+            }
+            let Some(seat) = self.world.entities.gameplay_index(receipt.actor) else {
+                continue;
+            };
+            let owner = self.broadcast_shop_transaction(seat, |world, mirror| {
+                let mut batch = Vec::new();
+                messages::append_purchase_for(&mut batch, world, receipt, true, Some(mirror));
+                batch
+            });
+            if let Some(peer) = self.seats[seat].gameplay_peer() {
+                peer.send(transport::Delivery::Private(owner));
+            }
+            published.push((index, events.remove(at)));
+        }
+        published
     }
 
     fn close_replaced_grants(
@@ -2120,40 +2170,47 @@ fn keep_net_arc_debit(batch: &mut Vec<crate::Message>, actor: u32) {
     });
 }
 
+/// The actor and whether this particular cast stage spends energy.
+fn cast_payment(event: &Event) -> Option<(u32, bool)> {
+    use halcyon_sim::{CombatEvent, HeroAbilityEvent};
+
+    Some(match *event {
+        Event::Combat(
+            CombatEvent::CastStarted {
+                source,
+                energy_spent,
+                ..
+            }
+            | CombatEvent::CastReleased {
+                source,
+                energy_spent,
+                ..
+            },
+        ) => (source, energy_spent.is_some_and(|spent| spent > 0.0)),
+        // Principle Arcanum pays at heavy missile launch. A later flask
+        // pulse can refill that space even if the previous pool was full.
+        Event::Combat(CombatEvent::LyraProjectile {
+            source,
+            heavy: Some(release),
+            ..
+        }) => (source, release.energy_spent > 0.),
+        Event::HeroAbility(
+            HeroAbilityEvent::HellfireStarted { source, .. }
+            | HeroAbilityEvent::VaryaSpearStarted { source, .. }
+            | HeroAbilityEvent::VaryaStormStarted { source, .. },
+        ) => (source, true),
+        _ => return None,
+    })
+}
+
 /// Whether `actor` had yet to pay for this tick's cast when the flask pulse at
 /// `pulse` landed. A tick whose cast events all follow an earlier payment (start
 /// debits, or a release settling a cost held since its windup) reports `false`.
 fn flask_pulse_precedes_payment(events: &[Event], pulse: usize, actor: u32) -> bool {
-    use halcyon_sim::{CombatEvent, HeroAbilityEvent};
-
     let mut casts = false;
     for (index, event) in events.iter().enumerate() {
-        let (source, pays) = match *event {
-            Event::Combat(
-                CombatEvent::CastStarted {
-                    source,
-                    energy_spent,
-                    ..
-                }
-                | CombatEvent::CastReleased {
-                    source,
-                    energy_spent,
-                    ..
-                },
-            ) => (source, energy_spent.is_some_and(|spent| spent > 0.0)),
-            // Principle Arcanum pays at heavy missile launch. A later flask
-            // pulse can refill that space even if the previous pool was full.
-            Event::Combat(CombatEvent::LyraProjectile {
-                source,
-                heavy: Some(release),
-                ..
-            }) => (source, release.energy_spent > 0.),
-            Event::HeroAbility(
-                HeroAbilityEvent::HellfireStarted { source, .. }
-                | HeroAbilityEvent::VaryaSpearStarted { source, .. }
-                | HeroAbilityEvent::VaryaStormStarted { source, .. },
-            ) => (source, true),
-            _ => continue,
+        let Some((source, pays)) = cast_payment(event) else {
+            continue;
         };
         if source != actor {
             continue;
@@ -2530,6 +2587,99 @@ mod surrender_tail_tests {
     use halcyon_types::{MatchHost, Reservation};
     use tokio::sync::{mpsc, watch};
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn aral_energy_upgrade_precedes_the_paid_cast_for_owner_and_witness() {
+        use crate::protocol_invariants_tests::drain;
+        use halcyon_protocol::{ActorResource, AttributeChange, ResourceChange};
+        use halcyon_sim::{AbilitySlot, BasicItem, CastTarget, ItemEvent, NativeItemStat};
+
+        // 8033dd36 +829, 379.75 s. Spending before the component swap
+        // scales the debit with the new pool instead of subtracting 125.
+        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+        let id = Uuid::new_v4();
+        rooms
+            .reserve(Reservation {
+                match_id: id,
+                players: (0..6).map(|_| Uuid::new_v4()).collect(),
+                teams: vec![0, 0, 0, 1, 1, 1],
+                mode: KnownQueue::CasualAral.as_str().into(),
+                difficulty: None,
+                talent_levels: vec![],
+            })
+            .unwrap();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        room.phase(RoomPhase::Running);
+        room.world
+            .select_hero(0, "Reim", halcyon_data::GameData::builtin())
+            .unwrap();
+        room.world.entities.set_gold(0, 50_000);
+        room.world.purchase(1, BasicItem::EnergyBattery).unwrap();
+        room.world.purchase(1, BasicItem::CrystalBit).unwrap();
+        let mut clients = Vec::new();
+        for seat in [0, 1] {
+            let (tx, rx) = mpsc::channel(64);
+            room.seats[seat].peers[1] = Some(crate::Peer {
+                wire_buffs: room.wire_buff_instances.clone(),
+                generation: seat as u64 + 1,
+                tx,
+                stalled: watch::channel(false).0,
+            });
+            room.seats[seat].world_actor_written = true;
+            let opening = aral::opening(&mut room, seat, Some(0));
+            room.scene_views[seat].declarations(&opening);
+            clients.push(rx);
+        }
+        room.visible[0].insert(1);
+        let upgrade = Event::Item(ItemEvent::Purchase(
+            room.world.purchase(1, BasicItem::EveOfHarvest).unwrap(),
+        ));
+        let cast = |source, energy_spent| {
+            Event::Combat(CombatEvent::CastStarted {
+                source,
+                slot: AbilitySlot::C,
+                target: CastTarget::Point(Position::default()),
+                windup_ticks: 0,
+                energy_spent,
+                selector_override: None,
+                aim_height: None,
+            })
+        };
+        let paid = cast(1, Some(125.));
+        let mut unrelated = vec![
+            paid.clone(),
+            upgrade.clone(),
+            cast(1, None),
+            cast(2, Some(45.)),
+        ];
+        assert!(room.publish_pre_cast_purchases(&mut unrelated).is_empty());
+        let mut events = vec![upgrade.clone(), paid.clone()];
+        assert_eq!(room.publish_pre_cast_purchases(&mut events), [(0, upgrade)]);
+        assert_eq!(events, [paid]);
+        abilities::publish_before_impacts_for_tick(&mut room, &events);
+        for mut client in clients {
+            let messages = drain(&mut client);
+            let changes: Vec<_> = messages
+                .iter()
+                .filter_map(|m| {
+                    if let Some(c) = AttributeChange::read(m)
+                        && c.index == NativeItemStat::Energy.wire_index()
+                    {
+                        return Some(c.value);
+                    }
+                    ResourceChange::read(m)
+                        .filter(|c| c.resource() == ActorResource::Energy)
+                        .map(|c| c.value)
+                })
+                .collect();
+            assert_eq!(changes, [-100., 300., -125.]);
+            assert_eq!(
+                messages.iter().filter(|m| m.is(Opcode::ItemGrant)).count(),
+                1
+            );
+        }
+    }
 
     #[test]
     fn lethal_charge_tick_does_not_award_an_indefinite_indicator_after_death() {
