@@ -435,6 +435,9 @@ enum MicroAction {
     },
     BasicAttack,
     AttackFromRest,
+    SoloContact {
+        learn_target_a: bool,
+    },
     /// Move after firing, while Jump Jets Pending is still active.
     AttackThenRetreat {
         delay_ticks: u64,
@@ -1345,7 +1348,17 @@ impl Replay {
                 Client::from_room(KnownQueue::CasualAral, rooms, room)
             }
             MicroMode::Rise5v5Solo => {
-                let picks: Vec<&str> = if let Some(ally) = fixture.pre_state.lane_allies.first() {
+                let contact = matches!(fixture.action, MicroAction::SoloContact { .. });
+                let picks: Vec<&str> = if contact {
+                    vec![
+                        subject,
+                        "Tony",
+                        "Skye",
+                        "Alpha",
+                        "Lance",
+                        fixture.pre_state.target_hero.as_deref().unwrap(),
+                    ]
+                } else if let Some(ally) = fixture.pre_state.lane_allies.first() {
                     vec![subject, "Ringo", ally]
                 } else if matches!(fixture.action, MicroAction::AdvanceToRespawn)
                     && subject_seat != SUBJECT_SEAT
@@ -1365,7 +1378,7 @@ impl Replay {
                 let (rooms, _, room, _, _) = confirm_solo_roster(
                     KnownQueue::SoloBots.as_str(),
                     Some(picks.as_slice()),
-                    None,
+                    contact.then_some(halcyon_data::BotDifficulty::VeryEasy),
                     None,
                 );
                 Client::from_room(KnownQueue::SoloBots, rooms, room)
@@ -1396,7 +1409,9 @@ impl Replay {
                 assert_eq!(team(seat(SECOND_TARGET_SEAT)), team(seat(TARGET_SEAT)));
                 assert_eq!(team(seat(ENEMY_SEAT)), team(seat(TARGET_SEAT)));
             }
-            let target_seat = if matches!(fixture.mode, MicroMode::Rise5v5Solo)
+            let target_seat = if matches!(fixture.action, MicroAction::SoloContact { .. }) {
+                ENEMY_SEAT
+            } else if matches!(fixture.mode, MicroMode::Rise5v5Solo)
                 && fixture.pre_state.target_hero.is_some()
             {
                 let subject_team = team(subject_seat);
@@ -1451,6 +1466,12 @@ impl Replay {
 
     fn prepare(&mut self, fixture: &MicroTraceFixture) {
         let state = &fixture.pre_state;
+        if matches!(fixture.action, MicroAction::SoloContact { .. }) {
+            let mut room = self.client.room.lock().unwrap();
+            for seat in 1..10 {
+                room.world.entities[seat].bot = false;
+            }
+        }
         // Team sight is computed by the first tick. Item results are withheld
         // from every client until then.
         self.client.step(&[]);
@@ -1621,6 +1642,23 @@ impl Replay {
             } else {
                 self.command(Command::Buy(BasicItem::from_template(item).unwrap()));
             }
+        }
+        if let MicroAction::SoloContact { learn_target_a } = fixture.action {
+            if learn_target_a {
+                self.client
+                    .step(&[(self.target, Command::Learn(AbilitySlot::A))]);
+            }
+            // Let the Very Easy grant settle before placing the duel.
+            for _ in 0..5 * TICK_HZ / 4 {
+                self.client.step(&[]);
+            }
+            self.client
+                .room
+                .lock()
+                .unwrap()
+                .world
+                .practice_add_levels(self.target, fixture.level - 1)
+                .unwrap();
         }
         if let Some(instance) = state.consumed_infusion {
             assert_eq!(
@@ -4322,9 +4360,9 @@ impl Replay {
                 slot: ability_slot(slot),
                 target: CastTarget::SelfCast,
             }),
-            MicroAction::BasicAttack | MicroAction::AttackFromRest => {
-                self.command(Command::Attack(self.target))
-            }
+            MicroAction::BasicAttack
+            | MicroAction::AttackFromRest
+            | MicroAction::SoloContact { .. } => self.command(Command::Attack(self.target)),
             MicroAction::AttackThenRetreat { delay_ticks } => {
                 self.command(Command::Attack(self.target));
                 for _ in 1..delay_ticks {
@@ -16159,5 +16197,61 @@ mod release_chains {
         aral_karas_lead_split_90396,
         aral_vox_tank_split_5286,
         aral_baptiste_ranged_split_14009,
+    );
+}
+
+mod solo_contacts {
+    use super::*;
+
+    fn assert_contact(id: &str) {
+        let fixture = load(id);
+        let (mut replay, start) = run_action(&fixture);
+        let source = u32::from(wire_id(replay.subject));
+        let target = u32::from(wire_id(replay.target));
+        let packets: Vec<_> = replay
+            .packets_since(start)
+            .into_iter()
+            .filter(|p| match (p.actor, p.detail) {
+                (ActorRoleOnWire::Subject, PacketDetail::TargetPlay { target: victim, .. }) => {
+                    assert_eq!(victim, target);
+                    true
+                }
+                (
+                    ActorRoleOnWire::Subject,
+                    PacketDetail::Buff {
+                        definition: Some(61 | 66),
+                    },
+                ) => {
+                    assert_eq!(p.buff_source, Some(source));
+                    true
+                }
+                (
+                    ActorRoleOnWire::Target,
+                    PacketDetail::Buff {
+                        definition: Some(826),
+                    },
+                ) => {
+                    assert_eq!(p.buff_source, Some(target));
+                    true
+                }
+                (ActorRoleOnWire::Target, PacketDetail::HealthImpact { .. }) => true,
+                _ => false,
+            })
+            .collect();
+        check(&fixture, &packets).unwrap();
+        assert_eq!(
+            packets.len(),
+            fixture.expected_sequence.len(),
+            "{id}: {packets:?}"
+        );
+    }
+
+    traces!(
+        assert_contact,
+        rise_solo_varya_contact_baron_23108,
+        rise_solo_inara_contact_idris_8671,
+        rise_solo_inara_contact_idris_9641,
+        rise_solo_inara_contact_idris_27438,
+        rise_solo_inara_contact_idris_29412,
     );
 }

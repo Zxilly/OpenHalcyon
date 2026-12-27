@@ -600,6 +600,19 @@ def basic_opening(name: str, capture: str, row: int, actor: int, hero: str, leve
                  bind_instances=frozenset({REVEALED, GLOBALLY_VISIBLE}), check_grant_durations=True, wire_instances=True)
 
 
+def solo_contact(name: str, rows: tuple[int, int], level: int, *, chain=False, alternate=False) -> Slice:
+    actor, hero, target, victim, items = ((1518, "Varya", 1523, "Baron", [459, 459]) if chain else
+                                          (1515, "Inara", 1522, "Idris", [513]))
+    grants = frozenset({REVEALED, GLOBALLY_VISIBLE, 826})
+    return Slice(name, RISE, rows, actor, (PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, HEALTH_IMPACT),
+                 "rise5v5_solo", hero, level, state(target_hero=victim, target_position=[1., 0.],
+                 position=[0., 0.], items=items, alternate_swing=alternate),
+                 {"kind": "solo_contact", "learn_target_a": not chain}, 18, target=target,
+                 target_opcodes=() if chain else (APPLY_BUFF_COMPACT,), buffs=grants, bind_instances=grants,
+                 check_cast_fields=True, check_grant_durations=True, wire_instances=True,
+                 exact_impacts=True, check_impact_flags=True)
+
+
 def cam_bounty(name: str, capture: str, row: int, actor: int, hero: str, level: int,
                viewer: str, device: int) -> Slice:
     """The destroying seat gets the bounty after the camera's death reveal."""
@@ -5569,16 +5582,12 @@ SLICES = (
                1501, "Blackfeather", [], [459, 459, 477, 462, 512],
                {"kind": "skye_volley_then_strike", "delay_ticks": 23}, "teammate",
                origin=(-66.87300109863281, 5.6260600090026855), attack_lead_ticks=16, talent_slot=2, walk_before_cast=True),
-    # Pending CX1, c65272bb. VeryEasy after the 1.25 s Solo grant, heroes one unit
-    # apart, first target set to the named enemy. Keep the full impact windows out
-    # until the extra packets are resolved. Local replay repeats 61 after 61/66.
-    # Inara 1515 vs Idris 1522, item 513 (#5926), both L1 at #8671..8686 and
-    # #9641..9664, both L2 at #27438..27502 and #29412..29438 (selectors 9/10).
-    # Retail 041e presentation 5 = -66 / -69.16593 then 826. With a ready banner
-    # local also sends presentation 1, flags 2/0, -62.5 / -63.63625. Check prior CD.
-    # Varya 1518 vs Baron 1523, both L1, two 459 (#5913, #5972), #23108..23300.
-    # Opening 041e #23154 matches. Chain #23297 (presentation 1, flags 1/0)
-    # is 0xc280ecf6 retail vs -37.809917 local, then #23300 matches 0xbf4b2cb3.
+    # Solo Rise c65272bb, including the complete contact after each sight pair.
+    solo_contact("rise_solo_varya_contact_baron_23108", (23108, 23300), 1, chain=True),
+    solo_contact("rise_solo_inara_contact_idris_8671", (8671, 8687), 1),
+    solo_contact("rise_solo_inara_contact_idris_9641", (9641, 9665), 1, alternate=True),
+    solo_contact("rise_solo_inara_contact_idris_27438", (27438, 27503), 2),
+    solo_contact("rise_solo_inara_contact_idris_29412", (29412, 29439), 2, alternate=True),
     # Follow-up swings, vision devices and consecutive regeneration pulses.
     alternate_attack("rise_solo_inara_alternate_idris_8580", RISE, 8580, 1515, "Inara", 1, "subject", 1522, "Idris"),
     alternate_attack("rise_solo_varya_alternate_baron_9633", RISE, 9633, 1518, "Varya", 1, "subject", 1523, "Baron"),
@@ -6812,6 +6821,11 @@ def build(path: Path, spec: Slice, names: dict[int, str]) -> dict:
             raise CaptureError(f"{spec.id}: expected an unclipped deployment and its owner's aura")
         pre_state.update(position=[x, z])
         action.update(x=0., z=0.)
+    if action["kind"] == "solo_contact" and action["learn_target_a"]:
+        # Row 8479 is the visibility update. The earlier grant establishes Shroudstep.
+        _, grant = next(read_rows(path, 5902, 5902))
+        if struct.unpack_from(">HII", grant) != (GRANT_ABILITY, spec.target, 0):
+            raise CaptureError(f"{spec.id}: missing Idris A grant")
     if action["kind"] == "attack_from_rest":
         first, last = spec.rows
         packets = [packet for _, packet in read_rows(path, first, last)]
