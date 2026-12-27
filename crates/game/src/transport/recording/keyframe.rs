@@ -139,7 +139,7 @@ impl Snapshot {
                     && let Some(sent) = view.mirror.get(actor.id)
                     && sent.slot == slot
                     && !sent.dead
-                    && sent.last_known_hp > 0.
+                    && (sent.last_known_hp > 0. || (aral && actor.kind == Kind::Minion))
                 {
                     masked_units.insert(
                         u32::from(wire),
@@ -742,7 +742,15 @@ impl Snapshot {
         let known_unit = |actor: u32| {
             let last = self.masked_units.get(&actor)?;
             let spawn = effects.unit_spawns.get(&actor)?;
-            (spawn.slot == last.slot).then_some((last, spawn))
+            // A pristine ARAL birth (287..289) delegates vitals to the
+            // client. Its zero HP field is not a death. Only the recorded
+            // declaration can establish that exception, never live HP.
+            let pristine_lane = spawn.stat_mask() == halcyon_protocol::EntityStatMask::Pristine
+                && u16::try_from(spawn.template)
+                    .ok()
+                    .and_then(halcyon_data::EntityTemplate::from_raw)
+                    .is_some_and(halcyon_data::EntityTemplate::is_aral_lane_minion);
+            (spawn.slot == last.slot && (last.hp > 0. || pristine_lane)).then_some((last, spawn))
         };
         let declared = |id| visible.contains(&id) || masked.contains(&id);
         let mut required = BTreeSet::new();
@@ -772,7 +780,9 @@ impl Snapshot {
                 let mut body = spawn.clone();
                 body.position[0] = last.position.x;
                 body.position[2] = last.position.y;
-                body.hp = last.hp.min(body.max_hp);
+                if last.hp > 0. {
+                    body.hp = last.hp.min(body.max_hp);
+                }
                 body.set_team_visibility(0, EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
                 out.push(body.encode());
             }
@@ -1046,6 +1056,20 @@ impl ActiveBuff {
                 | BuffDefinition::BlackfeatherHeartThrob
                 | BuffDefinition::ReimFrostSlow
         )
+    }
+
+    // Roster membership alone does not establish sight. Carry a timed
+    // self-counter only when the seat saw stack evidence. Adrenaline
+    // also uses a compact first grant followed only by duration updates
+    // (1103a103 +1093, 502.95..513.85), before any stack packet.
+    fn roster_counter(&self) -> bool {
+        self.prefix.target == self.prefix.source
+            && self.end.is_some()
+            && (self.stacks.is_some()
+                || self.max_stacks.is_some()
+                || self.extras.is_some_and(|extra| extra.stacks > 1)
+                || self.prefix.definition == BuffDefinition::KestrelAdrenaline.as_raw())
+            && self.masked_counter()
     }
 
     fn infusion(&self) -> bool {
@@ -1726,6 +1750,10 @@ impl Effects {
             // A tower's 0447 likewise consumes its opening protection.
             let masked = roster_rule
                 || dead_path
+                || (buff.roster_counter()
+                    && roster_hp
+                        .get(&buff.prefix.target)
+                        .is_some_and(|&hp| hp > 0.))
                 || (buff.masked_counter()
                     && (visible.contains(&buff.prefix.target)
                         || masked_blitz.contains(&buff.prefix.target)
@@ -2861,6 +2889,152 @@ mod tests {
         spawn.actor += 1;
         effects.observe(TICK_HZ, &[spawn.encode()]);
         assert!(declared(&snap.render(&effects)).is_none());
+    }
+
+    #[tokio::test]
+    async fn aral_masked_self_counter_keeps_the_last_witnessed_deadline() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use halcyon_protocol::BuffMutation;
+        let (rooms, id) = aral_seek_room();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        let opening = aral::opening(&mut room, 0, None);
+        room.scene_views[0].declarations(&opening);
+        let mut effects = Effects::default();
+        // +1093 1103a103, chunk 50 rows 922 and the refresh at 508.70.
+        let counter = BuffDefinition::KestrelAdrenaline;
+        let grant = apply_buff(1503, 1503, 23008, counter, 6.).unwrap();
+        let refresh = BuffMutation {
+            target: 1503,
+            instance: 23008,
+            change: BuffChange::Duration(3.),
+            padding: &[],
+        };
+        effects.observe(503 * TICK_HZ - 1, &[grant]);
+        effects.observe(
+            509 * TICK_HZ - 6,
+            &[
+                refresh.to_message().unwrap(),
+                apply_buff(1503, 1503, 23009, BuffDefinition::Revealed, 4.).unwrap(),
+                apply_buff(1503, 1503, 23010, BuffDefinition::Rooted, 4.).unwrap(),
+            ],
+        );
+        let seek = |tick, effects: &Effects| {
+            let snap = Snapshot::capture(&room, 0, tick);
+            assert!(!snap.visible.contains(&1503));
+            snap.render(effects)
+                .iter()
+                .filter_map(|m| match m.fields() {
+                    Ok(Fields::BuffApplication(b))
+                        if matches!(b.prefix.instance, 23008..=23010) =>
+                    {
+                        Some((b.prefix.instance, b.prefix.duration_bits))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(seek(510 * TICK_HZ, &effects), [(23008, 0x3ecd)]);
+        assert!(seek(512 * TICK_HZ - 6, &effects).is_empty());
+        effects.observe(
+            510 * TICK_HZ,
+            &[BuffMutation {
+                change: BuffChange::Cancel,
+                ..refresh
+            }
+            .to_message()
+            .unwrap()],
+        );
+        assert!(seek(511 * TICK_HZ, &effects).is_empty());
+    }
+
+    #[tokio::test]
+    async fn aral_pristine_wave_declares_masked_ace_recipients_before_refresh() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use halcyon_protocol::EntityStatMask;
+        let (rooms, id) =
+            aral_seek_room_with_data(Some(Arc::clone(halcyon_data::GameData::builtin())));
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        let opening = aral::opening(&mut room, 0, None);
+        room.scene_views[0].declarations(&opening);
+        for _ in 0..60 * TICK_HZ {
+            room.world.step();
+            if room
+                .world
+                .entities
+                .iter()
+                .filter(|e| e.kind == Kind::Minion && e.team == 1)
+                .count()
+                >= 3
+            {
+                break;
+            }
+        }
+        let wave = room
+            .world
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.kind == Kind::Minion && e.team == 1)
+            .map(|(i, _)| i)
+            .take(3)
+            .collect::<Vec<_>>();
+        assert_eq!(wave.len(), 3);
+        let mut slots = aral::spawn::WaveSlots::default();
+        let mut effects = Effects::default();
+        let mut expected = Vec::new();
+        // +1093 1106a106, three observed 45s grants at 512.10.
+        for (index, instance) in wave.into_iter().zip([3325, 3326, 3327]) {
+            let actor = room.world.entities.view(index);
+            let wire = u32::from(messages::wire_id(actor.id));
+            let msg = slots
+                .declaration(
+                    &room.world,
+                    actor,
+                    &room.picks,
+                    room.data.as_deref(),
+                    0,
+                    true,
+                )
+                .unwrap();
+            let spawn = EntitySpawnBody::read_body(&msg.body).unwrap();
+            assert_eq!(spawn.stat_mask(), EntityStatMask::Pristine);
+            room.scene_views[0].declarations(std::slice::from_ref(&msg));
+            effects.observe(
+                512 * TICK_HZ + 2,
+                &[
+                    msg,
+                    apply_buff(wire, wire, instance, BuffDefinition::MinionAce, 45.).unwrap(),
+                ],
+            );
+            room.world.entities.set_hp(index, 17.);
+            room.world
+                .entities
+                .set_position(index, halcyon_sim::Position { x: 56., y: 2. });
+            expected.push((spawn, instance));
+        }
+        let snapshot = Snapshot::capture(&room, 0, 520 * TICK_HZ);
+        let out = snapshot.render(&effects);
+        for (mut spawn, instance) in expected {
+            assert!(!snapshot.visible.contains(&spawn.actor));
+            spawn.set_team_visibility(0, EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
+            let declared = out.iter().position(|m| *m == spawn.encode()).unwrap();
+            let granted = out
+                .iter()
+                .position(|m| {
+                    matches!(m.fields(), Ok(Fields::BuffApplication(b))
+                    if b.prefix.target == spawn.actor
+                        && b.prefix.instance == instance
+                        && b.prefix.definition == BuffDefinition::MinionAce.as_raw()
+                        && b.prefix.duration_bits == 0x50a3)
+                })
+                .unwrap();
+            assert!(declared < granted);
+            assert!(crate::transport::recording::is_recordable_message(
+                out[declared].clone()
+            ));
+        }
     }
 
     #[tokio::test]
