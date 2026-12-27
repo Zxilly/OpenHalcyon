@@ -171,7 +171,7 @@ def first_gust_contact(shot, tick, position, slow, hz, *, victim_template=None):
                  math.dist(offset, [(front-step) * d for d in shot.direction]) > reach)))
 
 
-def _samuel_rays(first, second, aim, slot):
+def samuel_rays(first, second, aim, slot):
     rays = []
     for body in (first, second):
         if len(body) < LAUNCH.size or body[LAUNCH.size:] not in (b"", b"\0\0"):
@@ -192,7 +192,7 @@ def _samuel_rays(first, second, aim, slot):
 
 def paired_bolts(first, second, end, aim, slot, hz):
     """Match both wands and the terminal point of the first Malice & Verdict bolt."""
-    rays = _samuel_rays(first, second, aim, slot)
+    rays = samuel_rays(first, second, aim, slot)
     if not rays:
         return False
     pid, origin, direction = rays[0]
@@ -208,7 +208,7 @@ def paired_bolts(first, second, end, aim, slot, hz):
 
 def second_wand_contact(first, second, terminals, aim, victim, slot, hz):
     """Check both flight endpoints, allowing the first wand to miss this victim."""
-    rays = _samuel_rays(first, second, aim, slot)
+    rays = samuel_rays(first, second, aim, slot)
     if not rays or rays[0][1] != rays[1][1] or len(terminals) != 2:
         return False
     for (pid, origin, direction), (steps, body) in zip(rays, terminals):
@@ -226,7 +226,7 @@ def second_wand_contact(first, second, terminals, aim, victim, slot, hz):
 
 def twin_bolt_contacts(first, second, ends, aim, victim, slot, hz):
     """Both wands fired from rest and ended on the same two-step contact."""
-    rays = _samuel_rays(first, second, aim, slot)
+    rays = samuel_rays(first, second, aim, slot)
     if not rays or rays[0][1] != rays[1][1] or len(ends) != 2:
         return False
     for (pid, origin, direction), end in zip(rays, ends):

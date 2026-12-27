@@ -270,6 +270,142 @@ def hero(template, actor, team, slot):
     return bytes(body)
 
 
+class CrossingPaymentTests(unittest.TestCase):
+    def check_mutations(self, rows, check, changes):
+        self.assertTrue(check(rows))
+        for index, offsets in changes:
+            for offset in offsets:
+                with self.subTest(index=index, offset=offset):
+                    changed = rows.copy()
+                    ci, t, op, body = rows[index]
+                    bad = bytearray(body)
+                    bad[offset] ^= 1
+                    changed[index] = ci, t, op, bytes(bad)
+                    self.assertFalse(check(changed))
+
+    def test_split_wands_need_both_terminals_and_the_minion_payment(self):
+        # Blitz 79f67f77. Samuel A +2072/+2720/+2800. The second wand
+        # starts at a different point and hits a different target.
+        caster = bytearray(hero(276, 1502, 1, 19))
+        struct.pack_into(">I", caster, 566, 5)
+        enemy = bytearray(hero(275, 1505, 2, 22))
+        struct.pack_into(">ff", enemy, 202, 75.00599670410156, 70.)
+        lane = struct.pack(">I4xI100xIB", 289, 2362, 0xffffffff, 59)
+        rows = [(18, 180., 0x3f3, bytes(caster)), (18, 180., 0x3f3, bytes(enemy)), (18, 180., 0x3f2, lane)]
+        rows += [(18, wire.binary32(t), op, bytes.fromhex(body)) for t, op, body in [
+            (185.4, 0x0416, "000005de416c7b1c3be7a8f840ad436401"),
+            (185.45, 0x0428, "000005de81077edd404000000100"),
+            (185.45, 0x040f, "00000a443e3270a0415f62460000000040a6b1e93f784ff33e790fea3f784ff33e790fea41f0000000621313"),
+            (185.5, 0x041e, "000005e1000005dec2ab6ca4000a0100000000000000"),
+            (185.5, 0x0410, "00000a444176a9c53f00000040b25ea801"),
+            (186.4, 0x042e, "000005de4137682240a3fda0"),
+            (186.4, 0x042e, "0000093a41750a3d40d00000"),
+            (186.45, 0x040f, "00000a4a3e3270a0413768220000000040a3fda03f784ff33e790fea3f784ff33e790fea41f0000000621313"),
+            (186.55, 0x040d, "00000a4c45f6bf5800000000005f13133b0000000000"),
+            (186.55, 0x041e, "0000093a000005dec3130000000a0100000000000000"),
+            (186.55, 0x0410, "00000a4a4165f7203f00000040bb571e01"),
+            (186.8, 0x041e, "0000093a000005dec3e2b33300050000000000000000"),
+        ]]
+
+        def check(records):
+            return wire.blitz_second_wand(records, 11, 1502, 2362, -147., wire.binary32(186.8))
+
+        self.check_mutations(rows, check, [
+            (0, [569, 745]), (1, [11, 15, 202, 206, 210]), (2, [3, 11, 115, 116]),
+            (3, [3, 5, 16]), (4, [7, 8, 12]), (5, [3, 7, 20, 41]), (6, [3, 7, 8, 13]),
+            (7, [3, 5, 16]), (8, [6]), (9, [4]), (10, [3, 9, 28, 36, 43]),
+            (11, [13, 15, 16]), (12, [3, 8, 14]), (13, [3, 4, 8, 16]), (14, [3, 7, 13, 14]),
+        ])
+        for j in (3, 5, 7, 10, 13, 14):
+            changed = rows.copy()
+            ci, t, op, body = rows[j]
+            changed[j] = ci, wire.binary32(t-.05), op, body
+            self.assertFalse(check(changed), j)
+
+    def test_gust_crossing_requires_the_dash_both_lane_hits_and_the_terminal(self):
+        # Blitz d47a6f7d. Karas A +1504/+1808, Broken Myth +912.
+        caster = bytearray(hero(926, 1500, 1, 17))
+        struct.pack_into(">f", caster, 158, 285.)
+        struct.pack_into(">II", caster, 350, 1, 496)
+        struct.pack_into(">I", caster, 566, 5)
+        victim = bytearray(hero(260, 1505, 2, 22))
+        struct.pack_into(">ff", victim, 202, 60.00700378417969, 20.)
+        rows = [(16, 160., 0x3f3, bytes(caster))]
+        rows += [(16, wire.binary32(t), op, bytes.fromhex(body)) for t, op, body in [
+            (166.25, 0x042e, "000005dcc0977dac400ce041"),
+            (166.25, 0x042e, "000005e14088fcb6404c147c"),
+            (166.25, 0x0416, "000005dc4088fcb63be7a8f8404c147c00"),
+            (166.25, 0x0428, "000005dc6caed08840c000000100"),
+            (166.25, 0x040f, "00000a76b3858017c0977dac00000000400ce0413f7e7a453ddf04d13f7e7a453ddf04d141b0000000e21111"),
+            (166.35, 0x0403, "000005e1415e675ec02859523be7a8f8401d22dc0000"),
+            (166.4, 0x043e, "000009ba000005dc4100000024ad0023"),
+            (166.4, 0x041e, "000009ba000005dcc3dd3333000a0100000000000000"),
+            (166.55, 0x040d, "00000a78ec4de3f10000000000de1111160000000000"),
+            (166.55, 0x043e, "000005e1000005dc4100000024b20023"),
+            (166.55, 0x043e, "000009c0000005dc4100000024b30023"),
+            (166.55, 0x041e, "000005e1000005dcc3eec075000a0100000000000000"),
+            (166.55, 0x041e, "000009c0000005dcc3dd3333000a0100000000000000"),
+            (166.75, 0x0410, "00000a7640a69b283f000000405291c201"),
+            (166.85, 0x042e, "000005e1c0285952401d22dc"),
+            (166.9, 0x041e, "000005e1000005dcc367f3af00050100000000000000"),
+        ]]
+        rows.append((17, 170., 0x3f3, bytes(victim)))
+        templates = {1500: 926, 1505: 260, 2490: 288, 2496: 287}
+
+        def check(records):
+            return wire.blitz_gust_crossing(records, 9, 1500, 1505, -477.5035705566406,
+                                            wire.binary32(166.9), templates)
+
+        self.check_mutations(rows, check, [
+            (0, [3, 158, 357, 569]), (1, [3, 7]), (2, [3, 7]), (3, [3, 6, 16]),
+            (4, [7, 8, 12]), (5, [3, 7, 8, 20, 36, 41, 42]), (6, [3, 4, 8]),
+            (7, [7, 8, 15]), (8, [3, 8, 14]), (9, [13, 14, 16]), (10, [3, 7, 8, 15]),
+            (11, [3, 7, 8, 15]), (12, [3, 8, 13]), (13, [3, 8, 14]), (14, [3, 4, 16]),
+            (15, [3, 7, 11]), (16, [3, 7, 13]), (17, [3, 202, 206, 745]),
+        ])
+        for j in (3, 5, 6, 10, 14):
+            changed = rows.copy()
+            ci, t, op, body = rows[j]
+            changed[j] = ci, wire.binary32(t-.05), op, body
+            self.assertFalse(check(changed), j)
+
+    def test_ribbon_requires_a_stopped_miner_and_reciprocal_basics(self):
+        # Fold R9, 305.55 s. Ability__Malene__A1, rank two,
+        # miner shield 100, Eclipse Prism and Heavy Prism.
+        caster = bytearray(hero(281, 1505, 2, 22))
+        struct.pack_into(">I", caster, 566, 2)
+        struct.pack_into(">III", caster, 350, 2, 462, 512)
+        rows = [(30, 300., 0x3f3, bytes(caster)), (30, 300., 0x3f3, hero(436, 1503, 2, 20))]
+        rows += [(30, wire.binary32(t), op, bytes.fromhex(body)) for t, op, body in [
+            (303.75, 0x03fb, "00000bd3420c8f3b3be7a8f8420cd4fd000000000000"),
+            (303.75, 0x03fa, "00000bd3000005df420c8f3b3be7a8f8420cd4fd0000"),
+            (305.25, 0x0416, "000005e1420c8f3b3be7a8f8420cd4fd00"),
+            (305.5, 0x0428, "000005e1b66b221b417000000100"),
+            (305.5, 0x040f, "00000d253e3270a0420c6fa3000000004205da683c90d8013f7ff5c23c90d8013f7ff5c241400000004c1616"),
+            (305.55, 0x040d, "00000d262bd51ff700000000004416163b0000000000"),
+            (305.55, 0x043e, "00000bd3000005e13c0000002a380061"),
+            (305.55, 0x041e, "000005df00000bd3c2a79dd200050300000000000000"),
+            (305.55, 0x041e, "00000bd3000005dfc2d2000000050000000000000000"),
+            (305.55, 0x041e, "00000bd3000005e1c2834000000a0100000000000000"),
+            (305.55, 0x0410, "00000d25420c7a803f000000420840b601"),
+        ]]
+
+        def check(records):
+            return wire.ribbon_landing(records, 11, 22, {3027: 361, 1503: 436, 1505: 281})
+
+        self.check_mutations(rows, check, [
+            (0, [357, 569, 745]), (1, [11, 15]), (2, [3, 7, 16]), (3, [3, 7, 8]),
+            (4, [3, 7, 16]), (5, [3, 7, 8, 12]), (6, [3, 7, 20, 36, 41, 43]),
+            (7, [13, 14]), (8, [3, 7, 8, 15]), (9, [3, 7, 13, 14]), (10, [3, 7, 13, 14]),
+            (11, [3, 8, 13, 14]), (12, [3, 7, 15, 16]),
+        ])
+        for j in (4, 5, 6, 9, 10, 12):
+            changed = rows.copy()
+            ci, t, op, body = rows[j]
+            changed[j] = ci, wire.binary32(t-.05), op, body
+            self.assertFalse(check(changed), j)
+
+
 class IndependentLandingTests(unittest.TestCase):
     @staticmethod
     def row(tick, opcode, body):
@@ -1329,7 +1465,7 @@ class AralWireTests(unittest.TestCase):
                 ev.observe(rows, i)
             self.assertEqual(ev.lost_sight, {} if change else {1502: 838.25}, change)
 
-    def sprint_views(self, item, sequence, rows, change):
+    def sprint_views(self, item, sequence, rows, change, *, lane=None):
         from verify_wire_contract import AralEvidence, MATCH_VIEWER, ARAL_MODE, OP_MATCH_SETTINGS
         ev = AralEvidence([self.scene], {})
         ev.viewer, ev.viewer_team = 1500, 1
@@ -1342,6 +1478,13 @@ class AralWireTests(unittest.TestCase):
         for actor in (1502, 1504, 1505):
             data = frame(0., OP_MATCH_SETTINGS, MATCH_VIEWER.pack(actor, ARAL_MODE, 2))
             data += frame(0., 0x3f3, hero(440, 1502, 2, 17))
+            if lane:
+                data += frame(1., 0x3f2, lane)
+                if change == "destroyed" and actor == 1505:
+                    data += frame(1.5, OP_DESTROY_ENTITY, struct.pack(">I", 4000))
+            if change == "order" and actor == 1505:
+                sequence = sequence.replace(struct.pack(">Bff", 35, -17., 6.5),
+                                            struct.pack(">Bff", 35, -16., 6.5))
             streams[actor] = data + activation + sequence
         if change == "missing":
             del streams[1504]
@@ -1390,6 +1533,22 @@ class AralWireTests(unittest.TestCase):
                     (0, 6., 0x42b, struct.pack(">I4B", 1502, 1, 1, 1, 0))]
             intervals = self.sprint_views(489, seq, rows, change)
             self.assertEqual(intervals[1502], set() if change else {(2., 4., 280)}, change)
+
+    def test_journey_across_different_waypoints_requires_three_matching_lane_views(self):
+        # Kindred 280 +50672, entity manifest 489. ARAL 1103a103
+        # owner #52517..20, allies #52516..19 and #52507..10.
+        for change in ("", "item", "missing", "order", "disagree", "destroyed",
+                       "owned", "template", "slot", "duration", "cancel", "fog", "source"):
+            with self.subTest(change=change):
+                lane = self.spawn(301 if change == "template" else 289, 1502 if change == "owned" else 0)
+                seq = frame(2., 0x3f8, struct.pack(">Bff", 17, 0., 5.))
+                seq += frame(2., 0x3f8, struct.pack(">Bff", 36 if change == "slot" else 35, -17., 6.5))
+                seq += frame(2., 0x43e, self.grant(1502, 1504 if change == "source" else 1502,
+                                                  280, 1. if change == "duration" else 2.))
+                rows = [(0, 6., 0x42e, struct.pack(">Iff", 1502, 1., 1.)),
+                        (0, 6., 0x42b, struct.pack(">I4B", 1502, 1, 1, 1, 0))]
+                intervals = self.sprint_views(489, seq, rows, change, lane=lane)
+                self.assertEqual(intervals[1502], set() if change else {(2., 4., 280)})
 
     def test_chargers_across_allied_sight_requires_complete_masks_and_independent_walk(self):
         # ff8a37e1 #6165..72 and #73938..39. Mirror the sight channels for team two.

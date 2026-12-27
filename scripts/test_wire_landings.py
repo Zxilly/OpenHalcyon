@@ -90,6 +90,25 @@ class GlimmershotTests(unittest.TestCase):
 
 
 class SamuelBoltTests(unittest.TestCase):
+    def test_walking_between_wands_preserves_both_headings_and_the_owner(self):
+        from wire_landings import samuel_rays
+
+        # Ability__Samuel__A +2800. The second definition 98 launch
+        # has a new muzzle position but keeps the first direction.
+        first = bytes.fromhex("00000a443e3270a0415f62460000000040a6b1e93f784ff33e790fea"
+                              "3f784ff33e790fea41f0000000621313")
+        second = bytes.fromhex("00000a4a3e3270a0413768220000000040a3fda03f784ff33e790fea"
+                               "3f784ff33e790fea41f0000000621313")
+        aim = struct.unpack(">ff", bytes.fromhex("416c7b1c40ad4364"))
+        rays = samuel_rays(first, second, aim, 19)
+        self.assertNotEqual(rays[0][1], rays[1][1])
+        self.assertEqual(rays[0][2], rays[1][2])
+        for offset in (7, 20, 28, 36, 41, 42, 43):
+            bad = bytearray(second)
+            bad[offset] ^= 1
+            self.assertIsNone(samuel_rays(first, bad, aim, 19), offset)
+        self.assertIsNone(samuel_rays(first, first, aim, 19))
+
     def test_second_wand_requires_two_flights_and_a_two_step_contact(self):
         from wire_landings import second_wand_contact
 
