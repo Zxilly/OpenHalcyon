@@ -2097,6 +2097,46 @@ mod sequences {
     }
 
     #[test]
+    fn fold_baptiste_caps_both_upgraded_pools_on_one_pulse() {
+        check_capped_pulse(
+            near_cap(
+                Arena::HalcyonFold,
+                "Baptiste",
+                &[BasicItem::EnergyBattery, BasicItem::Oakheart],
+            ),
+            TICK_HZ,
+        );
+    }
+
+    #[test]
+    fn rise_magnus_clamps_regen_after_stacking_two_batteries() {
+        check_capped_pulse(
+            near_cap(
+                Arena::SovereignsRise,
+                "Magnus",
+                &[BasicItem::EnergyBattery; 2],
+            ),
+            TICK_HZ,
+        );
+    }
+
+    #[test]
+    fn blitz_karas_stops_at_the_upgraded_health_cap() {
+        check_capped_pulse(
+            near_cap(Arena::Blitz, "Karas", &[BasicItem::Oakheart; 2]),
+            TICK_HZ,
+        );
+    }
+
+    #[test]
+    fn fold_celeste_caps_the_energy_upgrade_and_base_health_together() {
+        check_capped_pulse(
+            near_cap(Arena::HalcyonFold, "Celeste", &[BasicItem::EnergyBattery]),
+            TICK_HZ,
+        );
+    }
+
+    #[test]
     fn fold_yates_recovers_only_the_missing_health_after_damage() {
         let mut d = near_cap(Arena::HalcyonFold, "Yates", &[]);
         damage(&mut d, 0.25);

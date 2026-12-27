@@ -5692,6 +5692,114 @@ mod cast_accounting {
         impacts(&events)
     }
 
+    // Enemy-view debits in 36d93919, 8454884c and 8033dd36. Reconcile
+    // both ledgers through the walk, release, then both legs of Mystic Binding.
+    fn walking_payment(hero: &str, slot: AbilitySlot, rank: u8, cost: f32, aim: f32, hits: usize) {
+        let mut ranks = [0; 3];
+        ranks[slot as usize] = rank;
+        let mut d = face_enemy(lane_duel(hero, ranks), hero);
+        d.world
+            .command(1, Command::MoveTo(Position { x: 8., y: 4. }))
+            .unwrap();
+        d.step();
+        assert!(d.world.entities.movement_step(0, d.world.tick).is_some());
+        let balance = d.heroes[0].energy;
+        let mut events = cast(&mut d, slot, point(aim));
+        assert_payment(&events, cost);
+        assert_eq!(d.heroes[0].energy, balance - cost);
+        events.extend((0..2 * TICK_HZ).flat_map(|_| d.step()));
+        assert_payment(&events, cost);
+        assert_eq!(impacts(&events).len(), hits, "{hero} {slot:?}");
+    }
+
+    #[test]
+    fn walking_bad_mojo_rank_two_pays_through_contact() {
+        walking_payment("Baptiste", AbilitySlot::A, 2, 45., 5., 1);
+    }
+
+    #[test]
+    fn walking_bad_mojo_rank_three_pays_on_a_miss() {
+        walking_payment("Baptiste", AbilitySlot::A, 3, 50., -5., 0);
+    }
+
+    #[test]
+    fn walking_mystic_missile_rank_two_miss_keeps_the_debit() {
+        walking_payment("Magnus", AbilitySlot::A, 2, 45., -6., 0);
+    }
+
+    #[test]
+    fn walking_mystic_missile_rank_three_does_not_rebill_the_mark() {
+        walking_payment("Magnus", AbilitySlot::A, 3, 50., 6., 1);
+    }
+
+    #[test]
+    fn walking_mystic_binding_pays_once_across_both_contacts() {
+        walking_payment("Magnus", AbilitySlot::B, 2, 70., 5., 2);
+    }
+
+    #[test]
+    fn walking_twister_rank_three_charges_once_on_crossing() {
+        walking_payment("Karas", AbilitySlot::B, 3, 80., 6., 1);
+    }
+
+    #[test]
+    fn walking_twister_overdrive_miss_keeps_the_full_payment() {
+        walking_payment("Karas", AbilitySlot::B, 5, 100., -6., 0);
+    }
+
+    #[test]
+    fn walking_heliogenesis_charges_before_the_star_hits() {
+        walking_payment("Celeste", AbilitySlot::A, 3, 40., 3., 1);
+    }
+
+    #[test]
+    fn thunder_strike_pays_once_for_a_piercing_hit() {
+        let hits = ranked_payment("Joule", AbilitySlot::B, point(6.), 55., TICK_HZ);
+        assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn scorcher_miss_has_no_secondary_damage_or_refund() {
+        let hits = ranked_payment("Reza", AbilitySlot::A, point(-6.), 45., TICK_HZ);
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn buckshot_facing_away_still_pays_the_rank_two_cost() {
+        let hits = ranked_payment("Gwen", AbilitySlot::A, point(-6.), 55., TICK_HZ);
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn jump_jets_landing_does_not_debit_the_startup_twice() {
+        let hits = ranked_payment("Baron", AbilitySlot::B, point(-6.), 140., 2 * TICK_HZ);
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn caustic_blessing_miss_keeps_one_payment_through_expiry() {
+        let hits = ranked_payment("Silvernail", AbilitySlot::B, point(-6.), 45., 5 * TICK_HZ);
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn unopened_grenade_expires_without_a_second_debit() {
+        let hits = ranked_payment("Warhawk", AbilitySlot::B, point(-6.), 45., 6 * TICK_HZ);
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn single_barrage_target_pays_once_through_automatic_launch() {
+        let hits = ranked_payment("Warhawk", AbilitySlot::C, point(-7.), 125., 4 * TICK_HZ);
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn drifting_dark_miss_pays_once_through_the_field_travel() {
+        let hits = ranked_payment("Samuel", AbilitySlot::B, point(-9.), 160., 8 * TICK_HZ);
+        assert!(hits.is_empty());
+    }
+
     #[test]
     fn porcupine_mortar_consumes_one_charge_before_impact() {
         let hits = ranked_payment("Baron", AbilitySlot::A, point(3.), 30., 30);
