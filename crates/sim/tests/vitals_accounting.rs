@@ -2001,7 +2001,46 @@ mod sequences {
     }
 
     fn capped_pulse(arena: Arena, hero: &str, due: u64) {
-        let mut d = near_cap(arena, hero, &[]);
+        check_capped_pulse(near_cap(arena, hero, &[]), due);
+    }
+
+    #[test]
+    fn rise_banner_does_not_overcredit_inara_at_full_health() {
+        check_capped_pulse(
+            near_cap(
+                Arena::SovereignsRise,
+                "Inara",
+                &[BasicItem::StormguardBanner],
+            ),
+            TICK_HZ,
+        );
+    }
+
+    #[test]
+    fn fold_banner_keeps_the_normal_whole_second_caps() {
+        check_capped_pulse(
+            near_cap(Arena::HalcyonFold, "Inara", &[BasicItem::StormguardBanner]),
+            TICK_HZ,
+        );
+    }
+
+    #[test]
+    fn rise_two_crystal_bits_keep_varyas_split_cap() {
+        check_capped_pulse(
+            near_cap(Arena::SovereignsRise, "Varya", &[BasicItem::CrystalBit; 2]),
+            2,
+        );
+    }
+
+    #[test]
+    fn blitz_two_crystal_bits_keep_varyas_whole_second_cap() {
+        check_capped_pulse(
+            near_cap(Arena::Blitz, "Varya", &[BasicItem::CrystalBit; 2]),
+            TICK_HZ,
+        );
+    }
+
+    fn check_capped_pulse(mut d: Duel, due: u64) {
         let actor = d.heroes[0].actor_id;
         for tick in 1..=2 * TICK_HZ {
             let events = d.step();

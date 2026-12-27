@@ -6537,4 +6537,258 @@ mod cast_accounting {
         assert_payment(&events, 110.);
         assert!(impacts(&events).is_empty());
     }
+
+    #[test]
+    fn dance_pays_once_for_contact_and_slow() {
+        let mut d = duel("Inara");
+        let events = cast(&mut d, AbilitySlot::A, CastTarget::SelfCast);
+        assert_payment(&events, 30.);
+        assert!(!impacts(&events).is_empty());
+    }
+
+    #[test]
+    fn hellfire_impact_and_four_burns_share_one_payment() {
+        let mut d = duel("Ringo");
+        let mut events = cast(&mut d, AbilitySlot::C, CastTarget::Entity(2));
+        for _ in 0..5 * TICK_HZ {
+            events.extend(d.step());
+        }
+        assert_payment(&events, 100.);
+        let hits = impacts(&events);
+        assert_eq!(hits.len(), 5);
+        assert_eq!(&hits[1..], &[55.; 4]);
+    }
+
+    #[test]
+    fn caustic_blessing_delays_the_burst_without_rebilling_for_pulses() {
+        let mut d = duel("Silvernail");
+        let mut events = cast(&mut d, AbilitySlot::B, point(3.));
+        for _ in 0..11 {
+            events.extend(d.step());
+        }
+        assert!(impacts(&events).is_empty());
+        events.extend(d.step());
+        assert_eq!(impacts(&events).len(), 1);
+        for _ in 0..2 * TICK_HZ {
+            events.extend(d.step());
+        }
+        assert_payment(&events, 40.);
+        assert!(impacts(&events).len() > 1);
+    }
+
+    #[test]
+    fn one_shot_one_kill_miss_debits_only_the_shooter() {
+        let events = through_impact(&mut duel("Kestrel"), AbilitySlot::C, -8.);
+        assert_payment(&events, 140.);
+        assert!(impacts(&events).is_empty());
+    }
+
+    #[test]
+    fn forced_accord_charges_once_for_the_return_trip() {
+        let mut d = duel("Phinn");
+        let events = through_impact(&mut d, AbilitySlot::C, 7.);
+        assert_payment(&events, 60.);
+        assert_eq!(impacts(&events).len(), 1);
+        assert!(d.world.entities.position(1).x < 3.);
+    }
+
+    #[test]
+    fn polite_company_transfers_the_defense_share_without_rebilling() {
+        let mut d = duel("Phinn");
+        // The grant publishes a timed marker, not the shield value.
+        // Price rank one from the pre-cast stats and the native Phinn B row.
+        let defense = d.world.entities[0].armor() + d.world.entities[0].shield();
+        let fort = 100. + 0.05 * d.heroes[0].max_hp + 0.18 * defense;
+        d.cast(AbilitySlot::B, CastTarget::SelfCast);
+        let mut events = vec![];
+        let mut grants = 0;
+        let mut expiry = None;
+        for _ in 0..4 * TICK_HZ {
+            let frame = d.world.step();
+            if expiry == Some(d.world.tick) {
+                d.heroes[0].fortified_health = 0.;
+            }
+            for event in &frame {
+                if let Event::Combat(CombatEvent::BuffApplied { buff, .. }) = event
+                    && buff.target == 1
+                    && buff.source == 1
+                    && buff.kind == halcyon_sim::SimBuffKind::PhinnPoliteCompanyFortify
+                {
+                    assert_eq!(buff.remaining_seconds, 2.);
+                    d.heroes[0].fortified_health = fort;
+                    expiry = Some(d.world.tick + 2 * TICK_HZ);
+                    grants += 1;
+                }
+            }
+            d.check(&frame);
+            events.extend(frame);
+        }
+        assert_eq!(grants, 1);
+        assert_eq!(d.heroes[0].fortified_health, 0.);
+        assert_payment(&events, 40.);
+        assert_eq!(impacts(&events).len(), 1);
+        assert!(d.world.entities.position(1).x < 3.);
+    }
+
+    #[test]
+    fn badaboom_knockback_and_self_buffs_share_one_debit() {
+        let mut d = duel("Tony");
+        let events = through_impact(&mut d, AbilitySlot::C, 1.);
+        assert_payment(&events, 100.);
+        assert_eq!(impacts(&events).len(), 1);
+        assert!(d.world.entities.position(1).x > 3.);
+    }
+
+    #[test]
+    fn rocket_leap_outer_ring_debits_once_for_the_displacement() {
+        let mut d = duel("Joule");
+        let events = through_impact(&mut d, AbilitySlot::A, 0.25);
+        assert_payment(&events, 100.);
+        assert_eq!(impacts(&events).len(), 1);
+        assert!(d.world.entities.position(1).x > 3.);
+    }
+}
+
+mod solo_contacts {
+    use super::*;
+    use halcyon_sim::ImpactEffect::{Standard, VaryaChainPrimary, VaryaChainSecondary};
+    use ledger::Duel;
+
+    fn opening(hero: &str, enemy: &str, items: &[BasicItem], assisted: bool) -> World {
+        let mut w = Arena::SovereignsRise.world_with_heroes(&[(0, hero), (5, enemy), (6, enemy)]);
+        if assisted {
+            w.set_bot_difficulty(Some(halcyon_data::BotDifficulty::VeryEasy));
+        }
+        w.configure_solo_rise_owner(0);
+        for &item in items {
+            w.purchase(1, item).unwrap();
+        }
+        w.tick = 35 * TICK_HZ;
+        w.entities.set_position(0, Position::default());
+        w.entities.set_position(5, Position { x: 1., y: 0. });
+        w
+    }
+
+    fn swing(mut w: World, hero: &str, enemy: &str) -> Vec<Event> {
+        let target = w.entities[5].id;
+        w.command(1, Command::Attack(target)).unwrap();
+        let mut d = Duel::new(w, Arena::SovereignsRise, hero);
+        d.heroes[1] = ShadowHero::observe(&d.world, Arena::SovereignsRise, 5, enemy);
+        let mut out = Vec::new();
+        let mut reveals = 0;
+        for _ in 0..2 * TICK_HZ {
+            let events = d.step();
+            reveals += usize::from(d.world.attack_revealed_this_tick(0));
+            let done = events.iter().any(|e| {
+                matches!(e, Event::Combat(CombatEvent::Damage {
+                source: 1, effect, ..
+            }) if *effect == if hero == "Varya" { VaryaChainPrimary } else { Standard })
+            });
+            out.extend(events);
+            if done {
+                assert_eq!(reveals, 1, "{out:?}");
+                return out;
+            }
+        }
+        panic!("no impact: {out:?}");
+    }
+
+    fn damage(events: &[Event]) -> Vec<(u32, halcyon_sim::ImpactEffect, u32)> {
+        events
+            .iter()
+            .filter_map(|e| match *e {
+                Event::Combat(CombatEvent::Damage {
+                    source: 1,
+                    target,
+                    effect,
+                    amount,
+                    ..
+                }) => Some((target, effect, (-amount).to_bits())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn varya_baron_debits_one_chain_for_three_distinct_operands() {
+        let w = opening("Varya", "Baron", &[BasicItem::CrystalBit; 2], true);
+        let events = swing(w, "Varya", "Baron");
+        // c65272bb #23154, #23297, #23300.
+        assert_eq!(
+            damage(&events),
+            [
+                (6, Standard, 0xc2c0_2614),
+                (6, VaryaChainPrimary, 0xc280_ecf6),
+                (6, Standard, 0xbf4b_2cb3),
+            ]
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    Event::HeroAbility(HeroAbilityEvent::VaryaChainSpent {
+                        source: 1,
+                        amount: 170.
+                    })
+                ))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn varya_bounce_pays_crystal_only_without_a_second_weapon_hit() {
+        let mut w = opening("Varya", "Baron", &[BasicItem::CrystalBit; 2], true);
+        w.entities.set_position(6, Position { x: 2., y: 0. });
+
+        let hits = damage(&swing(w, "Varya", "Baron"));
+        assert_eq!(hits.len(), 4);
+        assert_eq!(hits[3], (7, VaryaChainSecondary, 0xc280_ecf6));
+    }
+
+    #[test]
+    fn varya_second_level_chain_gains_twelve_assisted_crystal_damage() {
+        let mut w = opening("Varya", "Baron", &[BasicItem::CrystalBit; 2], true);
+        w.practice_add_levels(1, 1).unwrap();
+        let hits = damage(&swing(w, "Varya", "Baron"));
+        assert_eq!(
+            hits[1],
+            (6, VaryaChainPrimary, (-9000_f32 / 121.).to_bits())
+        );
+    }
+
+    #[test]
+    fn unassisted_varya_has_no_solo_crystal_multiplier() {
+        let w = opening("Varya", "Baron", &[], false);
+        let hits = damage(&swing(w, "Varya", "Baron"));
+        assert_eq!(
+            hits[1],
+            (6, VaryaChainPrimary, (-3700_f32 / 121.).to_bits())
+        );
+    }
+
+    fn banner(level: u8, expected: u32) {
+        let mut w = opening("Inara", "Idris", &[BasicItem::StormguardBanner], true);
+        for seat in [0, 5] {
+            w.practice_add_levels(w.entities[seat].id, level - 1)
+                .unwrap();
+        }
+        let events = swing(w, "Inara", "Idris");
+        assert_eq!(damage(&events), [(6, Standard, expected)]);
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            Event::Item(ItemEvent::ItemCooldownUpdated { actor: 1, .. })
+        )));
+    }
+
+    #[test]
+    fn ready_banner_on_idris_pays_only_the_level_one_basic() {
+        banner(1, 0xc284_0000);
+    }
+
+    #[test]
+    fn ready_banner_never_adds_a_level_two_true_hit_on_idris() {
+        banner(2, 0xc28a_54f5);
+    }
 }
