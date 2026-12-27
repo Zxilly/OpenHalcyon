@@ -3294,6 +3294,7 @@ GUST_COOLDOWN_KEY = 0x6CAED088
 GUST_OVERDRIVE_COOLDOWN_BITS = 0x40E66666
 GUST_RANK_FOUR_HASTED_BITS = 0x40DE6666  # 9 s / 1.30 rounded up to a 20 Hz tick
 KENSEI_TEMPLATE = 412
+KENSEI_SHIELD_GROWTH = 3.637  # units_full.json, shield_per_level
 KENSEI_C_KEY = 0x75496095
 FOLD_GUST_SLOW_BY_COOLDOWN_BITS = {0x41300000: 1.75, GUST_OVERDRIVE_COOLDOWN_BITS: 2.5}
 HF_CAPTURED_KRAKEN, TANK_MINION = 364, 289
@@ -3575,14 +3576,13 @@ def kraken_gust_hit(rows, i, actor, target, damage, templates, landings, followu
             and len(fixes) == 1 and landings.kraken_gust(actor, tick, fixes[0]))
 
 
-def fold_gust_dash_contact(rows, i, actor, target, followup):
-    """Kensei crosses the blade on its first pulse. Require his C debit,
-    the same endpoint targeted by Twister, and both next checkpoint builds.
-    The caster can be absent from the previous checkpoint while in fog.
+def kensei_dash_endpoint(rows, i, actor, target, followup):
+    """Require Kensei's rank-two C debit and displacement one step before
+    contact, then a single Twister aimed at the same endpoint.
     """
     ci, t = rows[i][:2]
     tick = simulation_tick(t)
-    dash = debit = aim = None
+    dash = debit = None
     for j in range(i - 1, -1, -1):
         chunk, when, op, b = rows[j]
         if chunk != ci or (when != t and simulation_tick(when) != tick - 1):
@@ -3602,7 +3602,28 @@ def fold_gust_dash_contact(rows, i, actor, target, followup):
                     or b[:13] != struct.pack(">IIfB", target, KENSEI_C_KEY, 55., 1)):
                 return None
             debit = j
-    if not dash or not debit:
+    if not dash:
+        return None
+    aim = False
+    for j in range(i + 1, len(rows)):
+        chunk, when, op, b = rows[j]
+        if chunk != ci or when > followup:
+            break
+        if op == OP_PLAY_PT_ABILITY and aral_actor(b) == actor:
+            if aim or not zero_padded(b, 17) or b[16] != 1 or b[4:16] != dash:
+                return None
+            aim = True
+    return struct.unpack(">f4xf", dash) if aim else None
+
+
+def fold_gust_dash_contact(rows, i, actor, target, followup):
+    """Kensei crosses the blade on its first pulse. Require the same
+    endpoint targeted by Twister and both next checkpoint builds.
+    The caster can be absent from the previous checkpoint while in fog.
+    """
+    ci, t = rows[i][:2]
+    dash = kensei_dash_endpoint(rows, i, actor, target, followup)
+    if not dash:
         return None
     builds = {}
     for j in range(i + 1, len(rows)):
@@ -3612,21 +3633,58 @@ def fold_gust_dash_contact(rows, i, actor, target, followup):
         if chunk == ci:
             if op in (OP_ITEM_GRANT, OP_CONSUME_ITEM, OP_LEVEL_UP, OP_ACTOR_DEATH) and aral_actor(b) in (actor, target):
                 return None
-            if when <= followup and op == OP_PLAY_PT_ABILITY and aral_actor(b) == actor:
-                if aim or not zero_padded(b, 17) or b[16] != 1 or b[4:16] != dash:
-                    return None
-                aim = j
         elif (chunk != ci + 1 or op == OP_SCENE_LOADED_DISMISS
               or when != (int(t // REPLAY_CHUNK_SECONDS) + 1) * REPLAY_CHUNK_SECONDS):
             break
         elif op == OP_HERO_SPAWN and len(b) > HERO_SLOT_OFFSET:
             builds[aral_actor(b[HERO_ACTOR_OFFSET:])] = b
     caster, victim = builds.get(actor), builds.get(target)
-    if (not aim or not caster or not victim or aral_actor(caster) != KARAS
+    if (not caster or not victim or aral_actor(caster) != KARAS
             or aral_actor(victim) != KENSEI_TEMPLATE
             or aral_actor(victim[HERO_RANKS_OFFSET + 8:]) != 2):
         return None
-    return caster, victim, struct.unpack(">f4xf", dash)
+    return caster, victim, dash
+
+
+def levelled_kensei_contact(rows, i, actor, target, followup):
+    """A level-up invalidates the previous shield value, but the victim
+    can die before the next declaration. Replay the single level delta.
+    """
+    ci, t = rows[i][:2]
+    dash = kensei_dash_endpoint(rows, i, actor, target, followup)
+    if not dash or i + 4 >= len(rows):
+        return None
+    # Another actor's targeted cast and debit intervene between the
+    # basic launch and Gust's slow. Bind both to the same victim.
+    play, debit, slow, hit = rows[i+1:i+5]
+    if (play[:3] != (ci, t, OP_PLAY_TGT_ABILITY) or not zero_padded(play[3], 9)
+            or aral_actor(play[3]) in (0, actor, target) or aral_actor(play[3][4:]) != target
+            or debit[:3] != (ci, t, OP_MOD_COOLDOWN) or not zero_padded(debit[3], 13)
+            or debit[3][:4] != play[3][:4] or debit[3][12] != 1
+            or slow[:3] != (ci, t, OP_APPLY_BUFF_COMPACT)
+            or hit[:3] != (ci, t, OP_HEALTH_IMPACT) or hit[3][:8] != struct.pack(">II", target, actor)):
+        return None
+    levelled = False
+    for j in range(i-1, -1, -1):
+        chunk, _, op, b = rows[j]
+        if chunk != ci:
+            break
+        if op == OP_HERO_SPAWN and aral_actor(b[8:]) == target:
+            if (levelled and len(b) > HERO_SLOT_OFFSET and aral_actor(b) == KENSEI_TEMPLATE
+                    and aral_actor(b[HERO_RANKS_OFFSET + 8:]) == 2
+                    and struct.unpack_from(">f", b, HERO_LEVEL_OFFSET)[0] == 9.):
+                return b, dash
+            break
+        if aral_actor(b) != target:
+            continue
+        if op == OP_LEVEL_UP:
+            if levelled or not zero_padded(b, 8) or aral_actor(b[4:]) != 1:
+                return None
+            levelled = True
+        if (op in (OP_ITEM_GRANT, OP_CONSUME_ITEM, OP_ACTOR_DEATH, OP_ACTOR_RESPAWN)
+                or op == OP_MOD_ATTR and (len(b) < 14 or b[12] == 8)):
+            return None
+    return None
 
 
 def fold_hero_gust_hit(rows, i, actor, target, damage, landings, followup):
@@ -3647,7 +3705,14 @@ def fold_hero_gust_hit(rows, i, actor, target, damage, landings, followup):
         return False
     position, _ = contact
     rank, base_damage, cooldown = 5, 290, GUST_OVERDRIVE_COOLDOWN_BITS
-    if contact == (None, 2.25) and landings.templates.get(target) == KENSEI_TEMPLATE:
+    growth = 0.
+    if contact == (None, None) and landings.templates.get(target) == KENSEI_TEMPLATE:
+        crossing = levelled_kensei_contact(rows, i, actor, target, followup)
+        if not crossing:
+            return False
+        victim, position = crossing
+        growth = KENSEI_SHIELD_GROWTH
+    elif contact == (None, 2.25) and landings.templates.get(target) == KENSEI_TEMPLATE:
         # 8454884c #58382..58462 and Karas A's Karas_A_Damage,
         # A_Slow_Duration: 110 + 30/rank and 1.5 + .25/rank from rank one.
         crossing = fold_gust_dash_contact(rows, i, actor, target, followup)
@@ -3666,7 +3731,7 @@ def fold_hero_gust_hit(rows, i, actor, target, damage, landings, followup):
     if not (count <= len(items) and BROKEN_MYTH in items[:count] and power > 0
             and base > 0 and bonus >= 0 and flat == pct == amp == 0):
         return False
-    shield = base + bonus
+    shield = base + bonus + growth
     expected = (base_damage + 1.2 * power) * (100 + .45 * shield) / (100 + shield)
     if not math.isfinite(expected) or not math.isclose(-damage, expected, abs_tol=.001):
         return False
@@ -3710,7 +3775,7 @@ def fold_hero_gust_hit(rows, i, actor, target, damage, landings, followup):
     start = simulation_tick(rows[launch][1])
     slow = 2.25 if rank == 4 else FOLD_GUST_SLOW_BY_COOLDOWN_BITS[cooldown]
     if (start is None or simulation_tick(at) != start - 3 * pulse
-            or (rank == 4 and tick != start + pulse)
+            or (contact[0] is None and tick != start + pulse)
             or not zero_padded(play, 17) or play[16] != 0
             or debit[:3] != (ci, at, OP_MOD_COOLDOWN) or not zero_padded(debit[3], 13)
             or NOTE_COOLDOWN.unpack_from(debit[3]) != (actor, GUST_COOLDOWN_KEY, cooldown, 1)

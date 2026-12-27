@@ -4445,6 +4445,56 @@ class RangedBonusTests(unittest.TestCase):
             self.assertEqual(result["checks"]["no_premature_0ms_ranged_bonus"]["pass"],
                              not change, change)
 
+    def test_fold_overdrive_gust_tracks_level_between_checkpoint_and_dash(self):
+        # Fold R7 +743. As in 8454884c #5470..5521, #5552..56, Gust pays
+        # crystal damage at the slow, independently of the basic projectile.
+        # Kensei gains 3.637 shield per level (units_full.json, template 412).
+        rows = [
+            (815.05, 0x434, "000005de00000001000000000000"),
+            (815.45, 0x42e, "000005ddc20cad874071e411"),
+            (815.45, 0x416, "000005ddc2333faa3be7a8f840b02cc800"),
+            (815.45, 0x428, "000005dd6caed08840e666660100"),
+            (815.75, 0x40f, "000014aeb3858017c20cad873be7a8f84071e411bf7bfecd3e346a6bbf7bfecd3e346a6b0000000000e21212"),
+            (815.8, 0x403, "000005de41800000c20ba3583be7a8f84083a2700000"),
+            (815.8, 0x428, "000005de75496095425c00000100"),
+            (815.85, 0x415, "000005dd000005de09"),
+            (815.85, 0x40d, "000014af33a4ce950000000000de1212130000000000"),
+            (815.85, 0x415, "000005df000005de01"),
+            (815.85, 0x428, "000005dfd875fe294174cccd0100"),
+            (815.85, 0x43e, "000005de000005dd4100000043050023"),
+            (815.85, 0x41e, "000005de000005ddc3ea1ed9000a0100000000000000"),
+            (815.95, 0x416, "000005ddc20ba3583be7a8f84083a27001"),
+            (815.95, 0x41e, "000005de000005ddc3591bb900050100000000000000"),
+        ]
+        for change in ("", "level", "second", "shield", "power", "dash", "slow", "debit",
+                       "target", "launch", "aim", "duplicate", "damage", "death"):
+            with self.subTest(change=change):
+                caster = bytearray(hero(926, 1501, 2, 18))
+                victim = bytearray(hero(412, 1502, 1, 19))
+                struct.pack_into(">I", caster, 566, 5)
+                struct.pack_into(">II", caster, 350, 1, 496)
+                struct.pack_into(">f", caster, 158, 241. if change == "power" else 240.)
+                struct.pack_into(">I", victim, 574, 2)
+                struct.pack_into(">f", victim, 294, 9.)
+                struct.pack_into(">f", victim, 202, 49.196 if change == "shield" else 49.096)
+                data = frame(810., 0x3f3, caster) + frame(810., 0x3f3, victim)
+                for j, (t, op, body) in enumerate(rows):
+                    if (j, change) in ((0, "level"), (4, "launch"), (6, "dash"), (10, "debit"), (13, "aim")):
+                        continue
+                    if j == 9 and change == "target":
+                        body = body.replace("05de", "05dd")
+                    if j == 11 and change == "slow":
+                        body = body.replace("4100", "4080")
+                    if j == 12 and change == "damage":
+                        body = body.replace("c3ea", "c3eb")
+                    data += frame(t, op, bytes.fromhex(body))
+                    if (j, change) in ((0, "second"), (12, "duplicate")):
+                        data += frame(t, op, bytes.fromhex(body))
+                    if j == 0 and change == "death":
+                        data += frame(t, 0x430, struct.pack(">II", 1502, 1501))
+                result = replay_chunks(data, source="manifest:standard_bots_solo")
+                self.assertEqual(result["checks"]["no_premature_0ms_ranged_bonus"]["pass"], not change)
+
     def test_fold_rank_two_gust_requires_its_own_slow_and_debit(self):
         # 7ffb6f76 at 254.45. Compare ARAL 04 #5470, #5521 and #5552..56.
         for mutation in ("", "cooldown", "slow", "launch", "target", "late"):
