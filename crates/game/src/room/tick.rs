@@ -508,6 +508,9 @@ impl Room {
         crate::replication::caine::collect_markers(self, &mut seat_frames);
         aral::announcements::collect_into_frames(self, &announcements, &mut seat_frames);
         stage_pre_cast_flask_energy(&events, &mut seat_frames);
+        if legacy {
+            stage_growth_before_cast_impacts(&events, &mut seat_frames);
+        }
         if self.world.is_5v5_enabled() {
             stage_pre_cast_flask_barrier(&events, &mut seat_frames);
             stage_pre_level_cast_costs(&events, &mut seat_frames);
@@ -1910,6 +1913,82 @@ fn stage_pre_cast_flask_barrier(
             }) {
                 frame.phase2b_pre_cast_progress.push(impacts.remove(at));
             }
+        }
+    }
+}
+
+/// A cast can carry its own damage in phase three (Shimmer Strike's final
+/// pulse). When the victim leveled first, scale the old HP before subtracting
+/// that damage. Keep the cast group intact and use only this seat's receipts.
+fn stage_growth_before_cast_impacts(
+    events: &[Event],
+    frames: &mut [crate::replication::SeatTickFrame],
+) {
+    use crate::replication::messages::wire_id;
+    use halcyon_protocol::{
+        ActorResource, AttributeChange, ImpactBody, LevelUpBody, Opcode, ResourceChange,
+    };
+    use halcyon_sim::ProgressionEvent;
+
+    const ATTRIBUTE_XP_REQUIRED: u8 = 39;
+    for (index, event) in events.iter().enumerate() {
+        let Event::Progression(ProgressionEvent::Level { id, .. }) = *event else {
+            continue;
+        };
+        let actor = u32::from(wire_id(id));
+        for frame in &mut *frames {
+            let Some(hit) = frame
+                .phase3_cast_launch
+                .iter()
+                .filter(|m| m.is(Opcode::HealthImpact))
+                .filter_map(|m| ImpactBody::read_body(&m.body).ok())
+                .find(|hit| hit.target == actor && hit.operand < 0.)
+            else {
+                continue;
+            };
+            let matching_hit = |event: &Event| {
+                matches!(*event, Event::Combat(CombatEvent::Damage {
+                    source, target, amount, presentation, ..
+                }) if target == id && u32::from(wire_id(source)) == hit.source
+                    && presentation.map_or(amount, |p| p.unclamped_hp_damage + p.absorbed) == -hit.operand)
+            };
+            if events[..index].iter().any(matching_hit)
+                || !events[index + 1..].iter().any(matching_hit)
+            {
+                continue;
+            }
+            let impacts = &mut frame.phase4_impacts_health;
+            let Some(level) = impacts.iter().position(|m| {
+                m.is(Opcode::LevelUp)
+                    && LevelUpBody::read_exact_or_padded(&m.body).is_ok_and(|b| b.actor == actor)
+            }) else {
+                continue;
+            };
+            let income = impacts[..level]
+                .iter()
+                .rev()
+                .take_while(|m| {
+                    ResourceChange::read(m).is_some_and(|c| {
+                        c.actor == actor
+                            && c.set_mode == 0
+                            && c.value > 0.
+                            && matches!(
+                                c.resource(),
+                                ActorResource::Hp
+                                    | ActorResource::Energy
+                                    | ActorResource::SpendableGold
+                                    | ActorResource::Experience
+                            )
+                    })
+                })
+                .count();
+            let threshold = impacts
+                .get(level + 1)
+                .and_then(AttributeChange::read)
+                .is_some_and(|c| c.actor == actor && c.index == ATTRIBUTE_XP_REQUIRED);
+            frame
+                .phase2b_pre_cast_progress
+                .extend(impacts.drain(level - income..=level + usize::from(threshold)));
         }
     }
 }
@@ -3878,6 +3957,81 @@ mod surrender_tail_tests {
             [cost.clone(), regen.clone(), level.clone(), other.clone()]
         );
         assert_eq!(project(&[growth, start]), [regen, level, other, cost]);
+    }
+
+    #[test]
+    fn aral_growth_precedes_only_a_witnessed_post_level_cast_hit() {
+        use halcyon_protocol::{ActorResource, AttributeChange, LevelUpBody, ResourceChange};
+        use halcyon_sim::{ImpactEffect, ProgressionEvent};
+        // ff8a37e1 +787, tick 4360. A final Shimmer Strike pulse on Varya
+        // belongs after passive income takes her to level eight.
+        let level = Event::Progression(ProgressionEvent::Level { id: 5, level: 8 });
+        let damage = Event::Combat(CombatEvent::Damage {
+            source: 1,
+            target: 5,
+            amount: 43.92932,
+            hp: 993.73804,
+            presentation: None,
+            effect: ImpactEffect::IdrisPulse,
+            projectile: None,
+        });
+        let hit = Message::health_impact(1504, 1500, -43.92932, 10, 1, 0);
+        let other = Message::health_impact(1503, 1500, -43.92932, 10, 1, 0);
+        let pulse = |resource: ActorResource, value| {
+            ResourceChange {
+                actor: 1504,
+                value,
+                index: resource.raw(),
+                set_mode: 0,
+                flags: [1, 0],
+            }
+            .message()
+        };
+        let growth = vec![
+            pulse(ActorResource::Hp, 0.467),
+            pulse(ActorResource::SpendableGold, 1.5),
+            pulse(ActorResource::Experience, 0.18),
+            pulse(ActorResource::Energy, 7.4384995),
+            LevelUpBody {
+                actor: 1504,
+                operand: 1,
+            }
+            .encode_padded(),
+            AttributeChange {
+                actor: 1504,
+                source: u32::MAX,
+                value: 160.,
+                index: 39,
+                layer: 0,
+                set_mode: 1,
+            }
+            .message(),
+        ];
+        let project = |events: &[Event], cast: &Message| {
+            let mut frame = crate::replication::SeatTickFrame {
+                phase3_cast_launch: vec![cast.clone()],
+                phase4_impacts_health: [vec![other.clone()], growth.clone(), vec![other.clone()]]
+                    .concat(),
+                ..Default::default()
+            };
+            stage_growth_before_cast_impacts(events, std::slice::from_mut(&mut frame));
+            assert_eq!(frame.phase3_cast_launch, std::slice::from_ref(cast));
+            frame
+        };
+        let events = [level.clone(), damage.clone()];
+        let frame = project(&events, &hit);
+        assert_eq!(frame.phase2b_pre_cast_progress, growth);
+        assert_eq!(frame.phase4_impacts_health, [other.clone(), other.clone()]);
+        assert!(
+            project(&events, &other)
+                .phase2b_pre_cast_progress
+                .is_empty()
+        );
+        assert!(
+            project(&[damage, level], &hit)
+                .phase2b_pre_cast_progress
+                .is_empty()
+        );
     }
 
     #[test]
