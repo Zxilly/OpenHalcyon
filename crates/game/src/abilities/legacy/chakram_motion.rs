@@ -5,7 +5,7 @@ use halcyon_sim::Position;
 // Limit the profile to their recorded horizontal extent.
 const GROUND: f32 = f32::from_bits(0x3d19_2e1f);
 
-fn observed_extent(position: Position) -> bool {
+pub(super) fn observed_extent(position: Position) -> bool {
     (-58.21..=23.38).contains(&position.x) && (-1.83..=9.47).contains(&position.y)
 }
 

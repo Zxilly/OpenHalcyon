@@ -76,6 +76,54 @@ impl Cast {
         }
     }
 
+    /// 8033dd36 #4723..27. Winter Spire pays at release. Reserve the
+    /// interrupted route until then, otherwise movement sends 03FB on the
+    /// first windup tick. Prepaid and free starts already own their stop.
+    pub(super) fn reserve_stop(&self, room: &mut Room) {
+        let index = self.index;
+        let actor = &room.world.entities[index];
+        let Some(seat) = room.seats.get_mut(index) else {
+            return;
+        };
+        // Native Chakram retains the departure point on the accepted
+        // request (ff8a37e1 #7104). The catalog stores only its aim.
+        let chakram = actor.type_id == Hero::Idris.as_raw()
+            && self.slot == AbilitySlot::B
+            && seat.native_abilities.cast.as_ref().is_some_and(|p| {
+                p.slot == self.slot && p.target == self.target && p.interrupted_walk.is_some()
+            });
+        let anchored = matches!(
+            self.cue(Hero::from_raw(actor.type_id), None),
+            Cue::Play(Motion::StopAndPosition, Sight::Reveal)
+        );
+        if !matches!(self.target, CastTarget::Point(_))
+            || !(anchored || chakram)
+            || room
+                .world
+                .entities
+                .movement_step(index, room.world.tick.saturating_sub(1))
+                .is_none()
+        {
+            return;
+        }
+        if chakram {
+            // Only the teammate batch owns Chakram's stop. The issuer and
+            // opponents still need the ordinary movement projection.
+            if super::chakram_motion::observed_extent(room.world.entities.position(index)) {
+                for (view, viewer) in room.scene_views.iter_mut().zip(&room.world.entities) {
+                    if viewer.id != actor.id && viewer.team == actor.team {
+                        view.movement.remove(actor.id);
+                    }
+                }
+            }
+        } else {
+            seat.native_abilities.release_stop = Some(self.slot);
+            for view in &mut room.scene_views {
+                view.movement.remove(actor.id);
+            }
+        }
+    }
+
     fn cue(&self, hero: Option<Hero>, recipient: Option<Kind>) -> Cue {
         use AbilitySlot::{A, B, C};
         use Cue::Play;
@@ -203,7 +251,15 @@ impl Cast {
                     other => other,
                 };
                 if matches!(motion, Motion::StopOnly | Motion::StopAndPosition) {
-                    hero_wire::field::stop_for_cast(room, index, &mut batch);
+                    let reserved = room
+                        .seats
+                        .get(index)
+                        .is_some_and(|seat| seat.native_abilities.release_stop == Some(slot));
+                    if reserved {
+                        hero_wire::field::stop_walk(room, index, &mut batch);
+                    } else {
+                        hero_wire::field::stop_for_cast(room, index, &mut batch);
+                    }
                     if departure.is_some()
                         && let Some(stop) = batch.last_mut()
                         && stop.is(Opcode::StopActor)

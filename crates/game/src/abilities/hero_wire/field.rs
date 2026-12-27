@@ -326,25 +326,35 @@ pub(in crate::abilities) fn stop_for_cast(
     out: &mut Vec<Message>,
 ) -> Position {
     let world = &room.world;
-    let source = world.entities[index].id;
     let origin = world.entities.position(index);
     if world
         .entities
         .movement_step(index, world.tick.saturating_sub(1))
         .is_some()
     {
-        for view in &mut room.scene_views {
-            if view.knows(source) {
-                view.movement.remove(source);
-                view.mirror
-                    .try_emit_tracked_stop(source, origin, world.tick);
-            }
-        }
-        out.push(crate::replication::slots::point_move::stop(
-            world, source, origin,
-        ));
+        stop_walk(room, index, out);
     }
     origin
+}
+
+pub(in crate::abilities) fn stop_walk(
+    room: &mut crate::Room,
+    index: usize,
+    out: &mut Vec<Message>,
+) {
+    let world = &room.world;
+    let source = world.entities[index].id;
+    let origin = world.entities.position(index);
+    for view in &mut room.scene_views {
+        if view.knows(source) {
+            view.movement.remove(source);
+            view.mirror
+                .try_emit_tracked_stop(source, origin, world.tick);
+        }
+    }
+    out.push(crate::replication::slots::point_move::stop(
+        world, source, origin,
+    ));
 }
 
 pub(in crate::abilities) fn reveal_cast(

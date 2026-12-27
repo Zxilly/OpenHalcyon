@@ -181,6 +181,17 @@ pub(super) fn publish_from(room: &mut Room, event: &Event, origin: Option<halcyo
         };
         // Leave pending input intact until its play is actually due.
         if timing != free.unwrap_or(FreeTiming::Release) {
+            if free.is_none()
+                && matches!(
+                    event,
+                    Event::Combat(CombatEvent::CastStarted {
+                        windup_ticks: 1..,
+                        ..
+                    })
+                )
+            {
+                cast.reserve_stop(room);
+            }
             return;
         }
     }

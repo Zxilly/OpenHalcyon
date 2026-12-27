@@ -46,6 +46,7 @@ pub(crate) struct NativeAbilities {
     pending_spear: Option<halcyon_protocol::PlayPointAbilityBody>,
     chakram_height: f32,
     walked_at: Option<u64>,
+    release_stop: Option<AbilitySlot>,
     cast: Option<PendingCast>,
     pub(crate) catalog_cast: Option<catalog::PendingCatalogCast>,
     pub(crate) tripwires: catalog::TripwireWireTracker,
@@ -538,16 +539,30 @@ fn publish_before_impacts_inner(room: &mut Room, events: &[Event], defer_after_l
         hero_wire::red_mist::open(room, event);
         legacy::lorelai::publish(room, event, events);
         match *event {
+            Event::Combat(CombatEvent::CastReleased { source, slot, .. }) => {
+                if let Some(i) = room.world.entities.gameplay_index(source)
+                    && let Some(seat) = room.seats.get_mut(i)
+                {
+                    seat.native_abilities.release_stop.take_if(|s| *s == slot);
+                }
+            }
             Event::Combat(CombatEvent::CastCancelled { source, slot }) => {
-                if let Some(seat) = room
-                    .world
-                    .entities
-                    .gameplay_index(source)
-                    .and_then(|i| room.seats.get_mut(i))
+                if let Some(i) = room.world.entities.gameplay_index(source)
+                    && let Some(seat) = room.seats.get_mut(i)
                 {
                     seat.native_abilities
                         .catalog_cast
                         .take_if(|p| p.slot == slot);
+                    if seat
+                        .native_abilities
+                        .release_stop
+                        .take_if(|s| *s == slot)
+                        .is_some()
+                    {
+                        let mut batch = vec![];
+                        hero_wire::field::stop_walk(room, i, &mut batch);
+                        publish_visible(room, &[source], &batch);
+                    }
                 }
             }
             Event::Lifecycle(LifecycleEvent::Death { id, .. }) => {
@@ -557,6 +572,7 @@ fn publish_before_impacts_inner(room: &mut Room, events: &[Event], defer_after_l
                     .gameplay_index(id)
                     .and_then(|i| room.seats.get_mut(i))
                 {
+                    seat.native_abilities.release_stop = None;
                     seat.native_abilities.catalog_cast = None;
                 }
             }

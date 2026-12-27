@@ -4,6 +4,186 @@ use super::*;
 
 mod frost;
 
+fn walking_play(
+    hero: EntityTemplate,
+    level: u8,
+    rank: u8,
+    origin: Position,
+    aim: PlayPointAbilityBody,
+    payment: ResourceChange,
+) {
+    aral(hero, |r, rx| {
+        let mut ally = watch_from(r, 2);
+        r.visible[0].insert(1);
+        r.world.entities.set_level(0, level);
+        r.world.entities.set_ability_ranks(
+            0,
+            if hero == EntityTemplate::Reim {
+                [rank, 0, 0]
+            } else {
+                [0, rank, 0]
+            },
+        );
+        r.world.entities.set_position(0, origin);
+        r.world
+            .command(
+                1,
+                Command::MoveTo(Position {
+                    x: origin.x + 10.,
+                    ..origin
+                }),
+            )
+            .unwrap();
+        advance(r, rx, 1);
+        assert_ne!(r.world.entities.position(0), origin);
+        while ally.try_recv().is_ok() {}
+        r.world.entities.set_position(0, origin);
+        r.receive(
+            0,
+            0,
+            RequestPointAbilityBody {
+                coordinates: aim.coordinates,
+                selector: aim.selector,
+            }
+            .encode_padded(),
+        )
+        .unwrap();
+        let issuer = advance(r, rx, 5);
+        let mut sent = vec![];
+        while let Ok(batch) = ally.try_recv() {
+            sent.extend(batch.into_records());
+        }
+        let play = sent
+            .iter()
+            .position(|m| m.is(Opcode::PlayPointAbility))
+            .expect("teammate play");
+        let chain = &sent[play - 2..=play + 2];
+        assert_eq!(ResourceChange::read(&chain[0]), Some(payment));
+        for packets in [&issuer, &sent] {
+            assert_eq!(
+                packets
+                    .iter()
+                    .filter(|m| m.is(Opcode::StopActor)
+                        && halcyon_protocol::StopActorBody::read_exact_or_padded(&m.body)
+                            .unwrap()
+                            .actor
+                            == 1500)
+                    .count(),
+                1,
+                "{hero:?}"
+            );
+        }
+        assert!(chain[1].is(Opcode::StopActor));
+        let stop = halcyon_protocol::StopActorBody::read_exact_or_padded(&chain[1].body).unwrap();
+        assert_eq!(
+            (stop.actor, stop.flag, stop.values),
+            (1500, 0, [origin.x, f32::from_bits(0x3d19_2e1f), origin.y])
+        );
+        assert_eq!(
+            chain[2],
+            Message::ability_point_used(1500, aim.coordinates, aim.selector)
+        );
+        assert_eq!(chain[3], Message::position(1500, origin.x, origin.y));
+        assert!(chain[4].is(Opcode::ApplyBuffCompact));
+        let sight = grant(&chain[4]).unwrap().prefix;
+        assert_eq!(
+            (
+                sight.source,
+                sight.target,
+                sight.definition,
+                sight.duration_bits
+            ),
+            (
+                1500,
+                1500,
+                halcyon_protocol::BuffDefinition::Revealed.as_raw(),
+                0x4066
+            )
+        );
+    });
+}
+
+#[tokio::test]
+async fn walking_winter_spire_pays_before_stopping_on_all_23_releases() {
+    // 8033dd36, JSONL rows beginning at #4723. The TSV indexes server packets
+    // and omits 03FB, so check the captured stop height independently above.
+    let records: BTreeMap<_, _> =
+        fixtures::indexed(include_str!("../../../modes/aral/fixtures/reim_spires.tsv"))
+            .map(|(_, n, m)| (n, m))
+            .collect();
+    for (level, rank, plays) in [
+        (4, 3, &[4567, 5225, 6488, 7416][..]),
+        (5, 3, &[9482, 11232, 14170, 15295]),
+        (6, 3, &[15781, 16359, 18608]),
+        (7, 4, &[22905, 23668, 26520, 27065]),
+        (8, 5, &[31997, 33104, 33509, 33863]),
+        (9, 5, &[37379, 37918, 38320, 38711]),
+    ] {
+        for &n in plays {
+            let aim = PlayPointAbilityBody::read_exact_or_padded(&records[&n].body).unwrap();
+            let pos = PositionBody::read_body(&records[&(n + 1)].body).unwrap();
+            let mut payment = ResourceChange::read(&records[&(n - 2)]).unwrap();
+            payment.actor = 1500;
+            walking_play(
+                EntityTemplate::Reim,
+                level,
+                rank,
+                Position { x: pos.x, y: pos.y },
+                aim,
+                payment,
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn walking_chakram_and_amael_b_keep_their_resource_before_stop() {
+    use halcyon_protocol::ActorResource;
+    // ff8a37e1 #7104 and b98d3255 #8987.
+    for (hero, rank, selector, resource, value, [x, y], coordinates) in [
+        (
+            EntityTemplate::Idris,
+            3,
+            3,
+            ActorResource::SecondaryResource,
+            -30.,
+            [0xbe7c_f8f6, 0x4066_5a7d],
+            [0x40f5_8d83, 0x3a83_3ea0, 0x40b9_9ba4],
+        ),
+        (
+            EntityTemplate::Amael,
+            1,
+            1,
+            ActorResource::Energy,
+            -50.,
+            [0xc123_a031, 0x402d_f151],
+            [0xc0be_2ee0, 0xb4bd_ea34, 0x40e0_8de7],
+        ),
+    ] {
+        walking_play(
+            hero,
+            4,
+            rank,
+            Position {
+                x: f32::from_bits(x),
+                y: f32::from_bits(y),
+            },
+            PlayPointAbilityBody {
+                actor: 1500,
+                coordinates: coordinates.map(f32::from_bits),
+                selector,
+            },
+            ResourceChange {
+                actor: 1500,
+                index: resource.raw(),
+                value,
+                set_mode: 0,
+                flags: [1, 0],
+            },
+        );
+    }
+}
+
 #[tokio::test]
 async fn winter_spire_replays_all_38_heights_and_spawns_only_on_first_hit() {
     let orig: BTreeMap<_, _> =
