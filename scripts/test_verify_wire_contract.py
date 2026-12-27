@@ -2554,6 +2554,51 @@ class SkyeVolleyTests(unittest.TestCase):
 
 
 class SkaarfBurnTests(unittest.TestCase):
+    def test_blitz_goop_ignition_during_basic_requires_pool_and_damage_chain(self):
+        # f57feffc #20421..20602. Retail 2becf48d #5659..61, #5706..08,
+        # #5805..07, Ability__Skaarf__B Damage +3000 and DamageOverTime +3064.
+        rows = [
+            (148.25, 0x416, "000005dc41de53f63be7a8f840bfe5d701"),
+            (148.35, 0x428, "000005dc5099652940d800000100"),
+            (148.60, 0x3f2, "0000017709eaf99f00009c6341de53f63be7a8f840bfe5d7" + "00"*98),
+            (148.60, 0x43e, "00009c63000005dcbc000000238401eb"),
+            (148.60, 0x41e, "000005df000005dcc1a472eb00100100000000000000"),
+            (148.70, 0x415, "000005dc000005df0b"),
+            (148.70, 0x40d, "00000990fed27c480000000000681111140000000000"),
+            (148.70, 0x43e, "00009c63000005dcbc000000238901ec"),
+            (148.70, 0x43e, "00009c63000005dc45000000238a0027"),
+            (148.70, 0x445, "00009c6300002384"),
+            (148.70, 0x41e, "000005df000005dcc357793b000a0100000000000000"),
+            (148.70, 0x43e, "000005df000005dc36660000238b01e8"),
+            (148.90, 0x41e, "000005df000005dcc1ec9931000a0100000000000000"),
+            (148.90, 0x43f, "000005df000005dc44000000239001ed" + "00"*18),
+            (148.90, 0x43e, "000005df000005dc36660000239101e9"),
+            (149.10, 0x41e, "000005df000005dcc24e64a300050000000000000000"),
+        ]
+        for change in ("", "level", "power", "rank", "point", "debit", "pool", "oil", "burn", "fire",
+                       "duration", "cancel", "burst", "slow", "tick", "payment", "refresh", "handle", "mode"):
+            caster = bytearray(hero(255, 1500, 1, 17))
+            struct.pack_into(">f", caster, 158, 195. + (change == "power"))
+            struct.pack_into(">f", caster, 294, 12. - (change == "level"))
+            struct.pack_into(">I", caster, 570, 4 - (change == "rank"))
+            data = frame(140., 0x3f3, caster) + frame(140., 0x3f3, hero(279, 1503, 2, 20))
+            for j, (t, op, body) in enumerate(rows):
+                for mutation, index, old, new in [
+                    ("point", 0, "53f6", "53f7"), ("debit", 1, "6529", "6528"),
+                    ("pool", 2, "0177", "0176"), ("oil", 3, "01eb", "01ec"),
+                    ("burn", 4, "a472", "a471"), ("fire", 7, "05dc", "05dd"),
+                    ("duration", 8, "4500", "4400"), ("cancel", 9, "2384", "2385"),
+                    ("burst", 10, "5779", "5778"), ("slow", 11, "01e8", "01e9"),
+                    ("payment", 12, "ec99", "ec90"), ("refresh", 13, "01ed", "01eb"),
+                    ("handle", 14, "2391", "2390"),
+                ]:
+                    if (change, j) == (mutation, index):
+                        body = body.replace(old, new)
+                data += frame(t + (.05 if change == "tick" and j == 12 else 0), op, bytes.fromhex(body))
+            source = "manifest:standard_bots_solo" if change == "mode" else "manifest:blitz_bots_solo"
+            result = replay_chunks(data, source=source)
+            self.assertEqual(result["checks"]["no_premature_0ms_ranged_bonus"]["pass"], not change, change)
+
     def test_fold_burn_needs_successive_live_goop_contacts(self):
         # Retail 2becf48d #4565..66, #4621..22, #4670. Fold sends
         # each same-target pair in slow, burn order.
@@ -3536,6 +3581,42 @@ class BlitzBoostTests(unittest.TestCase):
 
 
 class TurretBarrierTests(unittest.TestCase):
+    def test_blitz_return_fire_requires_both_targets_and_the_absorbed_opener(self):
+        # f57feffc 59.65..64.35. Turret 300 weapon from units_full,
+        # retail ff8a37e1 #83706/84116/86328 for 1, 1.625, 2.25.
+        for change in ("", "mode", "tower", "armor", "loss", "target", "duplicate", "windup",
+                       "first", "return", "peak", "last", "missing"):
+            tower = bytearray(120)
+            struct.pack_into(">III", tower, 0, 371 if change == "tower" else 300, 0, 2102)
+            tower[116] = 32
+            data = frame(55., 0x3f2, tower)
+            for actor, slot, armor in ((1506, 17, 128.19), (1502, 19, 75. + (change == "armor"))):
+                victim = bytearray(hero(397 if actor == 1506 else 279, actor, 1, slot))
+                struct.pack_into(">f", victim, 294, 10.)
+                struct.pack_into(">f", victim, 190, armor)
+                data += frame(55., 0x3f3, victim)
+            events = [(59.90, *self.shield(430., 1502)),
+                      (59.95, *self.shield(258.57141 + .01 * (change == "loss"), 1502)),
+                      (60.50, *self.shield(0., 1502))]
+            for j, slot in enumerate((19, 17, 19, 17, 17)):
+                if j != 2 or change != "windup":
+                    events.append((59.35 + j, 0x415, struct.pack(">IIB", 2102, 1502 if slot == 19 else 1506, 0)))
+                events.append((59.65 + j, *self.shot(2263 if change == "duplicate" else 2263+j,
+                                                    17 if j == 2 and change == "target" else slot)))
+            for key, t, actor, damage in [
+                ("first", 61.35, 1506, 213.637756), ("return", 62.35, 1502, 385.714294),
+                ("peak", 63.15, 1506, 295.806122), ("last", 64.35, 1506, 295.806122),
+            ]:
+                if change != "missing" or key != "return":
+                    events.append((t, *self.hit(damage + .01 * (key == change), actor)))
+            data += b"".join(frame(*row) for row in sorted(events, key=lambda r: r[0]))
+            source = "manifest:standard_bots_solo" if change == "mode" else "manifest:blitz_bots_solo"
+            result = replay_chunks(data, source=source)
+            self.assertEqual(result["checks"]["turret_damage_ramps_on_heroes"]["pass"], not change, change)
+            if not change:
+                entry, = result["metrics"]["combat"]["turret_fresh_bursts"]
+                self.assertEqual(entry["ratio"], 2.25)
+
     def test_fold_base_switch_to_armored_grumpjaw_needs_four_measured_contacts(self):
         # HF_BaseTurret weapon 300. Lorelai absorbs the first shot and
         # Grumpjaw takes the other three through Living Armor and Jacket.

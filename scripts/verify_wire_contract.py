@@ -389,6 +389,7 @@ GRUMPJAW_TEMPLATE = 396
 METAL_JACKET = 471
 FOLD_BASE_TURRET, FOLD_BASE_WEAPON = 369, 300.
 FOLD_OUTER_TURRET, FOLD_OUTER_WEAPON = 371, 200.
+BLITZ_TURRET, BLITZ_TURRET_WEAPON = 300, 300.
 LIVING_ARMOR_FULL = .70
 JACKET_REDUCTION = .15
 SLOW_OPERAND_OFFSET = BUFF_PREFIX.size + 2  # extended application's stack count
@@ -702,6 +703,95 @@ class SkaarfBurns:
     SECONDS = 4.0
     POOL_MAX_SECONDS = 5.0
     GOOP_SLOW, GOOP_IGNITED, FAN_THE_FLAMES, POOL_LIFETIME = 489, 492, 493, 39
+    OIL, OIL_SLOW, BASIC = 491, 488, 104
+    GOOP_COOLDOWN_KEY = 0x50996529
+    GOOP_RANK_FOUR_DEBIT = 0x40D80000  # 6.75 s
+
+    @classmethod
+    def blitz_ignition(cls, rows, i, actor, target, damage, followup):
+        """Separate the first Goop explosion from an overlapping ranged attack."""
+        # Retail 2becf48d #5659..61, #5706..08, #5805..07 establish the
+        # oil -> ignition -> burning contact vocabulary. Require the witnessed
+        # pre-existing burn, the exact pool transition and both damage amounts.
+        ci, t, _, basic = rows[i]
+        tick = simulation_tick(t)
+        caster = recent_declaration(rows, i, actor)
+        if (not caster or tick is None or not zero_padded(basic, 17) or not aral_actor(basic)
+                or struct.unpack_from(">H", basic, 12)[0] != cls.BASIC
+                or struct.unpack_from(">I", caster, HERO_RANKS_OFFSET + 4)[0] != 4):
+            return False
+        power = struct.unpack_from(">f", caster, HERO_CRYSTAL_OFFSET)[0]
+        level = struct.unpack_from(">f", caster, HERO_LEVEL_OFFSET)[0]
+        if not (0 < power < math.inf and 1 <= level <= 12 and level.is_integer()):
+            return False
+        left = i
+        while left and rows[left-1][0] == ci and rows[left-1][1] > t - .5:
+            left -= 1
+        casts, pools, hits, slows, debits = [], [], [], [], []
+        for j in range(left, len(rows)):
+            chunk, when, op, b = rows[j]
+            if chunk != ci or when > followup:
+                break
+            step = simulation_tick(when)
+            if op == OP_PLAY_PT_ABILITY and aral_actor(b) == actor:
+                if step != tick - 9 or not zero_padded(b, 17) or b[16] != 1:
+                    return False
+                casts.append(b[4:16])
+            elif op == OP_MOD_COOLDOWN and aral_actor(b) == actor and zero_padded(b, NOTE_COOLDOWN.size):
+                # Ability__Skaarf__B, first debit two steps after the cast.
+                if NOTE_COOLDOWN.unpack_from(b) == (actor, cls.GOOP_COOLDOWN_KEY, cls.GOOP_RANK_FOUR_DEBIT, 1):
+                    debits.append(step)
+            elif op == OP_ENTITY_SPAWN and aral_actor(b) == cls.POOL_TEMPLATE and step == tick - 2:
+                pools.append((j, aral_actor(b[8:]), b[12:24]))
+            elif op == OP_HEALTH_IMPACT and b[:8] == struct.pack(">II", target, actor):
+                if not zero_padded(b, ARAL_IMPACT.size):
+                    return False
+                hits.append((j, step, *ARAL_IMPACT.unpack_from(b)[2:]))
+                if when == followup and hits[-1][3] == BASIC_ATTACK_IMPACT_WORD:
+                    break
+            elif op == OP_APPLY_BUFF_COMPACT and (g := aral_grant(b)):
+                if g[:3] == (target, actor, 0x3666) and g[4] in (cls.OIL_SLOW, cls.GOOP_SLOW):
+                    slows.append((j, step, g[3], g[4]))
+        if len(pools) != 1 or len(hits) != 4 or len(slows) != 2:
+            return False
+        spawn, pool, point = pools[0]
+        burn, blast, pulse, weapon = hits
+        if (not pool or casts != [point] or debits != [tick - 7] or not spawn < burn[0] < i < blast[0] - 3
+                or burn[1] != tick - 2 or rows[burn[0]][3][12:16] != cls.BURN
+                or blast[1:] != (tick, damage, CRYSTAL_IMPACT_WORD, 1, 0)
+                or pulse[1] != tick + 4 or pulse[3:] != (CRYSTAL_IMPACT_WORD, 1, 0)
+                or weapon[1] != simulation_tick(followup) or not weapon[2] < 0
+                or weapon[3:] != (BASIC_ATTACK_IMPACT_WORD, 0, 0)
+                or not blast[0] < slows[0][0] < pulse[0] < slows[1][0] < weapon[0]
+                or [(s, d) for _, s, _, d in slows] != [(tick, cls.OIL_SLOW), (tick + 4, cls.GOOP_SLOW)]):
+            return False
+        handles = {definition: handle for _, _, handle, definition in slows}
+        for index, step, op, bits, definition, owner in (
+            (spawn + 1, tick - 2, OP_APPLY_BUFF_COMPACT, INFINITE_DURATION_BITS, cls.OIL, pool),
+            (blast[0] - 3, tick, OP_APPLY_BUFF_COMPACT, INFINITE_DURATION_BITS, cls.GOOP_IGNITED, pool),
+            (blast[0] - 2, tick, OP_APPLY_BUFF_COMPACT, 0x4500, cls.POOL_LIFETIME, pool),
+            (pulse[0] + 1, tick + 4, OP_APPLY_BUFF_EXTENDED, 0x4400, cls.FAN_THE_FLAMES, target),
+        ):
+            chunk, when, opcode, body = rows[index]
+            if op == OP_APPLY_BUFF_EXTENDED:
+                if not zero_padded(body, 34) or any(body[ARAL_GRANT.size:]):
+                    return False
+                body = body[:ARAL_GRANT.size]
+            grant = aral_grant(body)
+            if ((chunk, simulation_tick(when), opcode) != (ci, step, op) or not grant
+                    or grant[:3] != (owner, actor, bits) or grant[4] != definition):
+                return False
+            handles[definition] = grant[3]
+        cancel = rows[blast[0] - 1]
+        if (len(set(handles.values()) - {0}) != len(handles) or cancel[:3] != (ci, t, OP_CANCEL_BUFF)
+                or not zero_padded(cancel[3], 8)
+                or cancel[3][:8] != struct.pack(">II", pool, handles[cls.OIL])):
+            return False
+        # Ability__Skaarf__B +3000 and +3064. Use the preceding half-second
+        # Fan the Flames payment on this victim to measure crystal mitigation.
+        factor = -burn[2] / ((12 + 2 * (level - 1) + .15 * power) * .5)
+        return (0 < factor <= 1 and math.isclose(-damage, (195 + .7 * power) * factor, abs_tol=.001)
+                and math.isclose(-pulse[2], (130 + .5 * power) * .2 * factor, abs_tol=.001))
 
     def __init__(self, heroes):
         self.heroes = heroes
@@ -1097,6 +1187,31 @@ class TurretEvidence:
         if self.ramp_peak(tower, hero, burst, chain, hits, barriers, raw, 0.) is None:
             return None
         return first / 2.25
+
+    def blitz_return_fire(self, tower, hero, burst, shots, hits, resets, barriers):
+        """Prove an absorbed shot and a return to each of two hero targets."""
+        # units_full Turret (300), retail ff8a37e1 #83706/84116/86328.
+        # A -> B -> A -> B -> B. The second shot on A is already capped.
+        first, end = burst[0][0], burst[2][0]
+        before = [s for s in shots if s[0] < first]
+        if len(before) < 2:
+            return None
+        chain = before[-2:] + [s for s in shots if first <= s[0] < end]
+        start, _, other = chain[0]
+        contacts = [(t, a) for t, a, _ in hits if start <= t <= end]
+        if (other == hero or [a for _, _, a in chain] != [other, hero, other, hero, hero]
+                or len({pid for _, pid, _ in chain if pid}) != 5
+                or any(not 0 < b[0] - a[0] <= 5. for a, b in zip(chain, chain[1:]))
+                or any(start <= t <= end for t in resets)
+                or [a for _, a in contacts] != [hero, other, hero, hero]
+                or not chain[2][0] < contacts[1][0] < chain[3][0]
+                or any(self.reduction(hero, t) for t, _ in burst[:3])
+                or self.ramp_peak(tower, hero, burst[:3], chain, hits, barriers,
+                                  BLITZ_TURRET_WEAPON, 0.) is None):
+            return None
+        # Compare both hits on B at B's opening armor. Keep the burst
+        # in the regular >=1.4x check.
+        return BLITZ_TURRET_WEAPON * 100 / (100 + self.armor_at(hero, first))
 
     def plated_opener(self, tower, hero, burst, shots, hits, resets, deaths):
         """Prove a Fold outer turret's absorbed first shot before two plated hits."""
@@ -8678,6 +8793,12 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             if absorbed and not absorbed.already_capped:
                 first_d = absorbed.equivalent_opener or absorbed.damage
             armored_opener = None
+            if (absorbed is None and standard_blitz and entity_tpl.get(turret_a) == BLITZ_TURRET):
+                armored_opener = turret_evidence.blitz_return_fire(
+                    turret_a, hero_a, b, shots, all_t_hits, resets, hero_barriers
+                )
+                if armored_opener is not None:
+                    first_d = armored_opener
             if (absorbed is None and source_kind == "manifest:standard_bots_solo"
                     and entity_tpl.get(turret_a) == FOLD_BASE_TURRET
                     and entity_tpl.get(hero_a) == GRUMPJAW_TEMPLATE):
@@ -8830,6 +8951,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         if (not has_intervening_fire and not piercing.confirms(sh, tg, tp, *bonuses[0])
                 and not (len(bonuses) == 1 and landings.confirms(sh, tg, tp, cur_opd, bonuses[0][1]))):
             if len(bonuses) == 1 and bonuses[0][1] == 1:
+                if (standard_blitz and entity_tpl[sh] == SkaarfBurns.TEMPLATE and tg in hero_set
+                        and SkaarfBurns.blitz_ignition(records, fire_index, sh, tg, bonuses[0][0], tf_first)):
+                    continue
                 if (single_bolt and fold and entity_tpl.get(tg) == MIHO_TEMPLATE
                         and fold_second_bolt(records, fire_index, sh, tg, bonuses[0][0], tf_first)):
                     continue
