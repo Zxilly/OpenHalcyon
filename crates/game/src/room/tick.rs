@@ -149,6 +149,30 @@ fn follows_buff_application(previous: &[crate::Message], update: &crate::Message
     })
 }
 
+/// A lethal contact can still increment or refresh an existing mark. Combat
+/// has already queued the death by the time the ability projection arrives.
+/// The client retires the mark at ActorDeath, so insert its final changes
+/// in delivery order immediately before that victim dies.
+fn place_buff_update(impacts: &mut Vec<crate::Message>, update: &crate::Message) {
+    use halcyon_protocol::{DeathBody, Opcode};
+
+    let target = update
+        .buff_stack()
+        .map(|b| b.target)
+        .or_else(|| update.buff_mutation().map(|b| b.target));
+    if let Some(target) = target
+        && let Some(at) = impacts.iter().rposition(|m| {
+            m.is(Opcode::ActorDeath)
+                && DeathBody::read_body(&m.body).is_ok_and(|d| d.victim == target)
+        })
+        && !follows_buff_application(&impacts[at + 1..], update)
+    {
+        impacts.insert(at, update.clone());
+    } else {
+        impacts.push(update.clone());
+    }
+}
+
 #[derive(Clone, serde::Serialize)]
 pub struct ProjectileFrame {
     pub tick: u64,
@@ -492,7 +516,7 @@ impl Room {
         stage_pre_cast_flask_energy(&events, &mut seat_frames);
         if self.world.is_5v5_enabled() {
             stage_pre_cast_flask_barrier(&events, &mut seat_frames);
-            stage_pre_level_cast_energy(&events, &mut seat_frames);
+            stage_pre_level_cast_costs(&events, &mut seat_frames);
             stage_pre_level_damage(&events, &mut seat_frames);
         }
         defer_post_level_energy_sets(&self.world, &mut seat_frames);
@@ -1205,10 +1229,11 @@ impl Room {
                         {
                             frame.phase5_cleanup_clock.push(m.clone());
                         }
+                        Some(Opcode::ModifyBuffDuration | Opcode::ModifyBuffStack) => {
+                            place_buff_update(&mut frame.phase4_impacts_health, m);
+                        }
                         Some(
                             Opcode::DetonateProjectile
-                            | Opcode::ModifyBuffDuration
-                            | Opcode::ModifyBuffStack
                             | Opcode::HealthImpact
                             | Opcode::ModifyActorResource,
                         ) => frame.phase4_impacts_health.push(m.clone()),
@@ -2145,22 +2170,28 @@ fn stage_pre_cast_flask_energy(
 /// A virtual player can pay on admission before the economy step, then
 /// release after a level-up. In that case both regen and the proportional
 /// level gain must see the already debited pool.
-fn stage_pre_level_cast_energy(events: &[Event], frames: &mut [crate::replication::SeatTickFrame]) {
+fn stage_pre_level_cast_costs(events: &[Event], frames: &mut [crate::replication::SeatTickFrame]) {
     use halcyon_protocol::{ActorResource, LevelUpBody, ResourceChange};
-    use halcyon_sim::{CombatEvent, ProgressionEvent};
+    use halcyon_sim::{CombatEvent, HeroAbilityEvent, ProgressionEvent};
 
     for (index, event) in events.iter().enumerate() {
         let Event::Progression(ProgressionEvent::Level { id, .. }) = *event else {
             continue;
         };
-        if !events[..index].iter().any(|event| {
-            matches!(event,
-                Event::Combat(CombatEvent::CastStarted { source, energy_spent: Some(cost), .. })
-                if *source == id && *cost > 0.
-            )
-        }) {
+        let Some(resource) = events[..index].iter().find_map(|event| match *event {
+            Event::Combat(CombatEvent::CastStarted {
+                source,
+                energy_spent: Some(cost),
+                ..
+            }) if source == id && cost > 0. => Some(ActorResource::Energy),
+            Event::HeroAbility(HeroAbilityEvent::AlphaCoreChargeStarted {
+                source,
+                health_cost,
+            }) if source == id && health_cost > 0. => Some(ActorResource::Hp),
+            _ => None,
+        }) else {
             continue;
-        }
+        };
         let actor = u32::from(crate::replication::messages::wire_id(id));
         for frame in &mut *frames {
             let progress = &mut frame.phase2b_pre_cast_progress;
@@ -2170,10 +2201,7 @@ fn stage_pre_level_cast_energy(events: &[Event], frames: &mut [crate::replicatio
                         .is_ok_and(|level| level.actor == actor)
             }) && let Some(at) = frame.phase3_cast_launch.iter().position(|m| {
                 ResourceChange::read(m).is_some_and(|c| {
-                    c.actor == actor
-                        && c.resource() == ActorResource::Energy
-                        && c.set_mode == 0
-                        && c.value < 0.
+                    c.actor == actor && c.resource() == resource && c.set_mode == 0 && c.value < 0.
                 })
             }) {
                 progress.insert(0, frame.phase3_cast_launch.remove(at));
@@ -3700,6 +3728,93 @@ mod surrender_tail_tests {
     }
 
     #[test]
+    fn lethal_mark_updates_precede_only_their_victims_death_and_keep_grant_order() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use halcyon_protocol::{BuffChange, BuffDefinition, BuffMutation, BuffStack};
+
+        let hit = Message::health_impact(1500, 1503, -80., 5, 0, 0);
+        let death = Message::actor_death(1500, 1503);
+        let other = Message::actor_death(1502, 1503);
+        let stack = BuffStack {
+            target: 1500,
+            instance: 7995,
+            count: 5,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap();
+        let refresh = BuffMutation {
+            target: 1500,
+            instance: 7995,
+            change: BuffChange::Duration(4.),
+            padding: &[],
+        }
+        .to_message()
+        .unwrap();
+        let mut impacts = vec![hit.clone(), death.clone(), other.clone()];
+        place_buff_update(&mut impacts, &stack);
+        place_buff_update(&mut impacts, &refresh);
+        assert_eq!(
+            impacts,
+            [hit, stack.clone(), refresh, death.clone(), other.clone()]
+        );
+
+        let grant =
+            apply_buff(1500, 1503, 7995, BuffDefinition::BlackfeatherHeartThrob, 4.).unwrap();
+        for before in [vec![other], vec![death, grant]] {
+            let mut impacts = before.clone();
+            place_buff_update(&mut impacts, &stack);
+            assert_eq!(impacts.pop(), Some(stack.clone()));
+            assert_eq!(impacts, before);
+        }
+    }
+
+    #[test]
+    fn rise_core_charge_debits_the_old_hp_pool_only_when_started_before_growth() {
+        use halcyon_protocol::{ActorResource, LevelUpBody, ResourceChange};
+        use halcyon_sim::{HeroAbilityEvent, ProgressionEvent};
+
+        let start = Event::HeroAbility(HeroAbilityEvent::AlphaCoreChargeStarted {
+            source: 4,
+            health_cost: 23.389843,
+        });
+        let growth = Event::Progression(ProgressionEvent::Level { id: 4, level: 5 });
+        let level = LevelUpBody {
+            actor: 1503,
+            operand: 1,
+        }
+        .encode_padded();
+        let change = |actor, value| {
+            ResourceChange {
+                actor,
+                value,
+                index: ActorResource::Hp.raw(),
+                set_mode: 0,
+                flags: [1, 0],
+            }
+            .message()
+        };
+        let cost = change(1503, -23.389843);
+        let other = change(1504, -23.389843);
+        let regen = change(1503, 5.19);
+        let project = |events: &[Event]| {
+            let mut frames = [crate::replication::SeatTickFrame {
+                phase2b_pre_cast_progress: vec![regen.clone(), level.clone()],
+                phase3_cast_launch: vec![other.clone(), cost.clone()],
+                ..Default::default()
+            }];
+            stage_pre_level_cast_costs(events, &mut frames);
+            let [frame] = frames;
+            frame.into_combined()
+        };
+        assert_eq!(
+            project(&[start.clone(), growth.clone()]),
+            [cost.clone(), regen.clone(), level.clone(), other.clone()]
+        );
+        assert_eq!(project(&[growth, start]), [regen, level, other, cost]);
+    }
+
+    #[test]
     fn rise_only_stages_received_damage_before_the_pre_cast_level() {
         use halcyon_protocol::LevelUpBody;
         use halcyon_sim::ProgressionEvent;
@@ -3769,7 +3884,7 @@ mod surrender_tail_tests {
                 phase3_cast_launch: vec![energy(-20.)],
                 ..Default::default()
             }];
-            stage_pre_level_cast_energy(events, &mut frames);
+            stage_pre_level_cast_costs(events, &mut frames);
             let [mut frame] = frames;
             frame
                 .phase2b_pre_cast_progress
