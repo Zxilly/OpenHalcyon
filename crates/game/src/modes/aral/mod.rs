@@ -24,9 +24,9 @@ pub(crate) use halcyon_data::LEGACY_ARAL_SEATS as SEATS;
 pub(crate) const DRAFT_SECONDS: f32 = 20.;
 const MODE: &str = halcyon_protocol::ce::NativeMode::Aral.asset();
 
-/// A hero's last bolt can land after their death takes the structure out
-/// of sight. Finish the witnessed launch before projectile retirement,
-/// keeping the same source and amount as the match damage ledger.
+/// A hero's last bolt or lingering ability can hit a structure after
+/// their death takes it out of sight. Preserve those hits in the same
+/// seats that witnessed the launch or own the lingering effect.
 pub(crate) fn finish_structure_shots(
     room: &Room,
     events: &[halcyon_sim::Event],
@@ -40,7 +40,7 @@ pub(crate) fn finish_structure_shots(
         let Event::Combat(CombatEvent::Damage {
             source,
             target,
-            projectile: Some(shot @ ProjectileId::Hero(_)),
+            projectile,
             presentation: Some(hit),
             ..
         }) = *event
@@ -50,9 +50,9 @@ pub(crate) fn finish_structure_shots(
         let Some(shooter) = room.world.entities.gameplay_index(source) else {
             continue;
         };
-        if hit.basic_projectile_release_tick.is_none()
-            || !messages::is_structure(&room.world, target)
+        if !messages::is_structure(&room.world, target)
             || room.world.entities.hp(shooter) > 0.
+            || hit.source_kind != Some(halcyon_sim::Kind::Hero)
         {
             continue;
         }
@@ -60,9 +60,23 @@ pub(crate) fn finish_structure_shots(
             let Some(peer) = room.seats[seat].gameplay_peer() else {
                 continue;
             };
-            let sight = &room.visible[usize::from(room.world.entities[seat].team)];
+            let team = room.world.entities[seat].team;
+            let witnessed = match projectile {
+                Some(shot @ ProjectileId::Hero(_))
+                    if hit.basic_projectile_release_tick.is_some() =>
+                {
+                    view.saw_projectile(shot, peer.generation)
+                }
+                // Goop and Fan the Flames keep ticking after Skaarf dies.
+                // Never reveal an enemy caster through a hidden structure.
+                None if hit.origin == halcyon_sim::DamageOrigin::Ability => {
+                    room.world.entities[shooter].team == team
+                }
+                _ => false,
+            };
+            let sight = &room.visible[usize::from(team)];
             if view.knows(target)
-                && view.saw_projectile(shot, peer.generation)
+                && witnessed
                 && !sight.contains(&source)
                 && !sight.contains(&target)
             {
@@ -88,6 +102,59 @@ pub(crate) fn finish_structure_shots(
             }
         }
     }
+}
+
+#[tokio::test]
+async fn lingering_structure_damage_follows_the_dead_casters_team_once() {
+    use halcyon_sim::{CombatEvent, DamageOrigin, DamagePresentation, DamageSchool, Kind};
+    crate::abilities::aral_input_tests::aral(halcyon_data::EntityTemplate::Skaarf, |room, _| {
+        let tower = room
+            .world
+            .entities
+            .iter_views()
+            .find(|actor| actor.kind == Kind::Tower && actor.team == 1)
+            .unwrap();
+        let target = tower.id;
+        let declaration = spawn::structure(&room.world, tower).unwrap();
+        room.scene_views[0].declarations(&[declaration]);
+        room.visible[0].clear();
+        room.world.entities.set_hp(0, 0.);
+        let enemy = room
+            .world
+            .entities
+            .iter()
+            .take(SEATS)
+            .position(|hero| hero.team == 1)
+            .unwrap();
+        room.world.entities.set_hp(enemy, 0.);
+        for (source, expected) in [(1, 1), (room.world.entities[enemy].id, 0)] {
+            let event = CombatEvent::Damage {
+                source,
+                target,
+                amount: 22.,
+                hp: 900.,
+                projectile: None,
+                effect: halcyon_sim::ImpactEffect::Standard,
+                presentation: Some(DamagePresentation {
+                    origin: DamageOrigin::Ability,
+                    school: DamageSchool::Crystal,
+                    source_kind: Some(Kind::Hero),
+                    basic_projectile_release_tick: None,
+                    critical: false,
+                    unclamped_hp_damage: 22.,
+                    absorbed: 0.,
+                    shield_before: Default::default(),
+                    shield_after: Default::default(),
+                }),
+            }
+            .into();
+            let mut frames = [crate::replication::SeatTickFrame::default()];
+            for _ in 0..2 {
+                finish_structure_shots(room, std::slice::from_ref(&event), &mut frames);
+                assert_eq!(frames[0].phase4_impacts_health.len(), expected);
+            }
+        }
+    });
 }
 
 #[tokio::test]
@@ -650,7 +717,7 @@ pub(crate) fn resume_visible_dashes(
     room: &mut Room,
     frames: &mut [crate::replication::SeatTickFrame],
 ) {
-    use halcyon_protocol::PositionBody;
+    use halcyon_protocol::{BuffDefinition, Fields, Opcode, PositionBody};
     use halcyon_sim::Position;
     let tick = room.world.tick;
     for (index, hero) in room.world.entities.iter().take(SEATS).enumerate() {
@@ -670,6 +737,34 @@ pub(crate) fn resume_visible_dashes(
             y: motion.destination[2],
         };
         for (view, frame) in room.scene_views.iter_mut().zip(&mut *frames) {
+            // A stun must correct the victim at the current point of the
+            // leap. Continue the horizontal leg after the controller sweep
+            // so the next correction does not snap straight to the landing.
+            let impacts = &mut frame.phase4_impacts_health;
+            if kind == halcyon_sim::ForcedMoveKind::Bounce
+                && view.mirror.get(hero.id).is_some_and(|sent| {
+                    sent.visible && sent.sight_entry_motion(tick) == Some((point, motion, kind))
+                })
+                && !impacts.iter().any(|m| m.forced_move().is_some_and(|f| f.actor == motion.actor))
+                && let Some(at) = impacts.windows(3).position(|group| {
+                    group[0].is(Opcode::ApplyBuffCompact)
+                        && matches!(group[0].fields(), Ok(Fields::BuffApplication(b))
+                            if b.prefix.target == motion.actor && b.prefix.definition == BuffDefinition::Stunned.as_raw())
+                        && group[1].is(Opcode::MoveToCorrection)
+                        && PositionBody::read_body(&group[1].body).is_ok_and(|p|
+                            p.actor == motion.actor && (p.x, p.y) == (point.x, point.y))
+                        && group[2].is(Opcode::CancelAbility)
+                })
+            {
+                let end = at + 2 + impacts[at + 2..].iter()
+                    .take_while(|m| m.is(Opcode::CancelAbility)).count();
+                view.mirror.mark_forced_move(
+                    hero.id, kind, point, dest, motion.speed,
+                    (point.x - dest.x).hypot(point.y - dest.y) / motion.speed, tick,
+                );
+                impacts.insert(end, motion.encode_padded());
+                continue;
+            }
             if view.mirror.in_forced_move(hero.id, tick)
                 || !view.mirror.get(hero.id).is_some_and(|a| a.visible)
             {
@@ -745,12 +840,35 @@ async fn sight_entry_continues_jump_jets_without_replaying_the_bounce_or_a_knock
             owner.observe_flush(&[slide.encode_padded()], 10);
             room.world.tick = 12;
             let mut frames = [SeatTickFrame::default(), SeatTickFrame::default()];
+            let stun = crate::abilities::hero_wire::packets::apply_buff(
+                1500,
+                1502,
+                9040,
+                halcyon_protocol::BuffDefinition::Stunned,
+                1.,
+            )
+            .unwrap();
+            let cancel = halcyon_protocol::CancelAbilityBody {
+                actor: 1500,
+                reference: 0,
+                cancel_shared: 0,
+                is_item: 0,
+            }
+            .encode_padded();
+            let point = owner.get(1).unwrap().slide_position(12).unwrap();
+            let group = vec![stun, Message::position(1500, point.x, point.y), cancel];
+            frames[0].phase4_impacts_health.clone_from(&group);
             frames[1]
                 .phase1_declare_aoi
                 .push(Message::position(1500, 1.3, 0.));
             resume_visible_dashes(room, &mut frames);
             resume_visible_dashes(room, &mut frames);
             assert!(frames[0].phase2_movement.is_empty());
+            let mut expected = group;
+            if kind == ForcedMoveKind::Bounce {
+                expected.push(slide.encode_padded());
+            }
+            assert_eq!(frames[0].phase4_impacts_health, expected);
             if kind == ForcedMoveKind::Bounce {
                 assert_eq!(frames[1].phase2_movement, [slide.encode_padded()]);
                 let mirror = &mut room.scene_views[1].mirror;
