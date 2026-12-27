@@ -1,0 +1,73 @@
+{
+  "id": "aral_2bec_varya_strike_tank_16326",
+  "wire_instances": true,
+  "source_capture": "20260404_195459_2becf48d/packets.bin",
+  "source_lines": [
+    16326,
+    16328
+  ],
+  "mode": "aral",
+  "subject_hero": "Varya",
+  "viewer": "enemy",
+  "level": 5,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -3.1931769847869873,
+      8.055537223815918
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      -2.1931769847869873,
+      8.055537223815918
+    ],
+    "target_hp": null,
+    "world_template": 289,
+    "alternate_swing": false
+  },
+  "action": {
+    "kind": "attack_from_rest"
+  },
+  "step_ticks": 5,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 13
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          3226230019,
+          1090577275
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 5545
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "definition": 66
+    }
+  ]
+}

@@ -1,0 +1,73 @@
+{
+  "id": "aral_8454_ringo_strike_lead_21048",
+  "wire_instances": true,
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    21048,
+    21050
+  ],
+  "mode": "aral",
+  "subject_hero": "Ringo",
+  "viewer": "teammate",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      7.985097885131836,
+      4.060111045837402
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      8.985097885131836,
+      4.060111045837402
+    ],
+    "target_hp": null,
+    "world_template": 288,
+    "alternate_swing": false
+  },
+  "action": {
+    "kind": "attack_from_rest"
+  },
+  "step_ticks": 5,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 8
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1090487788,
+          1082256494
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 5923
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "definition": 66
+    }
+  ]
+}

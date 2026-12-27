@@ -1,0 +1,82 @@
+{
+  "id": "aral_ff8a_varya_strike_idris_87425",
+  "wire_instances": true,
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    87425,
+    87428
+  ],
+  "mode": "aral",
+  "subject_hero": "Varya",
+  "viewer": "enemy",
+  "level": 11,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      21.519315719604492,
+      -3.3024179935455322
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Idris",
+    "target_position": [
+      22.519315719604492,
+      -3.3024179935455322
+    ],
+    "target_hp": null,
+    "alternate_swing": true,
+    "stationary_ticks": 1,
+    "target2_position": [
+      21.519315719604492,
+      -3.3024179935455322
+    ]
+  },
+  "action": {
+    "kind": "attack_from_rest"
+  },
+  "step_ticks": 5,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 14
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1101801359,
+          3226688209
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 14749
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 66
+      },
+      "duration_bits": 16486,
+      "capture_instance": 14750
+    }
+  ],
+  "forbidden_opcodes": []
+}

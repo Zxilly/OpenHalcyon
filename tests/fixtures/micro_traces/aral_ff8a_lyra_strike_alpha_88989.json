@@ -1,0 +1,76 @@
+{
+  "id": "aral_ff8a_lyra_strike_alpha_88989",
+  "wire_instances": true,
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    88989,
+    88992
+  ],
+  "mode": "aral",
+  "subject_hero": "Lyra",
+  "viewer": "enemy",
+  "level": 11,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      18.162031173706055,
+      -0.7687813639640808
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Alpha",
+    "target_position": [
+      19.162031173706055,
+      -0.7687813639640808
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "attack_from_rest"
+  },
+  "step_ticks": 5,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 8
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1100041175,
+          3208957659
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 15086
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 66
+      },
+      "duration_bits": 16486,
+      "capture_instance": 15087
+    }
+  ],
+  "forbidden_opcodes": []
+}

@@ -502,8 +502,52 @@ class ExtractMicroTracesTests(unittest.TestCase):
             [{"opcode": self.names[traces.CANCEL_BUFF], "definition": 174}],
         )
 
+    def test_rise_camps_and_outer_turrets_bind_distinct_self_sight(self):
+        def sight(definition, handle, source=ACTOR):
+            return packet(traces.APPLY_BUFF_COMPACT, ACTOR, struct.pack(">IHIH", source, 0x4066, handle, definition))
+
+        play = packet(traces.PLAY_TARGET_ABILITY, ACTOR, struct.pack(">IB", OTHER, 10))
+        local = sight(traces.REVEALED, 10117)
+        team = sight(traces.GLOBALLY_VISIBLE, 10118)
+
+        def extract(template, *grants):
+            spawn = packet(traces.ENTITY_SPAWN, template, struct.pack(">II", 0, OTHER))
+            self.write({"payload": p.hex()} for p in (spawn, play, *grants))
+            spec = traces.world_attack("sight", traces.RISE, 1, ACTOR, "Tony", 1, "subject", OTHER, template)
+            return traces.build(self.capture, spec, self.names)
+
+        for template in (326, 327):
+            fixture = extract(template, local)
+            self.assertEqual(fixture["source_lines"], [1, 2])
+            self.assertEqual(fixture["expected_sequence"][1]["capture_instance"], 10117)
+            self.assertEqual(fixture["forbidden_opcodes"],
+                             [{"opcode": self.names[traces.APPLY_BUFF_COMPACT], "definition": traces.GLOBALLY_VISIBLE}])
+        fixture = extract(340, local, team)
+        self.assertEqual(fixture["source_lines"], [1, 3])
+        self.assertEqual([(e["matcher"]["definition"], e["capture_instance"], e["duration_bits"])
+                          for e in fixture["expected_sequence"][1:]], [(61, 10117, 0x4066), (66, 10118, 0x4066)])
+        for invalid in [(team, local), (local, sight(66, 10118, OTHER)), (local, sight(66, 10117)),
+                        (sight(61, 0), team), (local,)]:
+            with self.subTest(invalid=invalid), self.assertRaises(traces.CaptureError):
+                extract(340, *invalid)
+
+    def test_turret_contact_rejects_another_attackers_impact(self):
+        spawn = packet(traces.ENTITY_SPAWN, 340, struct.pack(">II", 0, OTHER))
+        play = packet(traces.PLAY_TARGET_ABILITY, ACTOR, struct.pack(">IB", OTHER, 10))
+        grants = [packet(traces.APPLY_BUFF_COMPACT, ACTOR, struct.pack(">IHIH", ACTOR, 0x4066, handle, definition))
+                  for handle, definition in [(100, traces.REVEALED), (101, traces.GLOBALLY_VISIBLE)]]
+        spec = traces.outer_contact("outer", (1, 4), ACTOR, "Alpha", 1, OTHER)
+        self.write({"payload": p.hex()} for p in [spawn, play, *grants, impact(OTHER, ACTOR + 1)])
+        with self.assertRaisesRegex(traces.CaptureError, "missing final impact"):
+            traces.build(self.capture, spec, self.names)
+
     def test_checked_in_fixtures_cover_every_slice(self):
+        self.assertEqual(len(traces.SLICES), len({spec.id for spec in traces.SLICES}))
         fixtures = {path.stem for path in (traces.ROOT / traces.FIXTURES).glob("*.json")}
+        releases = {path.stem for path in (traces.ROOT / traces.WORKSPACE_FIXTURES).glob("*.json")}
+        self.assertEqual(releases, traces.WORKSPACE_RELEASE_IDS)
+        self.assertTrue(fixtures.isdisjoint(releases))
+        fixtures.update(releases)
         self.assertEqual(fixtures, {spec.id for spec in traces.SLICES})
 
 
