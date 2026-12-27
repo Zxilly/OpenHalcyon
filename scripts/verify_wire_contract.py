@@ -3087,6 +3087,8 @@ ARAL_RALLY_SPEED = 1164
 ARAL_PLATFORM_SECONDS = 20.
 ARAL_PLATFORM_SPEED = 4.
 ARAL_PLATFORM_CONTROLLER = struct.pack(">H16x", 1)
+ARAL_PAD_REGEN = 174
+ARAL_PAD_REGEN_FLAGS = struct.pack(">H10xH4x", 1, 452)
 ARAL_FLAT_SPEED_REWARD, ARAL_BARRIER_REWARD = 21, 347
 ARAL_ALPHA_REFRESH = 689
 LYRA_SIGIL_CHILD, LYRA_BULWARK_CHILD = 271, 272
@@ -4132,7 +4134,10 @@ class AralEvidence:
         self.ion_blasts = {}
         self.ion_hits = set()
         self.rallies = defaultdict(list)
+        self.rally_pairs = defaultdict(list)
         self.platform = defaultdict(list)
+        self.pad_pairs = defaultdict(list)
+        self.action_ends = defaultdict(list)
         self.platform_controller = {}
         self.platform_pulse = {}
         self.pending_platform_seeks = {}
@@ -4155,6 +4160,7 @@ class AralEvidence:
         self.bloodsong_controller = {}
         self.hidden_sprints = defaultdict(list)
         self.owner_sprints = {}
+        self.split_sprints = defaultdict(list)
         self.sprint_intervals = defaultdict(set)
         self.lost_sight = {}
         self.pending_fog = {}
@@ -4172,6 +4178,11 @@ class AralEvidence:
 
     def observe(self, records, i):
         ci, t, op, b = records[i]
+        if op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF, OP_MOD_BUFF_DURATION) and len(b) >= 8:
+            key = struct.unpack_from(">II", b)
+            prior = self.grants.get(key)
+            if prior and prior[0] in (ActionBoosts.MATCH_START, ARAL_RALLY_SPEED):
+                self.action_ends[key].append(t)
         if op == OP_ITEM_GRANT and zero_padded(b, 12):
             actor, template, instance = struct.unpack_from(">III", b)
             if instance and template in (*VAMP_RATES, WAR_TREADS, JOURNEY_BOOTS, HALCYON_CHARGERS):
@@ -4365,11 +4376,26 @@ class AralEvidence:
                             self.pending_platform_seeks[target, tick_start(t)] = pulse
                     elif duration == ARAL_PLATFORM_SECONDS and simulation_tick(t) is not None:
                         self.platform_pulse[target] = t
+                        # b98d3255 #762..63, #766..67: the platform pairs
+                        # its full speed pulse with a 1.5 s regen controller.
+                        if i+1 < len(records) and records[i+1][:3] == (ci, t, OP_APPLY_BUFF_EXTENDED):
+                            regen = records[i+1][3]
+                            if zero_padded(regen, 34) and regen[ARAL_GRANT.size:34] == ARAL_PAD_REGEN_FLAGS:
+                                a, s, d, h, df = ARAL_GRANT.unpack_from(regen)
+                                if (a, s, d, df) == (target, target, 0x3e00, ARAL_PAD_REGEN) and h and h != instance:
+                                    self.pad_pairs[target].append((t, instance))
             # b98d3255 #17472..18701. Each pulse refreshes a decaying
             # 2.5 u/s client-local boost, even after the dash is consumed.
             if (template == ARAL_INARA and definition == ARAL_RALLY_SPEED and duration in (7., 8., 9.)
                     and op == OP_APPLY_BUFF_COMPACT and aral_grant(b)):
                 self.rallies[target].append((t, duration))
+                # b98d3255 #17472..74 and #17508..10. The ally and Inara
+                # get distinct handles on the same pulse, in wire order.
+                if (instance and source != target and not self.checkpoint
+                        and self.sides.get(target) == self.sides.get(source) in ARAL_PADS
+                        and i + 1 < len(records) and records[i+1][:3] == (ci, t, op)
+                        and aral_grant(records[i+1][3]) == (source, source, bits, instance+1, definition)):
+                    self.rally_pairs[target].append((t, duration, source, instance))
             # ff8a37e1 #5869 and b98d3255 #9313. Def 757 is talent dependent.
             if (template == ARAL_LANCE and target == source and definition == 741
                     and bits == 0x4000 and selector == 1 and 0 <= t - cast <= .201
@@ -4712,6 +4738,44 @@ class AralEvidence:
                    self.pulse_distance(self.platform.get(actor, ()), start, end,
                                        ARAL_PLATFORM_SPEED, ARAL_PLATFORM_SECONDS))
 
+    def witnessed_pad_distance(self, actor, start, end):
+        # The first 15 s already have a separate spawn gate. Require
+        # consecutive pad pulses and a still-live final handle for the tail.
+        pairs = self.pad_pairs.get(actor, ())
+        j = next((j for j in reversed(range(len(pairs))) if pairs[j][0] <= start), None)
+        if not j:
+            return 0.
+        pulse, handle = pairs[j]
+        if (pairs[j-1][0] != pulse - .5 or pairs[j-1][1] == handle
+                or not pulse + 15 < start < end <= pulse + ARAL_PLATFORM_SECONDS
+                or any(pulse <= t <= end for t in self.action_ends.get((actor, handle), ()))):
+            return 0.
+        return self.pulse_distance([(pulse, ARAL_PLATFORM_SECONDS)], start, end, ARAL_PLATFORM_SPEED)
+
+    def witnessed_rally_distance(self, actor, start, end):
+        # ARM64 0xc9ef0c..30 applies the normal cap before action speed.
+        # Ability__Inara__C DECAYING_MSPD_STRENGTH = 2.5. To separate
+        # this component from normal walking require uninterrupted paired
+        # grants bracketing the entire segment, including the last step.
+        if not self.enabled or actor not in self.rally_pairs:
+            return 0.
+        pairs = self.rally_pairs[actor]
+        left = next((j for j in reversed(range(len(pairs))) if pairs[j][0] <= start), None)
+        right = next((j for j, p in enumerate(pairs) if p[0] >= end), None)
+        if left is None or right is None or left >= right:
+            return 0.
+        span = pairs[left:right+1]
+        pulses = [(t, d) for t, d, _, _ in span]
+        if pulses != [(t, d) for t, d in self.rallies[actor] if span[0][0] <= t <= span[-1][0]]:
+            return 0.
+        for a, b in zip(span, span[1:]):
+            tick = simulation_tick(a[0])
+            if (tick is None or simulation_tick(b[0]) != tick + 4
+                    or a[1:3] != b[1:3] or b[3] <= a[3]+1
+                    or any(a[0] <= t < b[0] for t in self.action_ends.get((actor, a[3]), ()))):
+                return 0.
+        return self.pulse_distance(pulses, start, end, 2.5)
+
     def rally_pursuit(self, actor, moves, at, pursuit):
         # b98d3255 #17472..18701. The ongoing Spirit Walk path crosses
         # the correction. The pursuit records its first step after moving.
@@ -4805,6 +4869,8 @@ class AralEvidence:
         grants = {}
         slot = None
         ended = defaultdict(list)
+        pending_self = None
+        interleaved = []
         for t, op, b in vgr_records(data):
             if op == OP_MATCH_SETTINGS and len(b) >= MATCH_VIEWER.size:
                 owner = MATCH_VIEWER.unpack_from(b) == (actor, ARAL_MODE, self.sides[actor])
@@ -4814,10 +4880,34 @@ class AralEvidence:
                 slot = b[HERO_SLOT_OFFSET]
             if op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF, OP_MOD_BUFF_DURATION) and len(b) >= 8:
                 ended[struct.unpack_from(">II", b)].append(t)
+            # ff8a37e1 #17048..49: 044C and the self grant share a tick.
+            # A lane declaration or another actor's reveal may separate
+            # them on the host. Keep this evidence apart from the contiguous
+            # sequence. It needs independent confirmation from both allies.
+            if pending_self and pending_self[0] == t:
+                grant = aral_grant(b) if op == OP_APPLY_BUFF_COMPACT else None
+                if grant and grant[:2] == (actor, actor) and grant[3]:
+                    if interleaved and grant[4] in (JOURNEY_SPEED, CHARGERS_SPEED):
+                        self.split_sprints[actor].append((*pending_self, grant))
+                    pending_self = None
+                elif (op == OP_ENTITY_SPAWN and len(b) >= 117 and aral_actor(b) in BLITZ_LANE_TEMPLATES
+                      and not interleaved):
+                    interleaved.append(aral_actor(b[8:]))
+                elif (grant and grant[0] == grant[1] != actor and grant[3]
+                      and ((not interleaved and grant[2] == 0x4066 and grant[4] == 61)
+                           or (interleaved == [grant[0]] and grant[2] == 0xbc00 and grant[4] == 124))):
+                    interleaved.append(grant[0])
+                elif not (interleaved and (
+                        op in (OP_MOVE_CORR, OP_MOD_ATTR) and aral_actor(b) == interleaved[0]
+                        or op == OP_MOD_VIS and aral_actor(b) != actor and zero_padded(b, 8)
+                        or op == OP_MOVE_TO and zero_padded(b, 9) and b[0] == slot)):
+                    pending_self = None
             if (op == OP_ITEM_ACTIVATED and aral_actor(b) == actor
                     and b[8:] == struct.pack(">I8xH", 0xffffffff, 0x0200)
                     and simulation_tick(t) is not None):
                 action = t, aral_actor(b[4:])
+                pending_self = action
+                interleaved = []
                 grants = {}
             elif action and action[0] == t and op == OP_APPLY_BUFF_COMPACT:
                 g = aral_grant(b)
@@ -4845,6 +4935,11 @@ class AralEvidence:
                        if definition in SPRINT_GRANTS
                        for when in ended[target, instance])
         ]
+        self.split_sprints[actor] = [
+            (t, handle, grant) for t, handle, grant in self.split_sprints[actor]
+            if not any(t <= when < t + ActionBoosts.SPRINT[grant[4]]
+                       for when in ended[actor, grant[3]])
+        ]
         return history
 
     def recover_sprint(self, path, rows, i):
@@ -4855,7 +4950,19 @@ class AralEvidence:
                 or not zero_padded(b, 12) or self.sides.get(actor) == self.viewer_team
                 or not {WAR_TREADS, JOURNEY_BOOTS, HALCYON_CHARGERS}.intersection(self.equipment[actor].values())):
             return
-        for start, handle, group in self.sprint_history(path, actor):
+        history = self.sprint_history(path, actor)
+        for start, handle, grant in self.split_sprints[actor]:
+            # ItemJourneyBootsSprint (280) and Halcyon Chargers (281).
+            # ff8a37e1 #62051, #73938..39 and b98d3255 #29166..67.
+            item = self.equipment[actor].get(handle)
+            seconds = ActionBoosts.SPRINT[grant[4]]
+            if ((item, grant[4]) in ((JOURNEY_BOOTS, JOURNEY_SPEED), (HALCYON_CHARGERS, CHARGERS_SPEED))
+                    and grant[2] == int.from_bytes(struct.pack(">e", seconds), "big")
+                    and self.lost_sight[actor] <= start and start + seconds <= at
+                    and self.sight_anchor(rows, i)
+                    and self.team_witnessed_sprint(path, actor, start, handle, [grant])):
+                self.sprint_intervals[actor].add((start, start + seconds, grant[4]))
+        for start, handle, group in history:
             if not self.lost_sight[actor] <= start < at:
                 continue
             item = self.equipment[actor].get(handle)
@@ -4891,6 +4998,7 @@ class AralEvidence:
                     or any(g[2] != 0x4200 or g[4] != WAR_TREADS_SPEED for g in group[1:])):
                 continue
             if group[-1][0] != actor:
+                self.recover_staggered_sprint(path, rows, i, actor, start, handle, group)
                 self.recover_team_sprint(path, rows, i, actor, start, group[1:])
                 continue
             # A partial sprint must reappear with the original handles and
@@ -4946,6 +5054,67 @@ class AralEvidence:
             if viewer != (ally, ARAL_MODE, team) or sequence != [activation, *group]:
                 return False
         return True
+
+    def recover_staggered_sprint(self, path, rows, i, actor, start, handle, group):
+        """8454884c #94356..64: War Treads includes lane units. When only
+        two heroes receive it, they can regain sight on consecutive ticks.
+        Require the complete activation on all three friendly connections
+        and bind each visible remainder to its original recipient.
+        """
+        ci, at = rows[i][:2]
+        grants = {g[0]: g for g in group[1:]}
+        heroes = {target for target in grants if target in self.sides}
+        if (len(heroes) != 2 or actor not in heroes or len(grants) <= 2
+                or any(self.sides[h] != self.sides[actor] or h not in self.hidden
+                       or self.lost_sight.get(h, math.inf) > start for h in heroes)):
+            return
+        ally, = heroes - {actor}
+        if not self.team_witnessed_sprint(path, actor, start, handle, group):
+            return
+        # The host computes the half-float duration from ticks. Subtracting
+        # two f32 replay times can round a two-tick remainder up by one ULP.
+        def remainder(when):
+            elapsed = simulation_tick(when) - simulation_tick(start)
+            return struct.pack(">e", WAR_TREADS_SECONDS - elapsed / REPLAY_TICK_HZ)
+
+        seen = set()
+        for j in range(i + 1, min(len(rows), i + len(grants) + 2)):
+            chunk, when, op, b = rows[j]
+            if (chunk, when) != (ci, at):
+                return
+            if op == OP_MOD_VIS and zero_padded(b, 8) and aral_actor(b) == actor:
+                team, state, mask, aux = b[4:8]
+                if team != self.viewer_team or not state or (mask | aux) & state != state:
+                    return
+                break
+            g = aral_grant(b) if op == OP_APPLY_BUFF_COMPACT else None
+            if (not g or g[0] in seen or g[0] == ally
+                    or grants.get(g[0]) != (*g[:2], 0x4200, *g[3:])
+                    or b[8:10] != remainder(at)):
+                return
+            seen.add(g[0])
+        else:
+            return
+        if actor not in seen or len(seen) < 2:
+            return
+        for k in range(j + 1, len(rows) - 2):
+            chunk, when, op, b = rows[k]
+            if chunk != ci or simulation_tick(when) != simulation_tick(at) + 1:
+                if chunk == ci and when == at:
+                    continue
+                return
+            if op != OP_MOVE_CORR or aral_actor(b) != ally:
+                continue
+            grant = rows[k + 1]
+            if (when >= start + WAR_TREADS_SECONDS or not self.sight_anchor(rows, k)
+                    or grant[:3] != (ci, when, OP_APPLY_BUFF_COMPACT)
+                    or rows[k + 2][:3] != (ci, when, OP_MOD_VIS)):
+                return
+            bits = int.from_bytes(remainder(when), "big")
+            if aral_grant(grant[3]) == (ally, actor, bits, grants[ally][3], WAR_TREADS_SPEED):
+                self.sprint_intervals[actor].add((start, at, WAR_TREADS_SPEED))
+                self.sprint_intervals[ally].add((start, when, WAR_TREADS_SPEED))
+            return
 
     def recover_team_sprint(self, path, rows, i, actor, start, group):
         # 8454884c #94356..64 includes creeps. Some are dead by re-entry.
@@ -7905,6 +8074,12 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             if op0 == "03F3" and op1 == "03FB":
                 walk_dt = walk_clocks.get((a, t0, t1), walk_dt)
             obs_spd = dist / walk_dt
+            # Only separate proven client-local movement from the normal
+            # cap. Keep the full displacement in every distance/ratio test.
+            local_distance = 0.
+            if aral.enabled and obs_spd <= seg_ms_eff:
+                local_distance = max(aral.witnessed_rally_distance(a, walk_t0, t1),
+                                     aral.witnessed_pad_distance(a, walk_t0, t1))
             ratio = obs_spd / seg_ms_eff
             excess_pct = (ratio - 1.0) * 100.0
             walk_segments.append({
@@ -7919,6 +8094,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 "to": [round(x1, 2), round(z1, 2)],
                 "dist": round(dist, 2),
                 "obs_speed": round(obs_spd, 3),
+                "normal_speed": round(max(0., dist - local_distance) / walk_dt, 3),
                 "allied_sprint": obs_spd <= seg_ms_eff and (any(
                     left <= walk_t0 and t1 <= right for left, right in aral.sprints.get(a, ()))
                     or any(df == WAR_TREADS_SPEED and left <= walk_t0 and t1 <= right
@@ -7931,7 +8107,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
     fast_segments_gt10 = [s for s in walk_segments if s["excess_pct"] > 10.0]
     fast_segments_gt10.sort(key=lambda s: -s["excess_pct"])
     max_excess_pct = max((s["excess_pct"] for s in walk_segments), default=0.0)
-    max_normal_obs_speed = max((s["obs_speed"] for s in walk_segments if not s["allied_sprint"]), default=0.0)
+    max_normal_obs_speed = max((s["normal_speed"] for s in walk_segments if not s["allied_sprint"]), default=0.0)
     max_opening_obs_speed = max((s["walk_speed"] for s in opening_segments), default=0.0)
     median_ratio = (
         sorted(s["ratio"] for s in walk_segments)[len(walk_segments) // 2]

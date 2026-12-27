@@ -505,6 +505,59 @@ class AralWireTests(unittest.TestCase):
                 owner.write_bytes(b"".join(rows) + rows[0])
                 self.assertEqual(ev.seat_sprint(root, 1501, 1., 6.), 0.)
 
+    def test_platform_tail_needs_consecutive_full_pulses_and_regen(self):
+        # b98d3255 #762..63, #766..67, in native and padded VGR form.
+        for change in ("", "padded", "missing", "duration", "cancel", "pair", "handle",
+                       "flags", "cadence", "speed", "expired"):
+            actor = bytearray(hero(913, 1504, 2, 20))
+            struct.pack_into(">f", actor, HERO_MOVE_SPEED_OFFSET, 7.1)
+            data = frame(*self.scene[1:]) + frame(0., 0x3f3, actor)
+            for j, t in enumerate((39.4 if change == "cadence" else 39.5, 40.)):
+                if not j and change == "missing":
+                    continue
+                handle = 42 if change == "handle" else 42 + j
+                data += frame(t, 0x43e, self.grant(1504, 1504, 254, 19. if change == "duration" else 20., handle))
+                regen = self.grant(1504, 1504, 173 if change == "pair" else 174, 1.5, 51+j)
+                regen += struct.pack(">H10xH4x", 1, 453 if change == "flags" else 452)
+                data += frame(t, 0x43f, regen.ljust(38, b"\0") if change == "padded" else regen)
+            if change == "cancel":
+                data += frame(41., 0x445, struct.pack(">II", 1504, 43))
+            start = 61. if change == "expired" else 56.
+            data += frame(start, 0x42e, struct.pack(">Iff", 1504, 0., 0.))
+            data += frame(start+3., 0x42e, struct.pack(">Iff", 1504, 23. if change == "speed" else 22.7, 0.))
+            result = replay_chunks(data, source="manifest:casual_aral")
+            self.assertEqual(result["metrics"]["movement"]["walk_segments_evaluated"], 1, change)
+            self.assertEqual(result["checks"]["abs_walk_speed_within_cap"]["pass"],
+                             change in ("", "padded"), change)
+
+    def test_rally_walk_cap_requires_paired_pulses_across_the_whole_segment(self):
+        # b98d3255 #17472..74 and #17508..10: 043e ally, then Inara.
+        for change in ("", "hero", "team", "missing", "cadence", "duration", "handle",
+                       "source", "first", "last", "speed", "stat", "cancel"):
+            actor = bytearray(hero(243, 1505, 1, 18))
+            struct.pack_into(">f", actor, HERO_MOVE_SPEED_OFFSET, 7.6 if change == "stat" else 5.6)
+            source = hero(259 if change == "hero" else 440, 1503, 2 if change == "team" else 1, 17)
+            rows = [frame(*self.scene[1:]), frame(0., 0x3f3, actor), frame(0., 0x3f3, source)]
+            for j in range(5):
+                t = 39.95 + j * .2
+                if j == 2 and change == "cadence":
+                    t += .05
+                duration = 7. if j == 2 and change == "duration" else 8.
+                if (j, change) not in ((0, "first"), (4, "last")):
+                    rows.append(frame(t, 0x43e, self.grant(1505, 1503, 1164, duration, 42 + j*4)))
+                    if j != 2 or change != "missing":
+                        rows.append(frame(t, 0x43e, self.grant(
+                            1503, 1505 if j == 2 and change == "source" else 1503, 1164, duration,
+                            55 if j == 2 and change == "handle" else 43 + j*4)))
+                if j == 0:
+                    rows.append(frame(40., 0x42e, struct.pack(">Iff", 1505, 0., 0.)))
+                if j == 2 and change == "cancel":
+                    rows.append(frame(40.4, 0x445, struct.pack(">II", 1505, 50)))
+            rows.append(frame(40.75, 0x42e, struct.pack(">Iff", 1505, 6.2 if change == "speed" else 5.7, 0.)))
+            result = replay_chunks(b"".join(rows), source="manifest:casual_aral")
+            self.assertEqual(result["metrics"]["movement"]["walk_segments_evaluated"], 1, change)
+            self.assertEqual(result["checks"]["abs_walk_speed_within_cap"]["pass"], not change, change)
+
     def test_rally_pursuit_requires_a_continuing_path_between_equal_pulses(self):
         from verify_wire_contract import AralEvidence
         # Inara, b98d3255 #17472..18701. The replay advances at 20 Hz.
@@ -644,6 +697,73 @@ class AralWireTests(unittest.TestCase):
             for i in range(len(rows)):
                 ev.observe(rows, i)
             self.assertEqual(ev.lost_sight, {} if change else {1502: 838.25}, change)
+
+    def sprint_views(self, item, sequence, rows, change):
+        from verify_wire_contract import AralEvidence, MATCH_VIEWER, ARAL_MODE, OP_MATCH_SETTINGS
+        ev = AralEvidence([self.scene], {})
+        ev.viewer, ev.viewer_team = 1500, 1
+        ev.sides.update({1500: 1, 1502: 2, 1504: 2, 1505: 2})
+        ev.equipment[1502][2006] = 499 if change == "item" else item
+        ev.hidden.update((1502, 1504))
+        ev.lost_sight.update({1502: 2.5 if change == "fog" else 1., 1504: 1.})
+        activation = frame(2., 0x44c, struct.pack(">III8xH", 1502, 2006, 0xffffffff, 0x200))
+        streams = {}
+        for actor in (1502, 1504, 1505):
+            data = frame(0., OP_MATCH_SETTINGS, MATCH_VIEWER.pack(actor, ARAL_MODE, 2))
+            data += frame(0., 0x3f3, hero(440, 1502, 2, 17))
+            streams[actor] = data + activation + sequence
+        if change == "missing":
+            del streams[1504]
+        if change == "disagree":
+            streams[1505] = streams[1505][:-1]
+        if change == "cancel":
+            streams[1502] += frame(3., 0x445, struct.pack(">II", 1502, 42))
+        with patch.object(ev, "owner_stream", side_effect=lambda _, actor: streams.get(actor)):
+            ev.recover_sprint(None, rows, 0)
+        return ev.sprint_intervals
+
+    def test_split_sprint_requires_a_witnessed_same_tick_self_grant(self):
+        # ff8a37e1 #17048..49, #62051 and b98d3255 #29166..67.
+        for item, df, duration in [(489, 280, 2.), (490, 281, 3.)]:
+            for change in ("", "item", "fog", "missing", "disagree", "cancel", "duration",
+                           "source", "late", "unknown", "sight", "early"):
+                if df == 280:
+                    seq = frame(2., 0x3f2, self.spawn(288, 0))
+                    seq += frame(2., 0x43e, self.grant(4000, 4000, 124, -1., 44))
+                    seq += frame(2., 0x3f8, struct.pack(">Bff", 17, 1., 1.))
+                else:
+                    seq = frame(2., 0x43e, self.grant(1501, 1501, 61, 2.2, 44))
+                if change == "unknown":
+                    seq += frame(2., 0x416, bytes(17))
+                grant = self.grant(1502, 1504 if change == "source" else 1502, df,
+                                   1. if change == "duration" else duration)
+                seq += frame(2.05 if change == "late" else 2., 0x43e, grant)
+                at = 3. if change == "early" else 6.
+                rows = [(0, at, 0x42e, struct.pack(">Iff", 1502, 1., 1.)),
+                        (0, at, 0x42b, struct.pack(">I4B", 1502, 1, change != "sight", 1, 0))]
+                intervals = self.sprint_views(item, seq, rows, change)
+                self.assertEqual(intervals[1502], set() if change else {(2., 2. + duration, df)},
+                                 (df, change))
+
+    def test_war_treads_requires_each_staggered_reveal_and_tick_remainder(self):
+        # 8454884c #94356..64 includes the lane grant as well as heroes.
+        for change in ("", "item", "fog", "missing", "disagree", "cancel", "handle",
+                       "remaining", "lane", "tick", "sight", "source"):
+            seq = frame(2., 0x43e, self.grant(1502, 1502, 61, 2.2, 41))
+            for actor, handle in [(4000, 43), (1502, 42), (1504, 44)]:
+                seq += frame(2., 0x43e, self.grant(actor, 1502, 282, 3., handle))
+            at, later = struct.unpack(">ff", struct.pack(">ff", 4.9, 5. if change == "tick" else 4.95))
+            rows = [(0, at, 0x42e, struct.pack(">Iff", 1502, 10., 2.)),
+                    (0, at, 0x43e, self.grant(1502, 1502, 282, .2 if change == "remaining" else .1)),
+                    (0, at, 0x43e, self.grant(4000, 1502, 282, .1, 45 if change == "lane" else 43)),
+                    (0, at, 0x42b, struct.pack(">I4B", 1502, 1, 1, 1, 0)),
+                    (0, later, 0x42e, struct.pack(">Iff", 1504, 11., 2.)),
+                    (0, later, 0x43e, self.grant(1504, 1504 if change == "source" else 1502,
+                                               282, .05, 45 if change == "handle" else 44)),
+                    (0, later, 0x42b, struct.pack(">I4B", 1504, 1, change != "sight", 1, 0))]
+            intervals = self.sprint_views(497, seq, rows, change)
+            for actor, end in [(1502, at), (1504, later)]:
+                self.assertEqual(intervals[actor], set() if change else {(2., end, 282)}, change)
 
     def test_expired_solo_war_treads_requires_three_matching_seats(self):
         from unittest.mock import patch
