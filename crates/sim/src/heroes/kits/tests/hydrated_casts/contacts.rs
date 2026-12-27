@@ -423,3 +423,5 @@ curves! { SILVERNAIL, A,
     tripwire_placement(Far, "RANGE", [8.5; 5], 2.)
         => |c: &Cast| c.wire().4, 2.;
 }
+
+mod control;

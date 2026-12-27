@@ -51,11 +51,11 @@ fn adagio_a_cast(
             v.var_cp("HealPerSecond", [10.0, 20.0, 30.0, 40.0, 50.0], 0.1) * heal_mult,
             v.var("HealDuration", [3.; 5]),
             v.frequency("TicksPerSecond", 2.),
-            v.var("BurnDuration", [5.0, 5.5, 6.0, 6.5, 7.0]),
-            v.var("BurnRadius", [5.0; 5]),
+            v.ranked("BurnDuration"),
+            v.ranked("BurnRadius"),
             v.dmg_cp(0, [5.0, 10.0, 15.0, 20.0, 30.0], 0.15) * dmg_mult,
-            v.var("Slow_Strength", [0.7; 5]),
-            v.var("Slow_Duration", [0.9; 5]),
+            v.ranked("Slow_Strength"),
+            v.ranked("Slow_Duration"),
         )
     };
     ctx.heal_unit(tj, burst);
@@ -138,8 +138,8 @@ fn adagio_c_cast(
     let (fort, rad, dmg, stun) = {
         let v = ctx.vars("Ability__Adagio__C", rank);
         (
-            v.var3("FortifiedHealthStrength", [300.0, 550.0, 800.0]),
-            v.var3("EffectRadius", [9.0; 3]),
+            v.ranked("FortifiedHealthStrength"),
+            v.ranked("EffectRadius"),
             v.dmg3_cp(0, [800.0, 1000.0, 1200.0], 1.0) * dmg_mult,
             v.var3("Stun_Duration", [1.6, 2.3, 3.0]),
         )
@@ -582,8 +582,8 @@ fn churnwalker_a_cast(
     let (speed, range, dmg, dps_pct) = {
         let v = ctx.vars("Ability__Churnwalker__A", rank);
         (
-            v.var("Shot Speed", [22.; 5]),
-            v.var("Range", [8.5, 8.5, 8.5, 8.5, 9.5]) + bonus_range,
+            v.ranked("Shot Speed"),
+            v.ranked("Range") + bonus_range,
             v.dmg_cp(0, [40.0, 80.0, 120.0, 160.0, 200.0], 0.5) * d_mult,
             v.dmg(1, [0.01, 0.01, 0.01, 0.01, 0.03], 0.0, 0.0, 0.0),
         )
@@ -1549,12 +1549,7 @@ fn lorelai_a_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let range = ctx.var(
-        "Ability__Lorelai__A",
-        rank,
-        "RANGE",
-        [8.0, 8.0, 8.0, 8.0, 9.5],
-    );
+    let range = ctx.vars("Ability__Lorelai__A", rank).ranked("RANGE");
     let center = ctx.resolve_target_pos(target, range);
     let empowered = lorelai_consume_pool(ctx);
     let d_mult = ctx.talent_dmg_mult(slot);
@@ -1566,9 +1561,8 @@ fn lorelai_a_cast(
     };
     let (dmg, stun, delay) = {
         let v = ctx.vars("Ability__Lorelai__A", rank);
-        let base_stun = (v.var("STUN_DURATION", [0.5; 5])
-            + cp * v.var("STUN_DURATION_RATIO", [0.0002; 5]))
-        .min(v.var("STUN_DURATION_CAP", [1.; 5]));
+        let base_stun = (v.ranked("STUN_DURATION") + cp * v.ranked("STUN_DURATION_RATIO"))
+            .min(v.ranked("STUN_DURATION_CAP"));
         (
             v.dmg_cp(0, [40.0, 75.0, 110.0, 145.0, 215.0], 0.8) * d_mult,
             (if empowered {
@@ -1576,7 +1570,7 @@ fn lorelai_a_cast(
             } else {
                 base_stun
             }) + extra_stun,
-            v.var("REG_DELAY_TIME", [0.8; 5]),
+            v.ranked("REG_DELAY_TIME"),
         )
     };
     let impact_tick = ctx.tick + seconds_to_ticks(delay);
@@ -1921,8 +1915,8 @@ fn phinn_a_cast(
         let v = ctx.vars("Ability__Phinn__A", rank);
         (
             v.dmg_cp(0, [200.0, 300.0, 400.0, 500.0, 600.0], 1.7) * d_mult,
-            v.var("CCDuration", [1.1; 5]),
-            v.var("SlowAmount", [0.55, 0.6, 0.65, 0.7, 0.0]),
+            v.ranked("CCDuration"),
+            v.ranked("SlowAmount"),
         )
     };
     for j in ctx.enemies_in_radius(center, 2.8, false) {
@@ -1947,17 +1941,14 @@ fn phinn_b_cast(
     let b_mult = ctx.talent_barrier_mult(slot);
     let v = ctx.vars("Ability__Phinn__B", rank);
     let e = &ctx.room.entities[ctx.caster];
-    let speed = v.var("PullInSpeed", [12.; 5]);
-    let hp_scale = ctx.room.entities.max_hp(ctx.caster) * v.var("MaxHealthScaling", [0.05; 5]);
-    let res_scale = (e.stats.armor + e.stats.shield) * v.var("DefenseFinnStatScaling", [0.18; 5]);
+    let speed = v.ranked("PullInSpeed");
+    let hp_scale = ctx.room.entities.max_hp(ctx.caster) * v.ranked("MaxHealthScaling");
+    let res_scale = (e.stats.armor + e.stats.shield) * v.ranked("DefenseFinnStatScaling");
     let (rad, dmg, fort, dur) = (
-        v.var("Range", [8.0; 5]),
+        v.ranked("Range"),
         v.dmg_cp(0, [75.0, 125.0, 175.0, 225.0, 275.0], 1.2) * d_mult,
-        (v.var("Fortified Health Base", [100.0, 125.0, 150.0, 175.0, 225.0])
-            + hp_scale
-            + res_scale)
-            * b_mult,
-        v.var("Duration", [2.0, 2.0, 2.0, 2.0, 3.0]),
+        (v.ranked("Fortified Health Base") + hp_scale + res_scale) * b_mult,
+        v.ranked("Duration"),
     );
     for j in ctx.enemies_in_radius(origin, rad, false) {
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
@@ -1995,7 +1986,7 @@ fn phinn_c_cast(
     });
     ctx.spawn_effect(
         KitEffectKind::PhinnHook {
-            pull_duration: ctx.var3("Ability__Phinn__C", rank, "PullDuration", [0.41; 3]),
+            pull_duration: ctx.vars("Ability__Phinn__C", rank).ranked("PullDuration"),
             speed_per_tick: 27.0 / crate::TICK_HZ as f32,
             radius: 1.5,
             damage: dmg,
@@ -2433,8 +2424,8 @@ fn yates_a_cast(
     let (speed, range, dmg) = {
         let v = ctx.vars("Ability__Yates__A", rank);
         (
-            v.var("SHOT_SPEED", [28.; 5]),
-            v.var("RANGE", [9.5; 5]) + bonus_range,
+            v.ranked("SHOT_SPEED"),
+            v.ranked("RANGE") + bonus_range,
             v.dmg_cp(0, [165.0, 255.0, 345.0, 435.0, 525.0], 1.25) * d_mult,
         )
     };
@@ -2450,7 +2441,7 @@ fn yates_a_cast(
         )
         .with_impact(crate::heroes::engine::ProjectileImpact::YatesHook {
             stun: 0.4,
-            pull_speed: ctx.var("Ability__Yates__A", rank, "PULL_SPEED", [35.; 5]),
+            pull_speed: ctx.vars("Ability__Yates__A", rank).ranked("PULL_SPEED"),
         }),
         origin,
         end,
@@ -2488,9 +2479,9 @@ fn yates_c_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Yates__C", rank);
-    let reach = v.var3("RANGE", [180.; 3]);
-    let duration = v.var3("BARRIER_DURATION", [3.; 3]);
-    let slow_duration = v.var3("SLOW_DURATION", [3.; 3]);
+    let reach = v.ranked("RANGE");
+    let duration = v.ranked("BARRIER_DURATION");
+    let slow_duration = v.ranked("SLOW_DURATION");
     let target_ally = ctx
         .resolve_target_idx(target)
         .filter(|&idx| ctx.room.entities[idx].team == ctx.caster_team());
@@ -2509,8 +2500,8 @@ fn yates_c_cast(
         let b_ratio = v.var3("BARRIER_HEALTHRATIO", [0.08; 3]);
         (
             v.dmg3_cp(0, [350.0, 525.0, 700.0], 1.5) * d_mult,
-            v.var3("IMPACT_RADIUS", [6.0; 3]),
-            v.var3("SLOW_STRENGTH", [0.3, 0.4, 0.5]),
+            v.ranked("IMPACT_RADIUS"),
+            v.ranked("SLOW_STRENGTH"),
             (bbase + max_hp * b_ratio) * b_mult,
         )
     };

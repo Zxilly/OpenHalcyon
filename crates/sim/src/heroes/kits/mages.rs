@@ -281,12 +281,12 @@ fn ishtar_b_cast(
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Ishtar__B", rank);
     let dmg = v.dmg_cp(0, [40.0, 80.0, 120.0, 160.0, 240.0], 0.5) * ctx.talent_dmg_mult(slot);
-    let slow = v.var("SLOW_STRENGTH", [0.45, 0.45, 0.45, 0.45, 0.6]);
-    let slow_duration = v.var("SLOW_DURATION", [2.; 5]);
-    let radius = v.var("DAMAGE_RADIUS", [3.5; 5]);
+    let slow = v.ranked("SLOW_STRENGTH");
+    let slow_duration = v.ranked("SLOW_DURATION");
+    let radius = v.ranked("DAMAGE_RADIUS");
     let repeat_multiplier = 1.0 - v.var("DAMAGE_REDUCTION", [0.25; 5]);
-    let speed = v.var("SPEEDBOOST", [2.; 5]);
-    let speed_duration = v.var("SPEEDBOOST_DURATION", [2.; 5]);
+    let speed = v.ranked("SPEEDBOOST");
+    let speed_duration = v.ranked("SPEEDBOOST_DURATION");
     let root = if ctx.talent_special() == TalentSpecial::IshtarWhirlRoot {
         ctx.talent_mod("ROOT_DURATION").unwrap_or(1.0)
     } else {
@@ -867,10 +867,10 @@ fn malene_b1_cast(
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Malene__B1", rank);
-    let dur = v.var("Duration", [3.0; 5]);
+    let dur = v.ranked("Duration");
     let bar = v.var_cp("Malene Barrier", [75.0, 120.0, 165.0, 210.0, 300.0], 0.6)
         * ctx.talent_barrier_mult(slot);
-    let ms = v.var("Movespeed Boost", [0.8, 1.0, 1.2, 1.4, 1.8]);
+    let ms = v.ranked("Movespeed Boost");
     if ctx.talent_special() == TalentSpecial::MaleneLightBAllyBarrierBoom {
         for a in ctx.allies_in_radius(ctx.caster_pos(), 6.0, true, true) {
             ctx.cleanse_cc(ctx.caster);
@@ -1276,8 +1276,8 @@ fn petal_b_cast(
     let seed_rank = ctx.room.entities.ability_ranks(ctx.caster)[0].max(1);
     petal_plant_seed(ctx, ctx.caster_pos(), seed_rank);
     let vars = ctx.vars("Ability__Petal__B", rank);
-    let range = vars.var("MOVE_DISTANCE", [6.5; 5]);
-    let travel = vars.var("Dash Duration", [0.7; 5]);
+    let range = vars.ranked("MOVE_DISTANCE");
+    let travel = vars.ranked("Dash Duration");
     super::fixed_dash(ctx, target, range, travel, super::FixedDashKind::Trampoline);
     ctx.exec_primitives("Ability__Petal__B", slot, rank, target, PETAL_B_EFFECTS);
     Ok(true)

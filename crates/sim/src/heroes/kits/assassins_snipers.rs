@@ -1520,9 +1520,9 @@ fn kinetic_b_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let vars = ctx.vars("Ability__Kinetic__B", rank);
-    let range = vars.var("RANGE", [4.5; 5]);
-    let duration = vars.var("DASH_DURATION", [0.2; 5]);
-    let charge_duration = vars.var("ABILITY_SWAP_DURATION", [3.0; 5]);
+    let range = vars.ranked("RANGE");
+    let duration = vars.ranked("DASH_DURATION");
+    let charge_duration = vars.ranked("ABILITY_SWAP_DURATION");
     let dest = ctx.resolve_target_pos(target, range);
     ctx.move_self_forced(dest, crate::ForcedMoveKind::Dash, range / duration, 0.0);
     ctx.add_mark(ctx.caster, marks::CHARGED_KINETIC, 1, 1, charge_duration);
@@ -1691,8 +1691,8 @@ fn koshka_c_cast(
     let total_dmg = ctx.dmg3_cp("Ability__Koshka__C", rank, 0, [350.0, 575.0, 800.0], 1.2)
         * ctx.talent_dmg_mult(slot);
     let v = ctx.vars("Ability__Koshka__C", rank);
-    let dur = v.var3("Stun_Duration", [2.2; 3]);
-    let range = v.var3("Range", [6.; 3]);
+    let dur = v.ranked("Stun_Duration");
+    let range = v.ranked("Range");
     if ctx.talent_special() == TalentSpecial::KoshkaUltAoEStun {
         let rad = ctx.talent_mod("RADIUS").unwrap_or(3.0);
         for ej in ctx.enemies_in_radius(dest, rad, true) {
@@ -1935,7 +1935,7 @@ fn reza_b_cast(
     let origin = ctx.caster_pos();
     const REACH: f32 = 6.;
     let dest = ctx.resolve_target_pos(target, REACH);
-    let travel = ctx.var("Ability__Reza__B", rank, "DASH_DURATION", [0.2; 5]);
+    let travel = ctx.vars("Ability__Reza__B", rank).ranked("DASH_DURATION");
     ctx.move_self_forced(
         dest,
         crate::ForcedMoveKind::Dash,
@@ -1947,7 +1947,7 @@ fn reza_b_cast(
         (
             v.dmg_cp(0, [80.0, 110.0, 140.0, 170.0, 200.0], 0.4) * ctx.talent_dmg_mult(slot),
             v.var_cp("EMPOWERED_DAMAGE", [20.0, 40.0, 60.0, 80.0, 100.0], 0.2),
-            v.var("EMPOWERED_DURATION", [3.0; 5]),
+            v.ranked("EMPOWERED_DURATION"),
         )
     };
     let apply_fs = ctx.talent_special() == TalentSpecial::RezaDashAppliesFirestarter;
@@ -3157,9 +3157,8 @@ fn vox_a_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let vars = ctx.vars("Ability__Vox__A", rank);
-    let distance =
-        vars.var("Dash Distance", [3.8; 5]) + ctx.talent_mod("BONUS_DISTANCE").unwrap_or(0.0);
-    let duration = vars.var("Dash Duration", [0.4; 5]);
+    let distance = vars.ranked("Dash Distance") + ctx.talent_mod("BONUS_DISTANCE").unwrap_or(0.0);
+    let duration = vars.ranked("Dash Duration");
     // ARAL 06 #15369 and #19431 dash the full distance even on short
     // inputs. #6660..6664 completes the unmarked dash in half the time.
     let aral = ctx.room.is_aral_lane();
