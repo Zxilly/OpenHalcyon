@@ -2512,6 +2512,7 @@ impl KitEffect {
                 unstoppable,
                 path_radius,
                 path_damage,
+                rose_crystal,
                 arrival_radius,
                 arrival_damage,
                 school,
@@ -2567,7 +2568,25 @@ impl KitEffect {
                         let id = ctx.room.entities[j].id;
                         if !hit_actors.contains(&id) {
                             hit_actors.push(id);
-                            ctx.deal_damage(j, *path_damage * mult, *school, 0.0, triggers_basic);
+                            if let Some(crystal) = *rose_crystal
+                                && ctx.room.entities[j].kind == Kind::Minion
+                            {
+                                crate::heroes::kits::rose_minion_contact(
+                                    &mut ctx,
+                                    j,
+                                    *path_damage - crystal,
+                                    crystal,
+                                    mult,
+                                );
+                            } else {
+                                ctx.deal_damage(
+                                    j,
+                                    *path_damage * mult,
+                                    *school,
+                                    0.0,
+                                    triggers_basic,
+                                );
+                            }
                             if *slow_ticks > 0 && *slow_pct > 0.0 {
                                 ctx.apply_slow_ticks(j, *slow_pct, *slow_ticks);
                             }
@@ -3400,6 +3419,12 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                             unstoppable: unstoppable_during,
                             path_radius: path_radius.max(1.2),
                             path_damage: self.eval_var(ability_id, rank, path_damage),
+                            rose_crystal: (rose && self.room.is_aral_lane()).then(|| {
+                                let mut inputs = self.eval_inputs();
+                                inputs.wp = 0.;
+                                inputs.bonus_wp = 0.;
+                                self.eval_with_inputs(ability_id, rank, path_damage, inputs)
+                            }),
                             arrival_radius: arrival_radius.max(1.5),
                             arrival_damage: self.eval_var(ability_id, rank, arrival_damage),
                             school: school.school(),

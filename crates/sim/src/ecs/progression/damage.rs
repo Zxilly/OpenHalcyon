@@ -276,7 +276,7 @@ impl Room<'_> {
 
     pub(super) fn apply_damage_with_origin<'e>(
         &mut self,
-        contact: Contact,
+        mut contact: Contact,
         events: &'e mut Vec<Event>,
     ) -> ImpactSpan<'e> {
         let mut span = ImpactSpan::new(events);
@@ -297,6 +297,36 @@ impl Room<'_> {
             }
             Gate::Admit => {
                 span.admitted = true;
+                if contact.origin == DamageOrigin::BasicAttack
+                    && contact.school == DamageSchool::Weapon
+                    && self.entities[contact.target_idx].kind == Kind::Minion
+                    && self.is_aral_lane()
+                    && self.hero_kit_enabled()
+                    && let Some(caster) = self.index(contact.src)
+                    && self.entities[caster].type_id == EntityTemplate::Blackfeather.as_raw()
+                {
+                    let weapon = crate::combat::shot::Weapon {
+                        damage: contact.amount,
+                        critical: contact.critical,
+                        primary: true,
+                        released_at: contact.basic_projectile_release_tick,
+                    };
+                    let opening_hp = self.entities.hp(contact.target_idx);
+                    if crate::heroes::kits::open_heartthrob(
+                        &mut crate::heroes::engine::HeroKitContext::new(self, span.tail(), caster),
+                        contact.target_idx,
+                        weapon,
+                    ) && contact.shot.is_none()
+                    {
+                        // #17728 uses 74.532852 HP before #17724, not
+                        // the 59.987396 left when the weapon lands.
+                        contact.shot = Some(crate::combat::shot::Part::Weapon { opening_hp });
+                    }
+                    // A lethal bonus already published its committed weapon.
+                    if self.entities.hp(contact.target_idx) <= 0. {
+                        return span;
+                    }
+                }
                 self.before_protection(&contact, &mut span);
                 self.mitigate(contact, &mut span)
             }

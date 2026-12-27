@@ -570,6 +570,34 @@ fn heartthrob_seconds(ctx: &HeroKitContext<'_, '_>) -> f32 {
     base + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.)
 }
 
+fn heartthrob_damage(ctx: &HeroKitContext<'_, '_>, stacks: u8) -> f32 {
+    // 8454884c #8491, #16382, #17253. Interpolate the level 1..12
+    // endpoints with one division. Rounding the increment before adding
+    // five loses one ULP on both the level-six impact and its vamp.
+    let level = f32::from(ctx.room.entities.level(ctx.caster).saturating_sub(1));
+    let per_stack = (5. * 11. + 5. * level) / 11. + ctx.eval_inputs().cp * 0.18;
+    f32::from(stacks) * per_stack
+}
+
+// A marked lane minion takes the existing stacks before either an ordinary
+// weapon (#17253, #17724), Feint (#9147) or Rose Offensive (#17591).
+pub(crate) fn open_heartthrob(
+    ctx: &mut HeroKitContext<'_, '_>,
+    target: usize,
+    weapon: crate::combat::shot::Weapon,
+) -> bool {
+    let stacks = ctx.mark_stacks(target, marks::HEARTTHROB).min(2);
+    if stacks > 0 {
+        let bonus = crate::combat::shot::Boost {
+            scale: 1.,
+            crystal: heartthrob_damage(ctx, stacks),
+            effect: crate::ImpactEffect::Standard,
+        };
+        ctx.deal_attack_bonus(target, bonus, weapon);
+    }
+    stacks > 0
+}
+
 fn bf_on_basic_attack(
     ctx: &mut HeroKitContext<'_, '_>,
     target_idx: usize,
@@ -590,9 +618,13 @@ fn bf_on_basic_attack(
     let applied = ctx.add_mark(target_idx, marks::HEARTTHROB, 1, cap, dur);
     let stacks = prior.unwrap_or(applied).min(cap);
     ctx.add_resource(10.0);
-    let level = f32::from(ctx.room.entities.level(ctx.caster).saturating_sub(1));
-    let per_stack = 5.0 + 5.0 * level / 11.0 + ctx.eval_inputs().cp * 0.18;
-    (f32::from(stacks) * per_stack, DamageSchool::Crystal)
+    let bonus = if kind == Kind::Minion && ctx.room.is_aral_lane() {
+        // The opening component already paid. Only refresh the mark here.
+        0.
+    } else {
+        heartthrob_damage(ctx, stacks)
+    };
+    (bonus, DamageSchool::Crystal)
 }
 
 fn bf_a_cast(
@@ -729,6 +761,24 @@ fn bf_b_cast(
         }
     }
     Ok(true)
+}
+
+// 8454884c #17591..99 (marked) and #17620..26 (unmarked). The
+// weapon carries the full-WP term, the crystal the rank and CP terms.
+// Both are halved against minions. Only the weapon grants Focus.
+pub(crate) fn rose_minion_contact(
+    ctx: &mut HeroKitContext<'_, '_>,
+    target: usize,
+    weapon: f32,
+    crystal: f32,
+    mult: f32,
+) {
+    let scale = mult * 0.5;
+    ctx.committed_strike(target, crate::ImpactEffect::Standard, |ctx| {
+        ctx.rose_strike(target, weapon * scale);
+        ctx.deal_damage(target, crystal * scale, DamageSchool::Crystal, 0., false);
+        ctx.add_mark(target, marks::HEARTTHROB, 1, 2, heartthrob_seconds(ctx));
+    });
 }
 
 static BF_C_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::dash(

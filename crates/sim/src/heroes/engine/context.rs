@@ -12,6 +12,7 @@ enum HitRoute {
     OnContact(crate::ecs::progression::OnContact),
     TriggerBasic,
     Feint,
+    Rose,
     /// A weapon replacement also runs the hero's basic attack hook.
     BasicAttack,
     Bonus(crate::combat::shot::Weapon),
@@ -447,6 +448,17 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         );
     }
 
+    pub(crate) fn rose_strike(&mut self, victim: usize, raw: f32) {
+        self.resolve_damage(
+            victim,
+            (raw, 1.),
+            DamageSchool::Weapon,
+            0.,
+            HitRoute::Rose,
+            crate::ImpactEffect::Standard,
+        );
+    }
+
     pub(crate) fn feint_strike(&mut self, victim: usize, raw: f32) {
         self.resolve_damage(
             victim,
@@ -763,7 +775,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         }
         let mut impact = if matches!(
             route,
-            HitRoute::TriggerBasic | HitRoute::BasicAttack | HitRoute::Feint
+            HitRoute::TriggerBasic | HitRoute::BasicAttack | HitRoute::Feint | HitRoute::Rose
         ) {
             self.room.trigger_ability_basic_hit(
                 self.caster,
@@ -786,17 +798,20 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         if let (Some(strike), Some(hit)) = (&mut self.strike, &mut impact) {
             strike.capture(hit);
         }
-        if matches!(route, HitRoute::Feint)
+        if matches!(route, HitRoute::Feint | HitRoute::Rose)
             && let Some(hit) = impact.take()
         {
             // #7168..71 and #9149..51. Award Focus at the weapon
             // callback, before vamp, without running the basic perk.
             let (events, mut reward) = hit.into_callback();
             let target = self.room.entities[target_idx].id;
-            self.room
-                .entities
-                .hero_kit_or_insert(self.caster)
-                .feint_contact = Some((self.tick, target));
+            let kit = self.room.entities.hero_kit_or_insert(self.caster);
+            if matches!(route, HitRoute::Feint) {
+                kit.feint_contact = Some((self.tick, target));
+            } else {
+                kit.rose_contacts.retain(|&(at, _)| at == self.tick);
+                kit.rose_contacts.push((self.tick, target));
+            }
             let next = (self.room.kit_resource_value(self.caster) + 10.)
                 .min(self.room.kit_resource_max(self.caster));
             if let Some(change) = self.room.update_kit_resource(
@@ -4432,6 +4447,12 @@ impl Room<'_> {
         self.index(source)
             .and_then(|i| self.entities.hero_kit(i))
             .is_some_and(|kit| kit.feint_contact == Some((self.tick, target)))
+    }
+
+    pub fn rose_contact_this_tick(&self, source: u32, target: u32) -> bool {
+        self.index(source)
+            .and_then(|i| self.entities.hero_kit(i))
+            .is_some_and(|kit| kit.rose_contacts.contains(&(self.tick, target)))
     }
 
     /// Telemetry helper: query current non-energy resource (`Focus`, `Stamina`, `Vengeance`, `Bloodrage`).

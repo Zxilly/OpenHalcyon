@@ -1025,6 +1025,32 @@ fn combat_event_with_source(
             ..
         }) => {
             let mut style = ImpactStyle::resolve(world.into(), effect, presentation);
+            // 8454884c #17253 and #17591. Only the separate on-hit
+            // crystal component carries the persistent damage word.
+            if effect == halcyon_sim::ImpactEffect::Standard
+                && presentation.is_some_and(|d| {
+                    d.origin == halcyon_sim::DamageOrigin::AttackBonus
+                        && d.school == halcyon_sim::DamageSchool::Crystal
+                })
+                && world.is_aral_lane()
+                && world.entities.gameplay_index(source).is_some_and(|i| {
+                    world.entities[i].type_id == halcyon_data::EntityTemplate::Blackfeather.as_raw()
+                })
+            {
+                style.word = super::impact::PERSISTENT_DAMAGE;
+            }
+            // 8454884c #17593, #17596 and #17620, #17623.
+            if effect == halcyon_sim::ImpactEffect::Standard
+                && let Some(d) = presentation
+                && world.rose_contact_this_tick(source, target_id)
+            {
+                use halcyon_sim::{DamageOrigin, DamageSchool};
+                style.word = match (d.origin, d.school) {
+                    (DamageOrigin::BasicAttack, DamageSchool::Weapon) => super::impact::ROSE_WEAPON,
+                    (DamageOrigin::Ability, DamageSchool::Crystal) => super::impact::ROSE_CRYSTAL,
+                    _ => style.word,
+                };
+            }
             // 8454884c #7168, #9149, #16158. Only the weapon contact
             // carries the empowered word. Execute and item procs are separate.
             const FEINT_PRESENTATION: u16 = 15;
@@ -2230,6 +2256,110 @@ mod combat_tests {
         assert_eq!(body.impact_type(), HealthImpactType::Weapon);
         assert_eq!(body.flag, 1);
         assert_eq!(body.operand, -21.5);
+    }
+
+    #[test]
+    fn heartthrob_precedes_rose_and_the_next_ordinary_weapon() {
+        use halcyon_data::{EntityTemplate, GameData};
+        use halcyon_sim::{AbilitySlot, BasicItem, CastTarget, Command, Position};
+        let data = GameData::builtin();
+        let mut w = World::from_data(71, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.enable_builtin_hero_kits();
+        w.select_hero(0, "Blackfeather", data).unwrap();
+        w.use_aral_lane().unwrap();
+        let actor = w.entities[0].id;
+        w.practice_add_levels(actor, 6 - w.entities.level(0))
+            .unwrap();
+        w.entities.set_ability_ranks(0, [3, 1, 1]);
+        w.entities.set_gold(0, 20_000);
+        for item in [505, 500, 460, 463, 458] {
+            w.purchase(actor, BasicItem::from_template(item).unwrap())
+                .unwrap();
+        }
+        let i = (0..120 * TICK_HZ)
+            .find_map(|_| {
+                w.step();
+                w.entities.iter().position(|e| {
+                    e.type_id == EntityTemplate::LeadMinion.as_raw() && e.team != w.entities[0].team
+                })
+            })
+            .unwrap();
+        let victim = w.entities[i].id;
+        let origin = Position { x: 0., y: 4. };
+        w.entities.set_hp(0, w.entities.max_hp(0) - 200.);
+        let mut attack = |command, opening: Option<f32>| {
+            if let Some(hp) = opening {
+                w.entities.set_hp(i, hp);
+            }
+            w.entities.set_position(0, origin);
+            w.entities.set_position(i, Position { x: 1., ..origin });
+            w.command(actor, command).unwrap();
+            for _ in 0..2 * TICK_HZ {
+                let mut out = Vec::new();
+                for e in w.step() {
+                    append_combat(&mut out, &w, &e, |_| true);
+                }
+                let hits: Vec<_> = out
+                    .iter()
+                    .filter(|m| m.is(halcyon_protocol::Opcode::HealthImpact))
+                    .map(|m| halcyon_protocol::ImpactBody::read_body(&m.body).unwrap())
+                    .filter(|h| {
+                        (h.source == u32::from(wire_id(actor))
+                            && h.target == u32::from(wire_id(victim)))
+                            || (h.target == u32::from(wire_id(actor)) && h.source == u32::MAX)
+                    })
+                    .map(|h| (h.operand.to_bits(), h.word, h.byte, h.flag))
+                    .collect();
+                if !hits.is_empty() {
+                    w.command(actor, Command::Stop).unwrap();
+                    for _ in 0..TICK_HZ {
+                        w.step();
+                    }
+                    return hits;
+                }
+            }
+            panic!("no Blackfeather contact");
+        };
+        // 8454884c #17402..04, #17591..97, #17724..28. Isolate the
+        // three contacts. Replay return fire in capture order before
+        // the final attack to check the weapon's shared vamp cap.
+        assert_eq!(
+            attack(Command::Attack(victim), None),
+            [(0xc3360000, 5, 0, 0), (0x4191999a, 5, 0, 0)]
+        );
+        assert_eq!(
+            attack(
+                Command::Cast {
+                    slot: AbilitySlot::C,
+                    target: CastTarget::Point(Position { x: 6., ..origin })
+                },
+                None
+            ),
+            [
+                (0xc0e8ba2f, 16, 1, 0),
+                (0x3f3a2e8c, 5, 0, 0),
+                (0xc2e38000, 79, 0, 0),
+                (0x41360000, 5, 0, 0),
+                (0xc2700000, 67, 1, 0),
+                (0x40c00000, 5, 0, 0),
+            ]
+        );
+        let opening = [
+            0xc128e38e, 0xc2f20000, 0xc128e38e, 0xc0e8ba2f, 0xc2e38000, 0xc2700000, 0xc209c71c,
+            0xc1ceaaab, 0xc1b40000, 0xc2f20000, 0xc128e38e,
+        ]
+        .into_iter()
+        .fold(612., |hp, bits| hp + f32::from_bits(bits));
+        assert_eq!(
+            attack(Command::Attack(victim), Some(opening)),
+            [
+                (0xc168ba2f, 16, 1, 0),
+                (0x3fba2e8c, 5, 0, 0),
+                (0xc3360000, 5, 0, 0),
+                (0x40ee8150, 5, 0, 0),
+            ]
+        );
     }
 
     #[test]

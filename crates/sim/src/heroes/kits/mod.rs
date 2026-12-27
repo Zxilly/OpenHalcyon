@@ -49,7 +49,7 @@ mod tests;
 pub(crate) use targeted_strike::TargetedStrike;
 pub(crate) use warriors_brawlers::{
     apply_weakness, aral_alpha_overload, aral_rona_damaged, land_core_charge, land_into_the_fray,
-    rupture_ground, tony_rise_punch, valkyrie_impact,
+    open_heartthrob, rose_minion_contact, rupture_ground, tony_rise_punch, valkyrie_impact,
 };
 
 pub(super) use halcyon_data::{AbilitySlot as S, EntityTemplate as T};

@@ -2197,6 +2197,9 @@ pub(crate) struct HeroKitState {
     /// Presentation only. Feint runs basic-attack items like Rose Offensive.
     #[serde(skip)]
     pub feint_contact: Option<(u64, u32)>,
+    /// Several minions can be crossed in the same Rose Offensive step.
+    #[serde(skip)]
+    pub rose_contacts: Vec<(u64, u32)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overclock: Option<crate::heroes::kits::alpha::Overclock>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2960,6 +2963,8 @@ pub(crate) enum KitEffectKind {
         unstoppable: bool,
         path_radius: f32,
         path_damage: f32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rose_crystal: Option<f32>,
         arrival_radius: f32,
         arrival_damage: f32,
         school: DamageSchool,
