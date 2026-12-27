@@ -1,0 +1,172 @@
+{
+  "id": "aral_idris_shroudstep_27551",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    27551,
+    27561
+  ],
+  "mode": "aral",
+  "subject_hero": "Idris",
+  "viewer": "teammate",
+  "level": 7,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -4.358166694641113,
+      6.498098373413086
+    ],
+    "items": [
+      477,
+      459,
+      459,
+      459,
+      459,
+      494,
+      512
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "infusion_before_upgrade": [
+      5,
+      2007
+    ],
+    "shroudstep_contact": 69.40426635742188
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 0,
+    "rank": 2,
+    "absolute": true,
+    "x": -0.9571844339370728,
+    "y_bits": 1013514612,
+    "z": 3.5514423847198486
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 3,
+        "sign": -1,
+        "exact_delta": -70.0
+      },
+      "delta_bits": 3263954944,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 0,
+        "y_bits": 1013514612,
+        "xz_bits": [
+          3212118538,
+          1080249045
+        ]
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          3230365210,
+          1087369324
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 7379
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 828
+      },
+      "duration_bits": 17408,
+      "capture_instance": 7380
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 829
+      },
+      "duration_bits": 17408,
+      "capture_instance": 7381
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 818
+      },
+      "duration_bits": 14540,
+      "capture_instance": 7382
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 820
+      },
+      "duration_bits": 16486,
+      "capture_instance": 7383
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 1,
+        "y_bits": 1013514612,
+        "xz_bits": [
+          3212118538,
+          1080249045
+        ]
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          3230365210,
+          1087369324
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 7384
+    }
+  ],
+  "forbidden_opcodes": []
+}

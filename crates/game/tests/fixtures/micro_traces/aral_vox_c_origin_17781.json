@@ -1,0 +1,88 @@
+{
+  "id": "aral_vox_c_origin_17781",
+  "source_capture": "20260404_195042_36d93919/packets.bin",
+  "source_lines": [
+    17781,
+    17784
+  ],
+  "mode": "aral",
+  "subject_hero": "Vox",
+  "viewer": "enemy",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      64.59564971923828,
+      15.888221740722656
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      66.59564971923828,
+      15.888221740722656
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 2,
+    "rank": 1,
+    "absolute": true,
+    "x": 66.58950805664062,
+    "y_bits": 890662140,
+    "z": 19.06919288635254
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -100.0
+      },
+      "delta_bits": 3267887104,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 2,
+        "y_bits": 890662140,
+        "xz_bits": [
+          1116024276,
+          1100516789
+        ]
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1115762937,
+          1098790440
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 8124
+    }
+  ],
+  "forbidden_opcodes": []
+}
