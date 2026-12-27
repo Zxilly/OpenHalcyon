@@ -5762,6 +5762,178 @@ mod cast_accounting {
         assert_eq!(costs, [expected]);
     }
 
+    mod release_controllers {
+        use super::*;
+        use halcyon_sim::SimBuffKind::*;
+
+        fn setup(arena: Arena, hero: &str, rank: u8) -> Duel {
+            let mut w = arena.world_with_heroes(&[(0, hero)]);
+            if arena == Arena::SovereignsRise {
+                w.configure_solo_rise_owner(0);
+            }
+            if arena == Arena::Blitz {
+                w.tick = BLITZ_PREP_TICKS;
+            }
+            w.entities.set_ability_ranks(0, [rank, 0, 0]);
+            w.entities.set_position(0, Position { x: 0., y: 4. });
+            Duel::new(w, arena, hero)
+        }
+
+        fn self_cast(arena: Arena, hero: &str, rank: u8, cost: f32) {
+            let mut d = setup(arena, hero, rank);
+            let mut events = cast(&mut d, AbilitySlot::A, CastTarget::SelfCast);
+            assert_payment(&events, cost);
+            let ylva = hero == "Ylva";
+            let expected = if ylva {
+                [
+                    (YlvaChargeControl, 6.),
+                    (YlvaCharging, if rank == 5 { 1.2 } else { 1.6 }),
+                ]
+            } else {
+                [(TonyAChargedAttack1, 4.), (TonyASpeedBoostAndDamage, 4.)]
+            };
+            let active = d.world.active_actor_buffs(1);
+            for (kind, duration) in expected {
+                let rows: Vec<_> = active
+                    .iter()
+                    .filter(|b| b.kind == kind)
+                    .map(|b| (b.source, b.target, b.remaining_seconds))
+                    .collect();
+                assert_eq!(rows, [(1, 1, duration)]);
+            }
+            if ylva {
+                assert_eq!(d.world.ylva_charge_slow(0), Some((0.3, true)));
+                assert_eq!(d.world.actor_move_speed_snapshot(0).pct_amp, -0.3);
+            } else {
+                assert_eq!(
+                    d.world.cooldown_follows_effect(0, AbilitySlot::A),
+                    arena == Arena::SovereignsRise
+                );
+            }
+            // Automatic timeout, including the full-charge transition, must
+            // never bill another cast or leave the first punch armed.
+            let lifetime = if ylva { 6 } else { 4 } * TICK_HZ;
+            events.extend((0..=lifetime).flat_map(|_| d.step()));
+            assert_payment(&events, cost);
+            assert!(impacts(&events).is_empty());
+            if ylva {
+                assert_eq!(d.world.ylva_charge_slow(0), Some((0.3, false)));
+                assert_eq!(d.world.actor_move_speed_snapshot(0).pct_amp, 0.);
+            }
+            assert!(!d.world.active_actor_buffs(1).iter().any(|b| matches!(
+                b.kind,
+                YlvaChargeControl
+                    | YlvaCharging
+                    | YlvaCharged
+                    | TonyAChargedAttack1
+                    | TonyASpeedBoostAndDamage
+            )));
+        }
+
+        fn harmony(arena: Arena, rank: u8, cost: f32, amount: f32, aligned: bool) {
+            let mut d = setup(arena, "Viola", rank);
+            let ally = if arena == Arena::SovereignsRise { 1 } else { 2 };
+            d.world.entities.set_position(
+                ally,
+                Position {
+                    x: 3.,
+                    y: if aligned { 4. } else { 6. },
+                },
+            );
+            d.heroes[1] = ShadowHero::observe(&d.world, arena, ally, "Ringo");
+            d.cast(AbilitySlot::A, CastTarget::Point(Position { x: 6., y: 4. }));
+            let mut events = Vec::new();
+            let mut deadline = None;
+            for _ in 0..11 * TICK_HZ {
+                let frame = d.world.step();
+                if released_slot(&frame, AbilitySlot::A) {
+                    assert!(deadline.replace(d.world.tick + 10 * TICK_HZ).is_none());
+                    d.heroes[0].barrier = amount;
+                    if aligned {
+                        d.heroes[1].barrier = amount;
+                    }
+                }
+                if deadline == Some(d.world.tick) {
+                    for hero in &mut d.heroes {
+                        hero.barrier = 0.;
+                    }
+                }
+                d.check(&frame);
+                events.extend(frame);
+                for (seat, recipient) in [(0, true), (ally, aligned)] {
+                    let actor = d.world.entities[seat].id;
+                    let barriers: Vec<_> = d
+                        .world
+                        .active_actor_buffs(actor)
+                        .into_iter()
+                        .filter(|b| b.kind == Barrier)
+                        .map(|b| (b.source, b.target, b.remaining_seconds))
+                        .collect();
+                    if let Some(end) = deadline.filter(|&end| recipient && d.world.tick < end) {
+                        assert_eq!(
+                            barriers,
+                            [(1, actor, (end - d.world.tick) as f32 / TICK_HZ as f32)]
+                        );
+                    } else {
+                        assert!(barriers.is_empty());
+                    }
+                }
+            }
+            assert!(deadline.is_some_and(|end| end < d.world.tick));
+            assert_payment(&events, cost);
+        }
+
+        macro_rules! arena_cases {
+            ($mode:ident, $arena:ident) => {
+                mod $mode {
+                    use super::*;
+                    const MODE: Arena = Arena::$arena;
+                    #[test]
+                    fn ylva_opening() {
+                        self_cast(MODE, "Ylva", 1, 25.);
+                    }
+                    #[test]
+                    fn ylva_rank_three() {
+                        self_cast(MODE, "Ylva", 3, 35.);
+                    }
+                    #[test]
+                    fn ylva_faster_overdrive() {
+                        self_cast(MODE, "Ylva", 5, 45.);
+                    }
+                    #[test]
+                    fn tony_opening() {
+                        self_cast(MODE, "Tony", 1, 40.);
+                    }
+                    #[test]
+                    fn tony_rank_three() {
+                        self_cast(MODE, "Tony", 3, 50.);
+                    }
+                    #[test]
+                    fn tony_overdrive() {
+                        self_cast(MODE, "Tony", 5, 60.);
+                    }
+                    #[test]
+                    fn harmony_self_only() {
+                        harmony(MODE, 1, 20., 50., false);
+                    }
+                    #[test]
+                    fn harmony_shared() {
+                        harmony(MODE, 3, 30., 120., true);
+                    }
+                    #[test]
+                    fn harmony_overdrive() {
+                        harmony(MODE, 5, 40., 225., true);
+                    }
+                }
+            };
+        }
+
+        arena_cases!(fold, HalcyonFold);
+        arena_cases!(aral, Aral);
+        arena_cases!(blitz, Blitz);
+        arena_cases!(solo, SovereignsRise);
+    }
+
     // Rank two energy rows from abilities.json. Reconcile every frame,
     // including delayed hits, periodic effects and expiration.
     fn ranked_payment(

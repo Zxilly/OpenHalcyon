@@ -4391,6 +4391,143 @@ mod lane_contacts {
     use super::*;
     use halcyon_sim::{CombatEvent, EquipmentHeal, Event, HealKind, ItemEvent, SimBuffKind};
 
+    // First ARAL hero contacts. Each row carries the exact 041E operands
+    // in order, including the attacker's displayed vamp after each loss.
+    fn hero_contact(
+        hero: &str,
+        victim: &str,
+        level: u8,
+        items: &[u32],
+        expected: &[u32],
+        clear: bool,
+    ) {
+        let mut world = Arena::Aral.world_with_heroes(&[(0, hero), (1, victim)]);
+        world.entities.set_gold(0, 20_000);
+        for &item in items {
+            world
+                .purchase(1, BasicItem::from_template(item).unwrap())
+                .unwrap();
+        }
+        if level > world.entities.level(0) {
+            world
+                .practice_add_levels(1, level - world.entities.level(0))
+                .unwrap();
+        }
+        world.entities.set_position(0, Position { x: 0., y: 4. });
+        world.entities.set_position(1, Position { x: 1., y: 4. });
+        world.entities.set_hp(0, 500.);
+        let mut d = Duel::new(world, Arena::Aral, hero);
+        d.heroes[1] = ledger::ShadowHero::observe(&d.world, Arena::Aral, 1, victim);
+        d.world.command(1, Command::Attack(2)).unwrap();
+        let mut reveals = Vec::new();
+        let mut release = None;
+        for _ in 0..13 {
+            let events = d.step();
+            let tick = d.world.tick;
+            if d.world.attack_revealed_this_tick(0) {
+                reveals.push(tick);
+            }
+            let mut operands = Vec::new();
+            for event in events {
+                match event {
+                    Event::Combat(CombatEvent::Attack {
+                        source: 1,
+                        target: 2,
+                        ..
+                    }) => {
+                        assert!(release.replace(tick).is_none());
+                        if clear {
+                            d.world.clear_attack_reveal(1);
+                        }
+                    }
+                    Event::Combat(CombatEvent::Damage {
+                        source: 1,
+                        target: 2,
+                        amount,
+                        presentation: Some(p),
+                        ..
+                    }) => operands.push((-d.world.impact_damage(p, amount)).to_bits()),
+                    Event::Item(ItemEvent::EquipmentHeal {
+                        actor: 1,
+                        kind: EquipmentHeal::Vampirism,
+                        amount,
+                    }) => operands.push(amount.to_bits()),
+                    _ => {}
+                }
+            }
+            if !operands.is_empty() {
+                let launch = release.unwrap();
+                assert!(launch < tick);
+                assert_eq!(operands, expected);
+                let mut expected_sight = vec![launch];
+                if clear {
+                    expected_sight.push(tick);
+                }
+                assert_eq!(reveals, expected_sight);
+                return;
+            }
+        }
+        panic!("missing {hero} contact");
+    }
+
+    macro_rules! attack {
+        ($name:ident, $hero:literal, $victim:literal, $level:literal, $items:expr, $expected:expr) => {
+            mod $name {
+                use super::*;
+                #[test]
+                fn release_sight() {
+                    hero_contact($hero, $victim, $level, &$items, &$expected, false);
+                }
+                #[test]
+                fn lost_sight() {
+                    hero_contact($hero, $victim, $level, &$items, &$expected, true);
+                }
+            }
+        };
+    }
+
+    attack!(
+        ylva_amael_5180,
+        "Ylva",
+        "Amael",
+        4,
+        [505, 500],
+        [0xc2c11a7c, 0x411a7b97]
+    );
+    attack!(lance_alpha_10306, "Lance", "Alpha", 4, [534], [0xc29869ee]);
+    attack!(
+        amael_inara_6580,
+        "Amael",
+        "Inara",
+        4,
+        [458, 499, 460, 477, 467, 504],
+        [0xc2a4234f, 0x40834f73]
+    );
+    attack!(
+        ringo_karas_6261,
+        "Ringo",
+        "Karas",
+        4,
+        [490, 459, 459],
+        [0xc284b841]
+    );
+    attack!(
+        vox_krul_10260,
+        "Vox",
+        "Hero009",
+        5,
+        [490, 499, 459],
+        [0xc259ee58, 0x402e5847, 0xc1cfc656, 0x3fa63845]
+    );
+    attack!(
+        ylva_skye_8376,
+        "Ylva",
+        "Skye",
+        4,
+        [461, 458, 518, 469],
+        [0xc2ad1cdb]
+    );
+
     // c65272bb #14107, #19387 and #16999. Sight starts at the play.
     // A late tower impact can re-establish a lost grant but an ordinary
     // impact must not extend the release timer.
@@ -4885,6 +5022,18 @@ mod lane_contacts {
     #[test]
     fn rose_unmarked_lead_pays_two_components_and_gets_its_first_mark() {
         rose_chain(false, 100., false);
+    }
+    #[test]
+    fn rose_first_contact_with_full_health_still_publishes_both_vamps() {
+        rose_chain(false, 0., false);
+    }
+    #[test]
+    fn rose_first_contact_exhausts_headroom_during_the_second_component() {
+        rose_chain(false, 12., false);
+    }
+    #[test]
+    fn rose_marked_contact_caps_the_first_vamp_before_weapon_damage() {
+        rose_chain(true, 0.25, false);
     }
     #[test]
     fn rose_survivor_gets_no_book_heal() {
