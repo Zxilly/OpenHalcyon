@@ -1259,3 +1259,6 @@ async fn fold_attack_elevation(path: Route) {
         (709, values[0], values[2])
     );
 }
+
+#[path = "release_contacts.rs"]
+mod release_contacts;

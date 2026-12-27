@@ -2324,6 +2324,8 @@ pub(super) struct Client {
     rx: mpsc::Receiver<Delivery>,
     model: WireClientModel,
     pub(super) history: Vec<(u64, Batch)>,
+    // Opt in when one logical mutation expands into multiple packets on the wire.
+    pub(super) wire_history: Option<Vec<(u64, Batch)>>,
 }
 
 impl Client {
@@ -2359,6 +2361,7 @@ impl Client {
             rx: mpsc::channel(1).1,
             model: WireClientModel::default(),
             history: Vec::new(),
+            wire_history: None,
         };
         client.connect();
         client
@@ -2490,6 +2493,9 @@ impl Client {
             }
             .unwrap();
             self.model.ingest_delivery(messages, &wire, tick);
+            if let Some(history) = &mut self.wire_history {
+                history.push((tick, wire.into_owned()));
+            }
             batch.extend(delivery.into_records());
         }
         // Advance local expiry even on ticks without packets.

@@ -5230,6 +5230,9 @@ fn run_action(fixture: &MicroTraceFixture) -> (Replay, usize) {
     let _target_client = matches!(fixture.action, MicroAction::FishFoodInterrupt { .. })
         .then(|| Observer::join(&replay.client, TARGET_SEAT));
     replay.prepare(fixture);
+    if fixture.pre_state.rose_chain.is_some() {
+        replay.client.wire_history = Some(Vec::new());
+    }
     let start = replay.act(fixture);
     for tick in 1..fixture.step_ticks {
         if let Some(chain) = &fixture.pre_state.rose_chain {
@@ -18836,8 +18839,7 @@ impl RoseChain {
 }
 
 // 8454884c #17598..99. The retail client receives two compact grants.
-// The current encoder instead updates the old 641 stack and omits 645.
-// Keep this separate handler fixture until the encoder can pass both grants.
+// These handles are local to the capture. The simulated delivery reserves its own pair.
 pub(super) fn rose_contact_grants(id: &str, source: u32, target: u32) -> [Message; 2] {
     use halcyon_protocol::{BuffApplication, BuffPrefix};
     load(id).retail_contact_grants.unwrap().map(|g| {

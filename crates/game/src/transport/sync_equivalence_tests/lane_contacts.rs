@@ -11,6 +11,7 @@ enum Contact {
     Sight(u32),
     Strike(u32, u16, u8),
     Vamp(u32),
+    Book(u32),
     Mark(u32),
 }
 use Contact::*;
@@ -270,7 +271,7 @@ async fn retail_heartthrob_impacts(path: Route) {
     // impacts to each handler, with only the actor IDs rebound. Keep the
     // intervening ability damage and exclude other actors' return fire.
     // Independently feed the retail compact grants after the last Rose
-    // payment. The live simulation currently updates the old stack instead.
+    // payment, preserving the original capture handles.
     for (tick, damage, word, byte, hp, vamp) in [
         (367, 0xc0e8ba2f, 16, 1, 0x44172e8c, 0x3f3a2e8c),
         (367, 0xc2e38000, 79, 0, 0x43f57d18, 0x41360000),
@@ -345,6 +346,10 @@ fn simulated_chain(ticks: u64) -> Duel {
                         assert_eq!(h.flag, 0);
                         Strike(h.operand.to_bits(), h.word, h.byte)
                     }
+                    (OWNER, OWNER) => {
+                        assert_eq!((h.word, h.byte, h.flag), (5, 0, 0));
+                        Book(h.operand.to_bits())
+                    }
                     (u32::MAX, OWNER) => {
                         assert_eq!((h.word, h.byte, h.flag), (5, 0, 0));
                         Vamp(h.operand.to_bits())
@@ -383,6 +388,7 @@ fn simulated_chain(ticks: u64) -> Duel {
     if ticks == 32 {
         expected.extend([
             (378, Swing(8)),
+            (381, Book(0x41f00000)),
             (381, Strike(0xc168ba2f, 16, 1)),
             (381, Vamp(0x3fba2e8c)),
             (381, Strike(0xc3360000, 5, 0)),
@@ -390,6 +396,73 @@ fn simulated_chain(ticks: u64) -> Duel {
         ]);
     }
     assert_eq!(contacts, expected);
+    let sent = |tick| {
+        seat.wire_history
+            .as_ref()
+            .unwrap()
+            .iter()
+            .filter(|(t, _)| *t == tick)
+            .flat_map(|(_, b)| b)
+            .collect::<Vec<_>>()
+    };
+    let grant = |instance, definition, duration_bits| BuffPrefix {
+        target: 2089,
+        source: OWNER,
+        instance,
+        definition,
+        duration_bits,
+    };
+    let marks = |batch: &[&Message]| {
+        batch
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| {
+                let g = application(m)?;
+                if (g.source, g.target) != (OWNER, 2089) {
+                    return None;
+                }
+                assert!(m.is(Opcode::ApplyBuffCompact));
+                Some((i, g))
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(marks(&sent(353)), [(3, grant(8558, 641, 0x4700))]);
+    // 8454884c #17596..99. The reserved wire pair follows the last vamp,
+    // while the logical timeline keeps its original two-stack instance.
+    let rose = sent(367);
+    assert!(!rose.iter().any(|m| m.is(Opcode::ModifyBuffStack)));
+    assert_eq!(
+        *rose[6],
+        Message::health_impact(2089, OWNER, -60., 67, 1, 0)
+    );
+    assert_eq!(
+        *rose[7],
+        Message::health_impact(OWNER, u32::MAX, 6., 5, 0, 0)
+    );
+    assert_eq!(
+        marks(&rose),
+        [
+            (8, grant(65534, 645, 0x2e66)),
+            (9, grant(65535, 641, 0x4700))
+        ]
+    );
+    if ticks == 32 {
+        let impacts: Vec<_> = sent(381)
+            .into_iter()
+            .filter(|m| m.is(Opcode::HealthImpact))
+            .cloned()
+            .collect();
+        assert_eq!(
+            impacts,
+            [
+                Message::health_impact(OWNER, OWNER, 30., 5, 0, 0),
+                Message::health_impact(2089, OWNER, f32::from_bits(0xc168ba2f), 16, 1, 0),
+                Message::health_impact(OWNER, u32::MAX, f32::from_bits(0x3fba2e8c), 5, 0, 0),
+                Message::health_impact(2089, OWNER, -182., 5, 0, 0),
+                Message::health_impact(OWNER, u32::MAX, f32::from_bits(0x40ee8150), 5, 0, 0)
+            ]
+        );
+    }
     let b = batch(seat, 365);
     let defense = grant_at(b, Def::BlackfeatherUltBonusDefense, OWNER, 4194581, 0x3b33);
     assert_eq!(
@@ -404,6 +477,32 @@ async fn rose_contact(path: Route) {
     assert_eq!(d.tick(), 367);
     let (_, m) = view(&mut d, path).await;
     let mark = active(&m, 2089, Def::BlackfeatherHeartThrob).unwrap();
+    let (duration, expiry, extras) = match path {
+        Live => (0x4700, 493, None),
+        Seek => (0x464d, 494, None),
+        Observer | Reconnect => (
+            0x4700,
+            507,
+            Some(BuffExtras {
+                stacks: 2,
+                words: [0; 4],
+            }),
+        ),
+    };
+    assert_eq!(
+        (mark.prefix.duration_bits, mark.expires, mark.extras),
+        (duration, Some(expiry), extras)
+    );
+    assert_eq!(
+        m.actors[&OWNER].hp.to_bits(),
+        if path == Live { 0x448cdd0a } else { 0x440a50c7 }
+    );
+    assert!(
+        !m.actors[&2089]
+            .buffs
+            .values()
+            .any(|b| b.prefix.definition == 645)
+    );
     let (logical, wire) = path.ids(4345385, 8558);
     assert_eq!(
         (
@@ -465,6 +564,7 @@ async fn rose_follow_up(path: Route) {
         (0x3b33, 399),
     );
     if path == Live {
+        assert_eq!(m.actors[&OWNER].hp.to_bits(), 0x448d1ae1);
         let lead = &m.actors[&2089];
         assert_eq!((lead.life, lead.hp.to_bits()), (ClientLifeState::Dying, 0));
     } else {
