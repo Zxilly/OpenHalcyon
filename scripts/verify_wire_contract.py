@@ -4219,6 +4219,102 @@ def levelled_kensei_contact(rows, i, actor, target, followup):
 
 
 HF_JUNGLE_KRAKEN, SAW_TEMPLATE = 363, 250
+CELESTE, CELESTE_BASIC, CELESTE_STAR = 285, 16, 379
+STAR_SPAWN, STAR_LIFE, STAR_FORMING, SUPERNOVA, STAR_HIT = 526, 528, 530, 531, 532
+DELAYED_KILL = 38
+# Ability__Celeste__A, Star AOE Range (2.1 at every rank).
+STAR_TRIGGER_RADIUS = 2.1
+NOVA_DELAY_TICKS = 6
+
+
+def fold_supernova(rows, i, caster, victim, damage, followup):
+    """8033dd36 #4885..88, #5733..40, #5868..75.
+
+    A second star consumes a formed star. Its 531 clock runs for six
+    steps before the crystal hit and extended 532 on that victim. The
+    basic still needs its own, later payment.
+    """
+    ci, t, op, shot = rows[i]
+    tick = simulation_tick(t)
+    if (tick is None or op != OP_FIRE_PROJ or not zero_padded(shot, 17)
+            or not aral_actor(shot) or shot[14] != shot[15] or shot[15] == shot[16]
+            or struct.unpack_from(">H", shot, 12)[0] != CELESTE_BASIC
+            or not -math.inf < damage < 0 or followup <= t or simulation_tick(followup) is None):
+        return False
+    pair = struct.pack(">II", victim, caster)
+    hits, marks, casts, stars = [], [], [], []
+    start = i
+    while start and rows[start-1][0] == ci:
+        if t - rows[start-1][1] > 10. + NOVA_DELAY_TICKS / REPLAY_TICK_HZ:
+            break
+        start -= 1
+    for j in range(start, len(rows)):
+        chunk, when, code, b = rows[j]
+        if chunk != ci or when > followup:
+            break
+        if code == OP_ENTITY_SPAWN and len(b) >= 24 and aral_actor(b) == CELESTE_STAR:
+            stars.append(j)
+        if code == OP_PLAY_PT_ABILITY and aral_actor(b) == caster:
+            if simulation_tick(when) == tick - NOVA_DELAY_TICKS:
+                casts.append(j)
+        elif when < t:
+            continue
+        elif code == OP_HEALTH_IMPACT and b[:8] == pair:
+            if not zero_padded(b, ARAL_IMPACT.size):
+                return False
+            hits.append((j, when, *ARAL_IMPACT.unpack_from(b)[2:]))
+        elif code == OP_APPLY_BUFF_EXTENDED and b[:8] == pair and b[14:16] == struct.pack(">H", STAR_HIT):
+            marks.append(j)
+    if len(casts) != 1 or len(hits) != 2 or len(marks) != 1:
+        return False
+    hit, paid = hits
+    mark = rows[marks[0]][3]
+    if (not i < hit[0] < marks[0] < paid[0] or hit[1:] != (t, damage, CRYSTAL_IMPACT_WORD, 1, 0)
+            or paid[1] != followup or not -math.inf < paid[2] < 0 or paid[3:] != (5, 1, 0)
+            or rows[marks[0]][1] != t or not zero_padded(mark, 34)
+            or not any(mark[10:14]) or mark[8:10] != b"\x3c\x00"
+            or mark[16:18] != b"\x00\x01" or not math.isfinite(struct.unpack_from(">f", mark, 18)[0])
+            or any(mark[22:])):
+        return False
+    cast = rows[casts[0]]
+    if not zero_padded(cast[3], 17) or cast[3][16] or len(stars) < 2:
+        return False
+
+    def grant(index, at, target, bits, definition):
+        if index >= i:
+            return False
+        row = rows[index]
+        g = aral_grant(row[3])
+        return (row[:3] == (ci, at, OP_APPLY_BUFF_COMPACT) and g is not None
+                and g[:3] == (target, caster, bits) and g[3] != 0 and g[4] == definition)
+
+    spawn = stars[-1]
+    star = rows[spawn][3]
+    transient = aral_actor(star[8:])
+    if (not casts[0] < spawn < i or rows[spawn][1] != cast[1] or not transient
+            or star[12:16]+star[20:24] != cast[3][4:8]+cast[3][12:16]
+            or not grant(spawn+1, cast[1], transient, 0xbc00, STAR_SPAWN)
+            or not grant(spawn+2, cast[1], transient, 0x4900, STAR_LIFE)
+            or spawn+4 >= i):
+        return False
+    old = aral_actor(rows[spawn+3][3])
+    if (not old or old == transient or not grant(spawn+3, cast[1], old, 0x3666, SUPERNOVA)
+            or not grant(spawn+4, cast[1], old, 0x38cc, DELAYED_KILL)):
+        return False
+    prior = [j for j in stars[:-1] if aral_actor(rows[j][3][8:]) == old]
+    if len(prior) != 1:
+        return False
+    first = prior[0]
+    formed = rows[first][1]
+    point = struct.Struct(">f4xf")
+    return (.6 <= cast[1] - formed < 10.
+            and math.dist(point.unpack_from(rows[first][3], 12),
+                          point.unpack_from(star, 12)) <= STAR_TRIGGER_RADIUS
+            and grant(first+1, formed, old, 0xbc00, STAR_SPAWN)
+            and grant(first+2, formed, old, 0x4900, STAR_LIFE)
+            and grant(first+3, formed, old, 0x38cc, STAR_FORMING)
+            and not any(op in (OP_DESTROY_ENTITY, OP_ACTOR_DEATH) and aral_actor(b) == old
+                        for _, _, op, b in rows[first+4:hit[0]]))
 
 
 def crossing_gust(rows, i, actor, target, template, damage, followup, landings):
@@ -6979,6 +7075,8 @@ def fold_restored_positions(records):
     words from the live connection as well as the original registration.
     """
     registrations, positions = {}, {}
+    landing = {}
+    launch_fix = None
     restored = set()
     owner = settings = scene = None
     for i, (ci, t, op, body, prefix) in enumerate(snapshot_rows(records)):
@@ -7004,8 +7102,10 @@ def fold_restored_positions(records):
             if not ci or not prefix:
                 registrations[actor] = identity
                 positions[actor] = point
+                landing.pop(actor, None)
             elif (scene == (ci, t) and owner and actor != owner[0] and side == 3 - owner[1]
                   and registrations.get(actor) == identity and positions.get(actor) == point
+                  and t >= landing.get(actor, 0.)
                   and body[HERO_VISIBILITY_REQUIRED:HERO_VISIBILITY_MASK] == bytes([NORMAL_SIGHT]) * 8
                   and body[HERO_VISIBILITY_MASK:HERO_VISIBILITY_AUX] == bytes(side) + bytes([TEAM_SIGHT]) + bytes(7-side)
                   and body[HERO_VISIBILITY_AUX:HERO_VISIBILITY_AUX+8] == bytes(8)):
@@ -7017,11 +7117,27 @@ def fold_restored_positions(records):
             if op == OP_DESTROY_ENTITY:
                 registrations.pop(actor)
             elif op == OP_MOVE_CORR and zero_padded(body, 12):
+                if launch_fix == (i, ci, t, actor, body[4:12]):
+                    continue
                 positions[actor] = body[4:12]
+                landing.pop(actor, None)
             elif op in (OP_STOP_ACTOR, OP_ACTOR_RESPAWN, OP_TELEPORT_TO) and len(body) >= 16:
                 positions[actor] = body[4:8] + body[12:16]
+                landing.pop(actor, None)
             elif op == OP_AUTO_MOVE and len(body) >= 20:
+                # 8033dd36 #4099..4100, #4268..4269. The immediate
+                # correction anchors the launch. Keep the destination
+                # only when the fix repeats the prior published origin
+                # exactly and the slide has finished by the checkpoint.
+                origin = positions[actor]
                 positions[actor] = body[8:12] + body[16:20]
+                landing.pop(actor, None)
+                if zero_padded(body, 21) and body[20] == 0:
+                    speed, x, y, z = struct.unpack_from(">4f", body, 4)
+                    distance = math.dist(struct.unpack(">ff", origin), (x, z))
+                    if 0 < speed < math.inf and 0 < distance < math.inf and math.isfinite(y):
+                        launch_fix = i+1, ci, t, actor, origin
+                        landing[actor] = t + distance / speed
     return restored
 
 
@@ -9844,6 +9960,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         if (not has_intervening_fire and not piercing.confirms(sh, tg, tp, *bonuses[0])
                 and not (len(bonuses) == 1 and landings.confirms(sh, tg, tp, cur_opd, bonuses[0][1]))):
             if len(bonuses) == 1 and bonuses[0][1] == 1:
+                if (fold and entity_tpl[sh] == CELESTE and tg in hero_set
+                        and fold_supernova(records, fire_index, sh, tg, bonuses[0][0], tf_first)):
+                    continue
                 if (standard_blitz and entity_tpl[sh] == SkaarfBurns.TEMPLATE and tg in hero_set
                         and SkaarfBurns.blitz_ignition(records, fire_index, sh, tg, bonuses[0][0], tf_first)):
                     continue

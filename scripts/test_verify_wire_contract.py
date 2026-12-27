@@ -23,6 +23,54 @@ from verify_wire_contract import (
 
 
 class FoldBindingTests(unittest.TestCase):
+    def test_supernova_requires_the_formed_star_six_tick_contact_and_separate_basic(self):
+        # 8033dd36 #4885..88, #5733..40, #5870..75. Overlay the
+        # independent homing shot and payment from #3992 and #4126.
+        at = wire.binary32(4.3)
+        paid = wire.binary32(4.55)
+        raw = [
+            (1., 0x3f2, "0000017bc860f103000011d0402b17c63d192e1f40bd827f"),
+            (1., 0x43e, "000011d0000005debc00000011d1020e"),
+            (1., 0x43e, "000011d0000005de4900000011d30210"),
+            (1., 0x43e, "000011d0000005de38cc000011d40212"),
+            (4., 0x416, "000005de400f03443bca73bd40c52d6c00"),
+            (4., 0x3f2, "0000017bc860f1030000121f400f03443d192e1f40c52d6c"),
+            (4., 0x43e, "0000121f000005debc0000001220020e"),
+            (4., 0x43e, "0000121f000005de4900000012220210"),
+            (4., 0x43e, "000011d0000005de3666000012230213"),
+            (4., 0x43e, "000011d0000005de38cc000012240026"),
+            (at, 0x40d, "000011654620047c0000000000101212150000000000"),
+            (at, 0x41e, "000005e1000005dec3709f1a000a0100000000000000"),
+            (at, 0x43f, "000005e1000005de3c000000123c02140001403c825b000000000000000000000000"),
+            (paid, 0x41e, "000005e1000005dec2cc295f00050100000000000000"),
+        ]
+        fixture = [(0, t, op, bytes.fromhex(body)) for t, op, body in raw]
+        damage = struct.unpack_from(">f", fixture[11][3], 8)[0]
+
+        def confirms(rows):
+            return wire.fold_supernova(rows, 10, 1502, 1505, damage, paid)
+
+        self.assertTrue(confirms(fixture))
+        for index, offset in [(0, 3), (0, 12), (1, 7), (2, 9), (3, 15), (4, 16),
+                              (5, 14), (6, 3), (7, 7), (8, 3), (8, 9), (8, 15),
+                              (9, 15), (10, 13), (10, 14), (11, 11), (11, 14),
+                              (12, 3), (12, 15), (12, 17), (12, 33), (13, 13)]:
+            with self.subTest(index=index, offset=offset):
+                rows = fixture.copy()
+                ci, t, op, body = rows[index]
+                changed = bytearray(body)
+                changed[offset] ^= 1
+                rows[index] = ci, t, op, bytes(changed)
+                self.assertFalse(confirms(rows))
+        for index in (4, 8, 12, 13):
+            rows = fixture.copy()
+            ci, t, op, body = rows[index]
+            rows[index] = ci, wire.binary32(t + .05), op, body
+            self.assertFalse(confirms(rows))
+        self.assertFalse(confirms(fixture[:-1]))
+        self.assertFalse(confirms(fixture[:12] + fixture[11:]))
+        self.assertFalse(confirms(fixture[:13] + fixture[12:]))
+
     def test_phinn_gust_crossing_seek_needs_intact_cast_contact_and_build(self):
         # R7 +967. Retail 8454884c #5552..56 establishes the slow/hit pair.
         for change in ("", "rank", "victim", "debit", "late", "direction", "damage",
@@ -222,6 +270,40 @@ def frame(t, op, body):
 
 
 class CheckpointMotionTests(unittest.TestCase):
+    def test_fold_masked_dash_endpoint_requires_the_exact_launch_fix(self):
+        # 8033dd36 #4266..69 repeats the origin immediately after 0403.
+        # c65272bb chunk 1 #67 supplies the masked checkpoint layout.
+        mode = b"*GameMode_HF_SoloBots*".ljust(64, b"\0")
+        settings = struct.pack(">I28x64s4xB", 1500, mode, 1)
+        original = hero(249, 1504, 2, 20)
+        origin = bytes.fromhex("000005e04045ac7340242ae00000")
+        slide = bytes.fromhex("000005e041a0072a40963be43d192e1f3fafcabf0000")
+        restored = bytearray(original)
+        restored[713:737] = bytes.fromhex("010101010101010100000f00000000000000000000000000")
+        restored[18:30] = slide[8:20]
+        for change in ("", "prior", "actor", "late", "mode", "padding", "speed", "flight", "later"):
+            with self.subTest(change=change):
+                dash = bytearray(slide)
+                if change == "mode":
+                    dash[20] = 1
+                if change == "padding":
+                    dash[21] = 1
+                if change in ("speed", "flight"):
+                    struct.pack_into(">f", dash, 4, 0. if change == "speed" else .1)
+                other = bytes.fromhex("000005e04045ac7340242ae10000")
+                rows = [(0, 0., 0x03e9, settings), (0, 0., 0x046f, mode + bytes(5)),
+                        (0, 0., 0x03f3, original), (0, 0., 0x0470, bytes(1)),
+                        (0, 2., 0x042e, other if change == "prior" else origin),
+                        (0, 2., 0x0403, bytes(dash)),
+                        (0, 2.1 if change == "late" else 2., 0x042e, origin)]
+                if change == "actor":
+                    rows[5] = 0, 2., 0x0403, struct.pack(">I", 1503) + slide[4:]
+                if change == "later":
+                    rows.append((0, 3., 0x042e, other))
+                rows.extend([(1, 10., 0x03e9, settings), (1, 10., 0x046f, mode + bytes(5)),
+                             (1, 10., 0x03f3, bytes(restored))])
+                self.assertEqual(wire.fold_restored_positions(rows), set() if change else {len(rows)-1})
+
     def test_fold_seek_keeps_the_live_walk_budget_and_still_rejects_snaps(self):
         mode = b"*GameMode_HF_SoloBots*".ljust(64, b"\0")
         settings = struct.pack(">I28x64s4xB", 1500, mode, 1)
