@@ -460,6 +460,117 @@ mod tests {
     use crate::replication::mirror::ClientActorMirror;
     use halcyon_protocol::{Fields, HeroSpawnBody};
 
+    #[tokio::test]
+    async fn lucky_strike_consumes_the_item_without_retiring_a_spent_critical_hit_twice() {
+        use crate::{Rooms, modes::aral::fixtures::packets};
+        use halcyon_sim::{Command, Event, Position, TICK_HZ};
+        use halcyon_types::{MatchHost, Reservation};
+        use uuid::Uuid;
+
+        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+        let id = Uuid::from_u128(0xb98d3255);
+        rooms
+            .reserve(Reservation {
+                match_id: id,
+                players: (0..6).map(|_| Uuid::new_v4()).collect(),
+                teams: vec![0, 1, 0, 1, 0, 1],
+                mode: "casual_aral".into(),
+                difficulty: None,
+                talent_levels: vec![],
+            })
+            .unwrap();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        room.world
+            .select_hero(5, "Ringo", halcyon_data::GameData::builtin())
+            .unwrap();
+        let (tx, mut enemy) = tokio::sync::mpsc::channel(32);
+        let player = room.players[0];
+        room.attach(player, tx, tokio::sync::watch::channel(false).0)
+            .unwrap();
+        for frame in [
+            Message::known(crate::Opcode::RequestSceneSnapshot, [0; 6]),
+            halcyon_protocol::ConfirmSceneOwnerBody {
+                actor: 1500,
+                flag: 1,
+            }
+            .encode_padded(),
+            Message::known(crate::Opcode::SceneReadyConfirm, [0; 6]),
+        ] {
+            room.seats[0].preamble.observe(&frame, 1500);
+        }
+        room.seats[0].world_actor_written = true;
+        let mut spawn = messages::hero_spawn_body(
+            Some(&room.world),
+            room.world.entities.view(5),
+            &room.picks,
+            None,
+        );
+        spawn.slot = 6;
+        room.scene_views[0].declarations_at(&[spawn.encode()], 0);
+        assert_eq!(room.shop_witnesses(5), [0]);
+        room.phase(crate::RoomPhase::Running);
+        room.world.entities.set_gold(5, 50_000);
+        for item in [472, 500, 458, 460] {
+            assert!(!room.buy(5, 1505, item).is_empty());
+        }
+        // b98d3255 #2720 and #5525..26. The first critical hit spent
+        // controller 0x0f58, but inventory handle 2006 is still held.
+        let grant = room.buy(5, 1505, 517);
+        let Fields::BuffApplication(app) = grant.last().unwrap().fields().unwrap() else {
+            panic!()
+        };
+        assert_eq!(app.prefix.definition, ItemMinionsFoot.as_raw());
+        let home = room.world.entities.position(5);
+        room.world.entities.set_position(
+            2,
+            Position {
+                x: home.x - 1.,
+                y: home.y,
+            },
+        );
+        room.world.tick = 40 * TICK_HZ;
+        room.world.command(6, Command::Attack(3)).unwrap();
+        let spent = (0..3 * TICK_HZ)
+            .find_map(|_| {
+                room.world.step().into_iter().find_map(|event| match event {
+                    Event::Item(item @ ItemEvent::MinionsFootConsumed { actor: 6 }) => {
+                        progress(&room.world, &item)
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap();
+        assert_eq!(
+            spent.1[0].buff_mutation().unwrap().instance,
+            app.prefix.instance
+        );
+        room.world.command(6, Command::Stop).unwrap();
+        room.world.entities.set_level(5, 7);
+        for item in [464, 463, 478, 474, 490] {
+            assert!(!room.buy(5, 1505, item).is_empty());
+        }
+        // b98d3255 #26513..20, including transport padding.
+        while enemy.try_recv().is_ok() {}
+        let own = room.buy(5, 1505, 508);
+        let mut actual = enemy.try_recv().unwrap().into_records();
+        assert_eq!(actual, own);
+        actual.iter_mut().for_each(Message::pad_transport_body);
+        assert_eq!(
+            actual,
+            packets(concat!(
+                "0439\t000005e1000001fc000000000000\n",
+                "041d\t000005e1c4160000060000000000\n",
+                "041c\t000005e1ffffffffbdcccccd1e010000000000000000\n",
+                "041c\t000005e1ffffffffbd4ccccd1f010000000000000000\n",
+                "044b\t000005e1000007d6000100000000\n",
+                "043d\t000005e1000001fc000007dc0000\n",
+                "041c\t000005e1ffffffff3e4ccccd1e010000000000000000\n",
+                "041c\t000005e1ffffffff3d4ccccd1f010000000000000000",
+            ))
+        );
+    }
+
     #[test]
     fn boot_purchases_reapply_scene_travel_and_only_cancel_observed_controllers() {
         for upgrade in [
