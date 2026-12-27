@@ -746,7 +746,18 @@ impl WireBuffInstances {
             } else {
                 false
             };
-            if viewer.is_some() && subject.role == Role::End && known.is_none() {
+            // Fold +1387: Grace's 61 at 696.20 expires locally at 697.70
+            // (Kindred f24). The later cleanse at 701.35 has no remaining
+            // sight handle to cancel. Neither c65272bb nor the three ARAL
+            // references cancel 61. Keep early cleanses and same-tick ends,
+            // and use the advertised deadline including any 0441 renewal.
+            let expired_sight = opcode == Opcode::CancelBuff
+                && known.is_some_and(|(key, index)| {
+                    let grant = &self.grants[&key][index];
+                    grant.definition == Some(BuffDefinition::Revealed.as_raw())
+                        && grant.expires.is_some_and(|end| end < self.current_tick)
+                });
+            if viewer.is_some() && subject.role == Role::End && (known.is_none() || expired_sight) {
                 bindings.push(Binding {
                     subject,
                     opcode,
@@ -1202,6 +1213,48 @@ mod tests {
                 }
                 assert_eq!(table.lock().next_wire_buff_instance, next + 1);
             }
+        }
+    }
+
+    #[test]
+    fn cleanse_only_addresses_sight_still_held_by_the_client() {
+        let actor = 1504;
+        let key = periodic_instance(BuffDefinition::Revealed, 5);
+        for (tick, renew, delivered) in [
+            (29, false, true),
+            (30, false, true),
+            (31, false, false),
+            (31, true, true),
+            (103, true, false),
+        ] {
+            let table = SharedWireBuffInstances::default();
+            let grant = BuffApplication {
+                prefix: BuffPrefix::timed_self(actor, key, BuffDefinition::Revealed, 1.5),
+                extras: None,
+                suffix: &[],
+            }
+            .to_message()
+            .unwrap();
+            let handle = send(&table, &[grant]);
+            assert_eq!(handle.len(), 1);
+            if renew {
+                table.set_tick(20);
+                let update = halcyon_protocol::BuffMutation {
+                    target: actor,
+                    instance: key,
+                    change: BuffChange::Duration(2.),
+                    padding: &[],
+                }
+                .to_message()
+                .unwrap();
+                assert_eq!(send(&table, &[update]), handle);
+            }
+            table.set_tick(tick);
+            let cancel = reference(Opcode::CancelBuff, actor, key);
+            assert_eq!(
+                send(&table, &[cancel]),
+                if delivered { handle } else { vec![] }
+            );
         }
     }
 
@@ -2019,6 +2072,7 @@ mod lane_contacts {
         Play(u8),
         Anchor,
         Reveal(u16),
+        Global(u16),
         Damage(u32, u16, u8, u8),
         Vamp(u32, u16, u8, u8),
     }
@@ -2105,15 +2159,16 @@ mod lane_contacts {
                                 Some(BuffDefinition::Revealed | BuffDefinition::GloballyVisible)
                             )
                         {
-                            assert_eq!(
-                                (b.source, b.definition),
-                                (source, BuffDefinition::Revealed.as_raw())
-                            );
+                            assert_eq!(b.source, source);
                             assert!(
                                 (FIRST_DYNAMIC_INSTANCE..=u32::from(u16::MAX))
                                     .contains(&b.instance)
                             );
-                            sequence.push(Reveal(b.duration_bits));
+                            sequence.push(if b.definition == BuffDefinition::Revealed.as_raw() {
+                                Reveal(b.duration_bits)
+                            } else {
+                                Global(b.duration_bits)
+                            });
                         }
                     } else if m.is(Opcode::HealthImpact) {
                         let h = ImpactBody::read_body(&m.body).unwrap();
@@ -2448,20 +2503,61 @@ mod lane_contacts {
             },
         );
     }
-    // c65272bb #18079..18107 (11080).
-    #[tokio::test]
-    async fn inara_ranged_18079() {
+    fn rise_strike(hero: &str, unit: Unit, alternate: bool, expected: &[Contact]) {
         let (_rooms, _, shared, mut rx, _) = crate::protocol_invariants_tests::confirm_solo_roster(
             KnownQueue::SoloBots.as_str(),
-            Some(&["Inara"]),
+            Some(&[hero]),
             Some(halcyon_data::BotDifficulty::VeryEasy),
             None,
         );
         strike(
             &mut shared.lock().unwrap(),
             &mut rx,
-            Unit::MinionRange5v5,
+            unit,
             Position::default(),
+            alternate,
+            expected,
+        );
+    }
+
+    // c65272bb #14107..08 (10117), #19387..88 (11290).
+    #[tokio::test]
+    async fn rise_strike_bear() {
+        rise_strike("Tony", Unit::BigBear, true, &[Play(11), Reveal(0x4066)]);
+    }
+
+    #[tokio::test]
+    async fn rise_strike_crystal_treant() {
+        rise_strike(
+            "Tony",
+            Unit::CrystalTreant,
+            false,
+            &[Play(10), Reveal(0x4066)],
+        );
+    }
+
+    // c65272bb #16999..17001 (10789, 10790).
+    #[tokio::test]
+    async fn rise_strike_outer_turret() {
+        rise_strike(
+            "Skye",
+            Unit::OuterTurret5v5,
+            true,
+            &[
+                Play(14),
+                Reveal(0x4066),
+                Global(0x4066),
+                Damage(0xc2100000, 5, 0, 0),
+            ],
+        );
+    }
+
+    // c65272bb #18079..18107 (11080).
+    #[tokio::test]
+    async fn inara_ranged_18079() {
+        rise_strike(
+            "Inara",
+            Unit::MinionRange5v5,
             true,
             &[Play(10), Reveal(0x4066), Damage(0xc2ab_999a, 5, 0, 0)],
         );

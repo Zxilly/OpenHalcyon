@@ -4767,7 +4767,20 @@ impl Room<'_> {
         }
         let type_id = self.entities[attacker].type_id;
         let tick = self.tick;
-        self.break_stealth(attacker, false);
+        // c65272bb #14107 and #19387: even against a neutral camp the
+        // release grants self 61. The camp has no player-team sight slot.
+        let team = self.entities[attacker].team;
+        if self.is_solo_rise()
+            && team < 2
+            && self.entities[attacker].kind == Kind::Hero
+            && self
+                .index(target_id)
+                .is_some_and(|i| self.entities[i].kind == Kind::Neutral)
+        {
+            self.reveal_attacker_to_team(attacker, 1 - team);
+        } else {
+            self.break_stealth(attacker, false);
+        }
         let lance = type_id == halcyon_data::EntityTemplate::Lance.as_raw() && self.is_aral_lane();
         let lock_ticks = if lance {
             self.lance_lock_ticks(attacker)

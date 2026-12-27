@@ -74,7 +74,12 @@ impl Room<'_> {
                             hit.contact.origin,
                             crate::DamageOrigin::BasicAttack | crate::DamageOrigin::AttackBonus
                         ) || effect == crate::ImpactEffect::VoxPerk);
-                    let released = (rise_hit || lane_hit)
+                    // c65272bb #16999..17001: 61/66 on release, no
+                    // second 61 at the tower's 041E (#17091).
+                    let tower_hit = hit.outer_tower
+                        && self.is_solo_rise()
+                        && hit.contact.origin == crate::DamageOrigin::BasicAttack;
+                    let released = (rise_hit || lane_hit || tower_hit)
                         && self.entities[src_idx].kind == Kind::Hero
                         && self
                             .entities
