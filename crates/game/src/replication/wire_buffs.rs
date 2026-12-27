@@ -5,6 +5,7 @@
 //! fresh ID per grant. Permanent controller slots keep their ID across a
 //! cancellation, but each grant still has a separate lifetime.
 
+use crate::abilities::hero_wire::idris;
 use crate::modes::scene::{hero_passives, spawn_stage::periodic_instance};
 use halcyon_protocol::{BuffChange, BuffDefinition, BuffPrefix, Fields, Message, Opcode};
 use halcyon_sim::TICK_HZ;
@@ -141,9 +142,16 @@ pub(crate) enum Viewer {
 struct Binding {
     subject: Subject,
     opcode: Opcode,
-    /// An end without a corresponding application consumes its position
-    /// in the reservation but has no client-side instance to mutate.
-    wire: Option<u32>,
+    instance: BoundInstance,
+}
+
+#[derive(Clone, Copy)]
+enum BoundInstance {
+    Known(u32),
+    /// Consume the reservation position without mutating an unseen grant.
+    Unseen,
+    /// The debit in this receipt needs the corresponding path and range.
+    RestoreCrystalPath(u32),
 }
 
 /// Filters may drop records and add unrelated ones before encoding. Keep the
@@ -175,16 +183,44 @@ impl BuffReservation {
 
     pub(crate) fn rewrite(&self, messages: &mut Vec<Message>) -> Result<(), ErrorKind> {
         let mut bindings = self.0.as_deref().unwrap_or_default().iter();
+        let mut restores = Vec::new();
         rewrite_visible(messages, |message, subject| {
-            bindings
+            let binding = bindings
                 .find(|b| {
                     b.subject.key == subject.key
                         && b.subject.role == subject.role
                         && message.is(b.opcode)
                 })
-                .map(|b| b.wire)
-                .ok_or(ErrorKind::InvalidData)
-        })
+                .ok_or(ErrorKind::InvalidData)?;
+            match binding.instance {
+                BoundInstance::Known(wire) => Ok(Some(wire)),
+                BoundInstance::Unseen => Ok(None),
+                BoundInstance::RestoreCrystalPath(wire) => {
+                    restores.push((subject.key.target, wire));
+                    Ok(Some(wire))
+                }
+            }
+        })?;
+        for (actor, wire) in restores {
+            let end = messages
+                .iter()
+                .position(|m| {
+                    m.is(Opcode::CancelBuff)
+                        && m.buff_mutation()
+                            .is_some_and(|b| b.target == actor && b.instance == wire)
+                })
+                .ok_or(ErrorKind::InvalidData)?;
+            let buy = messages[..end]
+                .iter()
+                .rposition(|m| {
+                    m.is(Opcode::BuyItem)
+                        && matches!(m.fields(), Ok(Fields::ShopRequest { actor: buyer, .. }) if buyer == actor)
+                })
+                .ok_or(ErrorKind::InvalidData)?;
+            let path = idris::crystal_path_snapshot(actor, wire).ok_or(ErrorKind::InvalidData)?;
+            messages.splice(buy..buy, path);
+        }
+        Ok(())
     }
 
     pub(crate) fn rewritten<'a>(
@@ -546,16 +582,40 @@ impl WireBuffInstances {
             let Some(subject) = Subject::read(message) else {
                 continue;
             };
-            let known = match viewer {
+            let mut known = match viewer {
                 Some(viewer) => self.live_slot(viewer, subject, &messages[position + 1..]),
                 None => self.snapshot_slot(subject, boundary),
             };
             let opcode = message.known_opcode().unwrap();
+            // A newly attached scoreboard viewer can receive an upgrade before
+            // seeing the path. The receipt debits the old range unconditionally,
+            // so restore that exact permanent grant and range before the buy.
+            let restore_crystal_path = if viewer.is_some()
+                && known.is_none()
+                && opcode == Opcode::CancelBuff
+                && idris::replaces_crystal_path(
+                    subject.key.target,
+                    subject.key.internal,
+                    &messages[..position],
+                    &messages[position + 1..],
+                )
+                && let Some(index) = self.grants.get(&subject.key).and_then(|history| {
+                    history.iter().position(|g| {
+                        g.definition == Some(BuffDefinition::IdrisPerkCrystalPath.as_raw())
+                            && g.expires.is_none()
+                            && g.released.is_none_or(|tick| tick == self.current_tick)
+                    })
+                }) {
+                known = Some((subject.key, index));
+                true
+            } else {
+                false
+            };
             if viewer.is_some() && subject.role == Role::End && known.is_none() {
                 bindings.push(Binding {
                     subject,
                     opcode,
-                    wire: None,
+                    instance: BoundInstance::Unseen,
                 });
                 continue;
             }
@@ -572,7 +632,11 @@ impl WireBuffInstances {
             bindings.push(Binding {
                 subject,
                 opcode,
-                wire: Some(wire),
+                instance: if restore_crystal_path {
+                    BoundInstance::RestoreCrystalPath(wire)
+                } else {
+                    BoundInstance::Known(wire)
+                },
             });
             let Some((key, index)) = slot else { continue };
             if let Some(viewer) = viewer {

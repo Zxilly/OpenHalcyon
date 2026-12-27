@@ -1820,6 +1820,25 @@ mod aral_snapshot_tests {
         assert!(owner[3].is(Opcode::CancelBuff));
         assert_eq!(owner[3].buff_mutation().unwrap().instance, old);
         assert_ne!(path(&owner), old);
+
+        // The same transaction may be the first public view of the path.
+        // Its prerequisite must be identical to the joining ally's actual
+        // scene pair, followed by the entire unmodified owner receipt.
+        let late = r
+            .wire_buff_instances
+            .reserve_for(Viewer::Observer(Uuid::new_v4()), delivery.messages())
+            .rewritten(delivery.messages())
+            .unwrap();
+        let start = scene
+            .iter()
+            .position(|m| {
+                matches!(
+                    m.fields(), Ok(Fields::BuffApplication(b)) if b.prefix.instance == old
+                )
+            })
+            .unwrap();
+        assert_eq!(late[..2], scene[start..start + 2]);
+        assert_eq!(late[2..], owner);
     }
 
     #[test]

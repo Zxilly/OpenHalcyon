@@ -49,6 +49,40 @@ pub(crate) fn restore_path(batch: &mut Vec<Message>, actor: u32, weapon: bool, c
     }
 }
 
+/// A public component transaction subtracts the existing range bonus before
+/// restoring it. Only a complete crystal-path receipt proves that pre-state.
+pub(crate) fn replaces_crystal_path(
+    actor: u32,
+    instance: u32,
+    before: &[Message],
+    after: &[Message],
+) -> bool {
+    let bonus = halcyon_data::ability_profiles::IDRIS_CRYSTAL_RANGE_BONUS;
+    matches!(before.first().and_then(|m| m.fields().ok()),
+        Some(Fields::ShopRequest { actor: buyer, .. }) if buyer == actor)
+        && after.first() == Some(&super::attack_range_change(actor, -bonus))
+        && after.windows(2).any(|pair| {
+            matches!(pair[0].fields(), Ok(Fields::BuffApplication(b))
+                if b.prefix.target == actor && b.prefix.instance == instance
+                    && permanent_paths(b.prefix) == Some((false, true)))
+                && pair[1] == super::attack_range_change(actor, bonus)
+        })
+}
+
+/// ff8a37e1 #13815..16, the prerequisite for #29593..99.
+pub(crate) fn crystal_path_snapshot(actor: u32, wire: u32) -> Option<Vec<Message>> {
+    let mut out = Vec::with_capacity(2);
+    out.push(packets::apply_buff(
+        actor,
+        actor,
+        wire,
+        BuffDefinition::IdrisPerkCrystalPath,
+        -1.,
+    )?);
+    restore_path(&mut out, actor, false, true);
+    Some(out)
+}
+
 impl IdrisPathWireState {
     pub(super) fn new(
         (wp_unlocked, cp_unlocked): (bool, bool),
