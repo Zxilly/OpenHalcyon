@@ -586,8 +586,8 @@ impl Room {
         frames: &mut [crate::replication::SeatTickFrame],
     ) {
         use halcyon_protocol::BuffDefinition::{
-            BlackfeatherUltBonusDefense, BlockDebuffs, FlickerBSlow, ItemTravel,
-            SamuelBStandingInDarkField, Slow,
+            BlackfeatherUltBonusDefense, BlockDebuffs, FlickerBSlow, GraceAGuardOmni, ItemTravel,
+            KarasWindBlur, SamuelBStandingInDarkField, Slow,
         };
         let replacements: &[_] = if legacy {
             &[
@@ -600,7 +600,9 @@ impl Room {
         } else if self.world.is_5v5_enabled() {
             &[Slow, BlockDebuffs, BlackfeatherUltBonusDefense]
         } else if self.is_standard_blitz() {
-            &[FlickerBSlow]
+            &[FlickerBSlow, KarasWindBlur]
+        } else if self.world.halcyon_fold_state().is_some() {
+            &[BlackfeatherUltBonusDefense, GraceAGuardOmni]
         } else {
             return;
         };
@@ -2835,6 +2837,76 @@ mod surrender_tail_tests {
             &mut frames,
         );
         assert!(frames[0].phase3_cast_launch.is_empty());
+    }
+
+    #[tokio::test]
+    async fn blitz_and_fold_replace_only_witnessed_live_hero_grants() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use halcyon_protocol::BuffDefinition::{
+            BlackfeatherUltBonusDefense, GraceAGuardOmni, KarasWindBlur,
+        };
+        for (mode, hero, def, instance, duration, elapsed, next_duration) in [
+            (
+                "blitz_bots_solo",
+                "Karas",
+                KarasWindBlur,
+                8977,
+                0.15,
+                4,
+                0.15,
+            ),
+            (
+                "standard_bots_solo",
+                "Blackfeather",
+                BlackfeatherUltBonusDefense,
+                28855,
+                0.4,
+                6,
+                0.9,
+            ),
+            (
+                "standard_bots_solo",
+                "Grace",
+                GraceAGuardOmni,
+                24321,
+                3.,
+                55,
+                1.8,
+            ),
+        ] {
+            let roster = [hero, "Flicker", "Hero016", "Ylva", "Baptiste", "Yates"];
+            let (_rooms, _, shared, _rx, opening) =
+                crate::protocol_invariants_tests::confirm_solo_roster(
+                    mode,
+                    Some(&roster),
+                    None,
+                    Some(701),
+                );
+            let mut room = shared.lock().unwrap();
+            room.scene_views[0].declarations(&opening);
+            let grant = |seconds| apply_buff(1500, 1500, instance, def, seconds).unwrap();
+            let mut frame = crate::replication::SeatTickFrame::default();
+            frame.phase4_impacts_health.push(grant(next_duration));
+            room.world.tick = 100 + elapsed;
+            room.close_replaced_grants(false, std::slice::from_mut(&mut frame));
+            assert_eq!(frame.phase4_impacts_health.len(), 1);
+            let mirror = &mut room.scene_views[0].mirror;
+            mirror.observe_sent(&grant(duration), 100);
+            if def == KarasWindBlur {
+                // The 0.150024 s field pulse is still active when the
+                // caster reappears three ticks after the first application.
+                assert_eq!(mirror.get(1).unwrap().active_buffs[&instance], 104);
+            }
+            for _ in 0..2 {
+                room.close_replaced_grants(false, std::slice::from_mut(&mut frame));
+            }
+            let [cancel, replacement] = frame.phase4_impacts_health.as_slice() else {
+                panic!("expected one retirement for {def:?}")
+            };
+            assert!(cancel.is(Opcode::CancelBuff));
+            assert_eq!(cancel.buff_mutation().unwrap().instance, instance);
+            assert_eq!(replacement, &grant(next_duration));
+        }
     }
 
     #[tokio::test]

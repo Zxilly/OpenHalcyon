@@ -685,6 +685,7 @@ fn is_field_pulse(def: BuffDefinition) -> bool {
         def,
         BuffDefinition::Slow
             | BuffDefinition::FlickerBSlow
+            | BuffDefinition::KarasWindBlur
             | BuffDefinition::SamuelBStandingInDarkField
     )
 }
@@ -2161,6 +2162,7 @@ impl ClientActorMirror {
                                 def,
                                 BuffDefinition::SamuelBStandingInDarkField
                                     | BuffDefinition::FlickerBSlow
+                                    | BuffDefinition::KarasWindBlur
                             )
                     });
                     let until = if seconds.is_finite() && seconds > 0. {
