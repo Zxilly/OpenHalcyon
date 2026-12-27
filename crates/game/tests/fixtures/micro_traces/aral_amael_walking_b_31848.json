@@ -1,0 +1,101 @@
+{
+  "id": "aral_amael_walking_b_31848",
+  "wire_instances": true,
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    31848,
+    31852
+  ],
+  "mode": "aral",
+  "subject_hero": "Amael",
+  "viewer": "enemy",
+  "level": 7,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      70.81878662109375,
+      8.189064979553223
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      72.81878662109375,
+      8.189064979553223
+    ],
+    "target_hp": null,
+    "stop_height": 0.03739750012755394
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 1,
+    "rank": 2,
+    "absolute": true,
+    "x": 64.60920715332031,
+    "y_bits": 1025060383,
+    "z": 4.957787036895752
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -60.0
+      },
+      "delta_bits": 3262119936,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionStopActor",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 1,
+        "y_bits": 1025060383,
+        "xz_bits": [
+          1115764714,
+          1084139057
+        ]
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1116578616,
+          1090717289
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 8136
+    }
+  ],
+  "forbidden_opcodes": []
+}

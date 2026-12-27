@@ -1,0 +1,91 @@
+{
+  "id": "aral_ylva_hit_tank_20251",
+  "wire_instances": true,
+  "source_capture": "20260404_200352_2f7085e8/packets.bin",
+  "source_lines": [
+    20251,
+    20305
+  ],
+  "mode": "aral",
+  "subject_hero": "Ylva",
+  "viewer": "enemy",
+  "level": 6,
+  "pre_state": {
+    "hp": 500.0,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -36.73658752441406,
+      7.1185994148254395
+    ],
+    "items": [
+      461,
+      458,
+      518,
+      469
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      -35.73658752441406,
+      7.1185994148254395
+    ],
+    "target_hp": null,
+    "world_template": 289,
+    "alternate_swing": true
+  },
+  "action": {
+    "kind": "attack_from_rest"
+  },
+  "step_ticks": 14,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 12
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          3256021572,
+          1088670609
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 7562
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": -130.0,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "definition": 66
+    }
+  ]
+}

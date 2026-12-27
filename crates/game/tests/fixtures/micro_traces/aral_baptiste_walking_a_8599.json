@@ -1,0 +1,101 @@
+{
+  "id": "aral_baptiste_walking_a_8599",
+  "wire_instances": true,
+  "source_capture": "20260404_195042_36d93919/packets.bin",
+  "source_lines": [
+    8599,
+    8603
+  ],
+  "mode": "aral",
+  "subject_hero": "Baptiste",
+  "viewer": "enemy",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      6.685399055480957,
+      3.2668871879577637
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      8.685399055480957,
+      3.2668871879577637
+    ],
+    "target_hp": null,
+    "stop_height": 0.03739750012755394
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 0,
+    "rank": 2,
+    "absolute": true,
+    "x": 13.276655197143555,
+    "y_bits": 989455392,
+    "z": 5.530322074890137
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -45.0
+      },
+      "delta_bits": 3258187776,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionStopActor",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 0,
+        "y_bits": 989455392,
+        "xz_bits": [
+          1096052014,
+          1085339750
+        ]
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1087762122,
+          1079055534
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 5731
+    }
+  ],
+  "forbidden_opcodes": []
+}
