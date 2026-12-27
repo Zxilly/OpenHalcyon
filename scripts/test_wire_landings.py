@@ -137,6 +137,17 @@ class SamuelBoltTests(unittest.TestCase):
 
 
 class GustTests(unittest.TestCase):
+    def test_phinn_collision_radius_changes_both_the_current_and_previous_contact(self):
+        from wire_landings import first_gust_contact, ground_gust
+
+        # units_full 279 radius .95, 8454884c #5521 blade 226.
+        body = struct.pack(">II8fHBB", 23, 0xb3858017, 0., 0., 0., 1., 0., 1., 0., 0., 226, 18, 18)
+        shot = ground_gust(body, 0, (0., 0.), (10., 0.), 2.5)
+        for victim, tick, x, expected in [(279, 6, 8.65, True), (279, 6, 8.76, False),
+                                          (279, 8, 8.65, False), (412, 6, 8.65, False)]:
+            self.assertEqual(first_gust_contact(shot, tick, (x, 0.), 2.5, 20, victim_template=victim),
+                             expected)
+
     def test_fold_uses_the_ground_heading_and_only_the_first_reachable_pulse(self):
         from wire_landings import first_gust_contact, ground_gust
 

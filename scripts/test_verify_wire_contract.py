@@ -23,6 +23,44 @@ from verify_wire_contract import (
 
 
 class FoldBindingTests(unittest.TestCase):
+    def test_phinn_gust_crossing_seek_needs_intact_cast_contact_and_build(self):
+        # R7 +967. Retail 8454884c #5552..56 establishes the slow/hit pair.
+        for change in ("", "rank", "victim", "debit", "late", "direction", "damage",
+                       "contact", "chunk", "purchase", "timing"):
+            caster = bytearray(hero(926, 1501, 2, 18))
+            struct.pack_into(">f", caster, 158, 240.)
+            struct.pack_into(">I", caster, 566, 5 - (change == "rank"))
+            struct.pack_into(">II", caster, 350, 1, 496)
+            victim = bytearray(hero(279 + (change == "victim"), 1500, 1, 17))
+            struct.pack_into(">3f", victim, 202, 70.4600067, 115., 0.)
+            at = wire.binary32(959.9 if change == "timing" else 959.95)
+            t = wire.binary32(960.55)
+            shot = bytearray.fromhex("000015b9b3858017c16d158e3be7a8f84122c646bf4016913f293a64bf4016913f293a640000000000e21212")
+            if change == "direction":
+                shot[20] ^= 128
+            rows = [
+                (0, at, 0x42e, bytes.fromhex("000005ddc16d158e4122c646")),
+                (0, at, 0x416, bytes.fromhex("000005ddc1b071813be7a8f8418465d700")),
+                (0, at, 0x428, bytes.fromhex("000005dd6caed08840e666660100")),
+                (1, 960., 0x3f3, bytes(victim)),
+                (1, 960.25, 0x40f, bytes(shot)),
+                (1, t, 0x40d, bytes.fromhex("000015bcec4de3f10000000000de1212110000000000")),
+                (1, t, 0x43e, bytes.fromhex("000005dc000005dd4100000047030023")),
+                (1, t, 0x41e, bytes.fromhex("000005dc000005ddc3b9bb67000a0100000000000000")),
+                (1, 961., 0x41e, bytes.fromhex("000005dc000005ddc318f4af00050100000000000000")),
+                (2 + (change == "chunk"), 970. + (change == "late"), 0x3f3, bytes(caster)),
+            ]
+            if change == "debit":
+                rows[2] = (0, at, 0x428, rows[2][3][:8] + bytes(6))
+            if change == "purchase":
+                rows.insert(-1, (1, 966., wire.OP_ITEM_GRANT, struct.pack(">I10x", 1501)))
+            landing = wire.LandingEvidence({}, wire.simulation_tick, 20)
+            pos = (-20.257333755493164, 16.533451080322266 + (change == "contact"))
+            landing.gust_contacts[1501, 1500, 19211] = (pos, 2.5)
+            damage = struct.unpack_from(">f", rows[7][3], 8)[0] + (change == "damage")
+            self.assertEqual(wire.fold_hero_gust_hit(rows, 5, 1501, 1500, damage, landing, 961.),
+                             not change, change)
+
     def test_ribbon_on_a_stopping_miner_requires_the_whole_first_sweep(self):
         from verify_wire_contract import binary32, ribbon_landing
 
@@ -264,6 +302,34 @@ class AralWireTests(unittest.TestCase):
                 rows.append((0, t, 0x41d, struct.pack(">If4B", 4000, -100/3 if active else -25/3, 0, 0, 1, 0)))
         rows.append((0, t, 0x40b, struct.pack(">I", 4000)))
         return rows
+
+    def test_idle_sigil_detonation_requires_exact_overdrive_build_and_terminal_meter(self):
+        # ff8a37e1 #56388..89, DetonateDamageHeroes 80 + 4*50 + 50.
+        for change in ("", "rank", "cp", "missing", "early", "duplicate", "value", "close", "owned", "death"):
+            rows = self.sigil_rows("", rise=True)[:8]
+            caster = rows[0][3]
+            struct.pack_into(">I", caster, 566, 4 if change == "rank" else 5)
+            struct.pack_into(">f", caster, 158, float(change == "cp"))
+            for n in range(1, 99 if change == "early" else 100):
+                t = self.at_tick(20 + 2*n)
+                if n <= 7:
+                    rows.append((0, t, 0x41e, self.hit(1501, 1500, -11.)))
+                if n == 50 and change != "death":
+                    rows.extend([(0, t, 0x430, struct.pack(">II", 1500, 1501)),
+                                 (0, t, 0x428, struct.pack(">IIfB", 1500, 0x589c2e36, 7., 1))])
+                if n == 70:
+                    rows.append((1, t, 0x3f3, caster))
+                if n == 99:
+                    rows.extend([(1, t, 0x41e, self.hit(3000, 1500, -165.)),
+                                 (1, t, 0x41e, self.hit(3000 if change == "duplicate" else 3001,
+                                                        1500, -164. if change == "value" else -165.)),
+                                 (1, t, 0x445, struct.pack(">II", 4000, 42 + (change == "close")))])
+                if n != 40 or change != "missing":
+                    rows.append((int(n >= 70), t, 0x41d,
+                                 struct.pack(">If4B", 4000, -100/3 if n <= 7 else -25/3, 0, 0, 1, 0)))
+            rows.append((1, t, 0x40b, struct.pack(">I", 4000)))
+            hits, _ = wire.sigil_payments(rows, {1500: 269}, lambda a: a >= 3000 and change != "owned", {0, 1})
+            self.assertEqual(len(hits), 0 if change else 2, change)
 
     def test_sigil_damage_requires_living_placement_prior_pulse_and_unbroken_meter(self):
         from verify_wire_contract import sigil_payments
@@ -1408,6 +1474,118 @@ class AralWireTests(unittest.TestCase):
             ])
             self.assertEqual(bool(e.sprints[1501]), expected)
 
+    def test_blitz_pool_refresh_requires_prior_burn_and_distinct_paired_grants(self):
+        # 2becf48d #4565, #4621 and #5805..06.
+        for change in ("", "stale", "expired", "pool", "caster", "handle", "time", "target",
+                       "payload", "chunk", "dead", "missing"):
+            burns = wire.SkaarfBurns({1504: {"template": 255}, 1501: {"template": 245}})
+            burns.contacts[1504, 1501] = 6.5 if change == "stale" else 9.5
+            burns.observe_pool_buff(40016, 1504, 375, 492, -1, 9., None)
+            burns.observe_pool_buff(40016, 1504, 375, 39, 2. if change == "expired" else 5., 9., None)
+            if change == "pool":
+                burns.retire_pool(40016)
+            grant = self.grant(1501, 1504, 493, 4., 43 if change == "handle" else 42)
+            rows = [(0, 11., 0x43f if change == "missing" else 0x43e, grant)]
+            if change == "dead":
+                rows.append((0, 11.1, 0x430, struct.pack(">II", 1501, 1504)))
+            second = self.grant(1501 + (change == "target"), 1504 + (change == "caster"), 493, 4., 43)
+            rows.append((int(change == "chunk"), self.at_tick(224 + (change == "time")), 0x43f,
+                         second + bytes(17) + bytes([change == "payload"])))
+            burns.blitz_refresh(rows, len(rows)-1, 10.)
+            self.assertEqual(burns.active(1504, 1501, 15.), not change, change)
+
+    def test_expired_war_treads_requires_all_three_synchronized_seats(self):
+        # 8454884c #94356..64 includes lane units in the group.
+        for change in ("", "item", "late", "early", "ally", "missing", "seat", "handle", "cancel"):
+            e, _ = self.evidence(244, [])
+            e.viewer, e.viewer_team = 1500, 1
+            team = (1502, 1504, 1505)
+            e.sides.update(dict.fromkeys(team, 2))
+            e.equipment[1502][2006] = 497 + (change == "item")
+            e.lost_sight.update(dict.fromkeys(team, 1.))
+            if change == "late":
+                e.lost_sight[1505] = 2.5
+            streams = {}
+            for a in team:
+                viewer = 1502 if change == "seat" else a
+                data = frame(0., wire.OP_MATCH_SETTINGS, wire.MATCH_VIEWER.pack(viewer, wire.ARAL_MODE, 2))
+                data += frame(0., 0x3f3, hero(275, 1502, 2, 17))
+                data += frame(2., 0x44c, struct.pack(">III8xH", 1502, 2006, 0xffffffff, 0x200))
+                data += frame(2., 0x43e, self.grant(1502, 1502, 61, 2.2, 41))
+                for handle, dest in enumerate((2001, 1504, 1505, 1502), 42):
+                    if dest == 1505 and change == "ally":
+                        continue
+                    if a == 1504 and change == "handle":
+                        handle += 10
+                    data += frame(2., 0x43e, self.grant(dest, 1502, 282, 3., handle))
+                if change == "cancel":
+                    data += frame(3., 0x445, struct.pack(">II", 1504, 43))
+                if a != 1505 or change != "missing":
+                    streams[a] = data
+            with patch.object(e, "owner_stream", side_effect=lambda _, actor: streams.get(actor)):
+                e.expired_team_sprint(None, 1504, 4.5 if change == "early" else 6.)
+            for a in team:
+                self.assertEqual(e.sprint_distance(a, 1., 6.), 0. if change else 9., change)
+
+    def test_hidden_uppercut_requires_victim_wire_and_measured_knockaway(self):
+        # Ability__Tony__C, KNOCKAWAY_DISTANCE and KNOCKAWAY_STUN_DURATION.
+        for change in ("", "viewer", "missing", "caster", "indicator", "warning", "damage",
+                       "time", "stun", "rate", "distance", "origin", "landing", "cancel"):
+            e, _ = self.evidence(244, [])
+            e.templates.update({1505: 397 + (change == "caster"), 1504: 396})
+            e.sides[1504], e.viewer_team = 1, 2
+            e.hidden.add(1504)
+            e.lost_sight[1504] = 1.
+            e.children[40009] = (1505, 398 + (change == "indicator"), 1.)
+            hit = self.hit(1504, 1505, -330., 5, 0)
+            rows = [(0, 1., 0x43e, self.grant(40009, 1505, 867, .7 if change == "warning" else .8)),
+                    (0, 1., 0x41e, hit),
+                    (1, 1.5, 0x42e, struct.pack(">Iff", 1504, 9. + 2*(change == "landing"), 0.)),
+                    (1, 1.5, 0x42b, struct.pack(">I4B", 1504, 2, 1, 1, 0))]
+            t = 1.05 if change == "time" else 1.
+            data = frame(0., wire.OP_MATCH_SETTINGS, wire.MATCH_VIEWER.pack(1504 + (change == "viewer"),
+                                                                            wire.ARAL_MODE, 1))
+            anchor = frame(t, 0x42e, struct.pack(">Iff", 1504, 1., 0.))
+            data += frame(t, 0x43e, self.grant(1504, 1505, 22, .4 if change == "stun" else .2998)) + anchor
+            if change != "cancel":
+                data += frame(t, 0x43c, struct.pack(">II", 1504, 0))
+            data += frame(t, 0x403, struct.pack(">IffffB", 1504, 32. + (change == "rate"),
+                                                9. + (change == "distance"), 0., 0., 1)) + anchor
+            data += frame(t, 0x41e, self.hit(1504, 1505, -331., 5, 0) if change == "damage" else hit)
+            with patch.object(e, "owner_stream", return_value=None if change == "missing" else data):
+                ok = e.hidden_uppercut(None, rows, 2, 1504, .75, (-float(change == "origin"), 0.),
+                                       lambda lo, hi: 4*(hi-lo))
+            self.assertEqual(bool(ok), not change, change)
+
+    def test_recovery_after_charge_needs_the_midflight_stun_and_return_route(self):
+        for change in ("", "stun", "duration", "missing", "axis", "start", "time", "stop"):
+            at = self.at_tick
+            e, rows = self.evidence(268, [
+                (1., 0x43e, self.grant(1500, 1500, 693, .2)),
+                (1., 0x403, struct.pack(">IffffB", 1500, 50., 10., 0., 0., 0)),
+                (1., 0x42e, struct.pack(">Iff", 1500, 0., 0.)),
+                (at(21), 0x43e, self.grant(1500, 1501, 23 if change == "stun" else 22,
+                                           .25 if change == "duration" else .5)),
+                (at(21), 0x42e, struct.pack(">Iff", 1500, 2.5, 0.)),
+                (at(31 + (change == "time")), 0x42e, struct.pack(">Iff", 1500, 9.6, float(change == "axis"))),
+            ])
+            rows.append((0, at(33), 0x3fb, struct.pack(">IfffB", 1500, 9.2, 0., float(change == "stop"), 0)))
+            if change == "missing":
+                rows[4] = (0, at(21), 0xffff, b"")
+            self.assertEqual(e.charge_recovery(rows, 6, 1500, at(21), (2.5 + (change == "start"), 0.)),
+                             not change, change)
+
+    def test_pursuit_counts_the_first_step_only_on_a_verified_two_leg_walk(self):
+        e, _ = self.evidence(244, [])
+        start = (1., 0., 0., "042E", 4.)
+        for change in ("", "goal", "turn", "speed", "start", "extra"):
+            end = (1.5, wire.binary32(1.79), wire.binary32(.2), "042E", 5. if change == "speed" else 4.)
+            orders = [(self.at_tick(21 + (change == "start")), 0x3f9, 1.79 + (change == "turn"), 0.),
+                      (1.5, 0x3f9, 1.79 + (change == "goal"), 4.)]
+            if change == "extra":
+                orders.insert(1, (1.3, 0x3f8, 2., 1.))
+            self.assertEqual(e.waypoint_turn(orders, start, end, 0.), not change, change)
+
     def test_alpha_charge_needs_the_timed_grant_and_measured_midpoint(self):
         # ff8a37e1 #10507..09. The mode-zero charge lasts four ticks.
         def check(*, template=268, source=1500, definition=693, duration=.2, speed=50.,
@@ -1571,6 +1749,20 @@ class AralWireTests(unittest.TestCase):
         for missing in (0, 1, 3):
             e, _ = self.evidence(268, rows[:missing] + rows[missing+1:])
             self.assertFalse(e.refreshes)
+
+    def test_sound_barrier_countdown_requires_an_unspent_timed_award(self):
+        for change in ("", "hero", "timer", "grant", "late", "impact", "credit", "school"):
+            t = 5.5 if change == "late" else 2.
+            timer = struct.pack(">IIf", 1500, 43 if change == "grant" else 42,
+                                2.95 if change == "timer" else 3.)
+            e, _ = self.evidence(244 if change == "hero" else 258, [
+                (1., 0x43e, self.grant(1500, 1500, 347, 4.)),
+                (t, 0x41e, self.hit(1501, 1502 if change == "impact" else 1500, -34., 5, int(change == "school"))),
+                (t, 0x41e, self.hit(1501, 1500, -15., 1, 1)),
+                (t, 0x41d, struct.pack(">If4B", 1500, 100., 5 if change == "credit" else 4, 0, 1, 0)),
+                (t+1, 0x441, timer), (t+1, 0x441, timer),
+            ])
+            self.assertEqual(e.refreshes[347], int(not change), change)
 
     def test_earned_duration_requires_a_live_instance_and_new_award(self):
         for df, duration, cause in [

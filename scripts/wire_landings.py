@@ -151,8 +151,10 @@ def ground_gust(body, tick, origin, aim, slow):
     return Sweep(pid, tick, origin, (dx, dz), slow)
 
 
-def first_gust_contact(shot, tick, position, slow, hz):
+def first_gust_contact(shot, tick, position, slow, hz, *, victim_template=None):
     """The current pulse reaches the victim, but the preceding one could not."""
+    # units_full: Phinn (279) has a 0.95 collision radius.
+    reach = 1.2 + .95 if victim_template == 279 else GUST_REACH
     pulse = hz // 10
     age = tick - shot.tick
     if age <= 0 or age % pulse or slow not in GUST_RANGES:
@@ -164,9 +166,9 @@ def first_gust_contact(shot, tick, position, slow, hz):
     offset = tuple(p - o for p, o in zip(position, shot.origin))
     along = sum(v * d for v, d in zip(offset, shot.direction))
     closest = min(max(0., along), front, GUST_RANGES[slow])
-    return (math.dist(offset, [closest * d for d in shot.direction]) <= GUST_REACH
+    return (math.dist(offset, [closest * d for d in shot.direction]) <= reach
             and (age == pulse or (along > front - step and
-                 math.dist(offset, [(front-step) * d for d in shot.direction]) > GUST_REACH)))
+                 math.dist(offset, [(front-step) * d for d in shot.direction]) > reach)))
 
 
 def _samuel_rays(first, second, aim, slot):
