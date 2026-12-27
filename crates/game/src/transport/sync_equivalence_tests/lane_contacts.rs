@@ -6,6 +6,7 @@ use super::*;
 #[derive(Debug, PartialEq)]
 enum Contact {
     Swing(u8),
+    Rose,
     Anchor(u32, u32),
     Sight(u32),
     Strike(u32, u16, u8),
@@ -15,7 +16,10 @@ enum Contact {
 use Contact::*;
 
 fn lane(id: &str, target: u32) -> (Duel, usize) {
-    let (seat, start) = replay_client(id);
+    lane_target(replay_client(id), target)
+}
+
+fn lane_target((seat, start): (Client, usize), target: u32) -> (Duel, usize) {
     let (enemy, victim) = {
         let r = seat.room.lock().unwrap();
         let i = r
@@ -232,6 +236,7 @@ async fn first_lead_mark(path: Route) {
     );
 }
 
+const ROSE_CHAIN: &str = "aral_blackfeather_rose_chain_17383";
 const VAMP_LEAD: &str = "aral_blackfeather_strike_lead_17383";
 async fn retail_heartthrob_impacts(path: Route) {
     let mut m = first(
@@ -264,10 +269,8 @@ async fn retail_heartthrob_impacts(path: Route) {
     // 8454884c, Blackfeather 1505 -> lead 5002. Feed the recorded follow-up
     // impacts to each handler, with only the actor IDs rebound. Keep the
     // intervening ability damage and exclude other actors' return fire.
-    // Wave 47 CX1: continuing this L6 [505,500,460,463,458] replay for
-    // 29 ticks without the intervening cast pays c0e8ba2e and c168ba2e
-    // (10,1,0) AFTER the weapon hits, vamp 3f3a2e8b/3fba2e8b. Retail
-    // #17591..92 and #17724..25 pay the pairs below before weapon damage.
+    // Independently feed the retail compact grants after the last Rose
+    // payment. The live simulation currently updates the old stack instead.
     for (tick, damage, word, byte, hp, vamp) in [
         (367, 0xc0e8ba2f, 16, 1, 0x44172e8c, 0x3f3a2e8c),
         (367, 0xc2e38000, 79, 0, 0x43f57d18, 0x41360000),
@@ -282,6 +285,27 @@ async fn retail_heartthrob_impacts(path: Route) {
         let before = m.actors[&OWNER].hp;
         let limit = m.actors[&OWNER].full().unwrap().hp;
         m.ingest(&pair, tick);
+        if word == 67 {
+            let grants =
+                crate::transport::micro_trace_tests::rose_contact_grants(ROSE_CHAIN, OWNER, 2089);
+            m.ingest(&grants, tick);
+            for (id, definition, duration, end) in
+                [(5616, 645, 0x2e66, 369), (5617, 641, 0x4700, 507)]
+            {
+                let g = &m.actors[&2089].buffs[&id];
+                assert_eq!(
+                    g.prefix,
+                    BuffPrefix {
+                        target: 2089,
+                        source: OWNER,
+                        definition,
+                        instance: id,
+                        duration_bits: duration
+                    }
+                );
+                assert_eq!((g.wire_instance, g.expires, g.stacks), (id, Some(end), 1));
+            }
+        }
         assert_eq!(m.actors[&2089].hp.to_bits(), hp);
         assert_eq!(
             m.actors[&OWNER].hp.to_bits(),
@@ -289,6 +313,166 @@ async fn retail_heartthrob_impacts(path: Route) {
         );
     }
 }
+// Replay the actual attack orders and C request. No injected hits in this
+// history. Restrict the impact stream to the lead and the matching vamp
+// source. The separate +30 kill heal (#17723) is self-sourced.
+fn simulated_chain(ticks: u64) -> Duel {
+    // Resolve the actor before the lethal tick removes it from the lane.
+    let replay =
+        crate::transport::micro_trace_tests::replay_client_until(ROSE_CHAIN, ticks.min(31), &[]);
+    let (mut d, start) = lane_target(replay, 2089);
+    if ticks == 32 {
+        assert_eq!(
+            d.seat
+                .room
+                .lock()
+                .unwrap()
+                .world
+                .entities
+                .hp(d.enemy)
+                .to_bits(),
+            0x429510d2
+        );
+        d.seat.step(&[]);
+    }
+    let seat = &d.seat;
+    let mut contacts = vec![];
+    for (t, b) in &seat.history[start..] {
+        for m in b {
+            let event = if let Some(h) = hit(m) {
+                match (h.source, h.target) {
+                    (OWNER, 2089) => {
+                        assert_eq!(h.flag, 0);
+                        Strike(h.operand.to_bits(), h.word, h.byte)
+                    }
+                    (u32::MAX, OWNER) => {
+                        assert_eq!((h.word, h.byte, h.flag), (5, 0, 0));
+                        Vamp(h.operand.to_bits())
+                    }
+                    _ => continue,
+                }
+            } else if m.is(Opcode::PlayTargetAbility) {
+                let p = PlayTargetAbilityBody::read_exact_or_padded(&m.body).unwrap();
+                if p.actor != OWNER {
+                    continue;
+                }
+                assert_eq!(p.target, 2089);
+                Swing(p.selector)
+            } else if m.is(Opcode::PlayPointAbility) {
+                point_play(m, 2, [0xc07b7395, 0xb500d77c, 0x4083e3a5]);
+                Rose
+            } else {
+                continue;
+            };
+            contacts.push((*t, event));
+        }
+    }
+    let mut expected = vec![
+        (350, Swing(8)),
+        (353, Strike(0xc3360000, 5, 0)),
+        (353, Vamp(0x4191999a)),
+        (364, Swing(7)),
+        (365, Rose),
+        (367, Strike(0xc0e8ba2f, 16, 1)),
+        (367, Vamp(0x3f3a2e8c)),
+        (367, Strike(0xc2e38000, 79, 0)),
+        (367, Vamp(0x41360000)),
+        (367, Strike(0xc2700000, 67, 1)),
+        (367, Vamp(0x40c00000)),
+    ];
+    if ticks == 32 {
+        expected.extend([
+            (378, Swing(8)),
+            (381, Strike(0xc168ba2f, 16, 1)),
+            (381, Vamp(0x3fba2e8c)),
+            (381, Strike(0xc3360000, 5, 0)),
+            (381, Vamp(0x40ee8150)),
+        ]);
+    }
+    assert_eq!(contacts, expected);
+    let b = batch(seat, 365);
+    let defense = grant_at(b, Def::BlackfeatherUltBonusDefense, OWNER, 4194581, 0x3b33);
+    assert_eq!(
+        grant_at(b, Def::BlockDebuffs, OWNER, 4194586, 0x3b33),
+        defense + 2
+    );
+    d
+}
+
+async fn rose_contact(path: Route) {
+    let mut d = simulated_chain(18);
+    assert_eq!(d.tick(), 367);
+    let (_, m) = view(&mut d, path).await;
+    let mark = active(&m, 2089, Def::BlackfeatherHeartThrob).unwrap();
+    let (logical, wire) = path.ids(4345385, 8558);
+    assert_eq!(
+        (
+            mark.prefix.source,
+            mark.prefix.target,
+            mark.prefix.instance,
+            mark.wire_instance,
+            mark.stacks
+        ),
+        (OWNER, 2089, logical, wire, 2)
+    );
+    let restored = if path == Seek {
+        (0x3a66, 383)
+    } else {
+        (0x399a, 382)
+    };
+    timed(
+        &m,
+        path,
+        OWNER,
+        Def::BlackfeatherUltBonusDefense,
+        (4194581, 8584),
+        (0x3b33, 383),
+        restored,
+    );
+    timed(
+        &m,
+        path,
+        OWNER,
+        Def::BlockDebuffs,
+        (4194586, 8585),
+        (0x3b33, 383),
+        restored,
+    );
+    // External damage is setup in the world. Only fresh declarations
+    // include that damage. The live handler sees the six Rose operands.
+    assert_eq!(
+        m.actors[&2089].hp.to_bits(),
+        if path == Live { 0x43d77d18 } else { 0x43906edf }
+    );
+}
+
+async fn rose_follow_up(path: Route) {
+    let mut d = simulated_chain(32);
+    assert_eq!(d.tick(), 381);
+    let death: Vec<_> = batch(&d.seat, 381)
+        .iter()
+        .filter(|m| m.is(Opcode::ActorDeath))
+        .collect();
+    assert_eq!(death, [&Message::actor_death(2089, OWNER)]);
+    let (_, m) = view(&mut d, path).await;
+    timed(
+        &m,
+        path,
+        OWNER,
+        Def::BlackfeatherMoveSpeedAfterUlt,
+        (4194679, 8610),
+        (0x3c00, 399),
+        (0x3b33, 399),
+    );
+    if path == Live {
+        let lead = &m.actors[&2089];
+        assert_eq!((lead.life, lead.hp.to_bits()), (ClientLifeState::Dying, 0));
+    } else {
+        assert!(!m.actors.contains_key(&2089));
+        assert_eq!(m.actors[&OWNER].hp.to_bits(), 0x441e913e);
+    }
+}
+
 async fn heartthrob_stack_cap(path: Route) {
     const HEARTTHROB: u8 = 1;
     let (mut d, start) = lane(VAMP_LEAD, 2089);
@@ -357,5 +541,7 @@ delivery_routes!(
     first_tank_mark,
     first_lead_mark,
     retail_heartthrob_impacts,
+    rose_contact,
+    rose_follow_up,
     heartthrob_stack_cap
 );

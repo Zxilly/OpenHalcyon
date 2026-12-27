@@ -916,5 +916,8 @@ mod lane_contacts;
 #[path = "retail_boundaries.rs"]
 mod retail_boundaries;
 
+#[path = "curve_windows.rs"]
+mod curve_windows;
+
 #[path = "ranked_flights.rs"]
 mod ranked_flights;
