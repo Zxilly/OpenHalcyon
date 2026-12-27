@@ -5571,6 +5571,93 @@ mod cast_accounting {
     }
 
     #[test]
+    fn suppressing_fire_hits_do_not_charge_again_for_each_pulse() {
+        let mut d = face_enemy(lane_duel("SAW", [1, 2, 1]), "SAW");
+        let events = through_impact(&mut d, AbilitySlot::B, 6.);
+        assert_payment(&events, 50.);
+        let hits = impacts(&events);
+        assert!(hits.len() > 1);
+        assert!(hits.iter().all(|&amount| amount > 0.));
+        assert!(d.heroes[1].hp < d.heroes[1].max_hp);
+    }
+
+    #[test]
+    fn rocket_ride_recoil_and_projectile_share_one_energy_debit() {
+        let mut d = face_enemy(lane_duel("Warhawk", [2, 1, 1]), "Warhawk");
+        let events = through_impact(&mut d, AbilitySlot::A, 6.);
+        assert_payment(&events, 35.);
+        assert_eq!(impacts(&events).len(), 1);
+        assert_eq!(d.world.entities.position(0).x, -4.);
+    }
+
+    #[test]
+    fn core_collapse_miss_pays_full_cost_before_overdrive() {
+        let mut d = face_enemy(lane_duel("Celeste", [1, 4, 1]), "Celeste");
+        let events = through_impact(&mut d, AbilitySlot::B, -5.);
+        assert_payment(&events, 100.);
+        assert!(impacts(&events).is_empty());
+        assert_eq!(d.heroes[1].hp, d.heroes[1].max_hp);
+    }
+
+    #[test]
+    fn heliogenesis_debits_once_before_delayed_contact() {
+        let mut d = face_enemy(lane_duel("Celeste", [3, 1, 1]), "Celeste");
+        let mut events = cast(&mut d, AbilitySlot::A, point(3.));
+        assert_payment(&events, 40.);
+        assert!(impacts(&events).is_empty());
+        events.extend((0..TICK_HZ).flat_map(|_| d.step()));
+        assert_payment(&events, 40.);
+        assert_eq!(impacts(&events).len(), 1);
+    }
+
+    #[test]
+    fn chakram_miss_spends_stamina_only_once_across_both_legs() {
+        let mut d = duel("Idris");
+        let events = through_impact(&mut d, AbilitySlot::B, -6.);
+        let debits: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Progression(ProgressionEvent::SecondaryResource {
+                    id: 1, delta, ..
+                }) if *delta < 0. => Some(*delta),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(debits, [-30.]);
+        assert_eq!(d.heroes[0].energy, d.heroes[0].max_energy);
+        assert!(impacts(&events).is_empty());
+    }
+
+    #[test]
+    fn kinetic_dash_charges_for_movement_without_a_free_shot() {
+        let mut d = face_enemy(lane_duel("Kinetic", [1, 2, 1]), "Kinetic");
+        let events = through_impact(&mut d, AbilitySlot::B, -4.);
+        assert_payment(&events, 55.);
+        assert_eq!(d.world.entities.position(0).x, -4.);
+        assert!(impacts(&events).is_empty());
+    }
+
+    #[test]
+    fn pouncy_fun_hits_the_locked_enemy_once_at_each_cost_extreme() {
+        for (rank, cost) in [(1, 30.), (5, 50.)] {
+            let mut d = face_enemy(lane_duel("Koshka", [rank, 1, 1]), "Koshka");
+            let events = cast(&mut d, AbilitySlot::A, CastTarget::Entity(2));
+            assert_payment(&events, cost);
+            assert_eq!(impacts(&events).len(), 1);
+            assert!(d.heroes[1].hp < d.heroes[1].max_hp);
+        }
+    }
+
+    #[test]
+    fn agent_of_wrath_self_cast_prepays_the_whole_stack() {
+        let mut d = face_enemy(lane_duel("Adagio", [1, 2, 1]), "Adagio");
+        let events = cast(&mut d, AbilitySlot::B, CastTarget::Entity(1));
+        assert_payment(&events, 130.);
+        assert!(impacts(&events).is_empty());
+        assert_eq!(d.heroes[0].hp, d.heroes[0].max_hp);
+    }
+
+    #[test]
     fn heliogenesis_miss_still_debits_one_star() {
         let mut d = face_enemy(lane_duel("Celeste", [3, 1, 1]), "Celeste");
         let events = through_impact(&mut d, AbilitySlot::A, -6.);

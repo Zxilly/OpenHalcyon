@@ -2944,6 +2944,121 @@ mod dead_inventory {
     }
 
     #[test]
+    fn dead_shard_upgrade_consumes_only_one_copy_for_broken_myth() {
+        let mut d = fallen(
+            "Celeste",
+            &[
+                BasicItem::PiercingShard,
+                BasicItem::PiercingShard,
+                BasicItem::EclipsePrism,
+            ],
+        );
+        let before = d.heroes[0];
+        upgrade(&mut d, BasicItem::BrokenMyth, BasicItem::PiercingShard);
+        let inventory = &d.world.entities[0].inventory;
+        assert_eq!(
+            inventory
+                .iter()
+                .filter(|i| i.kind == BasicItem::PiercingShard)
+                .count(),
+            1
+        );
+        assert!(!inventory.iter().any(|i| i.kind == BasicItem::EclipsePrism));
+        assert_eq!(
+            (d.heroes[0].max_hp, d.heroes[0].max_energy),
+            (before.max_hp, before.max_energy)
+        );
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn dead_bonesaw_upgrade_and_sale_leave_no_spear_or_salvo() {
+        let mut d = fallen("SAW", &[BasicItem::PiercingSpear, BasicItem::BlazingSalvo]);
+        let before = d.heroes[0];
+        upgrade(&mut d, BasicItem::Bonesaw, BasicItem::PiercingSpear);
+        sell(&mut d, BasicItem::Bonesaw);
+        assert!(d.world.entities[0].inventory.iter().all(|i| !matches!(
+            i.kind,
+            BasicItem::PiercingSpear | BasicItem::BlazingSalvo | BasicItem::Bonesaw
+        )));
+        assert_eq!(
+            (d.heroes[0].max_hp, d.heroes[0].max_energy),
+            (before.max_hp, before.max_energy)
+        );
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn dead_eve_upgrade_adds_only_the_energy_above_void_battery() {
+        let mut d = fallen("Celeste", &[BasicItem::VoidBattery, BasicItem::HeavyPrism]);
+        let energy = d.heroes[0].max_energy;
+        upgrade(&mut d, BasicItem::EveOfHarvest, BasicItem::VoidBattery);
+        assert_eq!(d.heroes[0].max_energy, energy + 50.);
+        assert_eq!(d.paid[0].hp_gained, 0.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn dead_journey_boots_replace_travel_health_before_sale() {
+        let mut d = fallen("Warhawk", &[BasicItem::TravelBoots]);
+        let hp = d.heroes[0].max_hp;
+        upgrade(&mut d, BasicItem::JourneyBoots, BasicItem::TravelBoots);
+        assert_eq!(d.heroes[0].max_hp, hp + 50.);
+        sell(&mut d, BasicItem::JourneyBoots);
+        assert_eq!(d.heroes[0].max_hp, hp - 100.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn war_treads_reduce_combined_component_health_on_a_fallen_hero() {
+        let mut d = fallen("Lance", &[BasicItem::TravelBoots, BasicItem::Dragonheart]);
+        let hp = d.heroes[0].max_hp;
+        upgrade(&mut d, BasicItem::WarTreads, BasicItem::Dragonheart);
+        assert_eq!(d.heroes[0].max_hp, hp - 50.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn dead_seraphic_shell_replaces_reflex_health_without_a_barrier() {
+        let mut d = fallen(
+            "Adagio",
+            &[BasicItem::KineticShield, BasicItem::ReflexBlock],
+        );
+        let hp = d.heroes[0].max_hp;
+        upgrade(&mut d, BasicItem::SeraphicShell, BasicItem::ReflexBlock);
+        assert_eq!(d.heroes[0].max_hp, hp + 150.);
+        assert_eq!(d.heroes[0].barrier, 0.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn dead_oakheart_to_crucible_chain_counts_each_upgrade_once() {
+        let mut d = fallen("Catherine", &[BasicItem::Oakheart, BasicItem::Oakheart]);
+        let hp = d.heroes[0].max_hp;
+        upgrade(&mut d, BasicItem::ReflexBlock, BasicItem::Oakheart);
+        assert_eq!(d.heroes[0].max_hp, hp);
+        upgrade(&mut d, BasicItem::Dragonheart, BasicItem::Oakheart);
+        assert_eq!(d.heroes[0].max_hp, hp + 200.);
+        upgrade(&mut d, BasicItem::Crucible, BasicItem::ReflexBlock);
+        assert_eq!(d.heroes[0].max_hp, hp + 250.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn selling_one_battery_does_not_remove_the_other_energy_pool() {
+        let mut d = fallen(
+            "Kinetic",
+            &[BasicItem::VoidBattery, BasicItem::EnergyBattery],
+        );
+        let energy = d.heroes[0].max_energy;
+        sell(&mut d, BasicItem::EnergyBattery);
+        assert_eq!(d.heroes[0].max_energy, energy - 100.);
+        upgrade(&mut d, BasicItem::Clockwork, BasicItem::VoidBattery);
+        assert_eq!(d.heroes[0].max_energy, energy + 50.);
+        respawn(&mut d);
+    }
+
+    #[test]
     fn spent_gold_on_lucky_strike_cannot_rearm_a_dead_ringo() {
         let mut d = fallen("Ringo", &[BasicItem::MinionsFoot]);
         let before = d.heroes[0];
