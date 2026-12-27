@@ -425,6 +425,9 @@ type Slot = (Key, usize);
 struct Delivery {
     sequence: u64,
     ended: Option<u64>,
+    // Equipped boots retain the live debit through death. The scene
+    // only declares the intrinsic Travel controller on living heroes.
+    travel_death: Option<u64>,
 }
 
 struct WireBuffInstances {
@@ -803,9 +806,9 @@ impl WireBuffInstances {
     ) -> BuffReservation {
         let mut bindings = Vec::new();
         for (position, message) in messages.iter().enumerate() {
-            // Travel's controller number is permanent, but the seat loses
-            // its movement effect on death. A later boots replacement must
-            // not debit the corpse's old grant before the fresh application.
+            // A dead hero loses the intrinsic movement effect. Equipped
+            // boots also own this handle until the component is consumed.
+            // An upgrade must still debit both controllers on a live seat.
             if let Some(viewer) = viewer
                 && message.is(Opcode::ActorDeath)
                 && let Ok(Fields::ActorDeath { victim, .. }) = message.fields()
@@ -816,7 +819,21 @@ impl WireBuffInstances {
                     target: victim,
                     internal: periodic_instance(BuffDefinition::ItemTravel, hero),
                 };
-                self.delivered.remove(&(viewer, key));
+                let boots = Key {
+                    target: victim,
+                    internal: periodic_instance(BuffDefinition::ItemTravelBoots, hero),
+                };
+                if self
+                    .delivered
+                    .get(&(viewer, boots))
+                    .is_some_and(|d| d.ended.is_none())
+                {
+                    if let Some(travel) = self.delivered.get_mut(&(viewer, key)) {
+                        travel.travel_death = Some(self.current_tick);
+                    }
+                } else {
+                    self.delivered.remove(&(viewer, key));
+                }
             }
             let Some(subject) = Subject::read(message) else {
                 continue;
@@ -890,7 +907,14 @@ impl WireBuffInstances {
                     BoundInstance::RestoreCrystalPath(wire)
                 } else if opcode == Opcode::CancelBuff
                     && let Some((key, index)) = slot
-                    && self.grants[&key][index].expired_at_seek(self.current_tick)
+                    && (self.grants[&key][index].expired_at_seek(self.current_tick)
+                        || viewer
+                            .and_then(|seat| self.delivered.get(&(seat, key)))
+                            .and_then(|d| d.travel_death)
+                            .is_some_and(|death| {
+                                death / crate::transport::recording::CHUNK_TICKS
+                                    < self.current_tick / crate::transport::recording::CHUNK_TICKS
+                            }))
                 {
                     BoundInstance::ContinuousEnd(wire)
                 } else if let Some(rose) = viewer
@@ -914,6 +938,7 @@ impl WireBuffInstances {
                             Delivery {
                                 sequence: self.grants[&key][index].sequence,
                                 ended: None,
+                                travel_death: None,
                             },
                         );
                     } else if let Some(delivery) = self.delivered.get_mut(&(viewer, key)) {
@@ -1521,6 +1546,33 @@ mod tests {
         assert_eq!(send_to(1, std::slice::from_ref(&end)), initial);
         table.set_tick(401);
         assert!(send_to(1, &[end]).is_empty());
+    }
+
+    #[test]
+    fn equipped_travel_debits_both_live_controllers_but_only_the_restored_one_on_seek() {
+        use BuffDefinition::{ItemTravel, ItemTravelBoots};
+        let table = SharedWireBuffInstances::default();
+        let grant = [controller(ItemTravelBoots), controller(ItemTravel)];
+        let original = send(&table, &grant);
+        table.set_tick(100);
+        table.reserve(&[Message::actor_death(1500, 1501)]);
+        table.set_tick(205);
+        let mut receipt = vec![
+            reference(
+                Opcode::CancelBuff,
+                1500,
+                periodic_instance(ItemTravelBoots, 1),
+            ),
+            reference(Opcode::CancelBuff, 1500, periodic_instance(ItemTravel, 1)),
+        ];
+        receipt.extend(grant);
+        let reservation = table.reserve(&receipt);
+        assert_eq!(
+            wire(&reservation.rewritten(&receipt).unwrap()),
+            original.repeat(2)
+        );
+        reservation.rewrite(&mut receipt).unwrap();
+        assert_eq!(wire(&receipt), [original[0], original[0], original[1]]);
     }
 
     #[test]
