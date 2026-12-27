@@ -5675,6 +5675,112 @@ mod cast_accounting {
         assert_eq!(costs, [expected]);
     }
 
+    // Rank two energy rows from abilities.json. Reconcile every frame,
+    // including delayed hits, periodic effects and expiration.
+    fn ranked_payment(
+        hero: &str,
+        slot: AbilitySlot,
+        target: CastTarget,
+        cost: f32,
+        ticks: u64,
+    ) -> Vec<f32> {
+        let mut d = face_enemy(lane_duel(hero, [2; 3]), hero);
+        let mut events = cast(&mut d, slot, target);
+        assert_payment(&events, cost);
+        events.extend((0..ticks).flat_map(|_| d.step()));
+        assert_payment(&events, cost);
+        impacts(&events)
+    }
+
+    #[test]
+    fn porcupine_mortar_consumes_one_charge_before_impact() {
+        let hits = ranked_payment("Baron", AbilitySlot::A, point(3.), 30., 30);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+    }
+
+    #[test]
+    fn orbital_strike_miss_keeps_the_full_debit() {
+        let hits = ranked_payment("Baron", AbilitySlot::C, point(-7.), 125., 65);
+        assert_eq!(hits.len(), 0, "{hits:?}");
+    }
+
+    #[test]
+    fn binding_light_miss_pays_for_the_field_once() {
+        let hits = ranked_payment("Flicker", AbilitySlot::A, point(-5.), 40., 45);
+        assert_eq!(hits.len(), 0, "{hits:?}");
+    }
+
+    #[test]
+    fn mooncloak_pays_once_for_the_entire_team() {
+        let hits = ranked_payment("Flicker", AbilitySlot::C, CastTarget::SelfCast, 100., 201);
+        assert_eq!(hits.len(), 0, "{hits:?}");
+    }
+
+    #[test]
+    fn pack_summon_pays_once_for_all_wolves() {
+        let d = face_enemy(lane_duel("Fortress", [2; 3]), "Fortress");
+        let events = fortified_hit(d, AbilitySlot::C, CastTarget::SelfCast, 425.);
+        assert_payment(&events, 140.);
+        assert!(impacts(&events).is_empty());
+    }
+
+    #[test]
+    fn holy_nova_stun_spends_once_on_contact() {
+        let hits = ranked_payment("Grace", AbilitySlot::B, CastTarget::SelfCast, 90., 21);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+    }
+
+    #[test]
+    fn ishtar_blades_share_one_ultimate_debit() {
+        let hits = ranked_payment("Ishtar", AbilitySlot::C, CastTarget::SelfCast, 125., 5);
+        assert_eq!(hits.len(), 0, "{hits:?}");
+    }
+
+    #[test]
+    fn big_red_button_miss_still_pays_for_all_pulses() {
+        let hits = ranked_payment("Joule", AbilitySlot::C, point(-6.), 125., 31);
+        assert_eq!(hits.len(), 0, "{hits:?}");
+    }
+
+    #[test]
+    fn acrobounce_first_hop_pays_before_the_recast_window() {
+        let d = face_enemy(lane_duel("Ozo", [2; 3]), "Ozo");
+        let recovery = 1.17 + f32::from(d.heroes[0].level - 1) * (0.13 / 11.);
+        let events = fortified_hit(d, AbilitySlot::B, CastTarget::Entity(2), 50. * recovery);
+        assert_payment(&events, 100.);
+        assert_eq!(impacts(&events).len(), 1);
+    }
+
+    #[test]
+    fn trampoline_pays_once_for_seed_movement_and_bonuses() {
+        let hits = ranked_payment("Petal", AbilitySlot::B, point(-6.), 85., 20);
+        assert_eq!(hits.len(), 0, "{hits:?}");
+    }
+
+    #[test]
+    fn chill_winds_spends_once_at_close_range() {
+        let hits = ranked_payment("Reim", AbilitySlot::B, CastTarget::SelfCast, 65., 5);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+    }
+
+    #[test]
+    fn scorcher_charges_once_for_the_projectile_and_mark() {
+        let hits = ranked_payment("Reza", AbilitySlot::A, point(6.), 45., 15);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+    }
+
+    #[test]
+    fn twirling_silver_expiry_does_not_refund_the_cast() {
+        let hits = ranked_payment("Ringo", AbilitySlot::B, CastTarget::SelfCast, 45., 81);
+        assert_eq!(hits.len(), 0, "{hits:?}");
+    }
+
+    #[test]
+    fn overwhelm_stun_and_speed_share_one_debit() {
+        let hits = ranked_payment("Yates", AbilitySlot::B, CastTarget::SelfCast, 65., 32);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+    }
+
     #[test]
     fn suppressing_fire_miss_spends_rank_two_energy_once_for_the_entire_channel() {
         let mut d = face_enemy(lane_duel("SAW", [1, 2, 1]), "SAW");
@@ -5966,7 +6072,8 @@ mod cast_accounting {
 
     // Derive non-event shield grants from the release and native rows.
     // Damage receipts must account for both sides of the split on the next hit.
-    fn fortified_hit(mut d: Duel, slot: AbilitySlot, target: CastTarget, fort: f32) {
+    fn fortified_hit(mut d: Duel, slot: AbilitySlot, target: CastTarget, fort: f32) -> Vec<Event> {
+        let mut history = Vec::new();
         d.cast(slot, target);
         for _ in 0..3 * TICK_HZ {
             let events = d.world.step();
@@ -5975,6 +6082,7 @@ mod cast_accounting {
                 d.heroes[0].fortified_health = fort;
             }
             d.check(&events);
+            history.extend(events);
             if released {
                 let hp = d.heroes[0].hp;
                 let hit = d.world.apply_true_damage(1, 40.);
@@ -5982,7 +6090,7 @@ mod cast_accounting {
                 assert_eq!(d.paid[0].fortified_absorbed, 20.);
                 assert_eq!(d.heroes[0].hp, hp - 20.);
                 assert_eq!(d.heroes[0].fortified_health, fort - 20.);
-                return;
+                return history;
             }
         }
         panic!("missing fortified grant");

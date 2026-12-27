@@ -2069,6 +2069,34 @@ mod sequences {
     }
 
     #[test]
+    fn fold_joule_caps_both_pools_after_a_mixed_purchase() {
+        check_capped_pulse(
+            near_cap(
+                Arena::HalcyonFold,
+                "Joule",
+                &[BasicItem::Oakheart, BasicItem::EnergyBattery],
+            ),
+            TICK_HZ,
+        );
+    }
+
+    #[test]
+    fn rise_ringo_caps_the_new_energy_pool_without_a_second_credit() {
+        check_capped_pulse(
+            near_cap(Arena::SovereignsRise, "Ringo", &[BasicItem::EnergyBattery]),
+            TICK_HZ,
+        );
+    }
+
+    #[test]
+    fn blitz_grace_caps_the_health_upgrade_and_base_energy_together() {
+        check_capped_pulse(
+            near_cap(Arena::Blitz, "Grace", &[BasicItem::Oakheart]),
+            TICK_HZ,
+        );
+    }
+
+    #[test]
     fn fold_yates_recovers_only_the_missing_health_after_damage() {
         let mut d = near_cap(Arena::HalcyonFold, "Yates", &[]);
         damage(&mut d, 0.25);
