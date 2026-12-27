@@ -1340,8 +1340,9 @@ fn lance_b_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    let guard_time = ctx.var("Ability__Lance__B", rank, "GuardTime", [2.; 5]);
     if rank >= 5 {
-        ctx.set_unstoppable(ctx.caster, 2.0);
+        ctx.set_unstoppable(ctx.caster, guard_time);
     }
     ctx.room.emit_sim_buff_removed(
         ctx.caster_id(),
@@ -1355,10 +1356,10 @@ fn lance_b_cast(
     let origin = ctx.caster_pos();
     let (dx, dy) = unit_dir(origin, aim);
     if aral {
-        super::lance::raise_guard(ctx, dx, dy);
+        super::lance::raise_guard(ctx, dx, dy, guard_time);
     } else {
         let dr = (0.6 + ctx.eval_inputs().cp * 0.0015).min(0.9);
-        ctx.add_buff(ctx.caster, BuffStatKind::LanceGuard, dr, 2.0);
+        ctx.add_buff(ctx.caster, BuffStatKind::LanceGuard, dr, guard_time);
     }
     if ctx.talent_special() == TalentSpecial::LanceWallGrantsAllyBarrier {
         let pct = ctx.talent_mod("MAX_HEALTH_TO_BARRIER").unwrap_or(0.15);

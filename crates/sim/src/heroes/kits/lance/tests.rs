@@ -80,7 +80,7 @@ fn lance_guard_mitigates_before_barriers_and_tower_mitigation_is_halved() {
     let mut events = Vec::new();
     {
         let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
-        raise_guard(&mut ctx, 1., 0.);
+        raise_guard(&mut ctx, 1., 0., 2.);
         ctx.grant_barrier(0, 50., 2., None);
     }
     let before = w.entities.hp(0);

@@ -961,7 +961,8 @@ fn grumpjaw_c_cast(
 ) -> Result<bool, &'static str> {
     let dmg = ctx.dmg3_cp("Ability__Grumpjaw__C", rank, 0, [400.0, 550.0, 700.0], 1.5)
         * ctx.talent_dmg_mult(AbilitySlot::C);
-    let dur = 3.0 + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.0);
+    let dur = ctx.var3("Ability__Grumpjaw__C", rank, "Eating Duration", [3.; 3])
+        + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.0);
     if ctx.talent_special() == TalentSpecial::GrumpjawEatMultiple {
         let start = ctx.caster_pos();
         let dest = ctx.resolve_target_pos(target, 7.0);
@@ -1006,7 +1007,8 @@ fn grumpjaw_c_cast(
     }
 
     let tj = ctx.resolve_target_idx(target).or_else(|| {
-        ctx.enemies_in_radius(ctx.resolve_target_pos(target, 4.0), 2.5, true)
+        let range = ctx.var3("Ability__Grumpjaw__C", rank, "Range", [4.; 3]);
+        ctx.enemies_in_radius(ctx.resolve_target_pos(target, range), 2.5, true)
             .into_iter()
             .next()
     });
@@ -1287,7 +1289,15 @@ fn kensei_a_cast(
     if kensho {
         ctx.clear_buff_stat(ctx.caster, BuffStatKind::MoveSpeedFlat);
     }
-    let range = if kensho { 5.5 } else { 3.1 };
+    let v = ctx.vars("Ability__Kensei__A", rank);
+    let range = if kensho {
+        v.var("EMPOWERED_DASH_RANGE", [5.5; 5])
+    } else {
+        v.var("RANGE", [3.1; 5])
+    };
+    let slow_duration = v.var("SLOW_DURATION", [1.2; 5]);
+    let timeout = v.var("ABILITY_TIMEOUT", [7.5; 5]);
+    let delay = v.var("COOLDOWN_OVERRIDE", [0.1; 5]);
     let goal = ctx.resolve_target_pos(target, range);
     ctx.move_self(goal);
     let d_mult = ctx.talent_dmg_mult(slot);
@@ -1301,14 +1311,18 @@ fn kensei_a_cast(
     for j in ctx.enemies_in_radius(goal, 2.8, false) {
         ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, false);
         if kensho {
-            ctx.apply_slow(j, slow, 1.2);
+            ctx.apply_slow(j, slow, slow_duration);
         }
     }
     let stage = ctx.kit().map_or(0, |k| k.step_stage[0]);
     if stage < 2 {
-        // Official COOLDOWN_OVERRIDE = 0.10s (2 ticks); identical rule for humans and AI
-        // (AI controller paces bot recasts to 0.35s in `plan_virtual_player_commands`).
-        ctx.open_recast_with_delay(AbilitySlot::A, stage + 1, 0, 7.5, seconds_to_ticks(0.10));
+        ctx.open_recast_with_delay(
+            AbilitySlot::A,
+            stage + 1,
+            0,
+            timeout,
+            seconds_to_ticks(delay),
+        );
     } else {
         ctx.clear_recast(AbilitySlot::A);
     }
@@ -1464,7 +1478,8 @@ fn krul_a_cast(
         [80.0, 200.0, 320.0, 440.0, 560.0],
         1.25,
     ) * ctx.talent_barrier_mult(slot);
-    ctx.grant_barrier(ctx.caster, bar, 2.0, None);
+    let duration = ctx.var("Ability__Krul__A", rank, "BARRIER_TIME", [2.; 5]);
+    ctx.grant_barrier(ctx.caster, bar, duration, None);
     Ok(true)
 }
 
@@ -1631,7 +1646,8 @@ fn leo_b_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let emp = leo_consume_empowered(ctx);
-    let goal = ctx.resolve_target_pos(target, 8.0);
+    let range = ctx.var("Ability__Leo__B", rank, "RANGE", [8.; 5]);
+    let goal = ctx.resolve_target_pos(target, range);
     ctx.move_self(goal);
     let d_mult = ctx.talent_dmg_mult(slot);
     let (dmg, slow, slow_dur) = {
@@ -3146,7 +3162,8 @@ fn shin_c_cast(
     if empowered {
         ctx.consume_mark(ctx.caster, marks::HEAT);
     }
-    let pos = ctx.resolve_target_pos(target, 7.0);
+    let range = ctx.var3("Ability__Shin__C", rank, "RANGE", [7.; 3]);
+    let pos = ctx.resolve_target_pos(target, range);
     move_toward_or_dash(ctx, pos);
     let dmg = if empowered {
         ctx.var_cp(
@@ -3447,18 +3464,19 @@ fn tony_b_cast(
     let dest = ctx.resolve_target_pos(target, 5.0);
     move_toward_or_dash(ctx, dest);
     let d_mult = ctx.talent_dmg_mult(slot);
-    let b_wp = ctx.eval_inputs().bonus_wp.min(200.0) * 0.004;
-    let (dr, dmg, base_taunt) = {
-        let v = ctx.vars("Ability__Tony__B", rank);
-        (
-            v.var("DAMAGE_REDUCTION", [0.25; 5]),
-            v.dmg_cp(0, [50.0, 90.0, 130.0, 170.0, 210.0], 1.25) * d_mult,
-            v.var("TAUNT_DURATION", [1.2, 1.2, 1.2, 1.2, 1.6]),
-        )
-    };
-    ctx.add_buff(ctx.caster, BuffStatKind::DamageReduction, dr, 0.8);
+    let v = ctx.vars("Ability__Tony__B", rank);
+    let dr = v.var("DAMAGE_REDUCTION", [0.25; 5]);
+    let startup = v.var("STARTUP_DELAY", [0.8; 5]);
+    let dmg = v.dmg_cp(0, [50.0, 90.0, 130.0, 170.0, 210.0], 1.25) * d_mult;
+    let base_taunt = v.var("TAUNT_DURATION", [1.2, 1.2, 1.2, 1.2, 1.6]);
+    let bonus = ctx
+        .eval_inputs()
+        .bonus_wp
+        .min(v.var("DURATION_WEAPONRATIO_CAP", [200.; 5]))
+        * v.var("DURATION_WEAPONRATIO", [0.004; 5]);
+    let bonus_dur = (bonus + base_taunt).min(v.var("DURATION_CAP", [2.; 5]));
+    ctx.add_buff(ctx.caster, BuffStatKind::DamageReduction, dr, startup);
     ctx.consume_mark(ctx.caster, marks::TONY_PERK_CONTROL);
-    let bonus_dur = (b_wp + base_taunt).min(2.0);
     for j in ctx.enemies_in_radius(dest, 3.8, false) {
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
         ctx.apply_taunt(j, bonus_dur);

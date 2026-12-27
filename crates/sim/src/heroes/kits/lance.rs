@@ -14,7 +14,7 @@ const GUARD_Y: usize = 1;
 #[cfg(test)]
 mod tests;
 
-pub(super) fn raise_guard(ctx: &mut HeroKitContext<'_, '_>, dx: f32, dy: f32) {
+pub(super) fn raise_guard(ctx: &mut HeroKitContext<'_, '_>, dx: f32, dy: f32, duration: f32) {
     let k = ctx.kit_or_insert();
     k.values[GUARD_X] = dx;
     k.values[GUARD_Y] = dy;
@@ -22,7 +22,7 @@ pub(super) fn raise_guard(ctx: &mut HeroKitContext<'_, '_>, dx: f32, dy: f32) {
     k.lock_target_until = 0;
     // This state also controls stamina. Keep the generic omnidirectional
     // damage-reduction stat neutral and evaluate the facing on each hit.
-    ctx.add_buff(ctx.caster, BuffStatKind::LanceGuard, 0., 2.);
+    ctx.add_buff(ctx.caster, BuffStatKind::LanceGuard, 0., duration);
     // 00 #11042..52, 02 #9313..15. The guard precedes the first
     // contact even without Reinforced Walls or an HP impact.
     let source = ctx.caster_id();
@@ -33,7 +33,7 @@ pub(super) fn raise_guard(ctx: &mut HeroKitContext<'_, '_>, dx: f32, dy: f32) {
             source,
             target: source,
             kind,
-            remaining_seconds: 2.0,
+            remaining_seconds: duration,
             stacks: 1,
         },
         ctx.events,

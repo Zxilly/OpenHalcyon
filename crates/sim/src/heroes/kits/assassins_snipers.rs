@@ -1887,6 +1887,7 @@ fn reza_c_cast(
     let rad = v.var3("RADIUS", [5.0; 3]);
     let dmg = v.dmg3_cp(0, [200.0, 300.0, 400.0], 0.8) * ctx.talent_dmg_mult(slot);
     let fort = v.var_cp("FORTIFIED_HEALTH", [50.0, 100.0, 150.0, 150.0, 150.0], 1.5);
+    let speed = v.var3("DECAYING_SPEED_AFTER_CAST", [1.; 3]);
     let mut dur = v.var3("DURATION", [6.0; 3]);
     if ctx.talent_special() == TalentSpecial::RezaUltAttackSpeedDuration {
         dur += ctx.talent_mod("BONUS_DURATION").unwrap_or(2.0);
@@ -1895,7 +1896,7 @@ fn reza_c_cast(
         }
     }
     ctx.grant_fortified(ctx.caster, fort, dur);
-    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, 1.0, dur);
+    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, speed, dur);
     ctx.kit_or_insert().timers[1] = ctx.tick + seconds_to_ticks(dur);
     for j in ctx.enemies_in_radius(ctx.caster_pos(), rad, false) {
         let bonus = if ctx.consume_mark(j, marks::FIRESTARTER) > 0 {
@@ -2875,7 +2876,8 @@ fn taka_c_cast(
     let dot_tick = v.var3("WoundDamagePerSecond", [30.0, 35.0, 40.0]) + ctx.eval_inputs().cp * 0.85;
     if let Some(j) = ctx.resolve_target_idx(target) {
         let tpos = ctx.room.entities.position(j);
-        ctx.move_self_forced(tpos, crate::ForcedMoveKind::Dash, 80.0, 0.0);
+        let speed = v.var3("DashSpeed", [80.; 3]);
+        ctx.move_self_forced(tpos, crate::ForcedMoveKind::Dash, speed, 0.0);
         ctx.deal_damage(j, burst, DamageSchool::Crystal, 0.0, true);
         ctx.apply_mortal_wound(j, wound);
         ctx.add_mark(j, marks::TAKA_WOUND, 1, 1, wound);

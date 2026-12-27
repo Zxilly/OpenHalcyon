@@ -10351,7 +10351,10 @@ fn check_grumpjaw_swallow(mut world: World, index: usize) {
 }
 
 mod hydrated_casts {
-    use super::super::{CATHERINE, GRACE, GRUMPJAW, IDRIS, JOULE, KENSEI, PHINN, REZA, YATES};
+    use super::super::{
+        CATHERINE, GRACE, GRUMPJAW, IDRIS, JOULE, KENSEI, KRUL, LANCE, LEO, PHINN, REZA, SHIN,
+        TAKA, TONY, YATES,
+    };
     use super::*;
     use crate::heroes::engine::BuffStatKind;
     use AbilitySlot::{A, B, C};
@@ -10362,6 +10365,15 @@ mod hydrated_casts {
         hero: &HeroKitSpec,
         slot: AbilitySlot,
         vars: &[(&str, f32, f32)],
+    ) -> (World, usize, usize) {
+        release_at(hero, slot, vars, None)
+    }
+
+    fn release_at(
+        hero: &HeroKitSpec,
+        slot: AbilitySlot,
+        vars: &[(&str, f32, f32)],
+        aim: Option<Position>,
     ) -> (World, usize, usize) {
         let ab = match slot {
             A => &hero.a,
@@ -10392,7 +10404,7 @@ mod hydrated_casts {
             CastTargeting::TargetAllyOrSelf => CastTarget::Entity(ally),
             CastTargeting::TargetEnemy => CastTarget::Entity(enemy),
             CastTargeting::InstantSelf => CastTarget::SelfCast,
-            _ => CastTarget::Point(w.entities.position(0)),
+            _ => CastTarget::Point(aim.unwrap_or_else(|| w.entities.position(0))),
         };
         let mut events = Vec::new();
         let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
@@ -10400,6 +10412,113 @@ mod hydrated_casts {
         let friend = w.entities.gameplay_index(ally).unwrap();
         let victim = w.entities.gameplay_index(enemy).unwrap();
         (w, friend, victim)
+    }
+
+    #[test]
+    fn leo_and_shin_stop_at_the_loaded_travel_limit() {
+        for (hero, slot, native) in [(&LEO, B, 8.), (&SHIN, C, 7.)] {
+            let (w, ..) = release_at(
+                hero,
+                slot,
+                &[("RANGE", native, 2.)],
+                Some(Position { x: 30., y: 0. }),
+            );
+            assert_eq!(w.entities.position(0), Position { x: 26., y: 0. });
+        }
+    }
+
+    #[test]
+    fn lotus_strike_uses_separate_recast_delay_and_expiration() {
+        let (w, ..) = release_at(
+            &KENSEI,
+            A,
+            &[
+                ("RANGE", 3.1, 1.5),
+                ("ABILITY_TIMEOUT", 7.5, 4.),
+                ("COOLDOWN_OVERRIDE", 0.1, 0.25),
+            ],
+            Some(Position { x: 30., y: 0. }),
+        );
+        assert_eq!(w.entities.position(0).x, 25.5);
+        let kit = w.entities.hero_kit(0).unwrap();
+        assert_eq!(kit.recast_ready_at[0], w.tick + crate::TICK_HZ / 4);
+        assert_eq!(kit.recast_until[0], w.tick + 4 * crate::TICK_HZ);
+    }
+
+    #[test]
+    fn dead_mans_rush_uses_the_loaded_barrier_time() {
+        let (w, ..) = release(&KRUL, A, &[("BARRIER_TIME", 2., 1.25)]);
+        assert_eq!(
+            w.entities.status(0).barrier_until,
+            w.tick + 5 * crate::TICK_HZ / 4
+        );
+    }
+
+    #[test]
+    fn grumpjaw_spit_window_tracks_the_eating_duration() {
+        let (w, _, enemy) = release(&GRUMPJAW, C, &[("Eating Duration", 3., 2.)]);
+        let kit = w.entities.hero_kit(0).unwrap();
+        assert_eq!(kit.recast_target[2], w.entities[enemy].id);
+        assert_eq!(kit.recast_until[2], w.tick + 2 * crate::TICK_HZ);
+    }
+
+    #[test]
+    fn tony_caps_weapon_power_before_capping_taunt_duration() {
+        for (cap, ticks) in [(2., 34), (1.5, 30)] {
+            let (w, _, enemy) = release(
+                &TONY,
+                B,
+                &[
+                    ("DURATION_WEAPONRATIO", 0.004, 0.01),
+                    ("DURATION_WEAPONRATIO_CAP", 200., 50.),
+                    ("DURATION_CAP", 2., cap),
+                ],
+            );
+            assert_eq!(
+                w.entities.hero_kit(enemy).unwrap().taunt_until,
+                w.tick + ticks
+            );
+        }
+    }
+
+    #[test]
+    fn wall_uses_loaded_guard_time() {
+        let (w, ..) = release(&LANCE, B, &[("GuardTime", 2., 1.5)]);
+        let guard = w
+            .entities
+            .hero_kit(0)
+            .unwrap()
+            .buffs
+            .iter()
+            .find(|b| b.stat == BuffStatKind::LanceGuard)
+            .unwrap();
+        assert_eq!(guard.until, w.tick + 3 * crate::TICK_HZ / 2);
+    }
+
+    #[test]
+    fn x_retsu_uses_the_loaded_dash_speed_for_the_movement_lock() {
+        let (w, ..) = release(&TAKA, C, &[("DashSpeed", 80., 5.)]);
+        assert_eq!(
+            w.entities.hero_kit(0).unwrap().forced_move_lock_until,
+            w.tick + crate::TICK_HZ / 2
+        );
+    }
+
+    #[test]
+    fn netherform_detonator_resolves_speed_separately_from_duration() {
+        let (w, ..) = release(&REZA, C, &[("DECAYING_SPEED_AFTER_CAST", 1., 1.5)]);
+        let speed = w
+            .entities
+            .hero_kit(0)
+            .unwrap()
+            .buffs
+            .iter()
+            .find(|b| b.stat == BuffStatKind::MoveSpeedFlat)
+            .unwrap();
+        assert_eq!(
+            (speed.amount, speed.until),
+            (1.5, w.tick + 6 * crate::TICK_HZ)
+        );
     }
 
     #[test]
