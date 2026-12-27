@@ -734,10 +734,11 @@ impl Room {
         published
     }
 
-    // Lorelai sends the release directly to the owner and witnesses, outside
+    // Lorelai and Gwen's Skedaddle deliver payment directly, outside
     // deferred_legacy_casts. A nominal flask pulse at the cap must reach them
     // before that debit. Leave healing and shield changes in their impact slot.
     fn publish_pre_release_flask_energy(&mut self, events: &mut [Event]) {
+        use halcyon_data::EntityTemplate;
         use halcyon_protocol::{ActorResource, ResourceChange};
         for i in 0..events.len() {
             let (head, tail) = events.split_at_mut(i + 1);
@@ -747,13 +748,17 @@ impl Room {
                 continue;
             };
             let id = *actor;
+            let Some(seat) = self.world.entities.gameplay_index(id) else {
+                continue;
+            };
+            let hero = EntityTemplate::from_raw(self.world.entities[seat].type_id);
             if *energy <= 0.
-                || !self.world.entities.gameplay_index(id).is_some_and(|seat| {
-                    self.world.entities[seat].type_id == halcyon_data::EntityTemplate::Lorelai.as_raw()
-                })
                 || !tail.iter().any(|event| matches!(event,
-                    Event::Combat(CombatEvent::CastReleased { source, energy_spent: Some(cost), .. })
-                        if *source == id && *cost > 0.))
+                    Event::Combat(CombatEvent::CastReleased { source, slot, energy_spent: Some(cost), .. })
+                        if *source == id && *cost > 0. &&
+                            matches!((hero, *slot),
+                                (Some(EntityTemplate::Lorelai), _)
+                                | (Some(EntityTemplate::Gwen), halcyon_sim::AbilitySlot::B))))
             {
                 continue;
             }
@@ -808,7 +813,7 @@ impl Room {
                 BlockDebuffs,
             ]
         } else if self.world.halcyon_fold_state().is_some() {
-            &[BlackfeatherUltBonusDefense, GraceAGuardOmni]
+            &[BlackfeatherUltBonusDefense, BlockDebuffs, GraceAGuardOmni]
         } else {
             return;
         };
@@ -2930,6 +2935,66 @@ mod surrender_tail_tests {
     }
 
     #[tokio::test]
+    async fn skedaddle_debits_after_the_capped_flask_pulse_on_both_allied_seats() {
+        use crate::protocol_invariants_tests::drain;
+        use halcyon_protocol::{ActorResource, ResourceChange};
+        use halcyon_sim::{AbilitySlot, CastTarget, HeroAbilityEvent, ItemEvent};
+
+        // ARAL 1104a104 +1303 at 193.10 s. The full pool discarded
+        // the 5.31 pulse before the 65 energy payment.
+        let shared = aral_energy_room();
+        let mut room = shared.lock().unwrap();
+        room.phase(RoomPhase::Running);
+        room.world
+            .select_hero(0, "Gwen", halcyon_data::GameData::builtin())
+            .unwrap();
+        let mut clients = aral_energy_clients(&mut room);
+        let pulse = |energy| {
+            Event::Item(ItemEvent::FlaskPulse {
+                actor: 1,
+                energy,
+                heal: 21.,
+                shields: None,
+            })
+        };
+        let release = |slot| {
+            Event::Combat(CombatEvent::CastReleased {
+                source: 1,
+                slot,
+                target: CastTarget::SelfCast,
+                energy_spent: Some(65.),
+            })
+        };
+        let mut other = [pulse(5.31), release(AbilitySlot::A)];
+        room.publish_pre_release_flask_energy(&mut other);
+        assert_eq!(other[0], pulse(5.31));
+        let mut events = [
+            pulse(5.31),
+            release(AbilitySlot::B),
+            Event::HeroAbility(HeroAbilityEvent::Skedaddle {
+                source: 1,
+                immunity_instance: 700,
+                speed_instance: 701,
+                immunity_seconds: 0.5,
+                speed_seconds: 2.2,
+                talent_reset: false,
+            }),
+        ];
+        room.publish_pre_release_flask_energy(&mut events);
+        assert_eq!(events[0], pulse(0.));
+        abilities::publish_before_impacts_for_tick(&mut room, &events);
+        for client in &mut clients {
+            let deltas = drain(client)
+                .iter()
+                .filter_map(ResourceChange::read)
+                .filter(|c| c.actor == 1500 && c.resource() == ActorResource::Energy)
+                .map(|c| c.value)
+                .collect::<Vec<_>>();
+            assert_eq!(deltas, [5.31, -65.]);
+        }
+    }
+
+    #[tokio::test]
     async fn lorelai_flask_precedes_only_a_later_paid_release() {
         use crate::protocol_invariants_tests::drain;
         use halcyon_protocol::{ActorResource, ResourceChange};
@@ -3569,7 +3634,7 @@ mod surrender_tail_tests {
     async fn blitz_and_fold_replace_only_witnessed_live_hero_grants() {
         use crate::abilities::hero_wire::packets::apply_buff;
         use halcyon_protocol::BuffDefinition::{
-            BlackfeatherUltBonusDefense, GraceAGuardOmni, KarasWindBlur,
+            BlackfeatherUltBonusDefense, BlockDebuffs, GraceAGuardOmni, KarasWindBlur,
         };
         for (mode, hero, def, instance, duration, elapsed, next_duration) in [
             (
@@ -3588,6 +3653,17 @@ mod surrender_tail_tests {
                 28855,
                 0.4,
                 6,
+                0.9,
+            ),
+            (
+                // Fold 7b7b7ff6 at 400.85 s. The second Rose Offensive
+                // replaces immunity as well as the adjacent defense slot.
+                "standard_bots_solo",
+                "Blackfeather",
+                BlockDebuffs,
+                13588,
+                0.65,
+                12,
                 0.9,
             ),
             (

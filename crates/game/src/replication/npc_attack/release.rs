@@ -240,11 +240,12 @@ impl Release {
         // after a walk correction for all 4,193 ARAL lane attacks.
         if view.mirror.recent_hero_corr(self.source, tick)
             || defer_release_position(view, self.source, position, tick)
-            || ((world.halcyon_fold_state().is_some() || world.is_aral_lane())
-                && view
-                    .mirror
-                    .get_mut(self.source)
-                    .is_some_and(|actor| actor.defer_leap_release(tick, endpoint)))
+            // A delivered leap already predicts an airborne release in
+            // every mode. A correction here would truncate the flight.
+            || view
+                .mirror
+                .get_mut(self.source)
+                .is_some_and(|actor| actor.defer_leap_release(tick, endpoint))
         {
             return None;
         }
@@ -395,6 +396,20 @@ mod tests {
         let mut world = World::new(3, 6);
         world.use_six_human_roster().unwrap();
         world.use_aral_lane().unwrap();
+        check_jump_jets_release(world);
+    }
+
+    #[test]
+    fn blitz_attack_during_jump_jets_keeps_the_landing() {
+        // Blitz 7773eff7 at 200.60 s. An attack correction mid-leap
+        // left the next position 5.22 units away on the client.
+        let mut world = World::new(3, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_blitz().unwrap();
+        check_jump_jets_release(world);
+    }
+
+    fn check_jump_jets_release(mut world: World) {
         let mut view = View::default();
         let template = u32::from(halcyon_data::EntityTemplate::Baron.as_raw());
         let mut spawn = HeroSpawnBody::new(template, 0, 1500, 1, 17);
