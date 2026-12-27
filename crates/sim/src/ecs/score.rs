@@ -432,9 +432,25 @@ pub(super) fn tally_combat_counters(
 // In c65272bb and ff8a37e1 Varya alone receives a tenth of each
 // mode's regular payment, including when she is a bot.
 const INCOME_PARTS: u64 = 10;
-const PULSE_TICKS: u64 = TICK_HZ / INCOME_PARTS;
+pub(super) const PULSE_TICKS: u64 = TICK_HZ / INCOME_PARTS;
 const ARAL_INCOME_DELAY_TICKS: u64 = 30 * TICK_HZ;
 const ARAL_SCOUT_CAM_GOLD: u32 = 5;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RisePulse {
+    BeforeIncome,
+    Regular,
+    Split,
+}
+
+impl RisePulse {
+    pub(super) fn step(self) -> f32 {
+        match self {
+            Self::Split => 1. / INCOME_PARTS as f32,
+            Self::BeforeIncome | Self::Regular => 1.,
+        }
+    }
+}
 
 struct PassiveIncome {
     first_tick: u64,
@@ -550,6 +566,28 @@ impl Room<'_> {
             && reward == RewardSource::PeriodicIncome
     }
 
+    // Rise c65272bb #10342..45: Varya's HP and energy use the same
+    // tenth-second cadence as her income, even between settlements.
+    pub(super) fn rise_regen_pulse(&self, i: usize) -> Option<RisePulse> {
+        if self.tick == 0 || !self.is_5v5_enabled() || self.entities[i].kind != Kind::Hero {
+            return None;
+        }
+        if Self::splits_passive_income(self.entities[i].type_id, RewardSource::PeriodicIncome) {
+            return self
+                .tick
+                .is_multiple_of(PULSE_TICKS)
+                .then_some(RisePulse::Split);
+        }
+        if !self.tick.is_multiple_of(TICK_HZ) {
+            return None;
+        }
+        Some(if self.tick <= self.passive_income()?.pulse_origin() {
+            RisePulse::BeforeIncome
+        } else {
+            RisePulse::Regular
+        })
+    }
+
     /// Fractions already seen since the last whole-second settlement. A new
     /// declaration replaces the client baseline, including those increments.
     pub fn pending_passive_income(&self, hero: crate::ActorView<'_>) -> (f32, f32) {
@@ -654,8 +692,9 @@ impl Room<'_> {
                     self.aral_energy_regen(i, parts, events);
                     continue;
                 }
-            } else if self.is_5v5_enabled() && self.will_level_on_periodic_income(i, split) {
-                self.flush_5v5_hp_regen_before_income(i, events);
+            } else if let Some(pulse) = self.rise_regen_pulse(i) {
+                // c65272bb #10579..82: HP precedes even a non-leveling payment.
+                self.apply_5v5_hp_regen_pulse(i, pulse, events);
             }
             let cur_gold = self.entities.gold(i);
             if split {
@@ -1495,6 +1534,70 @@ mod native_income_tests {
 
     use super::*;
     use crate::World;
+
+    fn rise_pulse_world(name: &str, items: &[BasicItem], xp: f32) -> World {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(11, 10, data).unwrap();
+        w.enable_builtin_hero_kits();
+        w.select_hero(0, name, data).unwrap();
+        w.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        for i in 0..10 {
+            w.entities[i].bot = false;
+        }
+        w.configure_solo_rise_owner(0);
+        w.entities.set_gold(0, 1000);
+        let actor = w.entities[0].id;
+        for &item in items {
+            w.purchase(actor, item).unwrap();
+        }
+        w.entities.set_position(0, crate::Position { x: 0., y: 0. });
+        w.entities.set_hp(0, 300.);
+        w.entities.set_energy(0, 50.);
+        w.entities.set_xp(0, xp);
+        w.tick = 798;
+        w
+    }
+
+    fn regen_bits(w: &mut World) -> Vec<u32> {
+        let actor = w.entities[0].id;
+        w.step()
+            .iter()
+            .filter_map(|e| match *e {
+                Event::Progression(
+                    ProgressionEvent::HealthRegenerated { id, delta }
+                    | ProgressionEvent::EnergyRestored {
+                        id, amount: delta, ..
+                    },
+                ) if id == actor => Some(delta.to_bits()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rise_baron_regen_matches_c65272bb_10579_to_10582() {
+        let mut w = rise_pulse_world("Baron", &[], 0.);
+        assert!(regen_bits(&mut w).is_empty());
+        assert_eq!(regen_bits(&mut w), [0x408947ae, 0x40f570a4]);
+    }
+
+    #[test]
+    fn rise_varya_regen_matches_c65272bb_10342_to_10345_across_settlement() {
+        let mut w = rise_pulse_world("Varya", &[BasicItem::CrystalBit; 2], 0.);
+        for tick in [800, 802] {
+            assert!(regen_bits(&mut w).is_empty());
+            assert_eq!(regen_bits(&mut w), [0x3e8fdf3b, 0x40666667]);
+            assert_eq!(w.tick, tick);
+        }
+    }
+
+    #[test]
+    fn rise_inara_regen_matches_c65272bb_24514_to_24519_before_growth() {
+        let mut w = rise_pulse_world("Inara", &[BasicItem::StormguardBanner], 68.);
+        assert!(regen_bits(&mut w).is_empty());
+        assert_eq!(regen_bits(&mut w), [0x40700000, 0x4021eb85]);
+        assert_eq!(w.entities.level(0), 2);
+    }
 
     fn aral_world() -> World {
         let mut world = World::new(11, 6);

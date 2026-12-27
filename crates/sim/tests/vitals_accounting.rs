@@ -1964,12 +1964,129 @@ mod sequences {
                     let unit = GameData::builtin().full_unit(hero).unwrap();
                     let expected = unit.energy_regen.min(unit.energy);
                     let credits = energy_credits(&events, w.entities[seat].id);
-                    let pulse = (expected > 0.).then_some((expected, expected));
-                    assert_eq!(credits, pulse.as_slice(), "{arena:?} {hero}");
-                    assert_eq!(w.entities.energy(seat), expected, "{arena:?} {hero}");
+                    // c65272bb #9822..9976 already splits recovery before
+                    // the first gold/XP pair. Check all ten running balances.
+                    let balance = if arena == Arena::SovereignsRise && hero == "Varya" {
+                        let mut total = 0.;
+                        let pulses = [(); 10].map(|_| {
+                            let gain = f32::from_bits(0x40666667);
+                            total += gain;
+                            (gain, total)
+                        });
+                        assert_eq!(expected, 36.);
+                        assert_eq!(credits, pulses);
+                        total
+                    } else {
+                        let pulse = (expected > 0.).then_some((expected, expected));
+                        assert_eq!(credits, pulse.as_slice(), "{arena:?} {hero}");
+                        expected
+                    };
+                    assert_eq!(w.entities.energy(seat), balance, "{arena:?} {hero}");
                     assert_eq!(w.entities.pending_energy_regen(seat), 0.);
                 }
             }
+        }
+    }
+
+    fn near_cap(arena: Arena, hero: &str, items: &[BasicItem]) -> Duel {
+        let mut w = arena.world_with_heroes(&[(0, hero)]);
+        let actor = w.entities[0].id;
+        for &item in items {
+            w.purchase(actor, item).unwrap();
+        }
+        w.entities.set_position(0, Position::default());
+        w.entities.set_hp(0, w.entities.max_hp(0) - 0.125);
+        w.entities.set_energy(0, w.entities.max_energy(0) - 0.25);
+        Duel::new(w, arena, hero)
+    }
+
+    fn capped_pulse(arena: Arena, hero: &str, due: u64) {
+        let mut d = near_cap(arena, hero, &[]);
+        let actor = d.heroes[0].actor_id;
+        for tick in 1..=2 * TICK_HZ {
+            let events = d.step();
+            let hp: Vec<_> = events
+                .iter()
+                .filter_map(|event| match *event {
+                    Event::Progression(ProgressionEvent::HealthRegenerated { id, delta })
+                        if id == actor =>
+                    {
+                        Some(delta)
+                    }
+                    _ => None,
+                })
+                .collect();
+            let energy = energy_credits(&events, actor);
+            assert_eq!(hp, (tick == due).then_some(0.125).as_slice(), "tick {tick}");
+            assert_eq!(
+                energy,
+                (tick == due)
+                    .then_some((0.25, d.heroes[0].max_energy))
+                    .as_slice(),
+                "tick {tick}"
+            );
+        }
+        assert_eq!(d.heroes[0].hp, d.heroes[0].max_hp);
+        assert_eq!(d.heroes[0].energy, d.heroes[0].max_energy);
+    }
+
+    #[test]
+    fn rise_varya_stops_split_credits_after_both_caps() {
+        capped_pulse(Arena::SovereignsRise, "Varya", 2);
+    }
+
+    #[test]
+    fn rise_baron_clamps_both_pools_without_a_residual_credit() {
+        capped_pulse(Arena::SovereignsRise, "Baron", TICK_HZ);
+    }
+
+    #[test]
+    fn fold_varya_clamps_both_pools_only_on_the_whole_second() {
+        capped_pulse(Arena::HalcyonFold, "Varya", TICK_HZ);
+    }
+
+    #[test]
+    fn blitz_varya_clamps_the_bonus_and_base_in_one_payment() {
+        capped_pulse(Arena::Blitz, "Varya", TICK_HZ);
+    }
+
+    #[test]
+    fn aral_varya_publishes_nominal_split_regen_even_at_the_cap() {
+        // ff8a37e1 #7384..87, level four with 512, 459, 472, 477.
+        // Replay the native operands against less than one pulse of headroom.
+        let mut d = near_cap(
+            Arena::Aral,
+            "Varya",
+            &[
+                BasicItem::HeavyPrism,
+                BasicItem::CrystalBit,
+                BasicItem::EnergyBattery,
+                BasicItem::SprintBoots,
+            ],
+        );
+        let actor = d.heroes[0].actor_id;
+        assert!(energy_credits(&d.step(), actor).is_empty());
+        let events = d.step();
+        let credits = energy_credits(&events, actor);
+        assert_eq!(
+            credits,
+            [(f32::from_bits(0x40c3b22d), d.heroes[0].max_energy)]
+        );
+        let hp: Vec<_> = events
+            .iter()
+            .filter_map(|event| match *event {
+                Event::Progression(ProgressionEvent::HealthRegenerated { id, delta })
+                    if id == actor =>
+                {
+                    Some(delta.to_bits())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(hp, [0x3ebf7cee]);
+        assert_eq!(d.heroes[0].hp, d.heroes[0].max_hp);
+        for _ in 0..TICK_HZ {
+            assert!(energy_credits(&d.step(), actor).is_empty());
         }
     }
 

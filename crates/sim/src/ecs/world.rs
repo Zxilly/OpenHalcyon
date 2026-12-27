@@ -5565,14 +5565,10 @@ impl Room<'_> {
         if steering_active {
             self.entities.end_steering_step();
         }
-        // 5v5 Sovereign's Rise applies natural + map-buff HP/energy regen
-        // directly at 1 Hz (matching retail c65272bb) after actor turns so
-        // Phase 3 cast debits always precede Phase 4 energy regeneration on
-        // the same tick. Heroes that leveled up in SpawnersAndEconomy already
-        // received their pre-level 1 Hz pulse on this tick.
+        // Energy follows same-tick cast debits unless a level already
+        // settled the old pools. Before income starts this also pays HP.
         if self.is_5v5_enabled()
-            && self.state.tick > 0
-            && self.state.tick.is_multiple_of(TICK_HZ)
+            && self.state.tick.is_multiple_of(super::score::PULSE_TICKS)
             && self.winner.is_none()
         {
             let hero_count = self

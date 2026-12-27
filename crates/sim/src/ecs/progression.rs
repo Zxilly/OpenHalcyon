@@ -31,6 +31,7 @@ pub(crate) use impact::Trigger;
 pub(crate) use rule::Rule;
 pub(crate) use span::{AfterImpact, ImpactSpan};
 
+use super::score::RisePulse;
 #[cfg(test)]
 use crate::Command;
 use crate::ecs::rules::Layout;
@@ -204,39 +205,14 @@ impl Room<'_> {
         }
     }
 
-    /// Returns whether hero `i` is eligible to level up on the current periodic
-    /// income payment, using the pre-payment XP balance (matching `award_xp_from`
-    /// and `settle_split_xp`).
-    pub(super) fn will_level_on_periodic_income(&self, i: usize, split: bool) -> bool {
-        let level = self.entities.level(i);
-        if level >= 12 {
-            return false;
-        }
-        let Some(need) = self.native_xp_required(level) else {
-            return false;
-        };
-        if split {
-            let before = self.state.scores[i]
-                .pulse_balance
-                .unwrap_or(f64::from(self.entities.xp(i)));
-            before >= f64::from(need)
-        } else {
-            self.entities.xp(i) >= need
-        }
-    }
-
-    /// Applies the 5v5 Sovereign's Rise 1 Hz passive + map-buff HP regen pulse
-    /// once per whole-second tick (`passive_regen_tick` prevents double-firing
-    /// when a hero levels up in `SpawnersAndEconomy` before `ActorTurns`).
-    pub(crate) fn apply_5v5_hp_regen_pulse(&mut self, i: usize, events: &mut Vec<Event>) {
+    pub(super) fn apply_5v5_hp_regen_pulse(
+        &mut self,
+        i: usize,
+        pulse: RisePulse,
+        events: &mut Vec<Event>,
+    ) {
         let tick = self.state.tick;
-        if tick == 0
-            || !tick.is_multiple_of(crate::TICK_HZ)
-            || !self.is_5v5_enabled()
-            || self.uses_aral_regen()
-            || self.entities[i].kind != Kind::Hero
-            || self.entities.combat_clock(i).passive_regen_tick == tick
-        {
+        if self.entities.combat_clock(i).passive_regen_tick == tick {
             return;
         }
         self.entities.combat_clock_mut(i).passive_regen_tick = tick;
@@ -252,16 +228,27 @@ impl Room<'_> {
             .physiology
             .map_or(0., |p| p.hp_regen + levels * p.hp_regen_growth);
         let total_regen = base_hp_regen + self.five_v_five_bonus_hp_regen_per_sec(i);
-        let hp_before = vitals.hp;
-        if total_regen > 0. && vitals.hp < vitals.max_hp {
-            vitals.hp = (vitals.hp + total_regen).min(vitals.max_hp);
+        let before = vitals.hp;
+        let gain = (total_regen * pulse.step())
+            .min(vitals.max_hp - before)
+            .max(0.);
+        if gain > 0. {
+            vitals.hp = (vitals.hp + gain).min(vitals.max_hp);
             self.entities.set_hp_accounted(
                 i,
                 vitals.hp,
                 crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
             );
         }
-        let delta = (vitals.hp - hp_before).max(0.) + pending.max(0.);
+        // Standalone whole-second recovery follows same-turn heals. Keep
+        // the pool change used by the Core Overload continuity contract.
+        // Income and split pulses report the capped 041D operand directly.
+        let reported = if pulse == RisePulse::BeforeIncome {
+            vitals.hp - before
+        } else {
+            gain
+        };
+        let delta = reported + pending.max(0.);
         if delta > 0. && self.hero_kit_enabled() {
             events.push(
                 ProgressionEvent::HealthRegenerated {
@@ -273,18 +260,9 @@ impl Room<'_> {
         }
     }
 
-    /// Applies the 5v5 Sovereign's Rise 1 Hz passive + item + map-buff energy
-    /// regen pulse once per whole-second tick (`passive_energy_regen_tick`
-    /// prevents double-firing across `SpawnersAndEconomy` and `ActorTurns`).
-    pub(crate) fn apply_5v5_energy_regen_pulse(&mut self, i: usize, events: &mut Vec<Event>) {
+    fn apply_5v5_energy_regen_pulse(&mut self, i: usize, step: f32, events: &mut Vec<Event>) {
         let tick = self.state.tick;
-        if tick == 0
-            || !tick.is_multiple_of(crate::TICK_HZ)
-            || !self.is_5v5_enabled()
-            || self.uses_aral_regen()
-            || self.entities[i].kind != Kind::Hero
-            || self.entities.combat_clock(i).passive_energy_regen_tick == tick
-        {
+        if self.entities.combat_clock(i).passive_energy_regen_tick == tick {
             return;
         }
         self.entities.combat_clock_mut(i).passive_energy_regen_tick = tick;
@@ -302,16 +280,18 @@ impl Room<'_> {
                 .physiology
                 .map_or(2.0, |p| p.energy_regen + levels * p.energy_regen_growth);
         let total_regen = base_energy_regen + self.five_v_five_bonus_energy_regen_per_sec(i);
-        let energy_before = vitals.energy;
-        if total_regen > 0. && vitals.energy < vitals.max_energy {
-            vitals.energy = (vitals.energy + total_regen).min(vitals.max_energy);
+        let gain = (total_regen * step)
+            .min(vitals.max_energy - vitals.energy)
+            .max(0.);
+        if gain > 0. {
+            vitals.energy = (vitals.energy + gain).min(vitals.max_energy);
             self.entities.set_energy_accounted(
                 i,
                 vitals.energy,
                 crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
             );
         }
-        let delta = (vitals.energy - energy_before).max(0.) + pending.max(0.);
+        let delta = gain + pending.max(0.);
         if delta > 0. && self.hero_kit_enabled() {
             events.push(
                 ProgressionEvent::EnergyRestored {
@@ -324,28 +304,14 @@ impl Room<'_> {
         }
     }
 
-    /// Applies both 1 Hz passive HP and energy regen pulses for hero `i` in 5v5 Rise.
-    pub(crate) fn apply_5v5_regen_pulse(&mut self, i: usize, events: &mut Vec<Event>) {
-        self.apply_5v5_hp_regen_pulse(i, events);
-        self.apply_5v5_energy_regen_pulse(i, events);
-    }
-
-    /// In 5v5 Rise, retail emits natural HP regen (`0x041D/0`) *before* the
-    /// passive gold/XP payment (`0x041D/6`, `0x041D/8`), while energy regen
-    /// (`0x041D/2`) sits between XP and `0x0434 LevelUp`. Apply the 1 Hz HP
-    /// pulse ahead of the payment when this hero is about to level up.
-    pub(super) fn flush_5v5_hp_regen_before_income(&mut self, i: usize, events: &mut Vec<Event>) {
-        self.apply_5v5_hp_regen_pulse(i, events);
-    }
-
-    /// Before `apply_level_up` in 5v5 Rise, ensure the hero's pre-level 1 Hz HP
-    /// and energy regen pulses have been applied and emitted so both server and
-    /// client scale the exact same pools on `0x0434`. For periodic-income
-    /// level-ups, HP regen was already applied ahead of gold/XP so only energy
-    /// regen (`0x041D/2`) appears between XP (`0x041D/8`) and `0x0434 LevelUp`.
-    fn flush_5v5_regen_before_level_up(&mut self, i: usize, events: &mut Vec<Event>) {
-        self.apply_5v5_hp_regen_pulse(i, events);
-        self.apply_5v5_energy_regen_pulse(i, events);
+    /// Settle old pools before 0434 or finish the pulse after actor turns.
+    /// Report the capped gain directly: subtracting the rounded pool loses
+    /// the low bits of 041D, as in c65272bb #24517.
+    pub(super) fn apply_5v5_regen_pulse(&mut self, i: usize, events: &mut Vec<Event>) {
+        if let Some(pulse) = self.rise_regen_pulse(i) {
+            self.apply_5v5_hp_regen_pulse(i, pulse, events);
+            self.apply_5v5_energy_regen_pulse(i, pulse.step(), events);
+        }
     }
 
     /// Flushes any accumulated per-tick passive regen (Halcyon Fold / SoloMid /
@@ -443,7 +409,7 @@ impl Room<'_> {
                 .unwrap_or_else(|| 90. + 8. * f32::from(prog.level - 1));
             if prog.level < 12 && prog.xp >= need {
                 if self.is_5v5_enabled() {
-                    self.flush_5v5_regen_before_level_up(i, events);
+                    self.apply_5v5_regen_pulse(i, events);
                 } else {
                     self.flush_pending_regen_before_level_up(i, events);
                 }
