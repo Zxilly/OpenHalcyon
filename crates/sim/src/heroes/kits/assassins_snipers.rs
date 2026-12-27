@@ -863,7 +863,12 @@ fn idris_a_cast(
     } else {
         idris_shroudstep_dash(ctx, goal);
     }
-    crate::heroes::native::chakram::after_movement(ctx, if wp_path { 0.1 } else { 0.5 });
+    let movement = if wp_path {
+        ctx.var("Ability__Idris__A", rank, "Pre Blink Delay", [0.1; 5])
+    } else {
+        0.5
+    };
+    crate::heroes::native::chakram::after_movement(ctx, movement);
     let last_dmg = ctx.kit().map_or(0, |k| k.last_damaged_tick);
     let lockout = ctx.room.idris_barrier_lockout_ticks(ctx.caster);
     if last_dmg == 0 || ctx.tick >= last_dmg + lockout {
@@ -2450,12 +2455,13 @@ fn saw_b_cast(
 ) -> Result<bool, &'static str> {
     const ABILITY: &str = "Ability__SAW__B";
     let v = ctx.vars(ABILITY, rank);
-    let duration = v.var("Channel_Duration", [2.; 5]).max(0.2);
+    let duration = ValueSpec::var("Channel_Duration", [2.; 5]);
+    let seconds = ctx.effect_measure(ABILITY, rank, duration, 0.2);
     let pulses = v.var("TicksDuringChannel", [6.; 5]);
     let effects = [
         PrimitiveEffect::channel_beam(
-            ValueSpec::constant(duration),
-            ValueSpec::constant(pulses / duration),
+            duration,
+            ValueSpec::constant(pulses / seconds),
             ValueSpec::constant(10.5),
             1.8,
             ValueSpec::var_cp(
@@ -2654,7 +2660,13 @@ fn silvernail_a_cast(
     )
     .with_slow(ValueSpec::constant(slow), ValueSpec::zero())
     .with_barrier_opts(max_barriers as u8, false);
-    ctx.exec_primitives("Ability__Silvernail__A", slot, rank, target, &[eff]);
+    ctx.exec_primitives(
+        "Ability__Silvernail__A",
+        slot,
+        rank,
+        CastTarget::Point(center),
+        &[eff],
+    );
 
     if triangle
         && existing_count >= 2
@@ -2767,7 +2779,7 @@ fn silvernail_c_cast(
     let damage = v.dmg3(0, [120.0, 180.0, 240.0], 1.2, 0.75, 0.0);
     let wall_damage = v.dmg3_cp(1, [60.0, 90.0, 120.0], 1.2) * ctx.talent_dmg_mult(slot);
     let stun = v.var3("STUN_DURATION", [0.6, 0.8, 1.0]);
-    let distance = v.var3("MINIMUM_KNOCKBACK", [2.2; 3]).max(3.5);
+    let distance = v.var3("MINIMUM_KNOCKBACK", [2.2; 3]);
     let speed = v.var3("SHOT_SPEED", [22.0; 3]);
     ctx.spawn_effect_with_projectile(
         KitEffectKind::projectile(

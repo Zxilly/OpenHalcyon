@@ -1686,14 +1686,15 @@ fn skaarf_c_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let flash = ctx.talent_special() == TalentSpecial::SkaarfFastFlashFire;
-    let (dur, ms, rate, minion_mult) = {
+    let duration = if flash {
+        ValueSpec::constant(1.8)
+    } else {
+        ValueSpec::var3("CHANNEL_DUR", [3.; 3])
+    };
+    let dur = ctx.eval_var("Ability__Skaarf__C", rank, duration);
+    let (ms, rate, minion_mult) = {
         let v = ctx.vars("Ability__Skaarf__C", rank);
         (
-            if flash {
-                1.8
-            } else {
-                v.var3("CHANNEL_DUR", [3.0; 3])
-            },
             v.var3("SPEED_BOOST", [1.0; 3]),
             if flash {
                 10.
@@ -1706,7 +1707,7 @@ fn skaarf_c_cast(
     ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, ms, dur + 1.0);
     ctx.grant_fortified(ctx.caster, 220.0, dur + 1.0);
     let eff = PrimitiveEffect::channel_beam(
-        ValueSpec::constant(dur),
+        duration,
         ValueSpec::constant(rate),
         ValueSpec::constant(7.5),
         2.6,
@@ -1826,7 +1827,7 @@ pub(crate) fn skye_barrage_damage(ctx: &HeroKitContext<'_, '_>, rank: u8) -> f32
         0.0,
         1.2,
         0.0,
-    ) / v.var("ShotsPerSecond", [10.0; 5]).max(1.0)
+    ) / v.frequency("ShotsPerSecond", 10.)
 }
 
 /// Native `Ability__Skye__A` Forward Barrage channel layout on `HeroKitState`:
@@ -1875,11 +1876,11 @@ fn skye_a_cast(
     let dur = v
         .var("Duration", [3.0; 5])
         .min(v.var("MAX_DURATION", [3.; 5]));
-    let shots_per_second = v.var("ShotsPerSecond", [10.0; 5]);
+    let shots_per_second = v.frequency("ShotsPerSecond", 10.);
     let slow = v
         .var_scaled("Slow Amount", [0.; 5], 0., 0., 0.003, 0.)
         .min(v.var("Maximum_Slow_Strength", [0.6; 5]));
-    let interval = ((TICK_HZ as f32 / shots_per_second.max(1.0)).round() as u64).max(1);
+    let interval = ((TICK_HZ as f32 / shots_per_second).round() as u64).max(1);
     let shots = ((shots_per_second * dur).round() as u32).max(1);
     let (origin, dir, end) = ctx.aim_ray(target, range);
     skye_spawn_barrage_shot(ctx, slot, rank, slow, origin, end);

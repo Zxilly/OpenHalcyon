@@ -50,7 +50,7 @@ fn adagio_a_cast(
                 * heal_mult,
             v.var_cp("HealPerSecond", [10.0, 20.0, 30.0, 40.0, 50.0], 0.1) * heal_mult,
             v.var("HealDuration", [3.; 5]),
-            v.var("TicksPerSecond", [2.; 5]).max(1.),
+            v.frequency("TicksPerSecond", 2.),
             v.var("BurnDuration", [5.0, 5.5, 6.0, 6.5, 7.0]),
             v.var("BurnRadius", [5.0; 5]),
             v.dmg_cp(0, [5.0, 10.0, 15.0, 20.0, 30.0], 0.15) * dmg_mult,
@@ -2666,7 +2666,7 @@ fn hero057_c_cast(
 ) -> Result<bool, &'static str> {
     let (dur, cloud_dur, interval, rad, dmg, aspd, ms) = {
         let v = ctx.vars("Ability__Hero057__C", rank);
-        let rate = v.var3("Ticks_Per_Second", [2.; 3]).max(1.);
+        let rate = v.frequency("Ticks_Per_Second", 2.);
         (
             v.var3("DURATION", [5.0; 3]),
             v.var3("CLOUD_DURATION", [5.; 3]),

@@ -222,17 +222,24 @@ impl Room<'_> {
         let ab = self.active_ability_spec(i, slot)?;
         let eval_rank = self.entities.ability_ranks(i)[slot.idx()].max(1);
         let values = self.cast_values(i, ab, eval_rank, &self.kit_bonus_stats(i));
+        // The self-cast preview must agree with the effect, even below
+        // the default search radius for abilities without an authored area.
+        let area = |spec: ValueSpec| spec.measure(1.5, |v| values.eval(v));
         let mut max_radius = 0.0_f32;
         for eff in ab.effects {
             let rad = match *eff {
                 PrimitiveEffect::GroundAoE { radius, .. }
                 | PrimitiveEffect::DelayedBlast { radius, .. }
-                | PrimitiveEffect::AllyHealBarrier { radius, .. } => values.eval(radius),
-                PrimitiveEffect::TrapZone { blast_radius, .. } => values.eval(blast_radius),
-                PrimitiveEffect::SegmentBarrier { radius_or_span, .. } => {
-                    values.eval(radius_or_span)
+                | PrimitiveEffect::AllyHealBarrier { radius, .. } => area(radius),
+                PrimitiveEffect::TrapZone { blast_radius, .. } => area(blast_radius),
+                PrimitiveEffect::SegmentBarrier { radius_or_span, .. } => area(radius_or_span),
+                PrimitiveEffect::DashBlink { arrival_radius, .. } => {
+                    if arrival_radius > 0. {
+                        arrival_radius.max(1.5)
+                    } else {
+                        0.
+                    }
                 }
-                PrimitiveEffect::DashBlink { arrival_radius, .. } => arrival_radius,
                 PrimitiveEffect::TargetedStrike { .. }
                 | PrimitiveEffect::SkillshotProjectile { .. }
                 | PrimitiveEffect::ConeWave { .. }
@@ -251,7 +258,7 @@ impl Room<'_> {
             max_radius = max_radius.max(rad);
         }
         if max_radius > 0.0 {
-            Some(max_radius.max(1.5))
+            Some(max_radius)
         } else {
             Some(self.kit_range(i, slot, &values, self.kit_aim_radius(i, slot)))
         }

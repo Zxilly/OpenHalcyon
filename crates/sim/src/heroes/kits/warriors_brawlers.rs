@@ -2761,7 +2761,7 @@ fn rona_c_cast(
     ctx.spawn_effect(
         KitEffectKind::ground_zone(
             slot.idx() as u8,
-            if aral { rad } else { rad.max(2.3) },
+            rad,
             period,
             if aral { ctx.tick + period } else { ctx.tick },
             u64::MAX,

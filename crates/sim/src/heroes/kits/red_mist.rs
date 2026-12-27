@@ -12,7 +12,7 @@ mod tests;
 // tick-rounded interval also determines the damage and cancellation tail.
 pub(crate) fn interval(ctx: &HeroKitContext<'_, '_>, rank: u8) -> (u64, f32) {
     let v = ctx.vars("Ability__Rona__C", rank);
-    let rate = v.var3("TickPerSecond", [2.; 3]).max(1.);
+    let rate = v.frequency("TickPerSecond", 2.);
     let ticks = seconds_to_ticks(1. / rate).max(1);
     let cost = v.var3("RageCostPerSecond", [25.; 3]) * ticks as f32 / TICK_HZ as f32;
     (ticks, cost)

@@ -2896,7 +2896,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     // A positive authored value is already in world units or seconds. The
     // generic primitive defaults only apply to unparameterized effects or
     // missing/invalid measurements.
-    pub(super) fn effect_measure(
+    pub(crate) fn effect_measure(
         &self,
         ability: &str,
         rank: u8,
@@ -3067,7 +3067,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 zone_kind,
             } => {
                 let rad = self.effect_measure(ability_id, rank, radius, 1.0);
-                let dur = self.eval_var(ability_id, rank, duration).max(0.2);
+                let dur = self.effect_measure(ability_id, rank, duration, 0.2);
                 let center = self.resolve_target_pos(target, 20.0);
                 let interval = (TICK_HZ as f32 / ticks_per_sec.max(1.0)).round().max(1.0) as u64;
                 let (drift_dx, drift_dy) = if drifts_toward_aim {
@@ -3541,7 +3541,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 structure_damage,
                 minion_mult,
             } => {
-                let dur = self.eval_var(ability_id, rank, duration).max(0.2);
+                let dur = self.effect_measure(ability_id, rank, duration, 0.2);
                 let structure_mult = match structure_damage {
                     super::BeamStructureDamage::Multiplier(scale) => scale,
                     super::BeamStructureDamage::Reduction(reduction) => {
@@ -3616,14 +3616,14 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 }
                 let center = self.resolve_target_pos(target, 12.0);
                 let arm = self.eval_var(ability_id, rank, arm_delay);
-                let dur = self.eval_var(ability_id, rank, duration).max(2.0);
+                let dur = self.effect_measure(ability_id, rank, duration, 2.0);
                 self.spawn_effect(
                     KitEffectKind::TrapZone {
                         ability_slot: slot.idx() as u8,
                         armed_at: self.tick + seconds_to_ticks(arm),
                         end_tick: self.tick + seconds_to_ticks(dur),
-                        trigger_radius: self.eval_var(ability_id, rank, trigger_radius).max(0.8),
-                        blast_radius: self.eval_var(ability_id, rank, blast_radius).max(1.5),
+                        trigger_radius: self.effect_measure(ability_id, rank, trigger_radius, 0.8),
+                        blast_radius: self.effect_measure(ability_id, rank, blast_radius, 1.5),
                         damage: self.eval_var(ability_id, rank, damage),
                         school: school.school(),
                         root_ticks: seconds_to_ticks(self.eval_var(ability_id, rank, root_seconds)),
@@ -3648,10 +3648,13 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 max_stakes: _,
                 is_ring_arena,
             } => {
-                let rad = self.eval_var(ability_id, rank, radius_or_span).max(2.0);
-                let dur = self.eval_var(ability_id, rank, duration).max(1.0);
+                // Silvernail has already resolved the span and lifetime,
+                // including the talent multiplier, before linking stakes.
+                let rad = self.eval_var(ability_id, rank, radius_or_span);
+                let dur = self.eval_var(ability_id, rank, duration);
                 let arm = self.eval_var(ability_id, rank, arm_delay);
-                let center = self.resolve_target_pos(target, 12.0);
+                // The caster supplied the same in-range point used for link selection.
+                let center = self.resolve_target_pos(target, 0.);
                 let (end_pos, anchor) = if is_ring_arena {
                     (center, center)
                 } else {

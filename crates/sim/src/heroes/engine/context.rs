@@ -2853,6 +2853,17 @@ pub(crate) struct AbilityVars<'ctx, 'a, 'w> {
 
 #[allow(dead_code)]
 impl AbilityVars<'_, '_, '_> {
+    /// Accept fractional Hertz. Only missing or invalid rows use the
+    /// fallback floor. The scheduler rounds the resulting interval to ticks.
+    pub(crate) fn frequency(&self, name: &'static str, fallback: f32) -> f32 {
+        self.ctx.effect_measure(
+            self.ability_id,
+            self.rank,
+            ValueSpec::var(name, [fallback; 5]),
+            1.,
+        )
+    }
+
     pub(crate) fn var(&self, name: &'static str, ranks: [f32; 5]) -> f32 {
         self.ctx.var(self.ability_id, self.rank, name, ranks)
     }
