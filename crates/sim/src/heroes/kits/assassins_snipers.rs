@@ -1314,7 +1314,7 @@ fn kestrel_b_cast(
         st.charges[0] = max_c;
         st.charges_initialized[0] = true;
     }
-    let (dur, spd, trap_dmg, stun, grace, arm, radius) = {
+    let (dur, spd, trap_dmg, stun, grace, arm, ready, radius) = {
         let v = ctx.vars("Ability__Kestrel__B", rank);
         (
             v.var_cp("StealthDuration", [1.2, 1.2, 1.2, 1.2, 1.7], 0.03),
@@ -1323,6 +1323,7 @@ fn kestrel_b_cast(
             v.var("StunDuration", [0.8; 5]),
             v.var("GracePeriodAtStart", [0.7; 5]),
             v.var("TrapArmDuration", [1.2; 5]),
+            v.var_cp("TrapReadyDuration", [4., 5., 6., 7., 8.], 0.01),
             v.var("TrapAOESize", [3.; 5]),
         )
     };
@@ -1338,7 +1339,7 @@ fn kestrel_b_cast(
         KitEffectKind::trap_zone(
             1,
             ctx.tick + seconds_to_ticks(arm),
-            ctx.tick + seconds_to_ticks(5.2 + f32::from(rank)),
+            ctx.tick + seconds_to_ticks(arm + ready),
             radius,
             radius,
             trap_dmg,
@@ -1613,7 +1614,8 @@ fn koshka_a_cast(
     ctx.reset_attack_cd();
     if let Some(j) = ctx.resolve_target_idx(target) {
         let dest = ctx.room.entities.position(j);
-        ctx.move_self(dest);
+        let speed = ctx.var("Ability__Koshka__A", rank, "TravelSpeed", [20.; 5]);
+        super::dash_at_speed(ctx, dest, speed);
         let dmg = ctx.dmg(
             "Ability__Koshka__A",
             rank,
@@ -3524,7 +3526,8 @@ fn ylva_b_cast(
             expires,
         );
     }
-    ctx.move_self(dest);
+    let travel = ctx.var("Ability__Ylva__B", rank, "DashTravelTime", [0.3; 5]);
+    super::dash_over_time(ctx, dest, travel);
     ctx.deal_damage(
         victim,
         dmg * if immobilized { 1.0 + bonus } else { 1.0 },

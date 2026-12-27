@@ -581,9 +581,10 @@ fn churnwalker_a_cast(
 ) -> Result<bool, &'static str> {
     let bonus_range = ctx.talent_mod("BONUS_SHOT_RANGE").unwrap_or(0.0);
     let d_mult = ctx.talent_dmg_mult(slot);
-    let (range, dmg, dps_pct) = {
+    let (speed, range, dmg, dps_pct) = {
         let v = ctx.vars("Ability__Churnwalker__A", rank);
         (
+            v.var("Shot Speed", [22.; 5]),
             v.var("Range", [8.5, 8.5, 8.5, 8.5, 9.5]) + bonus_range,
             v.dmg_cp(0, [40.0, 80.0, 120.0, 160.0, 200.0], 0.5) * d_mult,
             v.dmg(1, [0.01, 0.01, 0.01, 0.01, 0.03], 0.0, 0.0, 0.0),
@@ -595,7 +596,7 @@ fn churnwalker_a_cast(
         KitEffectKind::projectile(
             slot.idx() as u8,
             rank,
-            24.0 / TICK_HZ as f32,
+            speed / TICK_HZ as f32,
             1.1,
             dmg,
             DamageSchool::Crystal,
@@ -676,7 +677,8 @@ fn churnwalker_c_cast(
     // outside the leash before the pull is applied.
     let targets = churnwalker_targets(ctx);
     let goal = ctx.resolve_target_pos(target, 12.0);
-    ctx.move_self(goal);
+    let travel = ctx.var3("Ability__Churnwalker__C", rank, "TravelTime", [0.3; 3]);
+    super::dash_over_time(ctx, goal, travel);
     let d_mult = ctx.talent_dmg_mult(AbilitySlot::C);
     let (dmg, stun) = {
         let v = ctx.vars("Ability__Churnwalker__C", rank);
@@ -2421,9 +2423,10 @@ fn yates_a_cast(
 ) -> Result<bool, &'static str> {
     let bonus_range = ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
     let d_mult = ctx.talent_dmg_mult(slot);
-    let (range, dmg) = {
+    let (speed, range, dmg) = {
         let v = ctx.vars("Ability__Yates__A", rank);
         (
+            v.var("SHOT_SPEED", [28.; 5]),
             v.var("RANGE", [9.5; 5]) + bonus_range,
             v.dmg_cp(0, [165.0, 255.0, 345.0, 435.0, 525.0], 1.25) * d_mult,
         )
@@ -2433,7 +2436,7 @@ fn yates_a_cast(
         KitEffectKind::projectile(
             slot.idx() as u8,
             rank,
-            24.0 / TICK_HZ as f32,
+            speed / TICK_HZ as f32,
             1.1,
             dmg,
             DamageSchool::Crystal,

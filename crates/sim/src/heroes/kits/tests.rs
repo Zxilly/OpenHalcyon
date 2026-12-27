@@ -10351,7 +10351,7 @@ fn check_grumpjaw_swallow(mut world: World, index: usize) {
 }
 
 mod hydrated_casts {
-    use super::super::{ADAGIO, HERO057, KOSHKA, OZO, SILVERNAIL};
+    use super::super::{ADAGIO, CHURNWALKER, HERO057, KESTREL, KOSHKA, OZO, SILVERNAIL};
     use super::super::{ALPHA, AMAEL, BLACKFEATHER, LORELAI, SAMUEL, SKAARF, VIOLA};
     use super::super::{ANKA, BARON, FORTRESS, RONA, SANFENG, SAW, YLVA};
     use super::super::{
@@ -11507,5 +11507,147 @@ mod hydrated_casts {
             w.step();
         }
         assert_eq!(w.entities.position(0).dist(start), 3.);
+    }
+
+    // Both an enemy target and a directional cast travel 2.5 units here.
+    // The mutated speed (5 units/s) or time (0.5s) extends the order
+    // lock past the original 0403 slide without changing its speed.
+    fn dash(hero: &HeroKitSpec, slot: AbilitySlot, row: (&str, f32, f32)) {
+        let (mut w, _, enemy) = matchup(hero, slot, &[row]);
+        let ability = match slot {
+            A => &hero.a,
+            B => &hero.b,
+            C => &hero.c,
+        };
+        let aim = Position { x: 26.5, y: 0. };
+        if hero.type_id == LEO.type_id && slot == C {
+            // Lion's Might displaces nearby enemies instead of dashing.
+            let victim = w.entities.gameplay_index(enemy).unwrap();
+            w.entities.set_position(victim, EAST);
+        }
+        let target = if matches!(ability.targeting, CastTargeting::TargetEnemy) {
+            CastTarget::Entity(enemy)
+        } else {
+            CastTarget::Point(aim)
+        };
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        assert!(ability.custom_exec.unwrap()(&mut ctx, slot, 2, target).unwrap());
+        let moves: Vec<_> = events
+            .iter()
+            .filter_map(|e| match *e {
+                Event::Combat(CombatEvent::ForcedMove {
+                    actor,
+                    speed,
+                    duration_seconds,
+                    destination,
+                    ..
+                }) if actor == w.entities[0].id => Some((speed, duration_seconds, destination)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(moves, [(16., 2.5 / 16., aim)]);
+        assert_eq!(
+            w.entities.hero_kit(0).unwrap().forced_move_lock_until,
+            w.tick + 10
+        );
+    }
+
+    #[test]
+    fn grumpy_uses_loaded_dash_speed() {
+        dash(&GRUMPJAW, A, ("Dash Speed", 14., 5.));
+    }
+
+    #[test]
+    fn hangry_uses_loaded_dash_speed() {
+        dash(&GRUMPJAW, B, ("Dash Speed", 16., 5.));
+    }
+
+    #[test]
+    fn jet_cyclone_uses_loaded_dash_speed() {
+        dash(&LEO, B, ("DASH_SPEED", 25., 5.));
+    }
+
+    #[test]
+    fn lions_might_uses_loaded_dash_speed() {
+        dash(&LEO, C, ("DASH_SPEED", 30., 5.));
+    }
+
+    #[test]
+    fn dead_mans_rush_uses_loaded_dash_speed() {
+        dash(&KRUL, A, ("Travel Speed", 8., 5.));
+    }
+
+    #[test]
+    fn pouncy_fun_uses_loaded_dash_speed() {
+        dash(&KOSHKA, A, ("TravelSpeed", 20., 5.));
+    }
+
+    #[test]
+    fn lotus_strike_uses_loaded_dash_time() {
+        dash(&KENSEI, A, ("DASH_DURATION", 0.1, 0.5));
+    }
+
+    #[test]
+    fn path_of_the_ronin_uses_loaded_dash_time() {
+        dash(&KENSEI, C, ("DASH_DURATION", 0.2, 0.5));
+    }
+
+    #[test]
+    fn trespass_uses_loaded_dash_time() {
+        dash(&CHURNWALKER, C, ("TravelTime", 0.3, 0.5));
+    }
+
+    #[test]
+    fn crimson_fang_uses_loaded_dash_time() {
+        dash(&YLVA, B, ("DashTravelTime", 0.3, 0.5));
+    }
+
+    fn hook_speed(hero: &HeroKitSpec, key: &str, native: f32) {
+        let (w, ..) = release_at(hero, A, &[(key, native, 10.)], Some(EAST));
+        let speeds: Vec<_> = w
+            .entities
+            .spells::<KitEffect>()
+            .filter_map(|shot| match shot.kind {
+                KitEffectKind::Projectile { speed_per_tick, .. } => Some(speed_per_tick),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(speeds, [0.5]);
+    }
+
+    #[test]
+    fn hook_and_chain_uses_loaded_shot_speed() {
+        hook_speed(&CHURNWALKER, "Shot Speed", 22.);
+    }
+
+    #[test]
+    fn wolfs_maw_uses_loaded_shot_speed() {
+        hook_speed(&YATES, "SHOT_SPEED", 28.);
+    }
+
+    #[test]
+    fn active_camo_starts_the_loaded_ready_window_after_arming() {
+        let (mut w, ..) = matchup(&KESTREL, B, &[("TrapArmDuration", 1.2, 0.5)]);
+        change_curve(
+            &mut w,
+            &KESTREL,
+            B,
+            "TrapReadyDuration",
+            &[4., 5., 6., 7., 8.],
+            2.,
+        );
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        assert!(KESTREL.b.custom_exec.unwrap()(&mut ctx, B, 2, CastTarget::SelfCast).unwrap());
+        let trap = w.entities.spells::<KitEffect>().find_map(|e| match e.kind {
+            KitEffectKind::TrapZone {
+                armed_at, end_tick, ..
+            } => Some((armed_at, end_tick)),
+            _ => None,
+        });
+        // Half a second to arm, then two seconds plus 0.01 per crystal power.
+        assert_eq!(w.entities[0].item_stats.crystal, 150.);
+        assert_eq!(trap, Some((w.tick + 10, w.tick + 80)));
     }
 }

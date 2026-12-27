@@ -357,6 +357,33 @@ fn launch_fixed_dash(
     });
 }
 
+// Instant relocations keep the shared 0403 slide (16 units/s), including
+// on reconnect. The next order must wait for both the slide and the
+// ability's own travel window. A blocked dash starts neither clock.
+fn dash_with_lock(ctx: &mut HeroKitContext<'_, '_>, goal: Position, travel: Travel) {
+    let origin = ctx.caster_pos();
+    if ctx.move_self(goal) && ctx.caster_pos() != origin {
+        let until = ctx.tick + travel.ticks();
+        let kit = ctx.kit_or_insert();
+        kit.forced_move_lock_until = kit.forced_move_lock_until.max(until);
+    }
+}
+
+fn dash_at_speed(ctx: &mut HeroKitContext<'_, '_>, goal: Position, speed: f32) {
+    let travel = Travel::dash(ctx.caster_pos(), goal, speed.max(1.), 1);
+    dash_with_lock(ctx, goal, travel);
+}
+
+fn dash_over_time(ctx: &mut HeroKitContext<'_, '_>, goal: Position, seconds: f32) {
+    let travel = Travel::timed(
+        ctx.caster_pos(),
+        goal,
+        seconds.max(1. / crate::TICK_HZ as f32),
+        0.,
+    );
+    dash_with_lock(ctx, goal, travel);
+}
+
 pub(super) fn move_toward_or_dash(ctx: &mut HeroKitContext<'_, '_>, goal: Position) {
     let _ = ctx.move_self(goal);
 }

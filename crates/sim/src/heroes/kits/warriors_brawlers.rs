@@ -898,7 +898,8 @@ fn grumpjaw_a_cast(
     let start = ctx.caster_pos();
     let reach = ctx.var("Ability__Grumpjaw__A", rank, "Range", [8.; 5]);
     let goal = ctx.resolve_target_pos(target, reach);
-    ctx.move_self(goal);
+    let speed = ctx.var("Ability__Grumpjaw__A", rank, "Dash Speed", [14.; 5]);
+    super::dash_at_speed(ctx, goal, speed);
     let end = ctx.caster_pos();
     let d_mult = ctx.talent_dmg_mult(slot);
     let (dmg, slow_dur, slow, radius, minion_mult) = {
@@ -962,7 +963,8 @@ fn grumpjaw_b_cast(
 ) -> Result<bool, &'static str> {
     if let Some(j) = ctx.resolve_target_idx(target) {
         let dest = ctx.room.entities.position(j);
-        ctx.move_self(dest);
+        let speed = ctx.var("Ability__Grumpjaw__B", rank, "Dash Speed", [16.; 5]);
+        super::dash_at_speed(ctx, dest, speed);
     }
     let (dur, aspd, bonus) = {
         let v = ctx.vars("Ability__Grumpjaw__B", rank);
@@ -1327,7 +1329,12 @@ fn kensei_a_cast(
     let timeout = v.var("ABILITY_TIMEOUT", [7.5; 5]);
     let delay = v.var("COOLDOWN_OVERRIDE", [0.1; 5]);
     let goal = ctx.resolve_target_pos(target, range);
-    ctx.move_self(goal);
+    let travel = if kensho {
+        v.var("EMPOWERED_DASH_DURATION", [0.1; 5])
+    } else {
+        v.var("DASH_DURATION", [0.1; 5])
+    };
+    super::dash_over_time(ctx, goal, travel);
     let d_mult = ctx.talent_dmg_mult(slot);
     let (dmg, slow) = {
         let v = ctx.vars("Ability__Kensei__A", rank);
@@ -1410,7 +1417,8 @@ fn kensei_c_cast(
     }
     let range = super::eval_native_range(ctx, "Ability__Kensei__C", rank);
     let goal = ctx.resolve_target_pos(target, range);
-    ctx.move_self(goal);
+    let travel = ctx.var3("Ability__Kensei__C", rank, "DASH_DURATION", [0.2; 3]);
+    super::dash_over_time(ctx, goal, travel);
     let d_mult = ctx.talent_dmg_mult(slot);
     let (dmg, stun) = {
         let v = ctx.vars("Ability__Kensei__C", rank);
@@ -1511,7 +1519,8 @@ fn krul_a_cast(
 ) -> Result<bool, &'static str> {
     if let Some(j) = ctx.resolve_target_idx(target) {
         let dest = ctx.room.entities.position(j);
-        ctx.move_self(dest);
+        let speed = ctx.var("Ability__Krul__A", rank, "Travel Speed", [8.; 5]);
+        super::dash_at_speed(ctx, dest, speed);
         let dmg = ctx.dmg("Ability__Krul__A", rank, 0, [0.0; 5], (0.7, 1.4, 0.0))
             * ctx.talent_dmg_mult(slot);
         ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, true);
@@ -1694,7 +1703,8 @@ fn leo_b_cast(
     let emp = leo_consume_empowered(ctx);
     let range = ctx.var("Ability__Leo__B", rank, "RANGE", [8.; 5]);
     let goal = ctx.resolve_target_pos(target, range);
-    ctx.move_self(goal);
+    let speed = ctx.var("Ability__Leo__B", rank, "DASH_SPEED", [25.; 5]);
+    super::dash_at_speed(ctx, goal, speed);
     let d_mult = ctx.talent_dmg_mult(slot);
     let (dmg, slow, slow_dur) = {
         let v = ctx.vars("Ability__Leo__B", rank);
@@ -1745,7 +1755,8 @@ fn leo_c_cast(
     } else {
         let range = super::eval_native_range(ctx, "Ability__Leo__C", rank);
         let goal = ctx.resolve_target_pos(target, range);
-        ctx.move_self(goal);
+        let speed = ctx.var3("Ability__Leo__C", rank, "DASH_SPEED", [30.; 3]);
+        super::dash_at_speed(ctx, goal, speed);
         let dmg = ctx.dmg3_wp("Ability__Leo__C", rank, 0, [150.0, 225.0, 300.0], 1.5) * d_mult;
         for j in ctx.enemies_in_radius(goal, 3.2, false) {
             ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, false);
