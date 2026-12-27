@@ -546,6 +546,13 @@ def income_tick(name: str, capture: str, rows: tuple[int, int], actor: int, hero
                  exact_resources=(HEALTH, GOLD, XP, ENERGY), check_delta_bits=True, check_resource_mode=True)
 
 
+def rise_regen(name: str, rows: tuple[int, int], actor: int, hero: str, items: list[int],
+               *, growth: bool = False) -> Slice:
+    spec = income_tick(name, RISE, rows, actor, hero, 1, "subject", items,
+                       hp=True, energy=True, growth=growth)
+    return spec._replace(mode="rise5v5_solo", pre_state=dict(spec.pre_state, xp=68. if growth else 0.))
+
+
 def rise_payments(name: str, rows: tuple[int, int], actor: int, hero: str, level: int) -> Slice:
     """Two consecutive full-wallet-rate pairs, including Varya's tenth-second split."""
     period = 2 if hero == "Varya" else 20
@@ -5220,15 +5227,9 @@ SLICES = (
                 [465, 490, 476, 462], hp=True, energy=True, growth=True),
     income_tick("aral_gwen_recovery_41298", ARAL_2F70, (41298, 41301), 1503, "Gwen", 8, "enemy",
                 [465, 490, 476, 462], hp=True, energy=True, growth=False),
-    # Wave 39 CX1 repros, c65272bb. Seat 0 at (0,0), L1, HP 300,
-    # energy 50, gold 1000. Step 799 and 800. No equipment on Baron
-    # #10579..82: retail HP/gold/XP/energy (408947ae,40400000,3f19999a,
-    # 40f570a4), local gold/XP/HP/energy (40400000,3f19999a,408947c0,
-    # 40f570a0). Varya with two 459s #10342..45: retail HP 0.281
-    # and energy 3.6000001 flank 0.3/0.060000002; local 2.8099976
-    # and 36 follow that pair. Check split regen cadence separately.
-    # Inara with 513, XP 68 #24514..19: correct order including growth,
-    # energy 4021eb85 vs local 4021eb80 (post-addition subtraction).
+    rise_regen("rise_solo_baron_regen_10579", (10579, 10582), 1523, "Baron", []),
+    rise_regen("rise_solo_varya_regen_10342", (10342, 10345), 1518, "Varya", [459, 459]),
+    rise_regen("rise_solo_inara_regen_24514", (24514, 24519), 1515, "Inara", [513], growth=True),
     rise_payments("rise_solo_varya_split_40268", (40268, 40295), 1518, "Varya", 2),
     rise_payments("rise_solo_baron_payments_13995", (13995, 14302), 1523, "Baron", 1),
     rise_payments("rise_solo_skye_payments_14912", (14912, 15192), 1519, "Skye", 1),

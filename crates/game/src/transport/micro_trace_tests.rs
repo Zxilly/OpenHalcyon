@@ -14898,6 +14898,7 @@ fn assert_income_tick(id: &str) {
     let first = 40 * TICK_HZ;
     match fixture.mode {
         MicroMode::Aral => assert_eq!(payments, [first]),
+        MicroMode::Rise5v5Solo if fixture.step_ticks == 1 => assert_eq!(payments, [first]),
         MicroMode::Rise5v5Solo => assert_eq!(
             payments,
             [
@@ -15183,6 +15184,9 @@ mod passive_payments {
         aral_ylva_recovery_39386,
         aral_gwen_growth_40784,
         aral_gwen_recovery_41298,
+        rise_solo_baron_regen_10579,
+        rise_solo_varya_regen_10342,
+        rise_solo_inara_regen_24514,
         rise_solo_varya_split_40268,
         rise_solo_baron_payments_13995,
         rise_solo_skye_payments_14912,
