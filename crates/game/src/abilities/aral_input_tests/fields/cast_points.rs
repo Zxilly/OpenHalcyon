@@ -307,8 +307,10 @@ async fn bot_impale_keeps_the_accepted_point_across_a_position_correction() {
         let height = r.world.placement_height(point).unwrap();
         let coordinates = [aim[0], height, aim[2]];
         assert_eq!(sent[0], Message::ability_point_used(1500, coordinates, 0));
-        assert_eq!(sent.len(), 2);
-        assert!(sent[1].is(Opcode::ApplyBuffCompact));
+        assert_eq!(sent.len(), 3);
+        let origin = r.world.entities.position(0);
+        assert_eq!(sent[1], Message::position(1500, origin.x, origin.y));
+        assert!(sent[2].is(Opcode::ApplyBuffCompact));
     });
 }
 
@@ -446,4 +448,127 @@ async fn recorded_aim_matches_the_command_and_the_play_on_every_clamped_input() 
         });
     }
     assert_eq!(stops, 68);
+}
+
+#[tokio::test]
+async fn stationary_stamina_casts_anchor_sight_at_the_retail_origin() {
+    use EntityTemplate::{Blackfeather, Lance};
+    use halcyon_protocol::BuffDefinition;
+    // 0416 aim (XYZ) and 042E origin (XZ), with no preceding stop.
+    for (hero, level, selector, rank, aim, origin, cost) in [
+        // ff8a37e1 #9517..20 and #14866..69
+        (
+            Lance,
+            4,
+            1,
+            3,
+            [0xc1882c8a, 0x3b967388, 0x4024eb1a],
+            [0xc1761a55, 0xbf6b40f2],
+            30.,
+        ),
+        (
+            Lance,
+            5,
+            0,
+            2,
+            [0xc16c7888, 0x3ca5b243, 0x40a522e1],
+            [0xc134c68d, 0x4013c21f],
+            30.,
+        ),
+        // b98d3255 #9455..58 and #11138..41
+        (
+            Lance,
+            5,
+            1,
+            2,
+            [0xc0f0a08c, 0x3c4177fa, 0x413e2867],
+            [0xc0bc1d7f, 0x40f63bf6],
+            30.,
+        ),
+        (
+            Lance,
+            5,
+            0,
+            3,
+            [0xc17a5dba, 0x3cb4e8fe, 0x40a5e117],
+            [0xc1337513, 0x408ce8a0],
+            30.,
+        ),
+        // 2f7085e8 #9218..21 and #39298..39301
+        (
+            Blackfeather,
+            4,
+            1,
+            3,
+            [0xc19364e8, 0xb503fe50, 0x3f97ff09],
+            [0xc15e056f, 0x40509001],
+            60.,
+        ),
+        (
+            Blackfeather,
+            8,
+            1,
+            5,
+            [0xc289d794, 0x30e38800, 0x41a3f2ee],
+            [0xc2860a49, 0x4190214c],
+            40.,
+        ),
+    ] {
+        aral(hero, |room, rx| {
+            let [x, y] = origin.map(f32::from_bits);
+            room.world.entities.set_position(0, Position { x, y });
+            room.world.entities.set_level(0, level);
+            let mut ranks = [1; 3];
+            ranks[usize::from(selector)] = rank;
+            room.world.entities.set_ability_ranks(0, ranks);
+            room.world
+                .entities
+                .set_position(1, Position { x: x + 2., y });
+            let mut enemy = watch_from(room, 1);
+            advance(room, rx, 1);
+            while enemy.try_recv().is_ok() {}
+            let request = RequestPointAbilityBody {
+                coordinates: aim.map(f32::from_bits),
+                selector,
+            };
+            room.receive(0, 0, request.encode_padded()).unwrap();
+            let own = advance(room, rx, TICK_HZ);
+            let mut other = Vec::new();
+            while let Ok(batch) = enemy.try_recv() {
+                other.extend(batch.into_records());
+            }
+            for frames in [own, other] {
+                let start = frames
+                    .iter()
+                    .position(|m| {
+                        ResourceChange::read(m).is_some_and(|r| {
+                            r.actor == 1500
+                                && r.resource() == ActorResource::SecondaryResource
+                                && r.value < 0.
+                        })
+                    })
+                    .unwrap();
+                let [debit, play, position, reveal] = &frames[start..start + 4] else {
+                    unreachable!()
+                };
+                assert_eq!(ResourceChange::read(debit).unwrap().value, -cost);
+                assert!(play.is(Opcode::PlayPointAbility));
+                let p = PlayPointAbilityBody::read_exact_or_padded(&play.body).unwrap();
+                assert_eq!((p.actor, p.selector), (1500, selector));
+                assert_eq!(p.coordinates.map(f32::to_bits), aim, "{hero:?} {rank}");
+                assert!(position.is(Opcode::MoveToCorrection), "{hero:?} {rank}");
+                let p = PositionBody::read_body(&position.body).unwrap();
+                assert_eq!((p.actor, [p.x.to_bits(), p.y.to_bits()]), (1500, origin));
+                assert!(reveal.is(Opcode::ApplyBuffCompact));
+                let Fields::BuffApplication(app) = reveal.fields().unwrap() else {
+                    unreachable!()
+                };
+                let b = app.prefix;
+                assert_eq!(
+                    (b.target, b.source, b.duration_bits, b.definition),
+                    (1500, 1500, 0x4066, BuffDefinition::Revealed.as_raw())
+                );
+            }
+        });
+    }
 }

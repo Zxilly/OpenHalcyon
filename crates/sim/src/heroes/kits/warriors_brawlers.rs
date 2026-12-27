@@ -663,6 +663,12 @@ fn bf_b_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    // 2f7085e8 #9218..21 and #39298..39301. On Point exposes its
+    // caster even on a miss. Damage shares this tick's sight grant.
+    if ctx.room.is_aral_lane() {
+        let opponent = ctx.caster_team() ^ 1;
+        ctx.room.reveal_attacker_to_team(ctx.caster, opponent);
+    }
     let d_mult = ctx.talent_dmg_mult(AbilitySlot::B);
     let b_mult = ctx.talent_barrier_mult(AbilitySlot::B);
     let bonus_hp = ctx.room.entities.bonus_hp(ctx.caster);

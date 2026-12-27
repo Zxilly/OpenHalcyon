@@ -159,7 +159,28 @@ pub(in crate::abilities) fn after_debit(
     for message in std::iter::once(play).chain(dash) {
         let reveal = hero_wire::cast_start_reveals(template, &message);
         batch.push(message);
-        if reveal {
+        // The post-play origin is independent of the optional pre-play
+        // stop. Even stationary Impale and Gythian Wall casts anchor
+        // the reveal at the caster.
+        if reveal && template == EntityTemplate::Lance {
+            hero_wire::field::reveal_cast(*id, world.entities.position(index), state, &mut batch);
+        } else if template == EntityTemplate::Blackfeather && *slot == AbilitySlot::B {
+            // Sight comes from the simulation. On a hero hit the Slash
+            // Barrier group in aral_contacts::blackfeather supplies its
+            // own origin. A missed thrust still needs the same anchor.
+            if !world
+                .active_actor_buffs(*id)
+                .iter()
+                .any(|buff| buff.kind == halcyon_sim::SimBuffKind::Barrier && buff.source == *id)
+            {
+                let origin = world.entities.position(index);
+                batch.push(Message::position(
+                    super::super::wire_id(*id),
+                    origin.x,
+                    origin.y,
+                ));
+            }
+        } else if reveal {
             hero_wire::field::reveal(*id, state, &mut batch);
         }
     }
@@ -456,6 +477,14 @@ mod tests {
                                 assert!(j >= next);
                             }
                             next = j + 1;
+                            if hero == "Lance" && revealing {
+                                assert!(frames[next].is(Opcode::MoveToCorrection));
+                                let p =
+                                    halcyon_protocol::PositionBody::read_body(&frames[next].body)
+                                        .unwrap();
+                                assert_eq!((p.actor, p.x, p.y), (1500, 0., 0.));
+                                next += 1;
+                            }
                             if revealing {
                                 let (pos, grant) = reveals[actual.len()];
                                 assert_eq!(pos, next);
