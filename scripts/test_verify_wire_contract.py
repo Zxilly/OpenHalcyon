@@ -22,6 +22,46 @@ from verify_wire_contract import (
 
 
 class FoldBindingTests(unittest.TestCase):
+    def test_ribbon_on_a_stopping_miner_requires_the_whole_first_sweep(self):
+        from verify_wire_contract import binary32, ribbon_landing
+
+        # Fold R9 +877, chunk 28. Compare the interleaved resource
+        # before the directional end with 8454884c #18408..10.
+        packets = [
+            (280.55, 0x416, "000005e1420a60653be7a8f84209c45c00"),
+            (280.80, 0x42e, "00000bd04209ab0a4208c4f1"),
+            (280.80, 0x40f, "00000c8d3e3270a0420c29ee0000000042046fa5bea2c01c3f72b8e4"
+                            "bea2c01c3f72b8e441400000004c1616"),
+            (280.85, 0x3fb, "00000bd04209ab0a3be7a8f84208c4f1000000000000"),
+            (280.85, 0x3fa, "00000bd0000005df4209ab0a3be7a8f84208c4f10000"),
+            (280.85, 0x415, "000005e100000bd006"),
+            (280.85, 0x40d, "00000c8e2bd51ff70000000000441616350000000000"),
+            (280.85, 0x43e, "00000bd0000005e13c00000028de0061"),
+            (280.85, 0x41e, "000007d700000beec148000000050400000000000000"),
+            (280.85, 0x41e, "00000bd0000005e1c2ad999a000a0100000000000000"),
+            (280.85, 0x41d, "00000bcf41900000000001000000"),
+            (280.85, 0x410, "00000c8d420b66a13f0000004206b62e01"),
+        ]
+        rows = [(28, binary32(t), op, bytes.fromhex(body)) for t, op, body in packets]
+        templates = {3024: 361, 3023: 361, 2007: 371, 3054: 287}
+        self.assertTrue(ribbon_landing(rows, 9, 22, templates))
+        for actor in templates:
+            self.assertFalse(ribbon_landing(rows, 9, 22, {**templates, actor: 281}))
+        for i, offsets in [(0, [3, 4, 16]), (1, [3, 7]), (2, [3, 7, 20, 36, 41, 42]),
+                           (3, [3, 7, 16]), (4, [3, 11]), (7, [3, 7, 8, 15]),
+                           (8, [3, 7, 13, 14]), (9, [3, 7, 13, 14]), (10, [3, 8, 10]),
+                           (11, [3, 15, 16])]:
+            ci, t, op, body = rows[i]
+            for offset in offsets:
+                changed = rows.copy()
+                bad = bytearray(body)
+                bad[offset] ^= 1
+                changed[i] = ci, t, op, bad
+                self.assertFalse(ribbon_landing(changed, 9, 22, templates), (i, offset))
+            changed = rows.copy()
+            changed[i] = ci, t - .05, op, body
+            self.assertFalse(ribbon_landing(changed, 9, 22, templates), i)
+
     def test_ribbon_requires_the_aimed_victim_root_and_exact_first_step_detonation(self):
         from verify_wire_contract import binary32, ribbon_landing
 
@@ -529,6 +569,43 @@ class AralWireTests(unittest.TestCase):
             self.assertEqual(result["metrics"]["movement"]["walk_segments_evaluated"], 1, change)
             self.assertEqual(result["checks"]["abs_walk_speed_within_cap"]["pass"],
                              change in ("", "padded"), change)
+
+    def test_first_pad_pulse_requires_a_matching_respawn_and_both_regen_grants(self):
+        # 8454884c #11591..93 and #11675..77. One pulse without
+        # the preceding respawn is already a negative case above.
+        actor = bytearray(hero(913, 1505, 1, 21))
+        struct.pack_into(">f", actor, HERO_MOVE_SPEED_OFFSET, 7.1)
+        opening = frame(*self.scene[1:]) + frame(0., 0x3f3, actor)
+        grants = [
+            (39.5, 0x432, "000005e1c29a0f5c3fa66666bff851ec000000000000"),
+            (39.5, 0x43f, "000005e1000005e14000000012dc00fb00070000000000000000000000000000000000000000"),
+            (39.5, 0x43f, "000005e1000005e13e00000012dd00ae00010000000000000000000001c40000000000000000"),
+            (40., 0x43e, "000005e1000005e13e00000012eb0079000000000000"),
+            (40., 0x43e, "000005e1000005e14d00000012ed00fe000000000000"),
+            (40., 0x43f, "000005e1000005e13e00000012ec00ae00010000000000000000000001c40000000000000000"),
+        ]
+
+        def check(rows, expected, *, end=22.7, extra=b""):
+            data = opening + b"".join(frame(*row) for row in rows) + extra
+            data += frame(56., 0x42e, struct.pack(">Iff", 1505, 0., 0.))
+            data += frame(59., 0x42e, struct.pack(">Iff", 1505, end, 0.))
+            result = replay_chunks(data, source="manifest:casual_aral")
+            self.assertEqual(result["metrics"]["movement"]["walk_segments_evaluated"], 1)
+            self.assertEqual(result["checks"]["abs_walk_speed_within_cap"]["pass"], expected)
+
+        rows = [(t, op, bytes.fromhex(b)) for t, op, b in grants]
+        check(rows, True)
+        check(rows, False, end=23.)
+        check(rows, False, extra=frame(41., 0x445, struct.pack(">II", 1505, 0x12ed)))
+        check([(39.4 if t == 39.5 else t, op, b) for t, op, b in rows], False)
+        for i, offsets in enumerate(([3, 7], [7, 8, 15, 17], [3, 8, 15, 29],
+                                     [3, 8, 15], [7, 8, 13, 15], [7, 15, 29])):
+            check(rows[:i]+rows[i+1:], False)
+            t, op, body = rows[i]
+            for offset in offsets:
+                bad = bytearray(body)
+                bad[offset] ^= 1
+                check(rows[:i]+[(t, op, bad)]+rows[i+1:], False)
 
     def test_rally_walk_cap_requires_paired_pulses_across_the_whole_segment(self):
         # b98d3255 #17472..74 and #17508..10: 043e ally, then Inara.

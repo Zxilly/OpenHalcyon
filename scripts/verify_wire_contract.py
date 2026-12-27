@@ -3378,6 +3378,8 @@ ARAL_PLATFORM_SPEED = 4.
 ARAL_PLATFORM_CONTROLLER = struct.pack(">H16x", 1)
 ARAL_PAD_REGEN = 174
 ARAL_PAD_REGEN_FLAGS = struct.pack(">H10xH4x", 1, 452)
+ARAL_ON_PLATFORM, ARAL_RECHARGE = 121, 251
+ARAL_RECHARGE_FLAGS = struct.pack(">H16x", 7)
 ARAL_FLAT_SPEED_REWARD, ARAL_BARRIER_REWARD = 21, 347
 ARAL_ALPHA_REFRESH = 689
 LYRA_SIGIL_CHILD, LYRA_BULWARK_CHILD = 271, 272
@@ -3407,9 +3409,39 @@ ARAL_LYRA_COOLDOWN = 0x589C2E36
 ARAL_IMPACT = struct.Struct(">IIfHBB")
 ARAL_GRANT = struct.Struct(">IIHIH")
 MAGNUS_ARCANE_MARK = 1013
+HF_CRYSTAL_MINER = 361
 
 
-def ribbon_landing(rows, i, slot):
+def ribbon_miner_contact(rows, i, templates, victim, caster):
+    """Locate a moving crystal miner's root and terminal through independent lane traffic.
+
+    Retail 8454884c #18319, #18408..10 and #18376, #18458..60 show
+    041E, 041D, then the directional shot's own 0410. Keep the Fold
+    case restricted to a second miner regenerating and a minion hitting
+    a turret between the root and payment.
+    """
+    ci, t = rows[i][:2]
+    if (i < 3 or i+2 >= len(rows) or templates.get(victim) != HF_CRYSTAL_MINER
+            or rows[i-2][:3] != (ci, t, OP_APPLY_BUFF_COMPACT)
+            or rows[i-1][:3] != (ci, t, OP_HEALTH_IMPACT)
+            or rows[i+1][:3] != (ci, t, OP_MOD_RES)
+            or rows[i+2][:3] != (ci, t, OP_DETONATE_PROJ)):
+        return False
+    other, resource = rows[i-1][3], rows[i+1][3]
+    if not zero_padded(other, ARAL_IMPACT.size) or not zero_padded(resource, 11):
+        return False
+    tower, attacker, damage, word, kind, flags = ARAL_IMPACT.unpack_from(other)
+    unit, amount, stat, layer, mode = struct.unpack_from(">IfBBB", resource)
+    return (len({caster, victim, tower, attacker, unit}) == 5
+            and templates.get(tower) in TURRET_TEMPLATES
+            and templates.get(attacker) in BLITZ_LANE_TEMPLATES
+            and templates.get(unit) == HF_CRYSTAL_MINER
+            and (word, kind, flags) == (BASIC_ATTACK_IMPACT_WORD, 4, 0)
+            and -math.inf < damage < 0 and 0 < amount < math.inf
+            and (stat, layer, mode) == (0, 0, 1))
+
+
+def ribbon_landing(rows, i, slot, templates=None):
     """Prove a first-step Light Ribbon contact independently of the new basic.
 
     Retail 8454884c #18244 and #18302..03 pair a directional launch
@@ -3421,25 +3453,35 @@ def ribbon_landing(rows, i, slot):
         return False
     ci, t, op, hit = rows[i]
     tick = simulation_tick(t)
-    if (tick is None or op != OP_HEALTH_IMPACT or not zero_padded(hit, ARAL_IMPACT.size)
-            or rows[i-1][:3] != (ci, t, OP_APPLY_BUFF_COMPACT)
-            or rows[i+1][:3] != (ci, t, OP_DETONATE_PROJ)):
+    if tick is None or op != OP_HEALTH_IMPACT or not zero_padded(hit, ARAL_IMPACT.size):
         return False
     victim, caster, value, word, kind, flags = ARAL_IMPACT.unpack_from(hit)
-    root, end = aral_grant(rows[i-1][3]), rows[i+1][3]
+    miner = templates is not None and ribbon_miner_contact(rows, i, templates, victim, caster)
+    offset = 2 if miner else 1
+    if (rows[i-offset][:3] != (ci, t, OP_APPLY_BUFF_COMPACT)
+            or rows[i+offset][:3] != (ci, t, OP_DETONATE_PROJ)):
+        return False
+    root, end = aral_grant(rows[i-offset][3]), rows[i+offset][3]
     if (not root or root[:3] != (victim, caster, 0x3c00) or not root[3] or root[4] != ROOTED
             or victim == caster or not -math.inf < value < 0.
             or (word, kind, flags) != (CRYSTAL_IMPACT_WORD, 1, 0)
             or not zero_padded(end, 17) or end[16] != 1 or not aral_actor(end)):
         return False
     step = RIBBON_SPEED / REPLAY_TICK_HZ
-    launch = aim = position = None
+    launch = aim = position = stopped = None
     for j in range(i-2, -1, -1):
         chunk, when, opcode, b = rows[j]
         if chunk != ci or t - when > 1.:
             break
-        if opcode == OP_MOVE_CORR and aral_actor(b) == victim and position is None:
-            if not zero_padded(b, 12):
+        if miner and opcode == OP_STOP_ACTOR and aral_actor(b) == victim and stopped is None:
+            if (when != t or not zero_padded(b, 17) or b[16]
+                    or rows[j+1][:3] != (ci, t, OP_MOVE_AND_FACE)
+                    or not zero_padded(rows[j+1][3], 20)
+                    or rows[j+1][3][:4] != b[:4] or rows[j+1][3][8:20] != b[4:16]):
+                return False
+            stopped = struct.unpack_from(">f4xf", b, 4)
+        elif opcode == OP_MOVE_CORR and aral_actor(b) == victim and position is None:
+            if not zero_padded(b, 12) or (miner and simulation_tick(when) != tick-1):
                 return False
             position = struct.unpack_from(">ff", b, 4)
         elif opcode == OP_PLAY_PT_ABILITY and aral_actor(b) == caster:
@@ -3455,10 +3497,20 @@ def ribbon_landing(rows, i, slot):
                     or b[20:28] != b[28:36]):
                 return False
             launch = struct.unpack_from(">f4x3f", b, 8)
-    if not launch or not aim or aim != position:
+    if not launch or not aim or not position:
         return False
     x, z, dx, dz = launch
     distance = math.dist((x, z), aim)
+    if miner:
+        # The aim stays fixed during windup. Require the launch-tick
+        # correction to match the stop and lie inside the first sweep.
+        tip = (x + dx*step, z + dz*step)
+        if (stopped != position or not 0 < math.dist(aim, position) <= 7.5 / 4
+                or not math.dist((x, z), position) > RIBBON_RADIUS
+                or not math.dist(tip, position) <= RIBBON_RADIUS):
+            return False
+    elif aim != position:
+        return False
     return (step < distance <= step + RIBBON_RADIUS
             and math.dist((dx, dz), ((aim[0]-x)/distance, (aim[1]-z)/distance)) < 1e-5
             and struct.pack(">ff", binary32(x + binary32(dx*step)), binary32(z + binary32(dz*step)))
@@ -4502,6 +4554,7 @@ class AralEvidence:
         self.rally_pairs = defaultdict(list)
         self.platform = defaultdict(list)
         self.pad_pairs = defaultdict(list)
+        self.respawn_pulses = set()
         self.action_ends = defaultdict(list)
         self.platform_controller = {}
         self.platform_pulse = {}
@@ -4749,6 +4802,8 @@ class AralEvidence:
                                 a, s, d, h, df = ARAL_GRANT.unpack_from(regen)
                                 if (a, s, d, df) == (target, target, 0x3e00, ARAL_PAD_REGEN) and h and h != instance:
                                     self.pad_pairs[target].append((t, instance))
+                                    if self.respawn_pulse(records, i, target, instance, h):
+                                        self.respawn_pulses.add((target, t, instance))
             # b98d3255 #17472..18701. Each pulse refreshes a decaying
             # 2.5 u/s client-local boost, even after the dash is consumed.
             if (template == ARAL_INARA and definition == ARAL_RALLY_SPEED and duration in (7., 8., 9.)
@@ -5103,16 +5158,64 @@ class AralEvidence:
                    self.pulse_distance(self.platform.get(actor, ()), start, end,
                                        ARAL_PLATFORM_SPEED, ARAL_PLATFORM_SECONDS))
 
+    def respawn_pulse(self, rows, i, actor, speed_handle, regen_handle):
+        """Prove the first platform pulse even if the hero leaves before the next.
+
+        Retail 8454884c #11591..93: respawn, seven-stack recharge and
+        self regen. #11675..77: platform marker, full speed and regen.
+        The host starts its half-second platform clock at respawn.
+        """
+        ci, t = rows[i][:2]
+        if not i or rows[i-1][:3] != (ci, t, OP_APPLY_BUFF_COMPACT):
+            return False
+        marker = aral_grant(rows[i-1][3])
+        if (not marker or marker[:3] != (actor, actor, 0x3e00)
+                or marker[4] != ARAL_ON_PLATFORM):
+            return False
+        handles = {marker[3], speed_handle, regen_handle}
+        birth = simulation_tick(t) - REPLAY_TICK_HZ // 2
+        for j in range(i-2, -1, -1):
+            chunk, at, op, b = rows[j]
+            tick = simulation_tick(at)
+            if chunk != ci or tick is None or tick < birth:
+                break
+            if aral_actor(b) != actor:
+                continue
+            if op in DEATH_PREFIXES or op == OP_DESTROY_ENTITY:
+                return False
+            if op != OP_ACTOR_RESPAWN:
+                continue
+            pads = ARAL_PADS.get(self.sides.get(actor), ())
+            if (tick != birth or not zero_padded(b, 16)
+                    or not any(b[4:8] + b[12:16] == pad[:4] + pad[8:] for pad in pads)):
+                return False
+            for offset, duration_bits, definition, flags in (
+                (1, 0x4000, ARAL_RECHARGE, ARAL_RECHARGE_FLAGS),
+                (2, 0x3e00, ARAL_PAD_REGEN, ARAL_PAD_REGEN_FLAGS),
+            ):
+                grant = rows[j+offset]
+                if (grant[:3] != (ci, at, OP_APPLY_BUFF_EXTENDED)
+                        or not zero_padded(grant[3], 34) or grant[3][ARAL_GRANT.size:34] != flags):
+                    return False
+                a, s, d, h, df = ARAL_GRANT.unpack_from(grant[3])
+                if (a, s, d, df) != (actor, actor, duration_bits, definition):
+                    return False
+                handles.add(h)
+            return len(handles) == 5 and 0 not in handles
+        return False
+
     def witnessed_pad_distance(self, actor, start, end):
-        # The first 15 s already have a separate spawn gate. Require
-        # consecutive pad pulses and a still-live final handle for the tail.
+        # The first 15 s already have a separate spawn gate. The last
+        # pulse needs a preceding pulse or the full respawn sequence.
         pairs = self.pad_pairs.get(actor, ())
         j = next((j for j in reversed(range(len(pairs))) if pairs[j][0] <= start), None)
-        if not j:
+        if j is None:
             return 0.
         pulse, handle = pairs[j]
-        if (pairs[j-1][0] != pulse - .5 or pairs[j-1][1] == handle
-                or not pulse + 15 < start < end <= pulse + ARAL_PLATFORM_SECONDS
+        repeated = j and pairs[j-1][0] == pulse - .5 and pairs[j-1][1] != handle
+        if not repeated and (actor, pulse, handle) not in self.respawn_pulses:
+            return 0.
+        if (not pulse + 15 < start < end <= pulse + ARAL_PLATFORM_SECONDS
                 or any(pulse <= t <= end for t in self.action_ends.get((actor, handle), ()))):
             return 0.
         return self.pulse_distance([(pulse, ARAL_PLATFORM_SECONDS)], start, end, ARAL_PLATFORM_SPEED)
@@ -8295,7 +8398,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             elif val < 0.0:
                 position = walking_position(tgt, t) if word == CRYSTAL_IMPACT_WORD and src in hero_set else None
                 if (fold and entity_tpl.get(src) == ARAL_MALENE and src in hero_meta
-                        and tgt not in hero_set and ribbon_landing(records, record_index, hero_meta[src]["slot"])):
+                        and tgt not in hero_set and val <= -50.0
+                        and ribbon_landing(records, record_index, hero_meta[src]["slot"], entity_tpl)):
                     ribbon_landings.add((ci, round(t, 4), src, tgt))
                 if (fold and entity_tpl.get(src) == MAGNUS and tgt in hero_sim
                         and hero_sim[tgt][2] <= tick_start(t) and binding_payment(records, record_index)):
