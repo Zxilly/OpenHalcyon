@@ -4918,6 +4918,77 @@ mod tests {
         assert_eq!(seen.position, landing);
     }
 
+    fn blitz_steered_walks(seed: u64, roster: [&str; 6], until: u64) {
+        let (_rooms, _, shared, mut rx, _) =
+            crate::protocol_invariants_tests::confirm_seeded_solo_room(
+                KnownQueue::BlitzBotsSolo.as_str(),
+                Some(roster),
+                Some(halcyon_types::BotDifficulty::Medium),
+                Some(seed),
+            );
+        let mut room = shared.lock().unwrap();
+        for seat in 0..6 {
+            room.world.entities[seat].bot = true;
+        }
+        let mut headings = std::collections::BTreeMap::new();
+        let mut steered = 0;
+        for tick in 1..=until {
+            room.tick();
+            while rx.try_recv().is_ok() {}
+            let world = &room.world;
+            assert_eq!(world.tick, tick);
+            for (i, unit) in world.entities.iter_views().enumerate() {
+                if unit.kind != Kind::Minion || unit.owner.is_some() {
+                    continue;
+                }
+                let (Some(from), Some(step), Some((goal, _))) = (
+                    unit.walk_origin(tick),
+                    world.entities.walked_position(i, tick),
+                    unit.lane_step(),
+                ) else {
+                    continue;
+                };
+                let (dx, dy) = (step.x - from.x, step.y - from.y);
+                if let Some((at, vx, vy)) = headings.insert(unit.id, (tick, dx, dy))
+                    && tick - at <= 10
+                {
+                    assert!(
+                        vx * dx + vy * dy >= -0.25 * vx.hypot(vy) * dx.hypot(dy),
+                        "actor {} tick {tick}: ({vx}, {vy}) -> ({dx}, {dy})",
+                        wire_id(unit.id),
+                    );
+                    assert!(
+                        dx * (goal.x - from.x) + dy * (goal.y - from.y) >= 0.,
+                        "actor {} tick {tick}: {from:?} -> {step:?} away from {goal:?}",
+                        wire_id(unit.id),
+                    );
+                    if (dx * (goal.y - from.y) - dy * (goal.x - from.x)).abs() > 0.001 {
+                        steered += 1;
+                    }
+                }
+            }
+        }
+        assert!(steered > 0, "no off-axis lane steps");
+    }
+
+    #[tokio::test]
+    async fn blitz_steering_respects_the_lane_heading_during_pursuit() {
+        blitz_steered_walks(
+            20261536,
+            ["Sanfeng", "Tony", "Lyra", "Grace", "Ozo", "Ardan"],
+            4263,
+        );
+    }
+
+    #[tokio::test]
+    async fn blitz_steering_respects_the_lane_heading_on_return_to_contact() {
+        blitz_steered_walks(
+            20261539,
+            ["Ylva", "Alpha", "Anka", "Fortress", "Amael", "Glaive"],
+            1459,
+        );
+    }
+
     #[test]
     fn blitz_return_can_overshoot_the_previous_point_on_the_first_step() {
         let origin = Position { x: -4., y: 0. };

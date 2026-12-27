@@ -3548,15 +3548,17 @@ impl Room<'_> {
         let Some(waypoint) = next else {
             return;
         };
-        if e.kind == Kind::Minion
-            && state
-                .blitz
-                .as_ref()
-                .is_some_and(|mode| mode.variant == crate::maps::blitz::BlitzVariant::Standard)
-            && let Some(prev) = nav.walked
-            && state.tick.saturating_sub(prev.tick) <= 10
-            && prev.turns_back(e_pos, waypoint, -0.25)
-        {
+        // Standard Blitz holds a recent lane heading through a short reversal.
+        // Steering can turn an admissible waypoint into a backwards step.
+        let lane_heading = nav.walked.filter(|prev| {
+            e.kind == Kind::Minion
+                && state
+                    .blitz
+                    .as_ref()
+                    .is_some_and(|mode| mode.variant == crate::maps::blitz::BlitzVariant::Standard)
+                && state.tick.saturating_sub(prev.tick) <= 10
+        });
+        if lane_heading.is_some_and(|prev| prev.turns_back(e_pos, waypoint, -0.25)) {
             return;
         }
         let step_dist = move_speed / TICK_HZ as f32;
@@ -3705,6 +3707,15 @@ impl Room<'_> {
         } else {
             (waypoint, pos)
         };
+        if steering_active && let Some(prev) = lane_heading {
+            // A sidestep can also reverse the published leg over several
+            // smaller turns, even if no single turn reverses the previous step.
+            let forward = (pos.x - old_pos.x) * (waypoint.x - old_pos.x)
+                + (pos.y - old_pos.y) * (waypoint.y - old_pos.y);
+            if forward < 0. || prev.turns_back(old_pos, pos, -0.25) {
+                return;
+            }
+        }
         if pos != old_pos {
             if steering_active {
                 steering.record_move(e.id, old_pos, pos);
