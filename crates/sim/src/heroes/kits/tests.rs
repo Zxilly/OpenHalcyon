@@ -11385,4 +11385,127 @@ mod hydrated_casts {
         ));
         assert_eq!((due, w.kit_resource(1)), (w.tick + 5, 42.));
     }
+
+    // Exercise the release hook itself. Cast admission alone does not prove
+    // the projectile uses the same hydrated curve or its native fallback.
+    fn shot_range(hero: &HeroKitSpec, slot: AbilitySlot, variable: &str, native: &[f32]) {
+        let (mut w, ..) = matchup(hero, slot, &[]);
+        change_curve(&mut w, hero, slot, variable, native, 3.);
+        let ability = match slot {
+            A => &hero.a,
+            B => &hero.b,
+            C => &hero.c,
+        };
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        assert!(ability.custom_exec.unwrap()(&mut ctx, slot, 2, CastTarget::Point(EAST)).unwrap());
+        let mut shots = w.entities.spells::<KitEffect>().peekable();
+        assert!(shots.peek().is_some());
+        for shot in shots {
+            assert!(
+                (shot.position.dist(shot.goal) - 3.).abs() < 0.00001,
+                "{shot:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn karas_a_uses_the_loaded_shot_range() {
+        shot_range(
+            &super::super::KARAS,
+            A,
+            "Range",
+            &[7.0, 7.5, 8.0, 8.5, 10.0],
+        );
+    }
+
+    #[test]
+    fn karas_c_uses_the_loaded_shot_range() {
+        shot_range(&super::super::KARAS, C, "Range", &[10.0, 10.0, 10.0]);
+    }
+
+    #[test]
+    fn magnus_a_uses_the_loaded_shot_range() {
+        shot_range(
+            &super::super::MAGNUS,
+            A,
+            "RANGE",
+            &[10.0, 10.0, 10.0, 10.0, 12.0],
+        );
+    }
+
+    #[test]
+    fn magnus_b_uses_the_loaded_shot_range() {
+        shot_range(
+            &super::super::MAGNUS,
+            B,
+            "RANGE",
+            &[10.0, 10.0, 10.0, 10.0, 10.0],
+        );
+    }
+
+    #[test]
+    fn magnus_c_uses_the_loaded_shot_range() {
+        shot_range(&super::super::MAGNUS, C, "RANGE", &[22.0, 22.0, 22.0]);
+    }
+
+    #[test]
+    fn malene_a1_uses_the_loaded_shot_range() {
+        shot_range(
+            &super::super::MALENE,
+            A,
+            "RANGE",
+            &[9.0, 9.0, 9.0, 9.0, 9.0],
+        );
+    }
+
+    #[test]
+    fn anka_a_uses_the_loaded_shot_range() {
+        shot_range(
+            &super::super::ANKA,
+            A,
+            "Range",
+            &[10.0, 10.0, 10.0, 10.0, 12.0],
+        );
+    }
+
+    #[test]
+    fn anka_b_uses_the_loaded_shot_range() {
+        shot_range(&super::super::ANKA, B, "Range", &[8.0, 8.0, 8.0, 8.0, 8.0]);
+    }
+
+    #[test]
+    fn caine_c_uses_the_loaded_shot_range() {
+        shot_range(&super::super::CAINE, C, "RANGE", &[10.0, 10.0, 10.0]);
+    }
+
+    #[test]
+    fn gwen_c_uses_the_loaded_shot_range() {
+        shot_range(&super::super::GWEN, C, "Range", &[14.0, 14.0, 14.0]);
+    }
+
+    #[test]
+    fn kinetic_a_uses_the_loaded_shot_range() {
+        shot_range(
+            &super::super::KINETIC,
+            A,
+            "RANGE",
+            &[11.0, 11.0, 11.0, 11.0, 11.0],
+        );
+    }
+
+    #[test]
+    fn twister_respects_the_dash_cap_inside_the_cast_range() {
+        let (mut w, ..) = release_at(
+            &super::super::KARAS,
+            B,
+            &[("FORWARD_DASH_DISTANCE", 7., 3.)],
+            Some(EAST),
+        );
+        let start = w.entities.position(0);
+        for _ in 0..7 {
+            w.step();
+        }
+        assert_eq!(w.entities.position(0).dist(start), 3.);
+    }
 }

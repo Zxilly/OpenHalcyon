@@ -97,7 +97,7 @@ fn anka_a_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Anka__A", rank);
-    let range = v.var("Range", [10.0, 10.0, 10.0, 10.0, 12.0])
+    let range = super::eval_native_range(ctx, "Ability__Anka__A", rank)
         + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
     let damage = v.dmg(0, [25.0, 50.0, 75.0, 100.0, 150.0], 0.4, 0.0, 0.0);
     let speed = v.var("Shot Speed", [25.0; 5]);
@@ -141,7 +141,7 @@ fn anka_b_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let vars = ctx.vars("Ability__Anka__B", rank);
-    let range = vars.var("Range", [8.0; 5]);
+    let range = super::eval_native_range(ctx, "Ability__Anka__B", rank);
     let speed = vars.var("Shot Speed", [35.0; 5]);
     let damage = vars.dmg_cp(0, [50.0, 80.0, 110.0, 140.0, 200.0], 0.45);
     let extra_hit = vars.var("ExtraHitModifier", [0.4; 5]);
@@ -507,7 +507,7 @@ fn caine_c_cast(
     let damage = v.dmg3(0, [50.0, 75.0, 100.0], 1.0, 1.35, 0.0);
     let blast = v.dmg3(1, [125.0, 200.0, 275.0], 1.2, 0.0, 0.0) * ctx.talent_dmg_mult(slot);
     let threshold = super::caine::execute_threshold(ctx, rank);
-    let range = v.var3("RANGE", [10.0; 3]);
+    let range = super::eval_native_range(ctx, "Ability__Caine__C", rank);
     let (origin, _, end) = ctx.aim_ray(target, range);
     ctx.spawn_effect_with_projectile(
         KitEffectKind::projectile(
@@ -672,8 +672,7 @@ fn gwen_c_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let v = ctx.vars("Ability__Gwen__C", rank);
-    let range = v.var3("Range", [14.0; 3]);
+    let range = super::eval_native_range(ctx, "Ability__Gwen__C", rank);
     let (card, definition) = super::gwen::card(ctx, rank);
     let (origin, (dx, dy), _) = ctx.aim_ray(target, range);
     let angles: &[f32] = if ctx.talent_special() == TalentSpecial::GwenThreeCards {
@@ -1434,7 +1433,8 @@ fn kinetic_a_cast(
 ) -> Result<bool, &'static str> {
     let charged = ctx.consume_mark(ctx.caster, marks::CHARGED_KINETIC) > 0;
     let vars = ctx.vars("Ability__Kinetic__A", rank);
-    let mut range = vars.var("RANGE", [11.0; 5]) + ctx.talent_mod("RANGE").unwrap_or(0.0);
+    let mut range = super::eval_native_range(ctx, "Ability__Kinetic__A", rank)
+        + ctx.talent_mod("RANGE").unwrap_or(0.0);
     let mut damage = vars.dmg(0, [60.0, 100.0, 140.0, 180.0, 260.0], 1.4, 0.8, 0.0);
     let mut slow = 0.0;
     let mut slow_duration = 0;

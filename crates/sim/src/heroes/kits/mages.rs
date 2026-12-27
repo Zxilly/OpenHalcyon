@@ -457,7 +457,7 @@ fn karas_a_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Karas__A", rank);
-    let range = v.var("Range", [7.0, 7.5, 8.0, 8.5, 10.0]);
+    let range = super::eval_native_range(ctx, "Ability__Karas__A", rank);
     let speed = v.var("A_BladeSpeed", [22.0; 5]);
     let dmg = v.dmg_cp(0, [110.0, 140.0, 170.0, 200.0, 290.0], 1.2);
     let slow = v.var("A_Slow", [0.12; 5]);
@@ -520,11 +520,14 @@ fn karas_b_cast(
     let (range, dmg) = {
         let v = ctx.vars("Ability__Karas__B", rank);
         (
-            v.var("Range", [7.0; 5]),
+            v.var("FORWARD_DASH_DISTANCE", [7.0; 5]),
             v.dmg_cp(0, [100.0, 120.0, 140.0, 160.0, 200.0], 0.85) * ctx.talent_dmg_mult(slot),
         )
     };
-    let dest = ctx.resolve_target_pos(target, range);
+    let dest = ctx.resolve_target_pos(
+        target,
+        super::eval_native_range(ctx, "Ability__Karas__B", rank),
+    );
     let duration = ctx
         .vars("Ability__Karas__B", rank)
         .var("FORWARD_DASH_TIME", [0.32; 5]);
@@ -544,7 +547,7 @@ fn karas_c_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Karas__C", rank);
-    let range = v.var3("Range", [10.0; 3]);
+    let range = super::eval_native_range(ctx, "Ability__Karas__C", rank);
     let speed = v.var3("SpeedBlade", [32.0; 3]);
     let radius = v.var3("AreaOfEffect", [2.5; 3]);
     let slow = v.var3("C_Slow", [0.12; 3]);
@@ -711,7 +714,10 @@ fn magnus_a_cast(
         return Ok(true);
     }
     let v = ctx.vars("Ability__Magnus__A", rank);
-    let (origin, _, end) = ctx.aim_ray(target, v.var("RANGE", [10., 10., 10., 10., 12.]));
+    let (origin, _, end) = ctx.aim_ray(
+        target,
+        super::eval_native_range(ctx, "Ability__Magnus__A", rank),
+    );
     let shot = KitEffectKind::projectile(
         slot.idx() as u8,
         rank,
@@ -797,7 +803,10 @@ fn magnus_c_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Magnus__C", rank);
-    let (origin, _, end) = ctx.aim_ray(target, v.var3("RANGE", [22.; 3]));
+    let (origin, _, end) = ctx.aim_ray(
+        target,
+        super::eval_native_range(ctx, "Ability__Magnus__C", rank),
+    );
     let delay = v.var3("CAST_DELAY", [1.; 3]);
     // #14862..14956. The cast's first frame counts toward the delay.
     let delay = if ctx.room.is_aral_lane() {
@@ -827,7 +836,7 @@ fn magnus_b_cast(
         return Ok(true);
     }
     let v = ctx.vars("Ability__Magnus__B", rank);
-    let range = v.var("RANGE", [10.0; 5]);
+    let range = super::eval_native_range(ctx, "Ability__Magnus__B", rank);
     let dmg = v.dmg_cp(0, [60.0, 100.0, 140.0, 180.0, 220.0], 0.5);
     let stun = v.var("STUN_DURATION", [0.4, 0.5, 0.6, 0.7, 1.0]);
     let (origin, _, end) = ctx.aim_ray(target, range);
@@ -961,7 +970,10 @@ fn malene_a1_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Malene__A1", rank);
-    let (origin, _, end) = ctx.aim_ray(target, v.var("RANGE", [9.; 5]));
+    let (origin, _, end) = ctx.aim_ray(
+        target,
+        super::eval_native_range(ctx, "Ability__Malene__A1", rank),
+    );
     let shot = KitEffectKind::projectile(
         slot.idx() as u8,
         rank,
