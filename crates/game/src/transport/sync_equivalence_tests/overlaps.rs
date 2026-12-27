@@ -955,3 +955,9 @@ async fn fold_rejoin_in_flight_does_not_reset_the_base_turret_cap() {
     );
     assert!(impacts(&d.seat, 2013, 1502).is_empty());
 }
+
+#[path = "transactions.rs"]
+mod transactions;
+
+#[path = "combat_replacements.rs"]
+mod combat_replacements;
