@@ -270,6 +270,126 @@ def hero(template, actor, team, slot):
     return bytes(body)
 
 
+class IndependentLandingTests(unittest.TestCase):
+    @staticmethod
+    def row(tick, opcode, body):
+        time = struct.unpack(">f", struct.pack(">f", tick / 20))[0]
+        return tick // 200, time, opcode, bytes(body)
+
+    def test_split_wands_need_two_ends_and_one_victim_per_bolt(self):
+        # Fold 50726f74, #541..697 in chunk 46. First victim Ozo,
+        # then Ringo. The basic projectile has a third independent ID.
+        caster = bytearray(hero(276, 1505, 2, 22))
+        struct.pack_into(">I", caster, 566, 4)
+        victim = bytearray(hero(243, 1500, 1, 17))
+        struct.pack_into(">f", victim, 202, 35.909996)
+        first = bytearray(hero(274, 1504, 1, 21))
+        struct.pack_into(">f", first, 202, 41.822006)
+        rows = [self.row(9200, 0x3f3, b) for b in (caster, victim)]
+        rows.extend(self.row(step, op, bytes.fromhex(raw)) for step, op, raw in (
+            (9290, 0x416, "000005e1c1b041423be7a8f83ed48df301"),
+            (9291, 0x428, "000005e181077edd408000000100"),
+            (9291, 0x40f, "0000117b3e3270a0c19dc006000000003ee27723bf7ffb7bbc406ee8bf7ffb7bbc406ee841f0000000621616"),
+            (9292, 0x41e, "000005e0000005e1c2d38863000a0100"),
+            (9292, 0x410, "0000117bc1a9bfd03f0000003ed971f001"),
+            (9310, 0x3fb, "000005dcc1bbb1553be7a8f83f48ba8800"),
+            (9311, 0x40f, "0000117f3e3270a0c19dc006000000003ee27723bf7ffb7bbc406ee8bf7ffb7bbc406ee841f0000000621616"),
+            (9313, 0x40d, "000011807c33646200000000005f161611"),
+            (9313, 0x41e, "000005dc000005e1c2dcbbfb000a0100"),
+            (9313, 0x410, "0000117fc1b5bf9a3f0000003ed06cbd01"),
+            (9318, 0x41e, "000005dc000005e1c326ca6e00050000"),
+        ))
+
+        def accepts(records):
+            replay = [self.row(9200, 0x3f3, first), *records]
+            return wire.fold_split_wands(replay, 10, 1505, 1500, -110.36714935302734, rows[-1][1])
+
+        self.assertTrue(accepts(rows))
+        for index, offset in ((0, 569), (1, 202), (2, 16), (3, 7), (4, 40), (5, 3),
+                              (6, 3), (7, 4), (8, 42), (9, 16), (10, 9), (11, 16), (12, 13)):
+            with self.subTest(index=index):
+                self.assertFalse(accepts(self.flipped(rows, index, offset)))
+        self.assertFalse(accepts(rows[:11] + rows[10:]))
+
+    @staticmethod
+    def flipped(rows, index, offset):
+        changed = list(rows)
+        ci, t, op, body = changed[index]
+        data = bytearray(body)
+        data[offset] ^= 1
+        changed[index] = (ci, t, op, bytes(data))
+        return changed
+
+    def test_rank_two_storm_requires_a_predeath_launch_and_six_identical_wound_ticks(self):
+        caster = bytearray(hero(285, 1506, 1, 17))
+        struct.pack_into(">I", caster, 574, 2)
+        struct.pack_into(">II", caster, 350, 1, 522)
+        rows = [self.row(21600, 0x3f3, caster),
+                self.row(21639, 0x416, struct.pack(">I3fB", 1506, 6., 0., 0., 2))]
+        for i in range(5):
+            rows.append(self.row(21655, 0x40f, struct.pack(
+                ">II8fHBB", 11218+i, 0, 0., 0., 0., 1., 0., 1., 0., 0., 18 if i == 0 else 19, 17, 17)))
+        rows.extend((
+            self.row(21688, 0x430, struct.pack(">II", 1506, 1501)),
+            self.row(21733, 0x43e, bytes.fromhex("000005e3000005e242000000d4ac001d")),
+            self.row(21733, 0x41e, bytes.fromhex("000005e3000005e2c3bd95bc008a0100")),
+        ))
+        rows.extend(self.row(21733 + n * 10, 0x41e, bytes.fromhex("000005e3000005e2c19708ec00050100"))
+                    for n in range(1, 7))
+
+        def accepts(records, index=13):
+            return wire.solar_spellfire(records, index, 1506, 1507, rows[7][1])
+
+        for index in (13, 14, 15):
+            self.assertTrue(accepts(rows, index))
+        for index, offset in ((0, 357), (0, 577), (1, 16), (2, 41), (3, 42), (5, 20), (7, 3),
+                              (8, 9), (8, 15), (9, 13), (10, 8), (12, 7), (14, 13), (15, 14)):
+            with self.subTest(index=index, offset=offset):
+                self.assertFalse(accepts(self.flipped(rows, index, offset)))
+        self.assertFalse(accepts(rows[:-1]))
+        self.assertFalse(accepts(rows + rows[-1:]))
+        self.assertFalse(accepts(rows[:-1] + [self.row(21792, 0x41e, rows[-1][-1])]))
+
+    def test_kraken_crossing_requires_complete_fan_route_build_and_payments(self):
+        actor, target = 1505, 6405
+        caster = bytearray(hero(281, actor, 2, 22))
+        struct.pack_into(">I", caster, 566, 5)
+        struct.pack_into(">II", caster, 350, 1, 496)
+        struct.pack_into(">f", caster, 158, 249.54545593)
+        rows = [self.row(t, op, bytes.fromhex(raw)) for t, op, raw in (
+            (19569, 0x3f8, "5341c1f01a4135f979"),
+            (19572, 0x3f8, "5341d804954121d083"),
+            (19579, 0x40d, "000018a02bd51ff7000000000044161653"),
+            (19579, 0x41e, "00001905000005e1c31e719d000a0100"),
+            (19586, 0x41e, "00001905000005e1c3345c3800050100"),
+        )]
+        rows.append(self.row(19600, 0x3f3, caster))
+
+        def accepts(records, count=3, duplicate=False, flag=1):
+            fan = wire.PiercingEvidence({actor: {"template": 281}}, wire.simulation_tick, 20)
+            fan.cast(actor, self.row(19565, 0, b"")[1], 1)
+            for pid, offset in enumerate((0., -.22, .22)[:count], 6297):
+                x, z = 32.35533142, 9.21896362
+                angle = math.atan2(.26468515, -.96433491) + offset
+                dx, dz = math.cos(angle), math.sin(angle)
+                fan.fire(actor, rows[1][1], struct.pack(
+                    ">II8fHBB", pid, 0x3e3270a0, x, 0., z, dx, dz, dx, dz, 20., 77, 22, 22))
+                fan.detonate(pid, self.row(19581, 0, b"")[1], struct.pack(
+                    ">I3fB", pid, x+8.5*dx, .5, z+8.5*dz, flag))
+            amount = -158.4438018798828
+            for _ in range(1 + duplicate):
+                fan.hit(actor, target, rows[2][1], amount, None)
+            return wire.kraken_tendril(records, 2, actor, target, amount, rows[4][1], fan)
+
+        self.assertTrue(accepts(rows))
+        for index, offset in ((0, 1), (1, 0), (2, 14), (3, 8), (4, 13), (5, 569), (5, 158), (5, 357)):
+            with self.subTest(index=index, offset=offset):
+                self.assertFalse(accepts(self.flipped(rows, index, offset)))
+        self.assertFalse(accepts(rows, count=2))
+        self.assertFalse(accepts(rows, duplicate=True))
+        self.assertFalse(accepts(rows, flag=0))
+
+
 def ranged_bonus_replay(flight_ms=None, detonation_id=2315):
     # Skaarf's Spitfire can land in the same frame as a new basic attack.
     # Use the observed times so serialization reproduces the f32 boundary.

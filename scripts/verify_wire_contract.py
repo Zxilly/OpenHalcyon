@@ -114,7 +114,7 @@ from wire_landings import (
     LandingEvidence, first_gust_contact, ground_gust, moving_tendril, paired_bolts,
     second_wand_contact, twin_bolt_contacts,
 )
-from wire_piercing import PiercingEvidence
+from wire_piercing import PiercingEvidence, TENDRILS
 
 
 OP_MATCH_SETTINGS = 0x03E9
@@ -4279,6 +4279,221 @@ def fold_empowered_bolt(rows, i, actor, target, damage, followup):
             and left[0][1:] == (target, damage*.7) and right[1][1:] == (target, damage)
             and left[1][1:] == right[0][1:] and left[2][2] == damage
             and len({actor, target, left[1][1], left[2][1]}) == 4)
+
+
+def fold_split_wands(rows, i, actor, target, damage, followup):
+    """Malice & Verdict hit different victims. Only wand two hit the basic target."""
+    # Ability__Samuel__A +2072/+2424/+2720/+2800. Rank four deals
+    # 150 before shield and launches two independent definition 98s.
+    ci, t, _, basic = rows[i]
+    tick = simulation_tick(t)
+    caster = recent_declaration(rows, i, actor)
+    victim = recent_declaration(rows, i, target)
+    if (tick is None or not caster or not victim or aral_actor(caster) != SAMUEL
+            or aral_actor(caster[HERO_RANKS_OFFSET:]) != 4
+            or any(struct.unpack_from(">3f", caster, HERO_CRYSTAL_OFFSET))
+            or not zero_padded(basic, 17) or not aral_actor(basic)):
+        return False
+    slot = caster[HERO_SLOT_OFFSET]
+    if basic[12:17] != struct.pack(">HBBB", SAMUEL_BASIC, slot, slot, victim[HERO_SLOT_OFFSET]):
+        return False
+    second = tick - REPLAY_TICK_HZ // 10
+    first = second - REPLAY_TICK_HZ
+    casts, debits, bolts, hits, stops = [], [], [], [], []
+    ends = defaultdict(list)
+    left = i
+    while left and rows[left-1][0] == ci and t - rows[left-1][1] < 1.2:
+        left -= 1
+    for j in range(left, len(rows)):
+        chunk, when, op, b = rows[j]
+        if chunk != ci or when > followup:
+            break
+        step = simulation_tick(when)
+        if step is None:
+            return False
+        if op == OP_PLAY_PT_ABILITY and aral_actor(b) == actor:
+            casts.append((step, b))
+        elif op == OP_MOD_COOLDOWN and aral_actor(b) == actor:
+            debits.append((step, b))
+        elif op == OP_FIRE_DIR_PROJ and b[42:43] == bytes([slot]):
+            bolts.append((step, b))
+        elif op == OP_DETONATE_PROJ:
+            ends[b[:4]].append((step, j, b))
+        elif op == OP_STOP_ACTOR and aral_actor(b) == target:
+            stops.append((step, b))
+        elif stops and step <= tick and (
+                (op in (OP_MOVE_TO, OP_SRV_MOVE) and b[:1] == basic[16:17])
+                or (op in (OP_AUTO_MOVE, OP_TELEPORT_TO, OP_MOVE_AND_FACE) and aral_actor(b) == target)
+                or (op == OP_MOVE_CORR and aral_actor(b) == target
+                    and b[4:12] != stops[0][1][4:8] + stops[0][1][12:16])):
+            return False
+        elif op == OP_HEALTH_IMPACT and aral_actor(b[4:]) == actor and (
+                b[12:14] == b"\x00\x0a" or (step >= tick and aral_actor(b) == target)):
+            hits.append((step, j, b))
+    if (len(casts) != 1 or casts[0][0] != first-1 or not zero_padded(casts[0][1], 17)
+            or casts[0][1][16] != 1 or len(debits) != 1 or debits[0][0] != first
+            or not zero_padded(debits[0][1], 13)
+            or struct.unpack_from(">IIfB", debits[0][1]) != (actor, SAMUEL_A_COOLDOWN, 4., 1)
+            or [s for s, _ in bolts] != [first, second] or len(stops) != 1
+            or not first < stops[0][0] <= second or not zero_padded(stops[0][1], 17)
+            or [s for s, _, _ in hits] != [first+1, tick, simulation_tick(followup)]
+            or hits[1][1] <= i or aral_actor(hits[0][2]) in (actor, target)):
+        return False
+    terminals = []
+    for (start, bolt), (step, index, hit) in zip(bolts, hits):
+        end = ends[bolt[:4]]
+        recipient = recent_declaration(rows, index, aral_actor(hit))
+        if (not recipient or len(end) != 1 or end[0][0] != step or end[0][1] <= index
+                or bolt[:4] == basic[:4] or not zero_padded(hit, ARAL_IMPACT.size)
+                or hit[12:16] != bytes.fromhex("000a0100")):
+            return False
+        base, flat, pct = struct.unpack_from(">3f", recipient, HERO_SHIELD_OFFSET)
+        amount = -struct.unpack_from(">f", hit, 8)[0]
+        if not (base > 0 and flat >= 0 and pct == 0
+                and math.isclose(amount, 150 * 100 / (100 + base + flat), abs_tol=.001)):
+            return False
+        terminals.append((step-start, end[0][2]))
+    paid = hits[2][2]
+    return (aral_actor(hits[1][2]) == target and struct.unpack_from(">f", hits[1][2], 8)[0] == damage
+            and zero_padded(paid, ARAL_IMPACT.size) and paid[12:16] == bytes.fromhex("00050000")
+            and struct.unpack_from(">f", paid, 8)[0] < 0
+            and second_wand_contact(bolts[0][1], bolts[1][1], terminals,
+                                    struct.unpack_from(">f4xf", casts[0][1], 4),
+                                    struct.unpack_from(">f4xf", stops[0][1], 4), slot, REPLAY_TICK_HZ))
+
+
+def kraken_tendril(rows, i, actor, target, damage, followup, fan):
+    """Recover the walking Kraken from its two public waypoints."""
+    # Ability__Malene__A2 (0xCD6D28, 0xC8BBF0): three independent
+    # projectiles, one damage action per victim per ray. HF_Kraken_Captured
+    # has speed 2.5 and shield 100. Broken Myth +912 pierces 45%.
+    ci, at, _, basic = rows[i]
+    tick = simulation_tick(at)
+    if (tick is None or fan.profiles.get(actor) != TENDRILS or not zero_padded(basic, 17)
+            or not aral_actor(basic) or struct.unpack_from(">H", basic, 12)[0] != MALENE_LIGHT_BASIC):
+        return False
+    start = tick - 7
+    rays = fan.flights.get((actor, start))
+    end = start + math.ceil(TENDRILS.distance * REPLAY_TICK_HZ / TENDRILS.speed)
+    if (not rays or not fan.complete(TENDRILS, rays, end)
+            or [(s, v) for s, v, _ in fan.hits[actor, target] if start <= s <= end] != [(tick, damage)]
+            or any(start <= t * REPLAY_TICK_HZ <= end for t in fan.off_tick_hits[actor, target])):
+        return False
+    moves, hits, builds = [], [], []
+    left = i
+    while left and rows[left-1][0] == ci and at - rows[left-1][1] < 1.:
+        left -= 1
+    for j in range(left, len(rows)):
+        chunk, t, op, b = rows[j]
+        if chunk > ci + 1 or t > (ci+1) * REPLAY_CHUNK_SECONDS:
+            break
+        if op == OP_HERO_SPAWN and chunk == ci+1 and aral_actor(b[8:]) == actor:
+            builds.append(b)
+        if op in (OP_ITEM_GRANT, OP_CONSUME_ITEM, OP_LEVEL_UP) and aral_actor(b) == actor:
+            return False
+        if t <= at and op == OP_MOVE_TO and b[:1] == basic[16:17]:
+            if not zero_padded(b, 9):
+                return False
+            moves.append((simulation_tick(t), struct.unpack_from(">ff", b, 1)))
+        if moves and t <= at and op in (OP_MOVE_CORR, OP_STOP_ACTOR, OP_TELEPORT_TO, OP_AUTO_MOVE,
+                                        OP_ACTOR_DEATH) and aral_actor(b) == target:
+            return False
+        if op == OP_HEALTH_IMPACT and b[:8] == struct.pack(">II", target, actor) and t <= followup:
+            if not zero_padded(b, ARAL_IMPACT.size):
+                return False
+            hits.append((t, j, *ARAL_IMPACT.unpack_from(b)[2:]))
+    if (len(builds) != 1 or len(builds[0]) <= HERO_SLOT_OFFSET or len(hits) != 2
+            or hits[0][1] <= i or hits[0][0] != at or hits[0][2:] != (damage, CRYSTAL_IMPACT_WORD, 1, 0)
+            or hits[1][0] != followup or hits[1][2] >= 0 or hits[1][3:] != (BASIC_ATTACK_IMPACT_WORD, 1, 0)
+            or [s for s, _ in moves] != [start-3, start]):
+        return False
+    caster = builds[0]
+    count, *items = HERO_ITEM_TABLE.unpack_from(caster, HERO_ITEM_COUNT_OFFSET)
+    power, flat, pct = struct.unpack_from(">3f", caster, HERO_CRYSTAL_OFFSET)
+    if (aral_actor(caster) != ARAL_MALENE or aral_actor(caster[HERO_RANKS_OFFSET:]) != 5
+            or basic[14:16] != bytes([caster[HERO_SLOT_OFFSET]]) * 2
+            or count > len(items) or BROKEN_MYTH not in items[:count] or not (power > 0 and flat == pct == 0)
+            or not math.isclose(-damage, (150 + .65 * power) * .7 * .725, abs_tol=.001)):
+        return False
+    origin, goal = (p for _, p in moves)
+    length = math.dist(origin, goal)
+    travel = (tick - start) * 2.5 / REPLAY_TICK_HZ
+    if not travel < length < math.inf:
+        return False
+    point = tuple(a + (b-a) * travel / length for a, b in zip(origin, goal))
+    return fan.tendril_contacts(rays, start, [(tick, damage, point)])
+
+
+def solar_spellfire(rows, i, actor, target, death):
+    """Prove a complete Spellfire train from a pre-death Solar Storm."""
+    # ARAL 01 #17510..17523, #17623: the lead pierces, trails terminate.
+    # Celeste C's rank-two table has five stars. Spellfire (522) and the
+    # six wound payments are independently observed in 07 #51114 and 04 #74576.
+    ci, now, _, pulse = rows[i]
+    tick = simulation_tick(now)
+    if (tick is None or pulse[:8] != struct.pack(">II", target, actor) or not zero_padded(pulse, ARAL_IMPACT.size)
+            or pulse[12:16] != bytes.fromhex("00050100")
+            or not -math.inf < struct.unpack_from(">f", pulse, 8)[0] < 0):
+        return False
+    left = i
+    while left and rows[left-1][0] == ci:
+        left -= 1
+    casts, launches, deaths, wounds, payments = [], [], [], [], []
+    slot = None
+    for j in range(left, len(rows)):
+        chunk, t, op, b = rows[j]
+        if chunk != ci:
+            break
+        if op == OP_HERO_SPAWN and aral_actor(b[8:]) == actor:
+            if (slot is not None or len(b) <= HERO_SLOT_OFFSET or aral_actor(b) != CELESTE
+                    or aral_actor(b[HERO_RANKS_OFFSET+8:]) != 2):
+                return False
+            count, *items = HERO_ITEM_TABLE.unpack_from(b, HERO_ITEM_COUNT_OFFSET)
+            if not 0 < count <= len(items) or SkyeVolleys.SPELLFIRE not in items[:count]:
+                return False
+            slot = b[HERO_SLOT_OFFSET]
+        elif op in (OP_CONSUME_ITEM, OP_ITEM_GRANT, OP_ACTOR_RESPAWN) and aral_actor(b) == actor:
+            return False
+        elif op == OP_ACTOR_DEATH and aral_actor(b) == actor:
+            deaths.append(t)
+        elif op == OP_PLAY_PT_ABILITY and aral_actor(b) == actor and b[16:17] == b"\x02":
+            casts.append((simulation_tick(t), b))
+        elif op == OP_FIRE_DIR_PROJ and slot is not None and b[42:43] == bytes([slot]):
+            if not zero_padded(b, LAUNCH.size):
+                return False
+            launches.append((simulation_tick(t), LAUNCH.unpack_from(b)))
+        elif t > death and b[:8] == pulse[:8]:
+            if op == OP_APPLY_BUFF_COMPACT and (grant := aral_grant(b)) and grant[4] == SkyeVolleys.MORTAL_WOUND:
+                if not grant[3] or grant[2] != 0x4200:
+                    return False
+                wounds.append((simulation_tick(t), j))
+            elif op == OP_HEALTH_IMPACT:
+                payments.append((simulation_tick(t), j, b))
+    if (deaths != [death] or len(casts) != 1 or len(launches) != 5 or len(wounds) != 1
+            or len(payments) != 1 + SkyeVolleys.BURN_PULSES):
+        return False
+    start, cast = casts[0]
+    launch, lead = launches[0]
+    contact, index = wounds[0]
+    if (None in (start, launch, contact) or not zero_padded(cast, 17)
+            or launch != start + 4 * REPLAY_TICK_HZ // 5 or launch >= death * REPLAY_TICK_HZ
+            or not 0 < contact - launch <= 150 * REPLAY_TICK_HZ // 20
+            or not lead[0] or len({shot[0] for _, shot in launches}) != len(launches)):
+        return False
+    aim = struct.unpack_from(">f4xf", cast, 4)
+    delta = (aim[0]-lead[2], aim[1]-lead[4])
+    length = math.hypot(*delta)
+    if not length or not math.dist(lead[5:7], [v/length for v in delta]) < 1e-5:
+        return False
+    for (step, shot), definition in zip(launches, (18, 19, 19, 19, 19)):
+        if (step != launch or not shot[0] or shot[2:7] != lead[2:7] or shot[5:7] != shot[7:9]
+                or shot[9:] != (0., definition, slot, slot)):
+            return False
+    step, j, hit = payments[0]
+    return (step == contact and index < j < i and zero_padded(hit, ARAL_IMPACT.size)
+            and hit[12:16] == bytes.fromhex("008a0100") and struct.unpack_from(">f", hit, 8)[0] < 0
+            and all(s == contact + n * SkyeVolleys.BURN_STEP and b == pulse
+                    for n, (s, _, b) in enumerate(payments[1:], 1)))
 
 
 def fold_miho_volley(rows, i, actor, target, damage, followup):
@@ -9823,6 +10038,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             if src in hero_dead_since and val < 0.0 and tgt != src:
                 dt_d = t - hero_dead_since[src]
                 if (dt_d > DEAD_HERO_HIT_WINDOW and not (ci in rise_scene_chunks and record_index in sigil_hits)
+                        and not (ci in rise_scene_chunks and entity_tpl.get(src) == CELESTE and tgt in hero_set
+                                 and solar_spellfire(records, record_index, src, tgt, hero_dead_since[src]))
                         and not child_hit and not burns.lingers(src, tgt, t, body)
                         and not adagio_fires.lingers(src, tgt, t, body)
                         and not volleys.lingers(src, t, body)
@@ -10533,6 +10750,13 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     continue
                 if (single_bolt and fold and entity_tpl.get(tg) == TANK_MINION
                         and fold_empowered_bolt(records, fire_index, sh, tg, bonuses[0][0], tf_first)):
+                    continue
+                if (single_bolt and fold and tg in hero_set
+                        and fold_split_wands(records, fire_index, sh, tg, bonuses[0][0], tf_first)):
+                    continue
+                if (fold and entity_tpl.get(tg) == HF_CAPTURED_KRAKEN and entity_tpl[sh] == ARAL_MALENE
+                        and cur_opd == MALENE_LIGHT_BASIC
+                        and kraken_tendril(records, fire_index, sh, tg, bonuses[0][0], tf_first, piercing)):
                     continue
                 if (single_bolt and fold and entity_tpl.get(tg) == MIHO_TEMPLATE
                         and (fold_second_bolt(records, fire_index, sh, tg, bonuses[0][0], tf_first)
