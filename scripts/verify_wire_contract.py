@@ -765,8 +765,29 @@ class SkaarfBurns:
             return False
         spawn, pool, point = pools[0]
         burn, blast, pulse, weapon = hits
-        if (not pool or casts != [point] or debits != [tick - 7] or not spawn < burn[0] < i < blast[0] - 3
-                or burn[1] != tick - 2 or rows[burn[0]][3][12:16] != cls.BURN
+        transition = blast[0] - 3
+        if burn[0] < spawn:
+            # D3A0BC installs a half-second timer per victim. Refreshing
+            # Fan the Flames does not reset it (2becf48d #5637..5951).
+            # Prove the prior period and the intervening refresh before
+            # using an earlier payment to measure this target's mitigation.
+            if not cls.prior_burn_period(rows, burn[0], blast[0], actor, target):
+                return False
+            # A positive self-heal can settle between the oil cancellation
+            # and the blast. It cannot be damage from the attacking hero.
+            chunk, when, op, body = rows[blast[0] - 1]
+            if ((chunk, when, op) != (ci, t, OP_HEALTH_IMPACT)
+                    or not zero_padded(body, ARAL_IMPACT.size)):
+                return False
+            victim, healer, amount, word, school, flags = ARAL_IMPACT.unpack_from(body)
+            if ((victim, healer, word, school, flags) != (target, target, BASIC_ATTACK_IMPACT_WORD, 0, 0)
+                    or not 0 < amount < math.inf):
+                return False
+            transition -= 1
+        elif burn[1] != tick - 2:
+            return False
+        if (not pool or casts != [point] or debits != [tick - 7] or not max(spawn, burn[0]) < i < transition
+                or rows[burn[0]][3][12:16] != cls.BURN
                 or blast[1:] != (tick, damage, CRYSTAL_IMPACT_WORD, 1, 0)
                 or pulse[1] != tick + 4 or pulse[3:] != (CRYSTAL_IMPACT_WORD, 1, 0)
                 or weapon[1] != simulation_tick(followup) or not weapon[2] < 0
@@ -777,8 +798,8 @@ class SkaarfBurns:
         handles = {definition: handle for _, _, handle, definition in slows}
         for index, step, op, bits, definition, owner in (
             (spawn + 1, tick - 2, OP_APPLY_BUFF_COMPACT, INFINITE_DURATION_BITS, cls.OIL, pool),
-            (blast[0] - 3, tick, OP_APPLY_BUFF_COMPACT, INFINITE_DURATION_BITS, cls.GOOP_IGNITED, pool),
-            (blast[0] - 2, tick, OP_APPLY_BUFF_COMPACT, 0x4500, cls.POOL_LIFETIME, pool),
+            (transition, tick, OP_APPLY_BUFF_COMPACT, INFINITE_DURATION_BITS, cls.GOOP_IGNITED, pool),
+            (transition + 1, tick, OP_APPLY_BUFF_COMPACT, 0x4500, cls.POOL_LIFETIME, pool),
             (pulse[0] + 1, tick + 4, OP_APPLY_BUFF_EXTENDED, 0x4400, cls.FAN_THE_FLAMES, target),
         ):
             chunk, when, opcode, body = rows[index]
@@ -791,7 +812,7 @@ class SkaarfBurns:
                     or grant[:3] != (owner, actor, bits) or grant[4] != definition):
                 return False
             handles[definition] = grant[3]
-        cancel = rows[blast[0] - 1]
+        cancel = rows[transition + 2]
         if (len(set(handles.values()) - {0}) != len(handles) or cancel[:3] != (ci, t, OP_CANCEL_BUFF)
                 or not zero_padded(cancel[3], 8)
                 or cancel[3][:8] != struct.pack(">II", pool, handles[cls.OIL])):
@@ -801,6 +822,34 @@ class SkaarfBurns:
         factor = -burn[2] / ((12 + 2 * (level - 1) + .15 * power) * .5)
         return (0 < factor <= 1 and math.isclose(-damage, (195 + .7 * power) * factor, abs_tol=.001)
                 and math.isclose(-pulse[2], (130 + .5 * power) * .2 * factor, abs_tol=.001))
+
+    @classmethod
+    def prior_burn_period(cls, rows, index, blast, actor, target):
+        ci, when, _, payment = rows[index]
+        tick = simulation_tick(when)
+        if tick is None:
+            return False
+        prior = tick - REPLAY_TICK_HZ // 2
+        refresh = None
+        for j in range(index - 1, -1, -1):
+            chunk, at, op, body = rows[j]
+            step = simulation_tick(at)
+            if chunk != ci or step is None or step < prior:
+                break
+            if op == OP_HEALTH_IMPACT and body[:8] == payment[:8] and body[12:16] == cls.BURN:
+                return step == prior and body == payment and refresh is not None
+            if op == OP_APPLY_BUFF_EXTENDED and body[:8] == payment[:8]:
+                if (not zero_padded(body, 34) or any(body[ARAL_GRANT.size:])
+                        or not prior < step < tick or refresh is not None):
+                    return False
+                victim, source, bits, refresh, definition = ARAL_GRANT.unpack_from(body)
+                if not refresh or (victim, source, bits, definition) != (target, actor, 0x4400, cls.FAN_THE_FLAMES):
+                    return False
+                handle = struct.pack(">II", target, refresh)
+                if any(opcode in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF, OP_MOD_BUFF_DURATION)
+                       and payload[:8] == handle for _, _, opcode, payload in rows[j+1:blast]):
+                    return False
+        return False
 
     def __init__(self, heroes):
         self.heroes = heroes

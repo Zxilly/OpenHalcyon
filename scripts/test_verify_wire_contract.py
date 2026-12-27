@@ -3011,6 +3011,60 @@ class SkyeVolleyTests(unittest.TestCase):
 
 
 class SkaarfBurnTests(unittest.TestCase):
+    def test_blitz_ignition_after_refresh_preserves_the_victims_burn_phase(self):
+        # f0f67f75 #12912..13022. 2becf48d #5637..5951 preserves the
+        # half-second burn across refresh. Rank four uses B +3000/+3064.
+        caster = bytearray(hero(255, 1505, 2, 22))
+        struct.pack_into(">f", caster, 158, 180.)
+        struct.pack_into(">f", caster, 294, 11.)
+        struct.pack_into(">I", caster, 570, 4)
+        opening = frame(90., 0x3f3, caster) + frame(90., 0x3f3, hero(279, 1502, 1, 19))
+        burn = "000005de000005e1c1672a2300100100000000000000"
+        rows = [
+            (91.20, 0x41e, burn),
+            (91.30, 0x43f, "000005de000005e144000000213001ed" + "00"*18),
+            (91.50, 0x416, "000005e140a5426f3be7a8f8407c0a4901"),
+            (91.60, 0x428, "000005e15099652940d800000100"),
+            (91.70, 0x41e, burn),
+            (91.85, 0x3f2, "0000017709eaf99f00009c5440a5426f3be7a8f8407c0a49" + "00"*98),
+            (91.85, 0x43e, "00009c54000005e1bc000000213501eb"),
+            (91.95, 0x415, "000005e1000005de0a"),
+            (91.95, 0x40d, "000009504620047c0000000000681616130000000000"),
+            (91.95, 0x43e, "00009c54000005e1bc000000213a01ec"),
+            (91.95, 0x43e, "00009c54000005e145000000213b0027"),
+            (91.95, 0x445, "00009c5400002135"),
+            (91.95, 0x41e, "000005de000005de41a853c000050000000000000000"),
+            (91.95, 0x41e, "000005de000005e1c31d3626000a0100000000000000"),
+            (91.95, 0x43e, "000005de000005e136660000213c01e8"),
+            (92.15, 0x41e, "000005de000005e1c1ac64d9000a0100000000000000"),
+            (92.15, 0x43f, "000005de000005e144000000214001ed" + "00"*18),
+            (92.15, 0x43e, "000005de000005e136660000214101e9"),
+            (92.20, 0x41e, "000005de000005e1c269d10600050000000000000000"),
+        ]
+        for index, old, new in [
+            (-1, "", ""), (0, "2a23", "2a24"), (0, "time", ""), (1, "01ed", "01ec"),
+            (1, "2130", "0000"), (1, "4400", "4200"), (1, "05de", "05dd"), (1, "cancel", ""),
+            (4, "00100100", "000a0100"), (6, "01eb", "01ec"), (11, "2135", "2136"),
+            (12, "41a8", "c1a8"), (12, "05de41", "05df41"), (12, "00050000", "00050100"),
+            (13, "1d36", "1d37"), (15, "ac64", "ac74"), (17, "01e9", "01e8"),
+        ]:
+            with self.subTest(index=index, field=old):
+                data = opening
+                for j, (t, op, body) in enumerate(rows):
+                    if j == index:
+                        if old == "time":
+                            t += .05
+                        elif old == "cancel":
+                            data += frame(t, op, bytes.fromhex(body))
+                            data += frame(t, 0x445, bytes.fromhex("000005de00002130"))
+                            continue
+                        else:
+                            self.assertIn(old, body)
+                            body = body.replace(old, new)
+                    data += frame(t, op, bytes.fromhex(body))
+                result = replay_chunks(data, source="manifest:blitz_bots_solo")
+                self.assertEqual(result["checks"]["no_premature_0ms_ranged_bonus"]["pass"], index < 0)
+
     def test_blitz_goop_ignition_during_basic_requires_pool_and_damage_chain(self):
         # f57feffc #20421..20602. Retail 2becf48d #5659..61, #5706..08,
         # #5805..07, Ability__Skaarf__B Damage +3000 and DamageOverTime +3064.
