@@ -2461,6 +2461,8 @@ class FieldContacts:
     LIGHT_INTERVAL = REPLAY_TICK_HZ // 2
     LIGHT_PULSES = (1, 11, 21, 31)
     SLOW, SILENCE = 35, 32
+    STAKE_PFX = 0xF5AD877E
+    BLOCKED_TEXT = 7
 
     def __init__(self, templates):
         self.templates = templates
@@ -2468,6 +2470,7 @@ class FieldContacts:
         self.fields = {}
         self.pulses = {}
         self.stakes = set()
+        self.charged_stakes = {}
         self.pools = {}
         self.pool_hits = set()
         self.fish_ticks = {}
@@ -2561,7 +2564,39 @@ class FieldContacts:
                 return first < tick and first / REPLAY_TICK_HZ <= death + DEAD_HERO_HIT_WINDOW
         return False
 
-    def observe(self, rows, i):
+    def charged_stake(self, rows, i, owner, point):
+        # Ability__Silvernail__A: two charges, 30 + 5 per rank after
+        # rank one, 0.4 s to arm. Spending the last charge while the
+        # first is refilling publishes 0429 without another 0428.
+        ci, t = rows[i][:2]
+        fx = rows[i+1][3]
+        if (rows[i+1][:3] != (ci, t, OP_PLAY_PFX) or not zero_padded(fx, 24)
+                or fx[:8] != struct.pack(">II", self.STAKE_PFX, owner)
+                or fx[8:12] + fx[16:20] != point):
+            return False
+        for j in range(i-1, 0, -1):
+            chunk, when, op, b = rows[j]
+            if (chunk, when) != (ci, t):
+                return False
+            if op == OP_PLAY_PT_ABILITY and aral_actor(b) == owner:
+                debit = rows[j-1]
+                if (debit[:3] != (ci, t, OP_MOD_RES) or not zero_padded(debit[3], 11)
+                        or debit[3][:11] != struct.pack(">IfBBB", owner, -50., 2, 0, 1)):
+                    return False
+                break
+        else:
+            return False
+        for chunk, when, op, b in rows[i+2:i+4]:
+            if (chunk, when) != (ci, t):
+                return False
+            if op == OP_MOD_CHARGES:
+                return (zero_padded(b, CHARGE_BODY.size)
+                        and CHARGE_BODY.unpack_from(b) == (owner, 2, 0, CHARGE_SET_MODE))
+            if op != OP_MOD_RES or aral_actor(b) == owner:
+                return False
+        return False
+
+    def observe(self, rows, i, *, aral=False):
         ci, t, op, b = rows[i]
         if op == OP_DESTROY_ENTITY:
             self.fields.pop(aral_actor(b), None)
@@ -2592,6 +2627,13 @@ class FieldContacts:
                     self.pools[child] = owner, tick + self.POOL_ARM_TICKS, None
                 return
             cd = second[3]
+            if (aral and template == self.STAKE and self.templates.get(owner) == self.SILVERNAIL
+                    and tick is not None and child and self.aim.get(owner) == (tick, 2, point)
+                    and all(map(math.isfinite, struct.unpack(">ff", point)))
+                    and self.charged_stake(rows, i, owner, point)):
+                self.fields[child] = owner, tick, template
+                self.charged_stakes[child] = tick, point
+                return
             if (tick is None or not child or not all(map(math.isfinite, struct.unpack(">ff", point)))
                     or first[:2] != (ci, t)
                     or second[:3] != (ci, t, OP_MOD_COOLDOWN) or not zero_padded(cd, 13)
@@ -2667,6 +2709,30 @@ class FieldContacts:
                         and grants[1][::2] == (0x3c00, self.SLOW)
                         and 0 < grants[1][1] != grants[0][1] > 0):
                     self.stakes.add((owner, target, t))
+                elif (not grants and self.charged_stakes.get(child, (None,))[0] == start
+                      and self.blocked_stake(rows, i, target, start, self.charged_stakes[child][1])):
+                    self.stakes.add((owner, target, t))
+        return False
+
+    def blocked_stake(self, rows, i, target, start, point):
+        # Both slow and silence were blocked. Require both retail ARAL
+        # 0440/0007 flyouts and a victim fix on the actual stake.
+        ci, t = rows[i][:2]
+        blocked = FLYOUT.pack(target, self.BLOCKED_TEXT, FLYOUT_NO_PARAMETER)
+        if i+2 >= len(rows) or not all(
+                row[:3] == (ci, t, OP_SHOW_FLYOUT) and zero_padded(row[3], len(blocked))
+                and row[3].startswith(blocked) for row in rows[i+1:i+3]):
+            return False
+        for j in range(i-1, -1, -1):
+            chunk, when, op, b = rows[j]
+            if chunk != ci or when <= start / REPLAY_TICK_HZ:
+                break
+            if aral_actor(b) == target:
+                if op == OP_MOVE_CORR:
+                    return (simulation_tick(when) == start+1 and zero_padded(b, 12)
+                            and b[4:12] == point)
+                if op in (OP_AUTO_MOVE, OP_TELEPORT_TO, OP_ACTOR_DEATH):
+                    break
         return False
 
 
@@ -3215,6 +3281,9 @@ def caine_reload(rows, i, actor):
 # with generic slow 35 and publishes the cast cooldown on the caster.
 GUST_COOLDOWN_KEY = 0x6CAED088
 GUST_OVERDRIVE_COOLDOWN_BITS = 0x40E66666
+GUST_RANK_FOUR_HASTED_BITS = 0x40DE6666  # 9 s / 1.30 rounded up to a 20 Hz tick
+KENSEI_TEMPLATE = 412
+KENSEI_C_KEY = 0x75496095
 FOLD_GUST_SLOW_BY_COOLDOWN_BITS = {0x41300000: 1.75, GUST_OVERDRIVE_COOLDOWN_BITS: 2.5}
 HF_CAPTURED_KRAKEN, TANK_MINION = 364, 289
 BROKEN_MYTH = 496
@@ -3495,6 +3564,60 @@ def kraken_gust_hit(rows, i, actor, target, damage, templates, landings, followu
             and len(fixes) == 1 and landings.kraken_gust(actor, tick, fixes[0]))
 
 
+def fold_gust_dash_contact(rows, i, actor, target, followup):
+    """Kensei crosses the blade on its first pulse. Require his C debit,
+    the same endpoint targeted by Twister, and both next checkpoint builds.
+    The caster can be absent from the previous checkpoint while in fog.
+    """
+    ci, t = rows[i][:2]
+    tick = simulation_tick(t)
+    dash = debit = aim = None
+    for j in range(i - 1, -1, -1):
+        chunk, when, op, b = rows[j]
+        if chunk != ci or (when != t and simulation_tick(when) != tick - 1):
+            break
+        if aral_actor(b) != target:
+            continue
+        if op in (OP_STOP_ACTOR, OP_MOVE_CORR, OP_MOVE_AND_FACE, OP_TELEPORT_TO, OP_ACTOR_DEATH):
+            return None
+        if op == OP_AUTO_MOVE:
+            if (when == t or dash or not debit or not zero_padded(b, 21) or b[20]
+                    or struct.unpack_from(">f", b, 4)[0] != 16.):
+                return None
+            dash = b[8:20]
+        if op == OP_MOD_COOLDOWN:
+            # Ability__Kensei__C, rank two, COOLDOWN = 70 - 15.
+            if (when == t or debit or not zero_padded(b, 13)
+                    or b[:13] != struct.pack(">IIfB", target, KENSEI_C_KEY, 55., 1)):
+                return None
+            debit = j
+    if not dash or not debit:
+        return None
+    builds = {}
+    for j in range(i + 1, len(rows)):
+        chunk, when, op, b = rows[j]
+        if when - t > REPLAY_CHUNK_SECONDS:
+            break
+        if chunk == ci:
+            if op in (OP_ITEM_GRANT, OP_CONSUME_ITEM, OP_LEVEL_UP, OP_ACTOR_DEATH) and aral_actor(b) in (actor, target):
+                return None
+            if when <= followup and op == OP_PLAY_PT_ABILITY and aral_actor(b) == actor:
+                if aim or not zero_padded(b, 17) or b[16] != 1 or b[4:16] != dash:
+                    return None
+                aim = j
+        elif (chunk != ci + 1 or op == OP_SCENE_LOADED_DISMISS
+              or when != (int(t // REPLAY_CHUNK_SECONDS) + 1) * REPLAY_CHUNK_SECONDS):
+            break
+        elif op == OP_HERO_SPAWN and len(b) > HERO_SLOT_OFFSET:
+            builds[aral_actor(b[HERO_ACTOR_OFFSET:])] = b
+    caster, victim = builds.get(actor), builds.get(target)
+    if (not aim or not caster or not victim or aral_actor(caster) != KARAS
+            or aral_actor(victim) != KENSEI_TEMPLATE
+            or aral_actor(victim[HERO_RANKS_OFFSET + 8:]) != 2):
+        return None
+    return caster, victim, struct.unpack(">f4xf", dash)
+
+
 def fold_hero_gust_hit(rows, i, actor, target, damage, landings, followup):
     """Resolve interleaved Fold releases by reconstructing both payments.
 
@@ -3509,10 +3632,22 @@ def fold_hero_gust_hit(rows, i, actor, target, damage, landings, followup):
     caster = recent_declaration(rows, i, actor)
     victim = recent_declaration(rows, i, target)
     contact = landings.gust_contacts.get((actor, target, tick))
-    if (tick is None or not caster or not victim or not contact or contact[0] is None
+    if tick is None or not contact:
+        return False
+    position, _ = contact
+    rank, base_damage, cooldown = 5, 290, GUST_OVERDRIVE_COOLDOWN_BITS
+    if contact == (None, 2.25) and landings.templates.get(target) == KENSEI_TEMPLATE:
+        # 8454884c #58382..58462 and Karas A's Karas_A_Damage,
+        # A_Slow_Duration: 110 + 30/rank and 1.5 + .25/rank from rank one.
+        crossing = fold_gust_dash_contact(rows, i, actor, target, followup)
+        if not crossing:
+            return False
+        caster, victim, position = crossing
+        rank, base_damage, cooldown = 4, 200, GUST_RANK_FOUR_HASTED_BITS
+    if (not caster or not victim or position is None
             or not zero_padded(basic, 17) or not aral_actor(basic)
             or basic[14:17] != bytes([caster[HERO_SLOT_OFFSET]] * 2 + [victim[HERO_SLOT_OFFSET]])
-            or aral_actor(caster[HERO_RANKS_OFFSET:]) != 5):
+            or aral_actor(caster[HERO_RANKS_OFFSET:]) != rank):
         return False
     count, *items = HERO_ITEM_TABLE.unpack_from(caster, HERO_ITEM_COUNT_OFFSET)
     power, flat, pct = struct.unpack_from(">3f", caster, HERO_CRYSTAL_OFFSET)
@@ -3521,7 +3656,7 @@ def fold_hero_gust_hit(rows, i, actor, target, damage, landings, followup):
             and base > 0 and bonus >= 0 and flat == pct == amp == 0):
         return False
     shield = base + bonus
-    expected = (290 + 1.2 * power) * (100 + .45 * shield) / (100 + shield)
+    expected = (base_damage + 1.2 * power) * (100 + .45 * shield) / (100 + shield)
     if not math.isfinite(expected) or not math.isclose(-damage, expected, abs_tol=.001):
         return False
 
@@ -3562,11 +3697,12 @@ def fold_hero_gust_hit(rows, i, actor, target, damage, landings, followup):
     _, at, _, play = rows[cast]
     debit = rows[cast+1]
     start = simulation_tick(rows[launch][1])
-    slow = FOLD_GUST_SLOW_BY_COOLDOWN_BITS[GUST_OVERDRIVE_COOLDOWN_BITS]
+    slow = 2.25 if rank == 4 else FOLD_GUST_SLOW_BY_COOLDOWN_BITS[cooldown]
     if (start is None or simulation_tick(at) != start - 3 * pulse
+            or (rank == 4 and tick != start + pulse)
             or not zero_padded(play, 17) or play[16] != 0
             or debit[:3] != (ci, at, OP_MOD_COOLDOWN) or not zero_padded(debit[3], 13)
-            or NOTE_COOLDOWN.unpack_from(debit[3]) != (actor, GUST_COOLDOWN_KEY, GUST_OVERDRIVE_COOLDOWN_BITS, 1)
+            or NOTE_COOLDOWN.unpack_from(debit[3]) != (actor, GUST_COOLDOWN_KEY, cooldown, 1)
             or struct.unpack_from(">e", rows[slow_at][3], 8)[0] != slow):
         return False
     origin = fold_gust_origin(rows, cast, actor, target, basic)
@@ -3574,7 +3710,7 @@ def fold_hero_gust_hit(rows, i, actor, target, damage, landings, followup):
         return False
     shot = ground_gust(rows[launch][3], start, origin, struct.unpack_from(">f4xf", play, 4), slow)
     return (shot is not None and shot.pid not in landings.ends and shot.pid != aral_actor(basic)
-            and first_gust_contact(shot, tick, contact[0], slow, REPLAY_TICK_HZ))
+            and first_gust_contact(shot, tick, position, slow, REPLAY_TICK_HZ))
 
 
 def fold_gust_origin(rows, cast, actor, target, basic):
@@ -6340,7 +6476,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
     for record_index, (ci, t, op, body) in enumerate(records):
         if op in (OP_PLAY_PT_ABILITY, OP_ENTITY_SPAWN, OP_DESTROY_ENTITY, OP_CANCEL_BUFF,
                   OP_TIMEOUT_BUFF, OP_APPLY_BUFF_COMPACT):
-            fields.observe(records, record_index)
+            fields.observe(records, record_index, aral=aral.enabled)
         if aral.enabled:
             aral.observe(records, record_index)
             if op == OP_MOVE_CORR:

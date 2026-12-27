@@ -752,6 +752,43 @@ class AralWireTests(unittest.TestCase):
         self.assertIn("orphan_cancels=2", result["value"])
         self.assertTrue(result["advisory"])
 
+    def test_charged_tripwire_needs_payment_stake_and_both_control_outcomes(self):
+        from verify_wire_contract import FieldContacts
+        # Ability__Silvernail__A rank five, TRIPWIRE_ARM_TIME = 0.4.
+        for blocked in (True, False):
+            changes = ["", "mode", "energy", "owner", "aim", "pfx", "charge", "time", "destroy"]
+            changes += ["victim", "flyout", "position", "missing"] if blocked else ["slow", "silence"]
+            for change in changes:
+                rows = [
+                    (0, 1., 0x41d, struct.pack(">IfBBB", 1500, -45. if change == "energy" else -50., 2, 0, 1)),
+                    (0, 1., 0x416, struct.pack(">IfffB", 1500, float(change == "aim"), 0., 0., 2)),
+                    (0, 1., 0x3f2, self.spawn(433, 1501 if change == "owner" else 1500)),
+                    (0, 1., 0x419, struct.pack(">II4f", 1 if change == "pfx" else 0xf5ad877e, 1500, 0., 0., 0., 1.)),
+                ]
+                if blocked:
+                    rows.append((0, 1., 0x41d, struct.pack(">IfBBB", 2100, -.03, 0, 0, 1)))
+                rows.append((0, 1., 0x429, struct.pack(">IIIB", 1500, 2, int(change == "charge"), 1)))
+                if change == "destroy":
+                    rows.append((0, 1., 0x40b, struct.pack(">I", 4000)))
+                t = self.at_tick(29 if change == "time" else 28)
+                if blocked:
+                    rows.append((0, self.at_tick(21), 0x42e, struct.pack(">Iff", 1501, float(change == "position"), 0.)))
+                else:
+                    rows.extend([(0, t, 0x43e, self.grant(1501, 1500, 35, 2. if change == "slow" else 1.)),
+                                 (0, t, 0x43e, self.grant(1501, 1500, 32, 1. if change == "silence" else 1.5, 43))])
+                rows.append((0, t, 0x41e, self.hit(1501, 1500, -102.323364)))
+                if blocked:
+                    rows.append((0, t, 0x440, struct.pack(">IHI", 1501, 7, 0xffffffff)))
+                    if change != "missing":
+                        rows.append((0, t, 0x440, struct.pack(">IHI", 1502 if change == "victim" else 1501,
+                                                             8 if change == "flyout" else 7, 0xffffffff)))
+                fields = FieldContacts({1500: 432})
+                for i, (_, _, op, _) in enumerate(rows):
+                    fields.observe(rows, i, aral=change != "mode")
+                    if op == 0x41e:
+                        fields.contact(rows, i)
+                self.assertEqual(fields.stakes, set() if change else {(1500, 1501, t)}, (blocked, change))
+
     def test_owned_fields_require_exact_cast_child_and_contact(self):
         from verify_wire_contract import FieldContacts
         for flicker in (True, False):
@@ -4211,6 +4248,54 @@ class RangedBonusTests(unittest.TestCase):
             result = replay_chunks(data, source="manifest:" + mode)
             self.assertEqual(result["checks"]["no_premature_0ms_ranged_bonus"]["pass"],
                              change is None, change)
+
+    def test_fold_gust_on_dash_requires_two_debits_contact_and_checkpoint_damage(self):
+        # Retail ARAL 8454884c #58382..58462, Karas A rank four.
+        # In Fold the victim uses Kensei C between launch and the first pulse.
+        rows = [
+            (728.7, 0x42e, "000005dd41e58bf640be5f7f"),
+            (728.7, 0x416, "000005dd41a672443be7a8f840ca530700"),
+            (728.7, 0x428, "000005dd6caed08840de66660100"),
+            (729., 0x40f, "0000131fb385801741e58bf63be7a8f840be5f7fbf7fb6a83d41bae3bf7fb6a83d41bae30000000000e21212"),
+            (729.05, 0x403, "000005de4180000041f10dc63be7a8f840bc318e0000"),
+            (729.05, 0x428, "000005de75496095425c00000100"),
+            (729.1, 0x415, "000005dd000005de09"),
+            (729.1, 0x40d, "0000132033a4ce950000000000de1212130000000000"),
+            (729.1, 0x43e, "000005de000005dd408000003e720023"),
+            (729.1, 0x41e, "000005de000005ddc3cfb549000a0100000000000000"),
+            (729.2, 0x416, "000005dd41f10dc63be7a8f840bc318e01"),
+            (729.25, 0x41e, "000005de000005ddc35dc24000050100000000000000"),
+        ]
+        for change in ("", "launch", "debit", "dash", "cooldown", "slow", "aim", "rank",
+                       "power", "shield", "checkpoint", "duplicate", "victim"):
+            caster = bytearray(hero(926, 1501, 2, 18))
+            victim = bytearray(hero(412, 1502, 1, 19))
+            first = frame(720., 0x3f3, caster) + frame(720., 0x3f3, victim)
+            struct.pack_into(">I", caster, 566, 5 if change == "rank" else 4)
+            struct.pack_into(">I", victim, 574, 1 if change == "victim" else 2)
+            struct.pack_into(">II", caster, 350, 1, 496)
+            struct.pack_into(">f", caster, 158, 277. if change == "power" else 276.818176)
+            struct.pack_into(">ff", victim, 202, 49.096, 18. if change == "shield" else 17.272728)
+            for t, op, body in rows:
+                if (op, change) in ((0x40f, "launch"), (0x403, "dash")):
+                    continue
+                if change == "debit":
+                    body = body.replace("425c0000", "42580000")
+                if change == "cooldown":
+                    body = body.replace("40de6666", "40e66666")
+                if change == "slow":
+                    body = body.replace("40800000", "41000000")
+                if change == "aim" and op == 0x416:
+                    body = body.replace("41f10dc6", "41f11dc6")
+                first += frame(t, op, bytes.fromhex(body))
+                if change == "duplicate" and op == 0x41e and t == 729.1:
+                    first += frame(t, op, bytes.fromhex(body))
+            second = frame(730., 0x3f3, victim)
+            if change != "checkpoint":
+                second += frame(730., 0x3f3, caster)
+            result = replay_chunks(first, second, source="manifest:standard_bots_solo")
+            self.assertEqual(result["checks"]["no_premature_0ms_ranged_bonus"]["pass"],
+                             not change, change)
 
     def test_fold_rank_two_gust_requires_its_own_slow_and_debit(self):
         # 7ffb6f76 at 254.45. Compare ARAL 04 #5470, #5521 and #5552..56.
