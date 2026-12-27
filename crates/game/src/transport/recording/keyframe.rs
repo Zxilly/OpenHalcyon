@@ -134,7 +134,8 @@ impl Snapshot {
                     && let Some(hero) = blitz::Masked::capture(room, seat, index, slot)
                 {
                     masked_blitz.push(hero);
-                } else if matches!(actor.kind, Kind::Minion | Kind::Neutral)
+                } else if (matches!(actor.kind, Kind::Minion | Kind::Neutral)
+                    || (actor.kind == Kind::Tower && fold_blitz::is_managed(room.known_queue)))
                     && view.registered(actor.id, slot)
                     && let Some(sent) = view.mirror.get(actor.id)
                     && sent.slot == slot
@@ -773,8 +774,11 @@ impl Snapshot {
                 definition,
                 ..
             } = b.prefix;
-            // Ace carries a world source (8033dd36, 250.35).
-            if definition == BuffDefinition::MinionAce.as_raw() {
+            // Fold unlocks protected towers in fog. Only their witnessed
+            // declaration can supply a slot for the world-sourced 205.
+            if definition == BuffDefinition::MinionAce.as_raw()
+                || (definition == BuffDefinition::TurretInvulnerable.as_raw() && source == u32::MAX)
+            {
                 required.insert(target);
             } else if b.masked_counter()
                 && (declared(target) || known_unit(target).is_some())
@@ -1224,7 +1228,9 @@ impl Effects {
                     self.unit_spawns.retain(|_, old| old.slot != spawn.slot);
                     if matches!(
                         spawn.skin,
-                        EntitySpawnBody::MINION_SKIN | EntitySpawnBody::JUNGLE_MINION_SKIN
+                        EntitySpawnBody::MINION_SKIN
+                            | EntitySpawnBody::JUNGLE_MINION_SKIN
+                            | EntitySpawnBody::STRUCTURE_SKIN
                     ) {
                         self.unit_spawns.insert(spawn.actor, spawn);
                     }
@@ -1254,8 +1260,8 @@ impl Effects {
                 continue;
             }
             if let Ok(Fields::BuffApplication(app)) = message.fields() {
-                // Actor snapshots restore the current ambient payouts and ace
-                // buffs directly from the simulation, including missed awards.
+                // Ordinary snapshots restore ambient payouts directly. Keep
+                // both Ace grants for declarations built from seat history.
                 if matches!(
                     BuffDefinition::from_raw(app.prefix.definition),
                     Some(
@@ -1264,7 +1270,6 @@ impl Effects {
                         BuffDefinition::HealPercentUsingBuffVar
                             | BuffDefinition::AmbientGoldPayout
                             | BuffDefinition::AmbientGoldStacks
-                            | BuffDefinition::Ace
                             | BuffDefinition::TreantRecovery
                             | BuffDefinition::HealingTreantBarrier
                             | BuffDefinition::MinionCaptain
@@ -1759,6 +1764,16 @@ impl Effects {
             // A tower's 0447 likewise consumes its opening protection.
             let masked = roster_rule
                 || dead_path
+                || (masked_blitz.contains(&buff.prefix.target)
+                    && buff.prefix.target == buff.prefix.source
+                    && buff.end.is_some()
+                    && matches!(
+                        BuffDefinition::from_raw(buff.prefix.definition),
+                        Some(
+                            BuffDefinition::SpawnStageMatchStartShoppingDelay
+                                | BuffDefinition::TalentBonusDefense
+                        )
+                    ))
                 || (buff.roster_counter()
                     && roster_hp
                         .get(&buff.prefix.target)
@@ -1772,13 +1787,27 @@ impl Effects {
                         || declared_units.contains(&buff.prefix.source)))
                 || (roster_hp.contains_key(&buff.prefix.target)
                     && (blitz::observed_controller(buff) || buff.infusion()))
-                || (buff.prefix.target == buff.prefix.source
+                || ((buff.prefix.target == buff.prefix.source || buff.prefix.source == u32::MAX)
                     && declared_units.contains(&buff.prefix.target)
                     && buff.prefix.definition == BuffDefinition::TurretInvulnerable.as_raw());
-            // Visible lane units already carry the authoritative Ace snapshot.
-            if buff.prefix.definition == BuffDefinition::MinionAce.as_raw() {
+            // Ordinary snapshots already carry authoritative Ace. A masked
+            // Fold hero (like a hidden lane unit) can receive a refresh
+            // without reappearing. Only replay this seat's observed timer.
+            let ace = match BuffDefinition::from_raw(buff.prefix.definition) {
+                Some(BuffDefinition::Ace) => Some((
+                    halcyon_sim::AceBuff::Regeneration,
+                    masked_blitz.contains(&buff.prefix.target),
+                )),
+                Some(BuffDefinition::MinionAce) => Some((
+                    halcyon_sim::AceBuff::Minion,
+                    declared_units.contains(&buff.prefix.target),
+                )),
+                _ => None,
+            };
+            if let Some((kind, declared)) = ace {
                 if !visible.contains(&buff.prefix.target)
-                    && declared_units.contains(&buff.prefix.target)
+                    && declared
+                    && buff.prefix.source == buff.prefix.target
                     && let Some(end) = buff.end.filter(|&end| end > now)
                     && let Some(actor) = buff.prefix.target.checked_sub(messages::wire_id(0).into())
                     && let Some(instance) = buff
@@ -1792,7 +1821,7 @@ impl Effects {
                         halcyon_sim::AceEffect {
                             instance,
                             remaining_ticks: ((end - now) * TICK_HZ as f64).round() as u64,
-                            buff: halcyon_sim::AceBuff::Minion,
+                            buff: kind,
                         },
                         halcyon_sim::AceChange::Apply { level_up: false },
                     );
@@ -2759,6 +2788,111 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn fold_masked_ace_restores_only_a_witnessed_live_handle() {
+        use halcyon_protocol::BuffMutation;
+        // Fold +1387, chunk 99 #1170 and chunk 100 #866.
+        let mut effects = Effects::default();
+        let grant = Message::known(
+            Opcode::ApplyBuffCompact,
+            [
+                0, 0, 5, 0xdf, 0, 0, 5, 0xdf, 0x49, 0, 0, 0, 0x19, 0xe9, 0, 30,
+            ],
+        );
+        let change = |change| {
+            BuffMutation {
+                target: 1503,
+                instance: 6633,
+                change,
+                padding: &[],
+            }
+            .to_message()
+            .unwrap()
+        };
+        let seek = |effects: &Effects, tick, visible: &[u32], masked: &[u32]| {
+            let mut out = Vec::new();
+            effects.append_observed(
+                tick,
+                TickPhase::After,
+                &visible.iter().copied().collect(),
+                &masked.iter().copied().collect(),
+                &mut out,
+                false,
+            );
+            out
+        };
+        let masked = &[1503];
+        let boundary = 1000 * TICK_HZ;
+        let refresh = 1005 * TICK_HZ + 3;
+        assert!(seek(&effects, boundary, &[], masked).is_empty());
+        effects.observe_recorded(997 * TICK_HZ + 1, &[grant], false, true);
+        assert!(seek(&effects, boundary, masked, &[]).is_empty());
+        assert!(seek(&effects, boundary, &[], &[1504]).is_empty());
+        let expected = |seconds| {
+            crate::abilities::hero_wire::packets::apply_buff(
+                1503,
+                1503,
+                6633,
+                BuffDefinition::Ace,
+                seconds,
+            )
+            .unwrap()
+        };
+        assert_eq!(seek(&effects, boundary, &[], masked), [expected(7.05)]);
+        effects.observe(refresh, &[change(BuffChange::Duration(10.))]);
+        assert_eq!(
+            seek(&effects, 1010 * TICK_HZ, &[], masked),
+            [expected(5.15)]
+        );
+        assert!(seek(&effects, refresh + 10 * TICK_HZ, &[], masked).is_empty());
+        effects.observe(refresh + 1, &[change(BuffChange::Cancel)]);
+        assert!(seek(&effects, refresh + 1, &[], masked).is_empty());
+    }
+
+    #[test]
+    fn fold_masked_opening_and_defense_do_not_restore_sight() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        let mut effects = Effects::default();
+        effects.observe(
+            0,
+            &[BuffApplication::shopping_delay(1501, 2251, 10.)
+                .to_message()
+                .unwrap()],
+        );
+        effects.observe(
+            9 * TICK_HZ,
+            &[
+                apply_buff(1501, 1501, 24197, BuffDefinition::TalentBonusDefense, 1.5).unwrap(),
+                apply_buff(1501, 1501, 24198, BuffDefinition::Revealed, 2.2).unwrap(),
+            ],
+        );
+        let seek = |tick, phase| {
+            let mut out = Vec::new();
+            effects.append_observed(
+                tick,
+                phase,
+                &BTreeSet::new(),
+                &BTreeSet::from([1501]),
+                &mut out,
+                false,
+            );
+            out.iter()
+                .map(|m| {
+                    let Fields::BuffApplication(b) = m.fields().unwrap() else {
+                        panic!()
+                    };
+                    (b.prefix.instance, b.prefix.duration())
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            seek(10 * TICK_HZ, TickPhase::Before),
+            [(2251, -1.), (24197, 0.5)]
+        );
+        assert_eq!(seek(10 * TICK_HZ, TickPhase::After), [(24197, 0.5)]);
+        assert!(seek(11 * TICK_HZ, TickPhase::After).is_empty());
     }
 
     #[test]
