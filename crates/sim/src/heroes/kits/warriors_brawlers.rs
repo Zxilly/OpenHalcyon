@@ -1719,8 +1719,8 @@ fn leo_consume_empowered(ctx: &mut HeroKitContext<'_, '_>) -> Option<(f32, f32)>
         let rank = ctx.room.entities.ability_ranks(ctx.caster)[AbilitySlot::C.idx()].max(1);
         let v = ctx.vars("Ability__Leo__C", rank);
         (
-            1. + v.var3("EMPOWERED_BOOST", [0.1, 0.15, 0.2]),
-            v.var3("A_BLEED_DURATION", [3.; 3]),
+            1. + v.ranked("EMPOWERED_BOOST"),
+            v.ranked("A_BLEED_DURATION"),
         )
     })
 }
@@ -1763,9 +1763,9 @@ fn leo_b_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let emp = leo_consume_empowered(ctx);
-    let range = ctx.var("Ability__Leo__B", rank, "RANGE", [8.; 5]);
+    let range = ctx.vars("Ability__Leo__B", rank).ranked("RANGE");
     let goal = ctx.resolve_target_pos(target, range);
-    let speed = ctx.var("Ability__Leo__B", rank, "DASH_SPEED", [25.; 5]);
+    let speed = ctx.vars("Ability__Leo__B", rank).ranked("DASH_SPEED");
     super::dash_at_speed(ctx, goal, speed);
     let d_mult = ctx.talent_dmg_mult(slot);
     let (dmg, slow, slow_dur) = {
@@ -1776,7 +1776,7 @@ fn leo_b_cast(
                 * emp.map_or(1., |(scale, _)| scale),
             v.var_scaled("SLOW_STRENGTH", [0.1; 5], 0.0, 0.003, 0.0, 0.0)
                 .min(0.75),
-            v.var("SLOW_DURATION", [1.5, 1.5, 1.5, 1.5, 2.0]),
+            v.ranked("SLOW_DURATION"),
         )
     };
     let taunt = ctx.talent_special() == TalentSpecial::LeoCycloneTaunt;
@@ -1817,7 +1817,7 @@ fn leo_c_cast(
     } else {
         let range = super::eval_native_range(ctx, "Ability__Leo__C", rank);
         let goal = ctx.resolve_target_pos(target, range);
-        let speed = ctx.var3("Ability__Leo__C", rank, "DASH_SPEED", [30.; 3]);
+        let speed = ctx.vars("Ability__Leo__C", rank).ranked("DASH_SPEED");
         super::dash_at_speed(ctx, goal, speed);
         let dmg = ctx.dmg3_wp("Ability__Leo__C", rank, 0, [150.0, 225.0, 300.0], 1.5) * d_mult;
         for j in ctx.enemies_in_radius(goal, 3.2, false) {
@@ -1826,7 +1826,7 @@ fn leo_c_cast(
     }
     let dur = ctx
         .talent_mod("BUFF_DURATION")
-        .unwrap_or_else(|| ctx.var3("Ability__Leo__C", rank, "EMPOWER_DURATION", [6.; 3]));
+        .unwrap_or_else(|| ctx.vars("Ability__Leo__C", rank).ranked("EMPOWER_DURATION"));
     ctx.add_mark(ctx.caster, marks::LEO_EMPOWERED, 1, 1, dur);
     Ok(true)
 }
@@ -1930,17 +1930,17 @@ fn ozo_b_bounce_hop(
                 [25.0, 50.0, 75.0, 100.0, 125.0],
                 0.15,
             ),
-            v.var("FortifiedHealthDuration", [1.5; 5]),
+            v.ranked("FortifiedHealthDuration"),
             v.var_cp("BounceDamage", [60.0, 120.0, 180.0, 240.0, 300.0], 0.7) * mult,
-            v.var("BounceRadius", [2.0; 5]),
-            v.var("IntermediateBounceSlow", [0.6; 5]),
-            v.var("SlowDuration", [1.; 5]),
+            v.ranked("BounceRadius"),
+            v.ranked("IntermediateBounceSlow"),
+            v.ranked("SlowDuration"),
             v.var_cp("FinalDamage", [80.0, 160.0, 240.0, 320.0, 400.0], 0.7) * mult,
-            v.var("FinalRadius", [3.9; 5]),
+            v.ranked("FinalRadius"),
             v.var("FinalBounceSpeedBoost", [3.0; 5])
-                .min(v.var("Speed_Boost_Cap", [4.5; 5])),
+                .min(v.ranked("Speed_Boost_Cap")),
             v.var("SpeedBoostDuration", [2.0; 5])
-                .min(v.var("SpeedBoostDurationCap", [2.5; 5])),
+                .min(v.ranked("SpeedBoostDurationCap")),
         )
     };
     let fort_mult = ctx.talent_mod("FORTIFIED_HEALTH_MODIFIER").unwrap_or(1.0);
@@ -1994,11 +1994,11 @@ fn ozo_c_cast(
         (
             v.dmg3_cp(1, [125.0, 200.0, 275.0], 0.75) * d_mult,
             v.dmg3_cp(0, [250.0, 400.0, 550.0], 1.5) * d_mult,
-            v.var3("StunDuration", [0.8; 3]),
-            v.var3("RollSpeed", [20.0; 3]),
-            v.var3("RollDuration", [1.0; 3]),
-            v.var3("PrimaryTargetFlingDistance", [2.5; 3]),
-            v.var3("SecondaryTargetFlingDistance", [2.5; 3]),
+            v.ranked("StunDuration"),
+            v.ranked("RollSpeed"),
+            v.ranked("RollDuration"),
+            v.ranked("PrimaryTargetFlingDistance"),
+            v.ranked("SecondaryTargetFlingDistance"),
         )
     };
     let origin = ctx.caster_pos();
@@ -2155,9 +2155,8 @@ fn reim_c_cast(
 ) -> Result<bool, &'static str> {
     let center = ctx.resolve_target_pos(target, 14.);
     let v = ctx.vars("Ability__Reim__C", rank);
-    let spawn =
-        ctx.tick + seconds_to_ticks(v.var3("Delay Before Spawn", [0.6; 3]) - VALKYRIE_STARTUP);
-    let impact_tick = spawn + seconds_to_ticks(v.var3("Spawn Warning Delay", [0.8; 3]) - 0.1);
+    let spawn = ctx.tick + seconds_to_ticks(v.ranked("Delay Before Spawn") - VALKYRIE_STARTUP);
+    let impact_tick = spawn + seconds_to_ticks(v.ranked("Spawn Warning Delay") - 0.1);
     ctx.spawn_child_effect(
         KitEffectKind::Valkyrie { rank, impact_tick },
         center,
@@ -2179,13 +2178,13 @@ fn reim_c_cast(
 pub(crate) fn valkyrie_impact(ctx: &mut HeroKitContext<'_, '_>, center: Position, rank: u8) {
     let v = ctx.vars("Ability__Reim__C", rank);
     let damage = v.dmg3_cp(0, [300., 450., 600.], 1.8) * ctx.talent_dmg_mult(AbilitySlot::C);
-    let edge = v.var3("Damage at Edge", [0.5; 3]);
-    let inner = v.var3("Stun Radius", [2.; 3]);
-    let outer = v.var3("AOE Radius", [3.5; 3]);
-    let stun = v.var3("Stun Duration", [0.9, 1.2, 1.5]);
-    let slow = v.var3("Slow Magnitude", [0.8; 3]);
-    let max_duration = v.var3("Max Slow Duration", [4., 5., 6.]);
-    let min_duration = v.var3("Min Slow Duration", [2., 3., 4.]);
+    let edge = v.ranked("Damage at Edge");
+    let inner = v.ranked("Stun Radius");
+    let outer = v.ranked("AOE Radius");
+    let stun = v.ranked("Stun Duration");
+    let slow = v.ranked("Slow Magnitude");
+    let max_duration = v.ranked("Max Slow Duration");
+    let min_duration = v.ranked("Min Slow Duration");
     for j in ctx.enemies_in_radius(center, outer, false) {
         let dist = ctx.room.entities.position(j).dist(center);
         let fraction = (dist / outer).clamp(0., 1.);
@@ -2245,15 +2244,14 @@ fn reim_a_cast(
 ) -> Result<bool, &'static str> {
     use halcyon_data::ability_profiles::WINTER_SPIRE_STARTUP;
     let v = ctx.vars("Ability__Reim__A", rank);
-    let radius = v.var("Radius", [2.; 5]);
-    let impact =
-        ctx.tick + seconds_to_ticks(v.var("First Hit Delay", [0.5; 5]) - WINTER_SPIRE_STARTUP);
-    let shatter = impact + seconds_to_ticks(v.var("Second Hit Delay", [1.; 5]));
+    let radius = v.ranked("Radius");
+    let impact = ctx.tick + seconds_to_ticks(v.ranked("First Hit Delay") - WINTER_SPIRE_STARTUP);
+    let shatter = impact + seconds_to_ticks(v.ranked("Second Hit Delay"));
     let initial = v.dmg_cp(0, [60., 100., 140., 180., 220.], 0.8);
     let final_hit = v.dmg_cp(1, [80., 140., 200., 260., 320.], 1.6);
     let point = ctx.resolve_target_pos(
         target,
-        v.var("Range", [6., 6., 6., 6., 8.]) + halcyon_data::ability_profiles::POINT_AIM_TOLERANCE,
+        v.ranked("Range") + halcyon_data::ability_profiles::POINT_AIM_TOLERANCE,
     );
     let blast = |at, dmg, slow, duration| {
         KitEffectKind::delayed_blast(slot.idx() as u8, at, radius, dmg, DamageSchool::Crystal)
@@ -2275,7 +2273,7 @@ fn reim_a_cast(
         let (range, impact_dmg) = {
             let v = ctx.vars("Ability__Reim__A", rank);
             (
-                v.var("Range", [6.0, 6.0, 6.0, 6.0, 8.0]),
+                v.ranked("Range"),
                 v.dmg_cp(1, [80.0, 140.0, 200.0, 260.0, 320.0], 1.6) * d_mult,
             )
         };
@@ -3124,9 +3122,9 @@ fn shin_a_cast(
         let v = ctx.vars("Ability__Shin__A", rank);
         (
             if empowered {
-                v.var("BonusRange", [8.0, 8.0, 8.0, 8.0, 9.0])
+                v.ranked("BonusRange")
             } else {
-                v.var("Range", [7.0, 7.0, 7.0, 7.0, 8.0])
+                v.ranked("Range")
             } + bonus_range,
             if empowered {
                 v.var_cp("EmpDamage", [150.0, 192.0, 234.0, 276.0, 360.0], 1.5)
@@ -3223,9 +3221,9 @@ fn shin_b_cast(
             } else {
                 v.dmg_cp(0, [80.0, 110.0, 140.0, 170.0, 200.0], 1.0)
             } * d_mult,
-            v.var("B_Slow", [0.3, 0.325, 0.35, 0.375, 0.4]),
-            v.var("B_Slow_Durartion", [3.0, 3.0, 3.0, 3.0, 3.5]),
-            v.var("Root_Duration", [0.7, 0.7, 0.7, 0.7, 1.0]),
+            v.ranked("B_Slow"),
+            v.ranked("B_Slow_Durartion"),
+            v.ranked("Root_Duration"),
         )
     };
     let hits = ctx.enemies_in_radius(pos, 2.8, false);
@@ -3291,7 +3289,7 @@ fn shin_c_cast(
     if empowered {
         ctx.consume_mark(ctx.caster, marks::HEAT);
     }
-    let range = ctx.var3("Ability__Shin__C", rank, "RANGE", [7.; 3]);
+    let range = ctx.vars("Ability__Shin__C", rank).ranked("RANGE");
     let pos = ctx.resolve_target_pos(target, range);
     move_toward_or_dash(ctx, pos);
     let dmg = if empowered {
@@ -3501,9 +3499,9 @@ fn tony_perk_attack(
     let (stun, dash_distance, dash_speed) = {
         let v = ctx.vars("Ability__Tony__A", a_rank);
         (
-            v.var("STUN_DURATION", [0.8, 0.8, 0.8, 0.8, 1.2]),
-            v.var("DASH_DISTANCE", [3.5; 5]),
-            v.var("DASH_SPEED", [20.; 5]),
+            v.ranked("STUN_DURATION"),
+            v.ranked("DASH_DISTANCE"),
+            v.ranked("DASH_SPEED"),
         )
     };
     // c65272bb: all eight 0x0403 punches toward stationary jungle
@@ -3552,9 +3550,9 @@ fn tony_a_cast(
     let (dur, aspd, ms) = {
         let v = ctx.vars("Ability__Tony__A", rank);
         (
-            v.var("EMPOWER_DURATION", [4.0; 5]),
-            v.var("BONUS_ATTACK_SPEED", [0.4, 0.5, 0.6, 0.7, 0.8]),
-            v.var("MOVEMENTSPEED_AMOUNT", [2.0, 2.25, 2.5, 2.75, 3.0]),
+            v.ranked("EMPOWER_DURATION"),
+            v.ranked("BONUS_ATTACK_SPEED"),
+            v.ranked("MOVEMENTSPEED_AMOUNT"),
         )
     };
     ctx.consume_mark(ctx.caster, marks::TONY_A_SECOND);
@@ -3601,16 +3599,16 @@ fn tony_b_cast(
     move_toward_or_dash(ctx, dest);
     let d_mult = ctx.talent_dmg_mult(slot);
     let v = ctx.vars("Ability__Tony__B", rank);
-    let dr = v.var("DAMAGE_REDUCTION", [0.25; 5]);
-    let startup = v.var("STARTUP_DELAY", [0.8; 5]);
+    let dr = v.ranked("DAMAGE_REDUCTION");
+    let startup = v.ranked("STARTUP_DELAY");
     let dmg = v.dmg_cp(0, [50.0, 90.0, 130.0, 170.0, 210.0], 1.25) * d_mult;
-    let base_taunt = v.var("TAUNT_DURATION", [1.2, 1.2, 1.2, 1.2, 1.6]);
+    let base_taunt = v.ranked("TAUNT_DURATION");
     let bonus = ctx
         .eval_inputs()
         .bonus_wp
-        .min(v.var("DURATION_WEAPONRATIO_CAP", [200.; 5]))
-        * v.var("DURATION_WEAPONRATIO", [0.004; 5]);
-    let bonus_dur = (bonus + base_taunt).min(v.var("DURATION_CAP", [2.; 5]));
+        .min(v.ranked("DURATION_WEAPONRATIO_CAP"))
+        * v.ranked("DURATION_WEAPONRATIO");
+    let bonus_dur = (bonus + base_taunt).min(v.ranked("DURATION_CAP"));
     ctx.add_buff(ctx.caster, BuffStatKind::DamageReduction, dr, startup);
     ctx.consume_mark(ctx.caster, marks::TONY_PERK_CONTROL);
     for j in ctx.enemies_in_radius(dest, 3.8, false) {
@@ -3633,13 +3631,13 @@ fn tony_c_cast(
         let v = ctx.vars("Ability__Tony__C", rank);
         (
             v.dmg3(0, [300.0, 450.0, 600.0], 1.0, 1.5, 0.0) * d_mult,
-            v.var3("KNOCKAWAY_RADIUS", [3.5; 3]),
-            v.var3("KNOCKAWAY_DISTANCE", [8.0, 13.0, 18.0]).min(12.0),
-            v.var3("KNOCKAWAY_STUN_DURATION", [0.3; 3]),
-            v.var3("MOVEMENTSPEED_AMOUNT", [2.0, 2.25, 2.5]),
-            v.var3("ATTACKSPEED_AMOUNT", [0.5, 0.6, 0.7]),
-            v.var3("SELFBUFF_DURATION", [4.0; 3]),
-            v.var3("KNOCKAWAY_SPEED", [15.; 3]),
+            v.ranked("KNOCKAWAY_RADIUS"),
+            v.ranked("KNOCKAWAY_DISTANCE").min(12.0),
+            v.ranked("KNOCKAWAY_STUN_DURATION"),
+            v.ranked("MOVEMENTSPEED_AMOUNT"),
+            v.ranked("ATTACKSPEED_AMOUNT"),
+            v.ranked("SELFBUFF_DURATION"),
+            v.ranked("KNOCKAWAY_SPEED"),
         )
     };
     ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, ms, bdur);

@@ -10366,6 +10366,7 @@ mod hydrated_casts {
     mod projectiles;
     mod reach;
     mod releases;
+    mod warriors;
 
     use super::super::{ADAGIO, CHURNWALKER, HERO057, KESTREL, KOSHKA, OZO, SILVERNAIL};
     use super::super::{ALPHA, AMAEL, BLACKFEATHER, LORELAI, SAMUEL, SKAARF, VIOLA};
