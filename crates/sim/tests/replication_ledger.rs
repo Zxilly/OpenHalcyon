@@ -7153,6 +7153,105 @@ mod cast_accounting {
     }
 
     #[test]
+    fn pursuit_expiry_does_not_refund_an_unused_stun() {
+        let hits = ranked_payment("Catherine", AbilitySlot::A, CastTarget::SelfCast, 40., 42);
+        assert_eq!(hits.len(), 0);
+    }
+
+    #[test]
+    fn stormguard_prepays_the_entire_burn() {
+        let mut d = face_enemy(lane_duel("Catherine", [2; 3]), "Catherine");
+        let mut events = cast(&mut d, AbilitySlot::B, CastTarget::SelfCast);
+        // The native bubble burns at one-second intervals through expiry.
+        for tick in 1..=5 * TICK_HZ {
+            let frame = d.step();
+            let due = tick.is_multiple_of(TICK_HZ) && tick <= 4 * TICK_HZ;
+            assert_eq!(impacts(&frame).len(), usize::from(due), "tick {tick}");
+            events.extend(frame);
+        }
+        assert_payment(&events, 50.);
+    }
+
+    #[test]
+    fn fairy_dust_pays_once_for_pulses_and_detonation() {
+        let hits = ranked_payment("Flicker", AbilitySlot::B, CastTarget::SelfCast, 70., 70);
+        assert_eq!(hits.len(), 7);
+    }
+
+    #[test]
+    fn arcane_passage_charges_once_for_two_portals() {
+        let hits = ranked_payment("Lyra", AbilitySlot::C, point(-5.), 175., 185);
+        assert_eq!(hits.len(), 0);
+    }
+
+    #[test]
+    fn discord_miss_still_pays_for_the_note() {
+        let hits = ranked_payment("Viola", AbilitySlot::B, point(-6.), 25., 30);
+        assert_eq!(hits.len(), 0);
+    }
+
+    #[test]
+    fn skedaddle_expiry_leaves_the_rank_two_debit_intact() {
+        let hits = ranked_payment("Gwen", AbilitySlot::B, CastTarget::SelfCast, 65., 50);
+        assert_eq!(hits.len(), 0);
+    }
+
+    #[test]
+    fn twirly_death_barrier_and_empowerment_share_the_payment() {
+        let mut d = face_enemy(lane_duel("Koshka", [2; 3]), "Koshka");
+        d.cast(AbilitySlot::B, CastTarget::SelfCast);
+        let mut events = d.world.step();
+        assert!(released_slot(&events, AbilitySlot::B));
+        // BARRIER_PER_HIT rank two, one enemy hero, no crystal power.
+        d.heroes[0].barrier = 45.;
+        d.check(&events);
+        let hp = d.heroes[0].hp;
+        let hit = d.world.apply_true_damage(1, 55.);
+        d.check(&hit);
+        assert_eq!(d.paid[0].barrier_absorbed, 45.);
+        assert_eq!(d.heroes[0].hp, hp - 10.);
+        events.extend((0..90).flat_map(|_| d.step()));
+        assert_payment(&events, 40.);
+        assert_eq!(impacts(&events).len(), 1);
+    }
+
+    #[test]
+    fn caustic_blessing_prepays_the_flask_and_full_field() {
+        let hits = ranked_payment("Silvernail", AbilitySlot::B, point(3.), 45., 100);
+        assert_eq!(hits.len(), 9);
+    }
+
+    #[test]
+    fn core_collapse_rank_two_pays_before_stun() {
+        let hits = ranked_payment("Celeste", AbilitySlot::B, point(3.), 100., 30);
+        assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn seed_arming_and_sprouting_have_no_second_debit() {
+        let hits = ranked_payment("Petal", AbilitySlot::A, point(-4.), 40., 32);
+        assert_eq!(hits.len(), 0);
+    }
+
+    #[test]
+    fn nightmare_warning_and_sleep_share_a_debit() {
+        let hits = ranked_payment("Samuel", AbilitySlot::C, point(3.), 130., 40);
+        assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn nightmare_miss_does_not_refund_the_warning() {
+        let hits = ranked_payment("Samuel", AbilitySlot::C, point(-6.), 130., 40);
+        assert_eq!(hits.len(), 0);
+    }
+
+    #[test]
+    fn arc_recursion_timeout_does_not_bill_the_unspent_dash() {
+        let hits = ranked_payment("Varya", AbilitySlot::B, CastTarget::SelfCast, 200., 70);
+        assert_eq!(hits.len(), 0);
+    }
+
+    #[test]
     fn grumpy_charges_once_before_the_rank_two_dash() {
         ranked_dash("Grumpjaw", AbilitySlot::A, point(3.), 60.);
     }

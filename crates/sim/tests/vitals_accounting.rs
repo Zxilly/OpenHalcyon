@@ -2334,6 +2334,114 @@ mod sequences {
     }
 
     #[test]
+    fn fold_gwen_recovers_only_the_second_health_debit() {
+        staggered_caps(
+            Arena::HalcyonFold,
+            "Gwen",
+            &[BasicItem::EnergyBattery, BasicItem::Oakheart],
+        );
+    }
+
+    #[test]
+    fn fold_samuel_recovers_only_the_second_health_debit() {
+        staggered_caps(
+            Arena::HalcyonFold,
+            "Samuel",
+            &[BasicItem::EnergyBattery, BasicItem::CrystalBit],
+        );
+    }
+
+    #[test]
+    fn fold_flicker_recovers_only_the_second_health_debit() {
+        staggered_caps(
+            Arena::HalcyonFold,
+            "Flicker",
+            &[BasicItem::Oakheart, BasicItem::Oakheart],
+        );
+    }
+
+    #[test]
+    fn fold_lyra_recovers_only_the_second_health_debit() {
+        staggered_caps(
+            Arena::HalcyonFold,
+            "Lyra",
+            &[BasicItem::EnergyBattery, BasicItem::EnergyBattery],
+        );
+    }
+
+    #[test]
+    fn rise_celeste_recovers_only_the_second_health_debit() {
+        staggered_caps(
+            Arena::SovereignsRise,
+            "Celeste",
+            &[BasicItem::Oakheart, BasicItem::CrystalBit],
+        );
+    }
+
+    #[test]
+    fn rise_silvernail_recovers_only_the_second_health_debit() {
+        staggered_caps(
+            Arena::SovereignsRise,
+            "Silvernail",
+            &[BasicItem::EnergyBattery, BasicItem::EnergyBattery],
+        );
+    }
+
+    #[test]
+    fn rise_petal_recovers_only_the_second_health_debit() {
+        staggered_caps(
+            Arena::SovereignsRise,
+            "Petal",
+            &[BasicItem::EnergyBattery, BasicItem::Oakheart],
+        );
+    }
+
+    #[test]
+    fn rise_adagio_recovers_only_the_second_health_debit() {
+        staggered_caps(
+            Arena::SovereignsRise,
+            "Adagio",
+            &[BasicItem::Oakheart, BasicItem::Oakheart],
+        );
+    }
+
+    #[test]
+    fn blitz_koshka_recovers_only_the_second_health_debit() {
+        staggered_caps(
+            Arena::Blitz,
+            "Koshka",
+            &[BasicItem::EnergyBattery, BasicItem::Oakheart],
+        );
+    }
+
+    #[test]
+    fn blitz_viola_recovers_only_the_second_health_debit() {
+        staggered_caps(
+            Arena::Blitz,
+            "Viola",
+            &[BasicItem::EnergyBattery, BasicItem::EnergyBattery],
+        );
+    }
+
+    #[test]
+    fn blitz_catherine_recovers_only_the_second_health_debit() {
+        staggered_caps(
+            Arena::Blitz,
+            "Catherine",
+            &[BasicItem::Oakheart, BasicItem::CrystalBit],
+        );
+    }
+
+    #[test]
+    fn blitz_samuel_recovers_only_the_second_health_debit() {
+        staggered_caps(
+            Arena::Blitz,
+            "Samuel",
+            &[BasicItem::Oakheart, BasicItem::Oakheart],
+        );
+    }
+
+    #[test]
     fn rise_varya_stops_split_credits_after_both_caps() {
         capped_pulse(Arena::SovereignsRise, "Varya", 2);
     }
@@ -4173,6 +4281,16 @@ mod lane_contacts {
         missing: f32,
         expected: &[f32],
     ) {
+        contacts(hero, template, items, missing, &[expected]);
+    }
+
+    fn contacts(
+        hero: &str,
+        template: EntityTemplate,
+        items: &[u32],
+        missing: f32,
+        sequence: &[&[f32]],
+    ) {
         let (arena, level) = match hero {
             "Inara" => (Arena::SovereignsRise, 1),
             "Vox" => (Arena::Aral, 5),
@@ -4214,7 +4332,8 @@ mod lane_contacts {
         w.command(source, Command::Attack(victim)).unwrap();
         let mut d = Duel::new(w, arena, hero);
         let mut reveals = 0;
-        for _ in 0..TICK_HZ {
+        let mut paid = 0;
+        for _ in 0..TICK_HZ * sequence.len() as u64 {
             let hp = d.world.entities.hp(i);
             let mut credited = d.heroes[0].hp;
             let mut damage = hp;
@@ -4232,6 +4351,13 @@ mod lane_contacts {
                     }) if (id, target) == (source, victim) => {
                         damage -= amount;
                         display.push(-amount);
+                    }
+                    Event::Progression(halcyon_sim::ProgressionEvent::HealthRegenerated {
+                        id,
+                        delta,
+                    }) if id == source && paid > 0 => {
+                        // A later swing may land on a lane regeneration pulse.
+                        credited = (credited + delta).min(d.heroes[0].max_hp);
                     }
                     Event::Item(ItemEvent::EquipmentHeal {
                         actor,
@@ -4251,8 +4377,9 @@ mod lane_contacts {
             if display.is_empty() {
                 continue;
             }
-            assert_eq!(display, expected);
-            assert_eq!(reveals, 1);
+            assert_eq!(display, sequence[paid]);
+            paid += 1;
+            assert_eq!(reveals, paid);
             assert_eq!(d.world.entities.hp(i), damage);
             let actual: Vec<_> = events
                 .iter()
@@ -4276,11 +4403,13 @@ mod lane_contacts {
                     .filter(|b| b.kind == SimBuffKind::BlackfeatherHeartthrob)
                     .map(|b| (b.source, b.stacks))
                     .collect();
-                assert_eq!(marks, [(source, 1)]);
+                assert_eq!(marks, [(source, paid.min(2) as u32)]);
             }
-            return;
+            if paid == sequence.len() {
+                return;
+            }
         }
-        panic!("missing {hero} contact");
+        panic!("missing {hero} contact after {paid} payments");
     }
 
     #[test]
@@ -4343,6 +4472,57 @@ mod lane_contacts {
             &[-182., 18.2],
         );
     }
+    // 8454884c #17253, #17591..92, #17724..25. Isolate the perk with
+    // ordinary attacks and reconcile nominal and credited vamp separately.
+    fn repeated_heartthrob(missing: f32) {
+        contacts(
+            "Blackfeather",
+            EntityTemplate::LeadMinion,
+            &[505, 500, 460, 463, 458],
+            missing,
+            &[
+                &[-182., 18.2],
+                &[
+                    f32::from_bits(0xc0e8ba2f),
+                    f32::from_bits(0x3f3a2e8c),
+                    -182.,
+                    18.2,
+                ],
+                &[
+                    f32::from_bits(0xc168ba2f),
+                    f32::from_bits(0x3fba2e8c),
+                    -182.,
+                    18.2,
+                ],
+            ],
+        );
+    }
+
+    #[test]
+    fn heartthrob_each_prior_stack_credits_vamp_before_weapon() {
+        repeated_heartthrob(150.);
+    }
+
+    #[test]
+    fn heartthrob_full_health_still_displays_both_components() {
+        repeated_heartthrob(0.);
+    }
+
+    #[test]
+    fn heartthrob_one_stack_exhausts_the_last_fraction_of_headroom() {
+        repeated_heartthrob(18.5);
+    }
+
+    #[test]
+    fn heartthrob_weapon_clamps_after_one_stack() {
+        repeated_heartthrob(25.);
+    }
+
+    #[test]
+    fn heartthrob_two_stacks_finish_the_recovery() {
+        repeated_heartthrob(38.);
+    }
+
     #[test]
     fn assisted_inara_hits_the_ranged_minion_once() {
         contact("Inara", EntityTemplate::MinionRange5v5, &[], 100., &[-85.8]);
