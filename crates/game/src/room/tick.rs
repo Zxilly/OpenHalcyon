@@ -692,6 +692,7 @@ impl Room {
             stage_growth_before_cast_impacts(&events, &mut seat_frames);
         }
         if self.world.is_5v5_enabled() {
+            stage_hits_before_cast_barriers(&events, &mut seat_frames);
             stage_pre_cast_flask_barrier(&events, &mut seat_frames);
             stage_pre_level_cast_costs(&events, &mut seat_frames);
             stage_pre_level_damage(&events, &mut seat_frames);
@@ -2304,6 +2305,83 @@ fn stop_merciless_pursuit_on_arrival(
                     world.entities.position(index),
                 ),
             );
+        }
+    }
+}
+
+/// Pulling a hit into its cast can also pull a new barrier ahead of the
+/// damage that triggered it. Keep that earlier hit and its shield expiry
+/// together, using only receipts delivered to this seat.
+fn stage_hits_before_cast_barriers(
+    events: &[Event],
+    frames: &mut [crate::replication::SeatTickFrame],
+) {
+    use crate::replication::messages::wire_id;
+    use halcyon_protocol::{ActorResource, ImpactBody, Opcode, ResourceChange};
+
+    for frame in frames {
+        for pair in frame.phase3_cast_launch.windows(2) {
+            if !pair[1].is(Opcode::HealthImpact) {
+                continue;
+            }
+            let Some(grant) = ResourceChange::read(&pair[0]) else {
+                continue;
+            };
+            let Ok(hit) = ImpactBody::read_body(&pair[1].body) else {
+                continue;
+            };
+            if grant.resource() != ActorResource::Barrier
+                || grant.set_mode != 0
+                || grant.value <= 0.
+                || grant.actor != hit.target
+                || hit.operand >= 0.
+            {
+                continue;
+            }
+            let Some(index) = events.iter().position(|e| {
+                matches!(*e, Event::Combat(CombatEvent::Damage {
+                    source, target, presentation: Some(p), ..
+                }) if u32::from(wire_id(target)) == hit.target && u32::from(wire_id(source)) == hit.source
+                    && p.absorbed > 0. && p.shield_before.barrier >= grant.value
+                    && p.unclamped_hp_damage + p.absorbed == -hit.operand)
+            }) else { continue };
+            let impacts = &mut frame.phase4_impacts_health;
+            for event in &events[..index] {
+                let Event::Combat(CombatEvent::Damage {
+                    source,
+                    target,
+                    presentation: Some(p),
+                    ..
+                }) = *event
+                else {
+                    continue;
+                };
+                if u32::from(wire_id(target)) != hit.target || p.unclamped_hp_damage <= 0. {
+                    continue;
+                }
+                let Some(at) = impacts.iter().position(|m| {
+                    m.is(Opcode::HealthImpact)
+                        && ImpactBody::read_body(&m.body).is_ok_and(|b| {
+                            b.target == hit.target
+                                && b.source == u32::from(wire_id(source))
+                                && b.operand == -(p.unclamped_hp_damage + p.absorbed)
+                        })
+                }) else {
+                    continue;
+                };
+                let expiry = impacts[..at]
+                    .last()
+                    .and_then(ResourceChange::read)
+                    .is_some_and(|c| {
+                        c.resource() == ActorResource::Barrier
+                            && c.actor == hit.target
+                            && c.set_mode == 0
+                            && c.value < 0.
+                    });
+                frame
+                    .phase2b_pre_cast_progress
+                    .extend(impacts.drain(at - usize::from(expiry)..=at));
+            }
         }
     }
 }
@@ -4728,6 +4806,91 @@ mod surrender_tail_tests {
         let actor = room.scene_views[0].mirror.get(enemy).unwrap();
         assert_eq!(actor.predicted_tick, tick + TICK_HZ);
         assert!((start.x - actor.predicted_pos.x - speed).abs() < 1e-4);
+    }
+
+    #[test]
+    fn rise_turret_hit_precedes_the_barrier_spent_by_shimmer_strike() {
+        use halcyon_protocol::{ActorResource, ResourceChange};
+        use halcyon_sim::{
+            ActorShieldState, DamageOrigin, DamagePresentation, DamageSchool, ImpactEffect, Kind,
+        };
+
+        // Very Hard +1429, tick 33973. Tony's old barrier expired before
+        // the turret hit. Only the following Idris pulse hit the new one.
+        let barrier = |value| {
+            ResourceChange {
+                actor: 1506,
+                value,
+                index: ActorResource::Barrier.raw(),
+                set_mode: 0,
+                flags: [1, 0],
+            }
+            .message()
+        };
+        let damage = |source, effect, hp, absorbed, shield| {
+            Event::Combat(CombatEvent::Damage {
+                source,
+                target: 7,
+                amount: hp,
+                hp: 1707.8894,
+                projectile: None,
+                effect,
+                presentation: Some(DamagePresentation {
+                    origin: if source == 8 {
+                        DamageOrigin::Ability
+                    } else {
+                        DamageOrigin::BasicAttack
+                    },
+                    school: if source == 8 {
+                        DamageSchool::Crystal
+                    } else {
+                        DamageSchool::Weapon
+                    },
+                    source_kind: Some(if source == 8 { Kind::Hero } else { Kind::Tower }),
+                    basic_projectile_release_tick: None,
+                    critical: false,
+                    unclamped_hp_damage: hp,
+                    absorbed,
+                    shield_before: ActorShieldState {
+                        barrier: shield,
+                        ..Default::default()
+                    },
+                    shield_after: ActorShieldState {
+                        barrier: shield - absorbed,
+                        ..Default::default()
+                    },
+                }),
+            })
+        };
+        let events = [
+            damage(508, ImpactEffect::Standard, 108.596016, 0., 0.),
+            damage(8, ImpactEffect::IdrisPulse, 0., 73.16821, 432.),
+        ];
+        let earlier = vec![
+            barrier(-278.05493),
+            Message::health_impact(1506, 2007, -108.596016, 5, 3, 0),
+        ];
+        let cast = vec![
+            barrier(432.),
+            Message::health_impact(1506, 1507, -73.16821, 10, 1, 0),
+        ];
+        let visible = crate::replication::SeatTickFrame {
+            phase3_cast_launch: cast.clone(),
+            phase4_impacts_health: earlier.clone(),
+            ..Default::default()
+        };
+        let mut seats = [visible.clone(), visible.clone()];
+        seats[1].phase4_impacts_health.pop();
+        stage_hits_before_cast_barriers(&events, &mut seats);
+        assert_eq!(seats[0].phase2b_pre_cast_progress, earlier);
+        assert_eq!(seats[0].phase3_cast_launch, cast);
+        assert!(seats[0].phase4_impacts_health.is_empty());
+        assert!(seats[1].phase2b_pre_cast_progress.is_empty());
+        assert_eq!(seats[1].phase4_impacts_health, earlier[..1]);
+        let mut reversed = [visible];
+        let [tower, pulse] = events;
+        stage_hits_before_cast_barriers(&[pulse, tower], &mut reversed);
+        assert_eq!(reversed[0].phase4_impacts_health, earlier);
     }
 
     #[test]
