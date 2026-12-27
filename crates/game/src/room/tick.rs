@@ -416,6 +416,7 @@ impl Room {
         let mut published_purchases = Vec::new();
         if legacy {
             published_purchases = self.publish_pre_cast_purchases(&mut events);
+            self.publish_pre_release_flask_energy(&mut events);
             // Cast plays can be sent immediately or deferred. In both
             // cases the client has yet to receive this tick's pushes.
             for event in &events {
@@ -531,7 +532,8 @@ impl Room {
         scene::spawn_stage::collect_into_frames(self, &mut seat_frames);
         scene::collect_shops_into_frames(self, &mut seat_frames);
         self.collect_scene_views_into_frames(legacy || self.solo_scene(), &mut seat_frames);
-        if legacy {
+        let blitz = self.is_standard_blitz();
+        if legacy || blitz {
             let tick = self.world.tick;
             for (index, hero) in self
                 .world
@@ -541,25 +543,46 @@ impl Room {
                 .take_while(|(_, hero)| hero.kind == halcyon_sim::Kind::Hero)
                 .filter(|(_, hero)| {
                     hero.type_id == halcyon_data::EntityTemplate::Catherine.as_raw()
+                        || (blitz
+                            && hero.type_id == halcyon_data::EntityTemplate::Grumpjaw.as_raw())
                 })
             {
-                let step = self.world.pursuit_speed(hero.id).and_then(|boost| {
-                    let point = self.world.entities.walked_position(index, tick)?;
-                    let speed = self.world.actor_move_speed_snapshot(index);
-                    let ordinary = (speed.base + speed.flat_bonus) * (1. + speed.pct_amp);
-                    Some((point, (speed.effective - ordinary).clamp(0., boost)))
-                });
+                let step = self
+                    .world
+                    .entities
+                    .walked_position(index, tick)
+                    .and_then(|point| {
+                        let speed = self.world.actor_move_speed_snapshot(index);
+                        let ordinary = (speed.base + speed.flat_bonus) * (1. + speed.pct_amp);
+                        let delta = speed.effective - ordinary;
+                        if blitz && hero.type_id == halcyon_data::EntityTemplate::Grumpjaw.as_raw()
+                        {
+                            if !self
+                                .world
+                                .active_actor_buffs(hero.id)
+                                .iter()
+                                .any(|b| b.kind == halcyon_sim::SimBuffKind::GrumpjawEating)
+                            {
+                                return None;
+                            }
+                            // Both a slowed carrier and a boosted pursuer can
+                            // move at a different rate from their public stats.
+                            return (delta.abs() > f32::EPSILON).then_some((point, delta.abs()));
+                        }
+                        Some((point, delta.clamp(0., self.world.pursuit_speed(hero.id)?)))
+                    });
                 for (view, frame) in self.scene_views.iter_mut().zip(&mut seat_frames) {
                     view.mirror.anchor_pursuit_walk(
                         hero.id,
                         step,
                         tick,
+                        blitz,
                         &mut frame.phase2_movement,
                     );
                 }
             }
         }
-        if self.is_standard_blitz() {
+        if blitz {
             for (view, frame) in self.scene_views.iter_mut().zip(&mut seat_frames) {
                 view.mirror
                     .anchor_blitz_settling_steps(&self.world, &mut frame.phase2_movement);
@@ -709,6 +732,49 @@ impl Room {
             published.push((index, events.remove(at)));
         }
         published
+    }
+
+    // Lorelai sends the release directly to the owner and witnesses, outside
+    // deferred_legacy_casts. A nominal flask pulse at the cap must reach them
+    // before that debit. Leave healing and shield changes in their impact slot.
+    fn publish_pre_release_flask_energy(&mut self, events: &mut [Event]) {
+        use halcyon_protocol::{ActorResource, ResourceChange};
+        for i in 0..events.len() {
+            let (head, tail) = events.split_at_mut(i + 1);
+            let Event::Item(halcyon_sim::ItemEvent::FlaskPulse { actor, energy, .. }) =
+                &mut head[i]
+            else {
+                continue;
+            };
+            let id = *actor;
+            if *energy <= 0.
+                || !self.world.entities.gameplay_index(id).is_some_and(|seat| {
+                    self.world.entities[seat].type_id == halcyon_data::EntityTemplate::Lorelai.as_raw()
+                })
+                || !tail.iter().any(|event| matches!(event,
+                    Event::Combat(CombatEvent::CastReleased { source, energy_spent: Some(cost), .. })
+                        if *source == id && *cost > 0.))
+            {
+                continue;
+            }
+            let pulse = ResourceChange {
+                actor: u32::from(crate::replication::messages::wire_id(id)),
+                value: std::mem::take(energy),
+                index: ActorResource::Energy.raw(),
+                set_mode: 0,
+                flags: [1, 0],
+            }
+            .message();
+            for (seat, view) in self.seats.iter().zip(&self.scene_views) {
+                if seat.scene_events_ready()
+                    && view.knows(id)
+                    && let Some(peer) = seat.gameplay_peer()
+                {
+                    peer.send(transport::Delivery::Private(vec![pulse.clone()]));
+                }
+            }
+            self.project_observer_views(|view, _| view.knows(id).then(|| vec![pulse.clone()]));
+        }
     }
 
     fn close_replaced_grants(
@@ -2828,14 +2894,7 @@ mod surrender_tail_tests {
     use tokio::sync::{mpsc, watch};
     use uuid::Uuid;
 
-    #[tokio::test]
-    async fn aral_energy_upgrade_precedes_the_paid_cast_for_owner_and_witness() {
-        use crate::protocol_invariants_tests::drain;
-        use halcyon_protocol::{ActorResource, AttributeChange, ResourceChange};
-        use halcyon_sim::{AbilitySlot, BasicItem, CastTarget, ItemEvent, NativeItemStat};
-
-        // 8033dd36 +829, 379.75 s. Spending before the component swap
-        // scales the debit with the new pool instead of subtracting 125.
+    fn aral_energy_room() -> std::sync::Arc<std::sync::Mutex<Room>> {
         let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
         let id = Uuid::new_v4();
         rooms
@@ -2848,15 +2907,10 @@ mod surrender_tail_tests {
                 talent_levels: vec![],
             })
             .unwrap();
-        let shared = rooms.room(id).unwrap();
-        let mut room = shared.lock().unwrap();
-        room.phase(RoomPhase::Running);
-        room.world
-            .select_hero(0, "Reim", halcyon_data::GameData::builtin())
-            .unwrap();
-        room.world.entities.set_gold(0, 50_000);
-        room.world.purchase(1, BasicItem::EnergyBattery).unwrap();
-        room.world.purchase(1, BasicItem::CrystalBit).unwrap();
+        rooms.room(id).unwrap()
+    }
+
+    fn aral_energy_clients(room: &mut Room) -> Vec<mpsc::Receiver<transport::Delivery>> {
         let mut clients = Vec::new();
         for seat in [0, 1] {
             let (tx, rx) = mpsc::channel(64);
@@ -2867,11 +2921,98 @@ mod surrender_tail_tests {
                 stalled: watch::channel(false).0,
             });
             room.seats[seat].world_actor_written = true;
-            let opening = aral::opening(&mut room, seat, Some(0));
+            let opening = aral::opening(room, seat, Some(0));
             room.scene_views[seat].declarations(&opening);
             clients.push(rx);
         }
         room.visible[0].insert(1);
+        clients
+    }
+
+    #[tokio::test]
+    async fn lorelai_flask_precedes_only_a_later_paid_release() {
+        use crate::protocol_invariants_tests::drain;
+        use halcyon_protocol::{ActorResource, ResourceChange};
+        use halcyon_sim::{AbilitySlot, CastTarget, ItemEvent};
+
+        // ff8a37e1 +1261 at 317.35 s. The 10.8 energy clamps before
+        // the 100 energy payment, even on a witness's stream.
+        let shared = aral_energy_room();
+        let mut room = shared.lock().unwrap();
+        room.phase(RoomPhase::Running);
+        room.world
+            .select_hero(0, "Lorelai", halcyon_data::GameData::builtin())
+            .unwrap();
+        let mut clients = aral_energy_clients(&mut room);
+        let pulse = |energy| {
+            Event::Item(ItemEvent::FlaskPulse {
+                actor: 1,
+                energy,
+                heal: 25.5,
+                shields: None,
+            })
+        };
+        let slot = AbilitySlot::A;
+        let target = CastTarget::Point(Position::default());
+        let release = |source, energy_spent| {
+            Event::Combat(CombatEvent::CastReleased {
+                source,
+                slot,
+                target,
+                energy_spent,
+            })
+        };
+        let mut earlier = [
+            release(1, Some(100.)),
+            pulse(10.8),
+            release(2, Some(50.)),
+            release(1, None),
+        ];
+        room.publish_pre_release_flask_energy(&mut earlier);
+        assert_eq!(earlier[1], pulse(10.8));
+        let mut events = [
+            pulse(10.8),
+            release(1, Some(100.)),
+            Event::Combat(CombatEvent::Cast {
+                source: 1,
+                slot,
+                target,
+                projectiles: Vec::new(),
+            }),
+        ];
+        room.publish_pre_release_flask_energy(&mut events);
+        assert_eq!(events[0], pulse(0.));
+        abilities::publish_before_impacts_for_tick(&mut room, &events);
+        let energy = |client: &mut mpsc::Receiver<transport::Delivery>| {
+            drain(client)
+                .iter()
+                .filter_map(ResourceChange::read)
+                .filter(|c| c.actor == 1500 && c.resource() == ActorResource::Energy)
+                .map(|c| c.value)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(energy(&mut clients[0]), [10.8]);
+        assert_eq!(energy(&mut clients[1]), [10.8, -100.]);
+    }
+
+    #[tokio::test]
+    async fn aral_energy_upgrade_precedes_the_paid_cast_for_owner_and_witness() {
+        use crate::protocol_invariants_tests::drain;
+        use halcyon_protocol::{ActorResource, AttributeChange, ResourceChange};
+        use halcyon_sim::{AbilitySlot, BasicItem, CastTarget, ItemEvent, NativeItemStat};
+
+        // 8033dd36 +829, 379.75 s. Spending before the component swap
+        // scales the debit with the new pool instead of subtracting 125.
+        let shared = aral_energy_room();
+        let mut room = shared.lock().unwrap();
+        room.phase(RoomPhase::Running);
+        room.world
+            .select_hero(0, "Reim", halcyon_data::GameData::builtin())
+            .unwrap();
+        room.world.entities.set_gold(0, 50_000);
+        room.world.purchase(1, BasicItem::EnergyBattery).unwrap();
+        room.world.purchase(1, BasicItem::CrystalBit).unwrap();
+        let clients = aral_energy_clients(&mut room);
         let upgrade = Event::Item(ItemEvent::Purchase(
             room.world.purchase(1, BasicItem::EveOfHarvest).unwrap(),
         ));

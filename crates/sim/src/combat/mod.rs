@@ -580,8 +580,19 @@ struct Rules {
 impl Room<'_> {
     /// Merciless Pursuit's movement window is independent of the armed hit.
     pub fn pursuit_speed(&self, actor: u32) -> Option<f32> {
+        let index = self.index(actor)?;
+        // Blitz runs Catherine's kit. Its A writes an action speed boost
+        // independently of the native Pursuit attack and its stun window.
+        if matches!(self.layout, Layout::Blitz { .. })
+            && self.entities[index].type_id == halcyon_data::EntityTemplate::Catherine.as_raw()
+        {
+            let boost = self.kit_bonus_stats(index).action_speed;
+            if boost > 0. {
+                return Some(boost);
+            }
+        }
         self.entities
-            .status(self.index(actor)?)
+            .status(index)
             .captain_effects
             .read()
             .pursuit
@@ -2805,6 +2816,38 @@ mod tests {
     use crate::BasicItem;
     use crate::World;
     use crate::ecs::world::base;
+
+    #[test]
+    fn blitz_pursuit_reports_only_the_active_kit_speed_window() {
+        let data = GameData::builtin();
+        let mut w = World::from_data(23, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.select_hero(0, "Catherine", data).unwrap();
+        w.use_blitz().unwrap();
+        w.install_map_data(data).unwrap();
+        w.enable_builtin_hero_kits();
+        w.tick = 60 * TICK_HZ;
+        w.entities.set_position(0, Position { x: -40., y: 4.5 });
+        w.entities.set_level(0, 9);
+        w.entities.set_skill_points(0, 3);
+        w.learn(0, AbilitySlot::A).unwrap();
+        assert_eq!(w.pursuit_speed(1), None);
+        w.command(
+            1,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::SelfCast,
+            },
+        )
+        .unwrap();
+        w.step();
+        w.step();
+        assert_eq!(w.pursuit_speed(1), Some(2.75));
+        w.tick += 2 * TICK_HZ;
+        assert_eq!(w.pursuit_speed(1), None);
+    }
+
     fn duel() -> World {
         let mut w = World::new(1, 10);
         w.entities.set_position(0, Position { x: 26., y: 0. });

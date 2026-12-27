@@ -2327,6 +2327,19 @@ impl ClientActorMirror {
                     }
                     // Fresh pulse handles expire locally without an explicit cancel.
                     actor.active_buffs.retain(|_, end| *end > tick);
+                    // Strafe handles are selected before the current tick's
+                    // expirations. At the exact deadline the opening ID still
+                    // belongs to the preceding attack (36d93919 #22186..22406).
+                    let until = if definition == Some(BuffDefinition::SawStrafe)
+                        && buff.prefix.instance
+                            == crate::modes::scene::spawn_stage::periodic_instance(
+                                BuffDefinition::SawStrafe,
+                                id,
+                            ) {
+                        until.saturating_add(1)
+                    } else {
+                        until
+                    };
                     actor.active_buffs.insert(buff.prefix.instance, until);
                     actor.field_and_slow_grants.retain(|&(id, _, _, _)| {
                         id != buff.prefix.instance
@@ -2639,6 +2652,13 @@ impl ClientActorMirror {
                 // then the receiver still walks toward the previous corner.
                 let pos = if goal == waypoint {
                     position
+                } else if world.is_5v5_enabled()
+                    && let Some(path) = sent.active_move
+                {
+                    // Continue from the last published step, not the origin
+                    // of a previous leg. Never reveal the new hidden target.
+                    let [x, _, y] = hero.position;
+                    advance_towards(Position { x, y }, waypoint, path.speed / TICK_HZ as f32)
                 } else {
                     sent.predicted_pos
                 };
@@ -3043,6 +3063,7 @@ impl ClientActorMirror {
         id: u32,
         step: Option<(Position, f32)>,
         tick: u64,
+        blitz: bool,
         movement: &mut Batch,
     ) {
         let Some(actor) = self.get_mut(id) else {
@@ -3061,7 +3082,7 @@ impl ClientActorMirror {
         // A moving target can redirect the next leg from a stale origin.
         // At +2.75 u/s even eight ticks lose 1.1 units without a grant.
         // Fixed destinations retain the single midpoint correction.
-        let anchor_due = if actor.active_move.is_some_and(|path| path.target.is_some()) {
+        let anchor_due = if blitz || actor.active_move.is_some_and(|path| path.target.is_some()) {
             actor.pursuit_walk >= PROTECTIVE_CORRECTION_MIN_DIST
                 && actor.last_corr_tick != Some(tick)
         } else {
@@ -4286,6 +4307,89 @@ mod tests {
     }
 
     #[test]
+    fn strafe_reserves_only_the_opening_handle_through_its_expiration_tick() {
+        use crate::modes::scene::spawn_stage::periodic_instance;
+        let mut mirror = ClientActorMirror::default();
+        let spawn = HeroSpawnBody::new(250, 0, 1500, 1, 16);
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        let def = BuffDefinition::SawStrafe;
+        let first = periodic_instance(def, 1);
+        for id in [first, first + 1] {
+            let grant =
+                crate::abilities::hero_wire::packets::apply_buff(1500, 1500, id, def, 1.5).unwrap();
+            mirror.observe_sent(&grant, 1622);
+        }
+        let buffs = &mirror.get(1).unwrap().active_buffs;
+        assert_eq!(buffs[&first], 1653);
+        assert_eq!(buffs[&(first + 1)], 1652);
+        let cancel = BuffMutation {
+            target: 1500,
+            instance: first,
+            change: BuffChange::Cancel,
+            padding: &[],
+        }
+        .to_message()
+        .unwrap();
+        mirror.observe_sent(&cancel, 1652);
+        assert!(!mirror.get(1).unwrap().active_buffs.contains_key(&first));
+    }
+
+    #[test]
+    fn rise_coalesced_walk_advances_only_along_the_published_leg() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(440, 10, data).unwrap();
+        world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        world.tick = 30 * TICK_HZ;
+        world.entities.set_position(0, Position::default());
+        world
+            .command(1, halcyon_sim::Command::MoveTo(Position { x: 8., y: 0. }))
+            .unwrap();
+        world.step();
+        assert!(world.entities.walked_position(0, world.tick).is_some());
+        let mut mirror = ClientActorMirror::default();
+        let mut spawn = HeroSpawnBody::new(261, 0, 1500, 1, 16);
+        spawn.position = [8., 0., -57.];
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        let old = Position { x: 4., y: -57. };
+        mirror.record_move_issued(1, old, Some(2), 4.4, world.tick - 1);
+        let actor = mirror.get_mut(1).unwrap();
+        actor.visible = false;
+        actor.hero.as_mut().unwrap().waypoint = Some(old);
+        actor.predicted_pos = Position { x: 9., y: -57. };
+        mirror.observe_published_walks(&world);
+        let hero = mirror.get(1).unwrap().hero.as_ref().unwrap();
+        assert!((hero.position[0] - 7.78).abs() < 0.0001);
+        assert_eq!(hero.position[2], -57.);
+        assert_eq!(hero.waypoint, Some(old));
+    }
+
+    #[test]
+    fn blitz_point_walk_corrects_unpublished_speed_before_a_turn() {
+        for speed_delta in [2.75, 1.74] {
+            let mut mirror = ClientActorMirror::default();
+            let mut spawn = HeroSpawnBody::new(242, 0, 1500, 1, 16);
+            spawn.hp = 100.;
+            mirror.observe_declaration(&spawn.encode(), 0, true);
+            mirror.record_move_issued(1, Position { x: 40., y: 0. }, None, 7.35, 0);
+            let mut movement = Vec::new();
+            for tick in 1..=8 {
+                let point = Position {
+                    x: tick as f32 * 0.2,
+                    y: 0.,
+                };
+                mirror.anchor_pursuit_walk(
+                    1,
+                    Some((point, speed_delta)),
+                    tick,
+                    true,
+                    &mut movement,
+                );
+            }
+            assert_eq!(movement.len(), 1);
+        }
+    }
+
+    #[test]
     fn pursuit_walk_only_counts_continuous_visible_steps() {
         let mut mirror = ClientActorMirror::default();
         let mut spawn = HeroSpawnBody::new(242, 0, 1500, 1, 16);
@@ -4300,7 +4404,7 @@ mod tests {
             };
             mirror.get_mut(1).unwrap().visible = tick != 15;
             let step = (tick != 20).then_some((point, 2.75));
-            mirror.anchor_pursuit_walk(1, step, tick, &mut movement);
+            mirror.anchor_pursuit_walk(1, step, tick, false, &mut movement);
             if tick < 41 {
                 assert!(movement.is_empty());
             } else if tick == 41 {
@@ -4326,7 +4430,7 @@ mod tests {
             };
             mirror.get_mut(1).unwrap().visible = tick != 5;
             let step = (tick != 10).then_some((point, 2.75));
-            mirror.anchor_pursuit_walk(1, step, tick, &mut movement);
+            mirror.anchor_pursuit_walk(1, step, tick, false, &mut movement);
             if tick > 10 && tick % 5 == 0 {
                 expected.push(Message::position(1500, point.x, point.y));
             }
