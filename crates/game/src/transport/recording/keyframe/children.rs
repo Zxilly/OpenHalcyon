@@ -478,6 +478,7 @@ mod tests {
     fn snapshot() -> Snapshot {
         Snapshot {
             buff_boundary: 0,
+            skye_owners: Default::default(),
             tick: 10 * TICK_HZ,
             phase: TickPhase::Before,
             solo_rise: true,

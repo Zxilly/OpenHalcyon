@@ -16,6 +16,7 @@ use crate::modes::{
     scene::{self, spawn_common},
 };
 use crate::replication::slots::point_move;
+use crate::replication::wire_buffs::effect_deadline;
 use crate::replication::{self, Batch, compact, messages, slots::actor_slots::ActorSlots};
 use halcyon_protocol::{
     AttributeChange, BuffApplication, BuffChange, BuffDefinition, BuffExtras, BuffPrefix,
@@ -38,9 +39,47 @@ enum TickPhase {
     After,
 }
 
+// A lock or pending launch can end in fog. Folding compact pulses by
+// definition alone would then carry the previous lifetime's first ID
+// into the next one. Only correct a grant this seat already restores.
+#[derive(Default)]
+struct SkyeOwners(BTreeMap<(u32, u16), u32>);
+
+impl SkyeOwners {
+    fn witness(&mut self, prefix: BuffPrefix, seen: impl FnOnce(u32) -> bool) {
+        if prefix.target == prefix.source
+            && matches!(
+                BuffDefinition::from_raw(prefix.definition),
+                Some(BuffDefinition::SkyeLockedOnSkye | BuffDefinition::SkyeJumpJetsPending)
+            )
+            && seen(prefix.instance)
+        {
+            self.0
+                .insert((prefix.target, prefix.definition), prefix.instance);
+        }
+    }
+
+    fn reconcile(&self, rows: &mut [Message]) {
+        if self.0.is_empty() {
+            return;
+        }
+        for row in rows {
+            if let Ok(Fields::BuffApplication(mut app)) = row.fields()
+                && app.prefix.target == app.prefix.source
+                && let Some(&owner) = self.0.get(&(app.prefix.target, app.prefix.definition))
+                && owner != app.prefix.instance
+            {
+                app.prefix.instance = owner;
+                *row = app.to_message().expect("same checkpoint grant");
+            }
+        }
+    }
+}
+
 /// Closed, seat-scoped scene state frozen at capture time.
 pub(crate) struct Snapshot {
     pub(super) buff_boundary: u64,
+    skye_owners: SkyeOwners,
     pub(crate) tick: u64,
     phase: TickPhase,
     solo_rise: bool,
@@ -563,7 +602,27 @@ impl Snapshot {
             |id| visible.contains(&u32::from(messages::wire_id(id))),
             &mut actors,
         );
+        let mut skye_owners = SkyeOwners::default();
+        if solo_rise {
+            let mut resumed = Batch::new();
+            room.ability_wire.resume_skye(
+                tick,
+                &|id| visible.contains(&u32::from(messages::wire_id(id))),
+                &mut resumed,
+            );
+            for row in resumed {
+                if let Ok(Fields::BuffApplication(app)) = row.fields()
+                    && let Some(id) = app.prefix.target.checked_sub(messages::wire_id(0).into())
+                    && let Some(sent) = view.mirror.get(id)
+                {
+                    skye_owners.witness(app.prefix, |instance| {
+                        sent.active_buffs.contains_key(&instance)
+                    });
+                }
+            }
+        }
         Self {
+            skye_owners,
             buff_boundary: room.wire_buff_instances.boundary(),
             tick,
             phase: if room.world.tick < tick {
@@ -754,7 +813,6 @@ impl Snapshot {
                 last.aral_lane && spawn.stat_mask() == halcyon_protocol::EntityStatMask::Pristine;
             (spawn.slot == last.slot && (last.hp > 0. || pristine_lane)).then_some((last, spawn))
         };
-        let declared = |id| visible.contains(&id) || masked.contains(&id);
         // ARAL also delivers a first Ace grant in fog, without a new
         // spawn (1106a106 +1093, 3040 at 372.15). Preserve witnessed
         // lane slots before either an application or a refresh.
@@ -774,6 +832,25 @@ impl Snapshot {
                 definition,
                 ..
             } = b.prefix;
+            // Base stores in Fold and Blitz are public, fixed scenery.
+            // Use only this seat's declaration, never a sight query for
+            // a missing source. Rise and ARAL already own their keepers.
+            if definition == BuffDefinition::ShopAllowStorePurchase.as_raw()
+                && visible.contains(&target)
+                && !visible.contains(&source)
+                && let Some(store) = effects.unit_spawns.get(&source)
+                && store.template
+                    == u32::from(halcyon_data::EntityTemplate::NeutralJungleMinionStore.as_raw())
+                && !out.iter().any(|m| {
+                    m.is(Opcode::EntitySpawn)
+                        && EntitySpawnBody::read_body(&m.body)
+                            .is_ok_and(|other| other.slot == store.slot)
+                })
+            {
+                out.push(store.encode());
+                visible.insert(source);
+            }
+            let declared = |id| visible.contains(&id) || masked.contains(&id);
             // Fold unlocks protected towers in fog. Only their witnessed
             // declaration can supply a slot for the world-sourced 205.
             if definition == BuffDefinition::MinionAce.as_raw()
@@ -811,6 +888,7 @@ impl Snapshot {
             reboot.append(&mut out);
         }
         if self.solo_rise {
+            self.skye_owners.reconcile(&mut out);
             promote_rise_grants(&mut out);
             scene::rise_snapshot::order(&mut out);
         }
@@ -1086,6 +1164,36 @@ impl ActiveBuff {
             && self.masked_counter()
     }
 
+    // A roster declaration is sufficient for a self grant witnessed
+    // before sight was lost. These slots can be spent without a reveal.
+    fn roster_self_grant(&self) -> bool {
+        if self.prefix.target != self.prefix.source {
+            return false;
+        }
+        use BuffDefinition::*;
+        match BuffDefinition::from_raw(self.prefix.definition) {
+            Some(
+                SpawnStageMatchStartShoppingDelay
+                | SpawnStageMidMatchSpeedBoost
+                | TalentBonusDefense
+                | TalentBonusAttackSpeed
+                | SkyeJumpJetsPending
+                | IshtarPassiveBAttackSpeed
+                | TakaSmokeBombInvisibility,
+            ) => self.end.is_some(),
+            Some(
+                SkyeLockedOnSkye
+                | GwenPerkReady
+                | RingoDoubleDownCritNext
+                | MaleneDarkForm
+                | AmaelPowerReady
+                | ViolaGrantBallata
+                | YlvaACharged,
+            ) => self.end.is_none(),
+            _ => false,
+        }
+    }
+
     fn infusion(&self) -> bool {
         self.prefix.target == self.prefix.source
             && matches!(
@@ -1122,44 +1230,6 @@ fn seconds(tick: u64) -> f64 {
 pub(super) fn fresh_scene(batch: &[Message]) -> bool {
     batch.iter().any(|m| m.is(Opcode::SceneSettings))
         && batch.iter().any(|m| m.is(Opcode::HeroSpawn))
-}
-
-fn control_grant(prefix: BuffPrefix) -> bool {
-    matches!(
-        BuffDefinition::from_raw(prefix.definition),
-        Some(BuffDefinition::Stunned | BuffDefinition::Slow | BuffDefinition::Taunt)
-    )
-}
-
-/// The generic stun, slow and taunt timers can be restored from the
-/// simulation clock. Subtracting elapsed time from their rounded binary16
-/// grant can leave a positive duration at expiry (0.3 s is 0x34cd).
-/// Retain the original clock for non-tick grants and ambiguous encodings.
-fn effect_deadline(tick: u64, prefix: BuffPrefix, update: Option<f32>) -> f64 {
-    let duration = update.unwrap_or_else(|| prefix.duration());
-    let observed = seconds(tick) + f64::from(duration);
-    if !control_grant(prefix) {
-        return observed;
-    }
-    let steps = (duration * TICK_HZ as f32).round() as u64;
-    let matches = |candidate| {
-        let value = seconds(candidate) as f32;
-        if update.is_some() {
-            // 0441 carries an uncompressed float.
-            return duration == value;
-        }
-        let mut grant = prefix;
-        grant.set_duration(value);
-        // ARAL's live 22 truncates. Reconnect and Solo grants round.
-        grant.duration_bits == prefix.duration_bits
-            || (prefix.definition == BuffDefinition::Stunned.as_raw()
-                && BuffPrefix::truncated_duration_bits(value) == prefix.duration_bits)
-    };
-    if steps > 0 && matches(steps) && !matches(steps - 1) && !matches(steps.saturating_add(1)) {
-        seconds(tick.saturating_add(steps))
-    } else {
-        observed
-    }
 }
 
 impl Effects {
@@ -1776,16 +1846,10 @@ impl Effects {
             let masked = roster_rule
                 || roster_timer
                 || dead_path
-                || (masked_blitz.contains(&buff.prefix.target)
-                    && buff.prefix.target == buff.prefix.source
-                    && buff.end.is_some()
-                    && matches!(
-                        BuffDefinition::from_raw(buff.prefix.definition),
-                        Some(
-                            BuffDefinition::SpawnStageMatchStartShoppingDelay
-                                | BuffDefinition::TalentBonusDefense
-                        )
-                    ))
+                || (buff.roster_self_grant()
+                    && roster_hp
+                        .get(&buff.prefix.target)
+                        .map_or_else(|| masked_blitz.contains(&buff.prefix.target), |&hp| hp > 0.))
                 || (buff.roster_counter()
                     && roster_hp
                         .get(&buff.prefix.target)
@@ -3045,6 +3109,87 @@ mod tests {
         spawn.actor += 1;
         effects.observe(TICK_HZ, &[spawn.encode()]);
         assert!(declared(&snap.render(&effects)).is_none());
+    }
+
+    #[test]
+    fn masked_self_grants_require_a_living_declared_owner_and_the_original_handle() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use BuffDefinition::*;
+        for (definition, duration) in [
+            (GwenPerkReady, -1.),
+            (RingoDoubleDownCritNext, -1.),
+            (SkyeLockedOnSkye, -1.),
+            (SkyeJumpJetsPending, 0.5),
+            (SpawnStageMidMatchSpeedBoost, 5.),
+            (TalentBonusAttackSpeed, 3.),
+            (MaleneDarkForm, -1.),
+            (AmaelPowerReady, -1.),
+            (ViolaGrantBallata, -1.),
+            (YlvaACharged, -1.),
+            (IshtarPassiveBAttackSpeed, 8.),
+            (TakaSmokeBombInvisibility, 3.5),
+        ] {
+            let mut hero = HeroSpawnBody::new(243, 0, 1503, 2, 17);
+            hero.hp = 400.;
+            let grant = |source, time| apply_buff(1503, source, 7903, definition, time).unwrap();
+            let mut effects = Effects::default();
+            let seek = |effects: &Effects, tick, mut out: Batch| {
+                let n = out.len();
+                effects.append(tick, &BTreeSet::new(), &mut out);
+                out.split_off(n)
+            };
+            effects.observe(195, &[grant(1500, duration)]);
+            assert!(seek(&effects, 200, vec![hero.encode()]).is_empty());
+            effects.observe(195, &[grant(1503, duration)]);
+            assert!(seek(&effects, 200, vec![]).is_empty());
+            let remaining = if duration > 0. {
+                duration - 0.25
+            } else {
+                duration
+            };
+            assert_eq!(
+                seek(&effects, 200, vec![hero.encode()]),
+                [grant(1503, remaining)],
+                "{definition:?}"
+            );
+            if duration > 0. {
+                assert!(
+                    seek(
+                        &effects,
+                        195 + (duration * TICK_HZ as f32) as u64,
+                        vec![hero.encode()]
+                    )
+                    .is_empty()
+                );
+            }
+            hero.hp = 0.;
+            assert!(seek(&effects, 200, vec![hero.encode()]).is_empty());
+            effects.observe(201, &[Message::actor_death(1503, 1500)]);
+            hero.hp = 400.;
+            assert!(
+                seek(&effects, 202, vec![hero.encode()]).is_empty(),
+                "{definition:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn masked_shopping_delay_preserves_the_countdown_until_unlock() {
+        let mut hero = HeroSpawnBody::new(243, 0, 1503, 2, 17);
+        hero.hp = 400.;
+        let grant = |t| {
+            BuffApplication::shopping_delay(1503, 7033, t)
+                .to_message()
+                .unwrap()
+        };
+        let mut effects = Effects::default();
+        effects.observe(0, &[grant(15.)]);
+        let mut out = vec![hero.encode()];
+        effects.append(200, &BTreeSet::new(), &mut out);
+        assert_eq!(out[1..], [grant(5.)]);
+        out.truncate(1);
+        effects.append(301, &BTreeSet::new(), &mut out);
+        assert_eq!(out.len(), 1);
     }
 
     #[test]
@@ -4949,6 +5094,7 @@ mod tests {
         let teammate = HeroSpawnBody::new(0, 0, other.owner, 1, 2).encode();
         let snapshot = Snapshot {
             buff_boundary: 0,
+            skye_owners: Default::default(),
             tick: TICK_HZ,
             phase: TickPhase::Before,
             solo_rise: false,
@@ -6022,6 +6168,29 @@ mod tests {
         assert!(
             matches!(out[0].fields(), Ok(Fields::BuffApplication(app)) if app.prefix.instance == 1)
         );
+    }
+
+    #[test]
+    fn rise_skye_seek_only_rebinds_witnessed_self_refreshes() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        for (definition, duration) in [
+            (BuffDefinition::SkyeLockedOnSkye, -1.),
+            (BuffDefinition::SkyeJumpJetsPending, 0.3),
+        ] {
+            let grant = |source, id, d| apply_buff(1519, source, id, definition, d).unwrap();
+            let mut owners = SkyeOwners::default();
+            let active = grant(1519, 9269, duration);
+            let Ok(Fields::BuffApplication(app)) = active.fields() else {
+                panic!()
+            };
+            let mut rows = [grant(1519, 9149, duration), grant(1515, 9148, duration)];
+            owners.witness(app.prefix, |_| false);
+            owners.reconcile(&mut rows);
+            assert_eq!(rows[0], grant(1519, 9149, duration));
+            owners.witness(app.prefix, |id| id == 9269);
+            owners.reconcile(&mut rows);
+            assert_eq!(rows, [active, grant(1515, 9148, duration)]);
+        }
     }
 
     #[test]

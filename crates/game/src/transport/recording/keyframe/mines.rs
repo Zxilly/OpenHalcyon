@@ -40,6 +40,7 @@ fn scene() -> Snapshot {
     hero.hp = 0.;
     Snapshot {
         buff_boundary: 0,
+        skye_owners: Default::default(),
         tick,
         phase: TickPhase::Before,
         solo_rise: false,

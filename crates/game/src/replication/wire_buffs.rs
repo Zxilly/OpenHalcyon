@@ -33,6 +33,48 @@ const APPLIED_DEFINITION: Range<usize> = 14..16;
 /// Mutations and 041C name the instance immediately after the actor.
 const REFERENCED_INSTANCE_OFFSET: usize = 4;
 
+fn seconds(tick: u64) -> f64 {
+    tick as f64 / TICK_HZ as f64
+}
+
+fn control_grant(prefix: BuffPrefix) -> bool {
+    matches!(
+        BuffDefinition::from_raw(prefix.definition),
+        Some(BuffDefinition::Stunned | BuffDefinition::Slow | BuffDefinition::Taunt)
+    )
+}
+
+/// The generic stun, slow and taunt timers can be restored from the
+/// simulation clock. Subtracting elapsed time from their rounded binary16
+/// grant can leave a positive duration at expiry (0.3 s is 0x34cd).
+/// Retain the original clock for non-tick grants and ambiguous encodings.
+pub(crate) fn effect_deadline(tick: u64, prefix: BuffPrefix, update: Option<f32>) -> f64 {
+    let duration = update.unwrap_or_else(|| prefix.duration());
+    let observed = seconds(tick) + f64::from(duration);
+    if !control_grant(prefix) {
+        return observed;
+    }
+    let steps = (duration * TICK_HZ as f32).round() as u64;
+    let matches = |candidate| {
+        let value = seconds(candidate) as f32;
+        if update.is_some() {
+            // 0441 carries an uncompressed float.
+            return duration == value;
+        }
+        let mut grant = prefix;
+        grant.set_duration(value);
+        // ARAL's live 22 truncates. Reconnect and Solo grants round.
+        grant.duration_bits == prefix.duration_bits
+            || (prefix.definition == BuffDefinition::Stunned.as_raw()
+                && BuffPrefix::truncated_duration_bits(value) == prefix.duration_bits)
+    };
+    if steps > 0 && matches(steps) && !matches(steps - 1) && !matches(steps.saturating_add(1)) {
+        seconds(tick.saturating_add(steps))
+    } else {
+        observed
+    }
+}
+
 /// Independent producers can pick the same low number for different actors.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
@@ -98,10 +140,26 @@ struct Grant {
     sequence: u64,
     /// Local expiry on the client. None is an indefinite effect.
     expires: Option<u64>,
+    // Unlike slot expiry this is never shortened by another generation.
+    checkpoint_end: Option<f64>,
     released: Option<u64>,
 }
 
 impl Grant {
+    fn expired_at_seek(&self, tick: u64) -> bool {
+        use crate::transport::recording::CHUNK_TICKS;
+        let start = tick - tick % CHUNK_TICKS;
+        self.created < start
+            && self.checkpoint_end.is_some_and(|end| end <= seconds(start))
+            && !self
+                .definition
+                .and_then(BuffDefinition::from_raw)
+                .is_some_and(|def| {
+                    def == BuffDefinition::SpawnStageMatchStartShoppingDelay
+                        || crate::abilities::hero_wire::alpha::is_overload(def)
+                })
+    }
+
     fn controller_slot(message: &Message) -> bool {
         let Ok(Fields::BuffApplication(buff)) = message.fields() else {
             return false;
@@ -150,6 +208,9 @@ struct Binding {
 #[derive(Clone, Copy)]
 enum BoundInstance {
     Known(u32),
+    /// A continuous stream closes an expired field pulse before replacing
+    /// it. A standalone scene cannot name a pulse that ended before seek.
+    ContinuousEnd(u32),
     /// Consume the reservation position without mutating an unseen grant.
     Unseen,
     /// The debit in this receipt needs the corresponding path and range.
@@ -228,6 +289,12 @@ impl RoseContact {
 #[derive(Clone, Default)]
 pub(crate) struct BuffReservation(Option<Arc<[Binding]>>);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stream {
+    Continuous,
+    Standalone,
+}
+
 impl BuffReservation {
     /// The offline recorder groups all deliveries for a seat into one tick.
     #[cfg(test)]
@@ -251,6 +318,10 @@ impl BuffReservation {
     }
 
     pub(crate) fn rewrite(&self, messages: &mut Vec<Message>) -> Result<(), ErrorKind> {
+        self.project(messages, Stream::Standalone)
+    }
+
+    fn project(&self, messages: &mut Vec<Message>, stream: Stream) -> Result<(), ErrorKind> {
         let mut bindings = self.0.as_deref().unwrap_or_default().iter();
         let mut restores = Vec::new();
         let mut roses = Vec::new();
@@ -264,6 +335,9 @@ impl BuffReservation {
                 .ok_or(ErrorKind::InvalidData)?;
             match binding.instance {
                 BoundInstance::Known(wire) => Ok(Some(wire)),
+                BoundInstance::ContinuousEnd(wire) => {
+                    Ok((stream == Stream::Continuous).then_some(wire))
+                }
                 BoundInstance::Unseen => Ok(None),
                 BoundInstance::Rose(contact) => {
                     roses.push(contact);
@@ -308,7 +382,7 @@ impl BuffReservation {
             return Ok(Cow::Borrowed(messages));
         }
         let mut copy = messages.to_vec();
-        self.rewrite(&mut copy)?;
+        self.project(&mut copy, Stream::Continuous)?;
         Ok(Cow::Owned(copy))
     }
 }
@@ -346,6 +420,13 @@ fn write_instance(message: &mut Message, subject: Subject, wire: u32) -> Result<
 
 type Slot = (Key, usize);
 
+/// The last delivery belongs to one connection. A different seat can
+/// replace the same internal slot while this viewer still holds it.
+struct Delivery {
+    sequence: u64,
+    ended: Option<u64>,
+}
+
 struct WireBuffInstances {
     current_tick: u64,
     sequence: u64,
@@ -358,7 +439,7 @@ struct WireBuffInstances {
     cursor: HashMap<(Viewer, Key), usize>,
     /// Unlike a history index, the sequence survives retention compaction.
     /// A different viewer can release this grant while we still display it.
-    delivered: HashMap<(Viewer, Key), u64>,
+    delivered: HashMap<(Viewer, Key), Delivery>,
     fallen_heroes: HashSet<u32>,
     next_sweep: u64,
     next_wire_buff_instance: u32,
@@ -435,10 +516,10 @@ impl WireBuffInstances {
             !grants.is_empty()
         });
         let grants = &self.grants;
-        self.delivered.retain(|(_, key), sequence| {
+        self.delivered.retain(|(_, key), delivery| {
             grants.get(key).is_some_and(|history| {
                 history
-                    .binary_search_by_key(sequence, |g| g.sequence)
+                    .binary_search_by_key(&delivery.sequence, |g| g.sequence)
                     .is_ok()
             })
         });
@@ -471,8 +552,15 @@ impl WireBuffInstances {
         let latest = grants.len() - 1;
         let seen = self.cursor.get(&(viewer, key)).copied();
         let held = || {
-            let sequence = self.delivered.get(&(viewer, key))?;
-            grants.binary_search_by_key(sequence, |g| g.sequence).ok()
+            let delivery = self.delivered.get(&(viewer, key))?;
+            if subject.role == Role::End
+                && delivery.ended.is_some_and(|end| end < self.current_tick)
+            {
+                return None;
+            }
+            grants
+                .binary_search_by_key(&delivery.sequence, |g| g.sequence)
+                .ok()
         };
         let tick = self.current_tick;
         let index = match subject.role {
@@ -617,6 +705,7 @@ impl WireBuffInstances {
             cleared_by_death: false,
             created: self.current_tick,
             expires: None,
+            checkpoint_end: None,
             released: None,
         });
         let slot = (subject.key, grants.len() - 1);
@@ -714,6 +803,21 @@ impl WireBuffInstances {
     ) -> BuffReservation {
         let mut bindings = Vec::new();
         for (position, message) in messages.iter().enumerate() {
+            // Travel's controller number is permanent, but the seat loses
+            // its movement effect on death. A later boots replacement must
+            // not debit the corpse's old grant before the fresh application.
+            if let Some(viewer) = viewer
+                && message.is(Opcode::ActorDeath)
+                && let Ok(Fields::ActorDeath { victim, .. }) = message.fields()
+                && let Some(hero) = victim.checked_sub(u32::from(super::messages::wire_id(0)))
+                && super::slots::tower_aggro::hero_index(hero).is_some()
+            {
+                let key = Key {
+                    target: victim,
+                    internal: periodic_instance(BuffDefinition::ItemTravel, hero),
+                };
+                self.delivered.remove(&(viewer, key));
+            }
             let Some(subject) = Subject::read(message) else {
                 continue;
             };
@@ -751,13 +855,17 @@ impl WireBuffInstances {
             // sight handle to cancel. Neither c65272bb nor the three ARAL
             // references cancel 61. Keep early cleanses and same-tick ends,
             // and use the advertised deadline including any 0441 renewal.
-            let expired_sight = opcode == Opcode::CancelBuff
+            let expired = opcode == Opcode::CancelBuff
                 && known.is_some_and(|(key, index)| {
                     let grant = &self.grants[&key][index];
-                    grant.definition == Some(BuffDefinition::Revealed.as_raw())
+                    grant
+                        .definition
+                        .and_then(halcyon_protocol::NativeBuffFlags::from_raw)
+                        .is_some_and(halcyon_protocol::NativeBuffFlags::client_expires_on_timeout)
                         && grant.expires.is_some_and(|end| end < self.current_tick)
+                        && index + 1 == self.grants[&key].len()
                 });
-            if viewer.is_some() && subject.role == Role::End && (known.is_none() || expired_sight) {
+            if viewer.is_some() && subject.role == Role::End && (known.is_none() || expired) {
                 bindings.push(Binding {
                     subject,
                     opcode,
@@ -780,6 +888,11 @@ impl WireBuffInstances {
                 opcode,
                 instance: if restore_crystal_path {
                     BoundInstance::RestoreCrystalPath(wire)
+                } else if opcode == Opcode::CancelBuff
+                    && let Some((key, index)) = slot
+                    && self.grants[&key][index].expired_at_seek(self.current_tick)
+                {
+                    BoundInstance::ContinuousEnd(wire)
                 } else if let Some(rose) = viewer
                     .and(slot)
                     .and_then(|slot| self.rose(slot, message, &messages[..position]))
@@ -796,8 +909,15 @@ impl WireBuffInstances {
                     // Lance's loss of stance sends the same end twice
                     // (ff8a37e1 #6865..66). Both refer to the same grant.
                     if matches!(subject.role, Role::Application { .. }) {
-                        self.delivered
-                            .insert((viewer, key), self.grants[&key][index].sequence);
+                        self.delivered.insert(
+                            (viewer, key),
+                            Delivery {
+                                sequence: self.grants[&key][index].sequence,
+                                ended: None,
+                            },
+                        );
+                    } else if let Some(delivery) = self.delivered.get_mut(&(viewer, key)) {
+                        delivery.ended = Some(self.current_tick);
                     }
                 }
             } else if known.is_some() {
@@ -818,6 +938,12 @@ impl WireBuffInstances {
                         grant.heartthrob_source = Some(b.prefix.source);
                     }
                     grant.expires = expires;
+                    grant.checkpoint_end = match message.fields() {
+                        Ok(Fields::BuffApplication(app)) if app.prefix.duration() > 0. => {
+                            Some(effect_deadline(tick, app.prefix, None))
+                        }
+                        _ => None,
+                    };
                     grant.cleared_by_death = cleared;
                 }
                 Role::Duration => {
@@ -825,6 +951,7 @@ impl WireBuffInstances {
                         message.buff_mutation().map(|m| m.change)
                     {
                         grant.expires = Self::deadline(tick, seconds);
+                        grant.checkpoint_end = grant.expires.map(|t| t as f64 / TICK_HZ as f64);
                     }
                 }
                 Role::End => {
@@ -868,6 +995,9 @@ impl SharedWireBuffInstances {
             && let Some(expires) = &mut grant.expires
         {
             *expires = (*expires).max(end);
+            if let Some(deadline) = &mut grant.checkpoint_end {
+                *deadline = deadline.max(seconds(end));
+            }
         }
     }
 
@@ -1171,6 +1301,27 @@ mod tests {
     }
 
     #[test]
+    fn seek_omits_only_cancels_of_pulses_already_expired_at_the_boundary() {
+        use crate::transport::recording::CHUNK_TICKS;
+        for (before, restored) in [(2, true), (3, false), (4, false)] {
+            let table = SharedWireBuffInstances::default();
+            let key = periodic_instance(BuffDefinition::Slow, 5);
+            let slow = application(1504, key, BuffDefinition::Slow.as_raw(), 0x30cd);
+            table.set_tick(CHUNK_TICKS - before);
+            let original = send(&table, std::slice::from_ref(&slow));
+            table.set_tick(CHUNK_TICKS - before + 4);
+            let mut pulse = vec![reference(Opcode::CancelBuff, 1504, key), slow];
+            let reservation = table.reserve(&pulse);
+            let live = wire(&reservation.rewritten(&pulse).unwrap());
+            assert_eq!(live.len(), 2);
+            assert_eq!(live[..1], original);
+            assert_ne!(live[0], live[1]);
+            reservation.rewrite(&mut pulse).unwrap();
+            assert_eq!(wire(&pulse), live[usize::from(!restored)..]);
+        }
+    }
+
+    #[test]
     fn warhawk_slow_on_leo_shares_one_generation_when_three_seats_regain_sight() {
         // 1106a106 +0, 568.35..568.95. The wire duration 0x30cd is
         // slightly longer than three ticks. Every replacement is at expiry.
@@ -1341,6 +1492,54 @@ mod tests {
         }
         .to_message()
         .unwrap()
+    }
+
+    #[test]
+    fn travel_replacement_after_public_death_reuses_the_number_without_a_stale_cancel() {
+        let table = SharedWireBuffInstances::default();
+        let grant = controller(BuffDefinition::ItemTravel);
+        let end = reference(
+            Opcode::CancelBuff,
+            1500,
+            periodic_instance(BuffDefinition::ItemTravel, 1),
+        );
+        let send_to = |seat, rows: &[Message]| {
+            wire(
+                &table
+                    .reserve_for(Viewer::Peer(seat), rows)
+                    .rewritten(rows)
+                    .unwrap(),
+            )
+        };
+        let initial = send_to(1, std::slice::from_ref(&grant));
+        assert_eq!(send_to(2, std::slice::from_ref(&grant)), initial);
+        table.set_tick(200);
+        table.reserve_for(Viewer::Peer(1), &[Message::actor_death(1500, 1501)]);
+        table.set_tick(400);
+        assert_eq!(send_to(1, &[end.clone(), grant]), initial);
+        assert_eq!(send_to(2, std::slice::from_ref(&end)), initial);
+        assert_eq!(send_to(1, std::slice::from_ref(&end)), initial);
+        table.set_tick(401);
+        assert!(send_to(1, &[end]).is_empty());
+    }
+
+    #[test]
+    fn locally_expired_cancels_do_not_retire_later_grants() {
+        for def in [
+            BuffDefinition::Slow,
+            BuffDefinition::SkyeJumpJetsPending,
+            BuffDefinition::SpawnStageMidMatchSpeedBoost,
+        ] {
+            let table = SharedWireBuffInstances::default();
+            let app = application(1500, 7913, def.as_raw(), THREE_SECONDS);
+            let cancel = reference(Opcode::CancelBuff, 1500, 7913);
+            let original = send(&table, std::slice::from_ref(&app));
+            table.set_tick(3 * TICK_HZ + 1);
+            let fresh = send(&table, &[cancel.clone(), app]);
+            assert_eq!(fresh.len(), 1);
+            assert_ne!(fresh, original);
+            assert_eq!(send(&table, &[cancel]), fresh);
+        }
     }
 
     #[test]
