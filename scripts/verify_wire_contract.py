@@ -114,7 +114,7 @@ from wire_landings import (
     LandingEvidence, first_gust_contact, ground_gust, moving_tendril, paired_bolts,
     samuel_rays, second_wand_contact, twin_bolt_contacts,
 )
-from wire_piercing import PiercingEvidence, TENDRILS
+from wire_piercing import PiercingEvidence, TENDRILS, TENDRIL_REACH
 
 
 OP_MATCH_SETTINGS = 0x03E9
@@ -3880,6 +3880,7 @@ SIGIL_FORMATTER = struct.Struct(">HIIII")
 SIGIL_PROJECTILE, SIGIL_PROFILE = 67, 0x3E3270A0
 SIGIL_SAMPLES = SIGIL_DURATION * SIGIL_HZ
 SIGIL_ACTIVE_DECAY = 4
+RISE_GHOSTWING, RISE_CAPTURED_BLACKCLAW = 331, 333
 MAX_TIMER_ROUNDING = 2**-9  # Half a binary16 ULP for timers below eight seconds.
 ARAL_DISPLACEMENT_INTERRUPTION = 19
 ARAL_MALENE, RIBBON_ROOT = 281, 36
@@ -5037,6 +5038,93 @@ def fold_split_wands(rows, i, actor, target, damage, followup):
             and second_wand_contact(bolts[0][1], bolts[1][1], terminals,
                                     struct.unpack_from(">f4xf", casts[0][1], 4),
                                     struct.unpack_from(">f4xf", stops[0][1], 4), slot, REPLAY_TICK_HZ))
+
+
+def rise_tendril_crossing(rows, i, actor, target, damage, followup, fan):
+    """A Rona leap crosses one tendril as Malene launches a separate basic."""
+    ci, at, _, basic = rows[i]
+    tick = simulation_tick(at)
+    if (tick is None or fan.profiles.get(actor) != TENDRILS or not zero_padded(basic, 17)
+            or not aral_actor(basic) or struct.unpack_from(">H", basic, 12)[0] != MALENE_LIGHT_BASIC):
+        return False
+    caster, victim = (recent_declaration(rows, i, a) for a in (actor, target))
+    if (not caster or not victim or aral_actor(caster) != ARAL_MALENE or aral_actor(victim) != ARAL_RONA
+            or basic[14:17] != bytes([caster[HERO_SLOT_OFFSET]]*2 + [victim[HERO_SLOT_OFFSET]])
+            or aral_actor(caster[12:]) == aral_actor(victim[12:])):
+        return False
+    # Ability__Malene__A2 +2928, rank four. Broken Myth pierces 45%.
+    count, *items = HERO_ITEM_TABLE.unpack_from(caster, HERO_ITEM_COUNT_OFFSET)
+    power, flat, pct = struct.unpack_from(">3f", caster, HERO_CRYSTAL_OFFSET)
+    base, bonus, scale = struct.unpack_from(">3f", victim, HERO_SHIELD_OFFSET)
+    shield = (base + bonus) * (1 + scale)
+    if (count > len(items) or BROKEN_MYTH not in items[:count] or not 0 < power < math.inf
+            or flat or pct or not 0 <= shield < math.inf or aral_actor(caster[HERO_RANKS_OFFSET:]) != 4):
+        return False
+    raw = binary32(120 + binary32(binary32(.65) * power))
+    pierced = binary32(binary32(.45) * shield)
+    if -damage != binary32(binary32(raw * binary32(100 + pierced)) / binary32(100 + shield)):
+        return False
+    # The full fan ends one tick later. The independent shots and their
+    # per-ray contacts are decoded by wire_piercing (ARM64 0xCD6D28).
+    step = TENDRILS.speed / REPLAY_TICK_HZ
+    start = tick + 1 - math.ceil(TENDRILS.distance / step)
+    rays = fan.flights.get((actor, start))
+    if (not rays or not fan.complete(TENDRILS, rays, tick+1)
+            or [(s, v) for s, v, _ in fan.hits[actor, target] if start <= s <= tick+1] != [(tick, damage)]
+            or any(start <= t*REPLAY_TICK_HZ <= tick+1 for t in fan.off_tick_hits[actor, target])):
+        return False
+    left = i
+    while left and rows[left-1][0] == ci and at-rows[left-1][1] < 1.:
+        left -= 1
+    path, hits = [], []
+    for j in range(left, len(rows)):
+        chunk, t, op, b = rows[j]
+        if chunk != ci or t > at + 1.:
+            break
+        if op in (OP_MOVE_TO, OP_SRV_MOVE) and b[:1] == basic[16:17] and path:
+            return False
+        if aral_actor(b) == target and op in (OP_STOP_ACTOR, OP_PLAY_PT_ABILITY, OP_AUTO_MOVE,
+                                             OP_MOVE_CORR, OP_TELEPORT_TO, OP_ACTOR_DEATH):
+            path.append((simulation_tick(t), op, b))
+            if op == OP_MOVE_CORR and t > at:
+                break
+        if op == OP_HEALTH_IMPACT and b[:8] == struct.pack(">II", target, actor):
+            if not zero_padded(b, ARAL_IMPACT.size):
+                return False
+            hits.append((j, t, *ARAL_IMPACT.unpack_from(b)[2:]))
+    if (len(hits) != 2 or hits[0][0] <= i or hits[0][1:] != (at, damage, CRYSTAL_IMPACT_WORD, 1, 0)
+            or hits[1][1] != followup or not -math.inf < hits[1][2] < 0
+            or hits[1][3:] != (BASIC_ATTACK_IMPACT_WORD, 1, 0)
+            or [op for _, op, _ in path] != [OP_STOP_ACTOR, OP_PLAY_PT_ABILITY, OP_AUTO_MOVE, OP_MOVE_CORR]):
+        return False
+    (stop, _, anchor), (cast, _, play), (launch, _, slide), (end, _, fix) = path
+    # Ability__Rona__A: 8 u, 0.5 s. Bind the landing to the cast,
+    # 0403 destination and final correction before interpolating.
+    if (None in (stop, cast, launch, end) or not stop < start < cast < launch < tick < end
+            or end-launch != REPLAY_TICK_HZ//2 or not zero_padded(anchor, 17) or anchor[16]
+            or not zero_padded(play, 17) or play[16] or not zero_padded(slide, 21) or slide[20]
+            or not zero_padded(fix, 12) or play[4:8]+play[12:16] != fix[4:12]
+            or slide[8:12]+slide[16:20] != fix[4:12]):
+        return False
+    origin = struct.unpack(">ff", anchor[4:8]+anchor[12:16])
+    goal = struct.unpack_from(">ff", fix, 4)
+    distance = math.dist(origin, goal)
+    speed = struct.unpack_from(">f", slide, 4)[0]
+    if not (0 < distance <= 8 and 0 < speed < math.inf and math.ceil(distance*REPLAY_TICK_HZ/speed) == end-launch):
+        return False
+    # Test each swept segment against the pre-step dash position.
+    contacts = []
+    for s in range(start+1, tick+1):
+        fraction = max(0, s-1-launch)/(end-launch)
+        point = tuple(x + (y-x)*fraction for x, y in zip(origin, goal))
+        for ray in rays:
+            delta = tuple(x-y for x, y in zip(point, ray.origin))
+            along = sum(d*v for d, v in zip(delta, ray.direction))
+            front = (s-start)*step
+            nearest = min(front, max(front-step, along))
+            if math.dist(delta, [nearest*d for d in ray.direction]) <= TENDRIL_REACH:
+                contacts.append(s)
+    return contacts == [tick]
 
 
 def kraken_tendril(rows, i, actor, target, damage, followup, fan):
@@ -6427,6 +6515,7 @@ class SigilEvidence:
         self.residue = None
         self.closed = None
         self.overdrive_granted = False
+        self.detached_pulses = []
 
     @classmethod
     def placed(cls, rows, i, owner, rank, slot, cast_ticks):
@@ -6492,7 +6581,7 @@ class SigilEvidence:
                 break
         return False
 
-    def debit(self, rows, i, death, shields, minion, prior_heal=None):
+    def debit(self, rows, i, death, shields, minion, prior_heal=None, *, rise_templates=None):
         ci, t, _, b = rows[i]
         if (not zero_padded(b, 12) or b[8:12] != bytes((0, 0, 1, 0))
                 or simulation_tick(t) != self.next_tick):
@@ -6545,6 +6634,16 @@ class SigilEvidence:
                     self.hits.add(j)
                 elif self.cost >= SIGIL_SAMPLES and self.terminal(rows, i, payments, shields, minion):
                     self.hits.update(p[0] for p in payments)
+            elif (rise_templates and self.rank == 5 and not self.pulses
+                  and (self.cost >= SIGIL_SAMPLES or (len(payments) == 1 and j == i-1))):
+                # A stationary field can acquire its first enemy after
+                # death. Hold these rows until the terminal charge proves
+                # the entire sequence, including the damage multiplier.
+                self.detached_pulses.append((self.cost, j, target, value))
+                if (self.cost >= SIGIL_SAMPLES and self.closed == (ci, t)
+                        and self.ghostwing_burst(rows, i, payments, shields, minion, rise_templates)):
+                    self.hits.update(p[1] for p in self.detached_pulses)
+                    self.hits.update(p[0] for p in payments)
         # ff8a37e1 #56388..89: the final charge can be an idle debit.
         # DetonateDamageHeroes includes +50 overdrive at rank five.
         # Only certify the half-strength minion burst, never a hero hit.
@@ -6578,6 +6677,84 @@ class SigilEvidence:
             return False
         self.units = binary32(self.units - amount)
         return True
+
+    def ghostwing_burst(self, rows, i, payments, shields, minion, templates):
+        # Ability__Lyra__A rank 5: 290/s, 330 detonation, half against
+        # minions. Require the same gain on all three, and the additional
+        # half on captured Blackclaw. No inference from elapsed time alone.
+        if (len(self.detached_pulses) < 2 or len(payments) < 4
+                or not self.closed_at_debit(rows, i)):
+            return False
+        _, victim, pulse = payments[0]
+        shield = shields.get(victim)
+        if shield is None or not 0 <= shield < math.inf or victim == self.owner:
+            return False
+        # Every prior debit must have been idle. The last active sample
+        # straddles zero, with no room for a further payment.
+        samples = (simulation_tick(rows[i][1]) - self.born) // SIGIL_INTERVAL
+        if samples + (SIGIL_ACTIVE_DECAY-1)*len(self.detached_pulses) != self.cost:
+            return False
+        for offset, (spent, j, actor, value) in enumerate(reversed(self.detached_pulses)):
+            if spent != self.cost - offset*SIGIL_ACTIVE_DECAY or (actor, value) != (victim, pulse):
+                return False
+        if payments[1][1] != victim or len({p[1] for p in payments[1:]}) != len(payments)-1:
+            return False
+        builds = {}
+        for j in range(i-1, -1, -1):
+            ci, _, op, b = rows[j]
+            if ci != rows[i][0]:
+                break
+            if op == OP_HERO_SPAWN and len(b) >= 746:
+                builds.setdefault(aral_actor(b[8:]), b)
+        caster, target = builds.get(self.owner), builds.get(victim)
+        if (not caster or not target or aral_actor(caster[HERO_RANKS_OFFSET:]) != 5
+                or aral_actor(target[12:]) != 3-aral_actor(caster[12:])
+                or any(struct.unpack_from(">3f", caster, HERO_CRYSTAL_OFFSET))):
+            return False
+        team = aral_actor(caster[12:])
+        # Rise 1511.90: 0430 Ghostwing, self 61, then five consecutive
+        # 160-gold shares, including the field owner. Kindred 232 is the
+        # team bonus. Verify the 5/4 ratio independently on each impact.
+        for j in range(i-1, -1, -1):
+            ci, when, op, b = rows[j]
+            if rows[i][1] - when >= 90:
+                return False
+            if op == OP_ACTOR_DEATH and templates.get(aral_actor(b)) == RISE_GHOSTWING:
+                break
+        else:
+            return False
+        if not zero_padded(b, 8):
+            return False
+        dragon, killer = struct.unpack_from(">II", b)
+        marker = aral_grant(rows[j+1][3])
+        if (rows[j+1][:3] != (ci, when, OP_APPLY_BUFF_COMPACT) or not marker
+                or marker[:2] != (dragon, dragon) or marker[4] != 61 or not marker[3]
+                or when * REPLAY_TICK_HZ >= self.born):
+            return False
+        rewards = rows[j+2:j+7]
+        recipients = {aral_actor(b) for c, t, op, b in rewards
+                      if (c, t, op) == (ci, when, OP_MOD_RES) and zero_padded(b, 12)
+                      and b[4:12] == struct.pack(">f4B", 160., 6, 0, 1, 0)}
+        if (team not in (1, 2) or len(recipients) != 5 or self.owner not in recipients
+                or killer not in recipients or victim in recipients):
+            return False
+        # The wire adds the health loss to the difference of two f32
+        # fortified balances. Preserve that subtraction for each pulse.
+        barrier, _, fortified = struct.unpack_from(">3f", target, HERO_BARRIER_OFFSET)
+        if barrier or not 0 < fortified < math.inf:
+            return False
+        half = binary32(binary32(290 / SIGIL_HZ * 100 / (100 + shield)) * 1.25) / 2
+        for _ in self.detached_pulses:
+            after = binary32(fortified - half)
+            if after < 0 or -pulse != binary32(half + (fortified - after)):
+                return False
+            fortified = after
+        if -payments[1][2] != binary32(binary32(330 * 100 / (100 + shield)) * 1.25):
+            return False
+        lane = 330 * .5 * 1.25
+        return (templates.get(payments[-1][1]) == RISE_CAPTURED_BLACKCLAW
+                and payments[-1][2] == -lane * .5
+                and all(minion(a) and amount == -lane for _, a, amount in payments[2:-1]))
 
     def closed_at_debit(self, rows, i):
         # 00 #56388..89: the detached field revokes its own aura, then
@@ -6712,7 +6889,8 @@ def sigil_payments(rows, templates, minion, rise_chunks, *, aral=False):
             prior = None
             if rate and rate.child != field.child and rate.repeated and field.owner not in death:
                 prior = rate.heal
-            if not field.debit(rows, i, death.get(field.owner), shields, minion, prior):
+            if not field.debit(rows, i, death.get(field.owner), shields, minion, prior,
+                               rise_templates=templates if ci in rise_chunks else None):
                 fields.pop(field.child)
             elif aral and field.heal_at == i and field.heal < math.inf:
                 repeated = (rate is not None and rate.child == field.child and rate.heal == field.heal
@@ -8966,6 +9144,80 @@ def snapshot_rows(records):
             snapshot = False
 
 
+def fold_platform_return(rows, index, actor):
+    """A masked checkpoint precedes the first stop back at this hero's pad.
+
+    The seven ARAL openings establish the horizontal pad words. Fold has
+    different elevation, so require the full position from its own opening.
+    Kindred 251/253 are SpawnStage recharge and mid-match speed respectively.
+    """
+    ci, t, _, fix = rows[index]
+    if (not ci or not index or not zero_padded(fix, 12)
+            or rows[index-1][:3] != (ci, t, OP_STOP_ACTOR)):
+        return False
+    stop = rows[index-1][3]
+    if (not zero_padded(stop, 17) or stop[16] or stop[:8]+stop[12:16] != fix[:12]
+            or aral_actor(stop) != actor):
+        return False
+    initial = next((b for chunk, when, op, b in rows if not chunk and not when
+                    and op == OP_HERO_SPAWN and aral_actor(b[8:]) == actor), None)
+    if not initial or not zero_padded(initial, HERO_SLOT_OFFSET+1) or initial[18:30] != stop[4:16]:
+        return False
+    side = aral_actor(initial[12:])
+    if side not in ARAL_PADS or not any(p[:4]+p[8:] == fix[4:12] for p in ARAL_PADS[side]):
+        return False
+    slot = initial[HERO_SLOT_OFFSET]
+    pulses, handles = [], set()
+    dismissed = masked = ordered_home = False
+    for j in range(index-2, -1, -1):
+        chunk, when, op, b = rows[j]
+        if chunk != ci:
+            return False
+        if op == OP_SCENE_LOADED_DISMISS:
+            dismissed = True
+        elif op == OP_HERO_SPAWN and aral_actor(b[8:]) == actor:
+            masked = (dismissed and zero_padded(b, HERO_SLOT_OFFSET+1)
+                      and b[:16] == initial[:16] and b[HERO_SLOT_OFFSET] == slot
+                      and aral_actor(b[HERO_DEATH_STATE_OFFSET:]) == 0
+                      and b[HERO_VISIBILITY_REQUIRED:HERO_VISIBILITY_MASK] == bytes([NORMAL_SIGHT])*8
+                      and b[HERO_VISIBILITY_MASK:HERO_VISIBILITY_AUX] == bytes(side)+bytes([TEAM_SIGHT])+bytes(7-side)
+                      and b[HERO_VISIBILITY_AUX:HERO_VISIBILITY_AUX+8] == bytes(8))
+            if not masked:
+                return False
+        elif op == OP_MATCH_SETTINGS:
+            if not masked or len(pulses) < 2 or not zero_padded(b, MATCH_VIEWER.size):
+                return False
+            viewer, mode, team = MATCH_VIEWER.unpack_from(b)
+            return (viewer != 0 and viewer != actor and mode == FOLD_SOLO_MODE and team == 3-side
+                    and 0 < t-pulses[0] <= .5)
+        elif not dismissed:
+            if op in (OP_MOVE_TO, OP_SRV_MOVE) and b and b[0] == slot:
+                # Only the last order determines the arrival. Earlier
+                # waypoints can lead up to an explicit return to the pad.
+                if not ordered_home and (op != OP_MOVE_TO or not zero_padded(b, 9)
+                                         or b[1:9] != fix[4:12] or not pulses or when >= pulses[-1]):
+                    return False
+                ordered_home = True
+            elif op in ARAL_PAD_INVALIDATIONS and aral_actor(b) == actor:
+                return False
+            if op != OP_APPLY_BUFF_COMPACT or aral_actor(b) != actor:
+                continue
+            speed = aral_grant(b)
+            if not speed or speed[4] != ActionBoosts.HOMEGUARD:
+                continue
+            recharge = aral_grant(rows[j-1][3])
+            if (rows[j-1][:3] != (ci, when, op) or not recharge
+                    or recharge[:3] != (actor, actor, 0x3e00) or recharge[4] != ARAL_RECHARGE
+                    or speed[:3] != (actor, actor, 0x4500)
+                    or simulation_tick(when) is None or (pulses and pulses[-1]-when != .5)):
+                return False
+            pulses.append(when)
+            handles.update((recharge[3], speed[3]))
+            if 0 in handles or len(handles) != 2*len(pulses):
+                return False
+    return False
+
+
 def fold_restored_positions(records):
     """Find exact copies of an enemy's last published position in a seek prefix.
 
@@ -9836,7 +10088,10 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         finally:
             hero_sim[actor_id][:] = saved
 
+    dismissed_chunk = None
     for record_index, (ci, t, op, body) in enumerate(records):
+        if op == OP_SCENE_LOADED_DISMISS and t == chunk_start_t[ci]:
+            dismissed_chunk = ci
         if op in (OP_PLAY_PT_ABILITY, OP_ENTITY_SPAWN, OP_DESTROY_ENTITY, OP_CANCEL_BUFF,
                   OP_TIMEOUT_BUFF, OP_APPLY_BUFF_COMPACT):
             fields.observe(records, record_index, aral=aral.enabled)
@@ -10665,7 +10920,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     action_speed_active[tgt, inst] = window
                     # Ability__Ardan__A: SpeedBoostOnAlly=2, both durations
                     # 2 s. Require the paired Kindred 519/518 on this ally.
-                    if (fold and src != tgt and not is_chunk_kf_buff and inst and duration == 2.
+                    if (fold and src != tgt and (not is_chunk_kf_buff or dismissed_chunk == ci)
+                            and inst and duration == 2.
                             and op == OP_APPLY_BUFF_COMPACT and aral_grant(body)
                             and record_index + 1 < len(records)
                             and records[record_index+1][:3] == (ci, t, op)):
@@ -10890,7 +11146,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                         or (dt <= 10.0 and dist > walk_budget + 5.0)
                         or (dt > 10.0 and dist > 20.0 and psrc == "03F3" and not any(pt <= mt < t - 2.0 for mt, _, _, _ in moves[a]))
                     )
-                    if unexplained:
+                    if unexplained and not (fold and psrc == "03F3"
+                                            and fold_platform_return(records, record_index, a)):
                         jumps = aral_reveal_jumps if reveal else corr_large_jumps
                         jumps.append({
                             "actor": a,
@@ -11317,8 +11574,11 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             elif fold and round(obs_spd, 3) <= round(seg_ms_eff, 3):
                 # ARM64 0xc9ef0c..30 caps normal movement before adding
                 # ActionSpeedBoost. The same window is closed by 0445/0446.
-                local_distance = max((speed * walk_dt for left, right, speed in allied_vanguard[a]
-                                      if left <= walk_t0 and t1 <= right), default=0.)
+                # A paired 519/518 can arrive after the seek sample. Count
+                # only its overlap, never the whole segment or stacked grants.
+                local_distance = max((speed * (min(t1, right) - max(walk_t0, left))
+                                      for left, right, speed in allied_vanguard[a]
+                                      if left < t1 and right > walk_t0 and left < right), default=0.)
             ratio = obs_spd / seg_ms_eff
             excess_pct = (ratio - 1.0) * 100.0
             walk_segments.append({
@@ -11928,6 +12188,10 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 if (fold and entity_tpl.get(tg) == HF_CAPTURED_KRAKEN and entity_tpl[sh] == ARAL_MALENE
                         and cur_opd == MALENE_LIGHT_BASIC
                         and kraken_tendril(records, fire_index, sh, tg, bonuses[0][0], tf_first, piercing)):
+                    continue
+                if (source_kind == "manifest:5v5_bots_solo" and entity_tpl[sh] == ARAL_MALENE
+                        and entity_tpl.get(tg) == ARAL_RONA and cur_opd == MALENE_LIGHT_BASIC
+                        and rise_tendril_crossing(records, fire_index, sh, tg, bonuses[0][0], tf_first, piercing)):
                     continue
                 if (single_bolt and fold and entity_tpl.get(tg) == MIHO_TEMPLATE
                         and (fold_second_bolt(records, fire_index, sh, tg, bonuses[0][0], tf_first)

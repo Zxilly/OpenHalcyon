@@ -737,6 +737,51 @@ class IndependentLandingTests(unittest.TestCase):
         self.assertFalse(accepts(rows + rows[-1:]))
         self.assertFalse(accepts(rows[:-1] + [self.row(21792, 0x41e, rows[-1][-1])]))
 
+    def test_rise_tendril_crossing_requires_the_leap_and_a_separate_basic(self):
+        caster = bytearray(hero(281, 1507, 2, 22))
+        struct.pack_into(">II", caster, 350, 1, 496)
+        struct.pack_into(">f", caster, 158, 195.)
+        struct.pack_into(">I", caster, 566, 4)
+        victim = bytearray(hero(260, 1506, 1, 17))
+        victim[202:210] = bytes.fromhex("4244624e418a2e8c")
+        rows = [self.row(15000, 0x3f3, b) for b in (caster, victim)]
+        rows += [self.row(tick, op, bytes.fromhex(raw)) for tick, op, raw in (
+            (15169, 0x3fb, "000005e2c09a3d2d3d75be293f312e43000000000000"),
+            (15174, 0x416, "000005e24042e528000000003fce4a72000000000000"),
+            (15176, 0x403, "000005e2417d68764042e5283d75be293fce4a720000"),
+            (15178, 0x40d, "000021cb2bd51ff70000000000441616110000000000"),
+            (15178, 0x41e, "000005e2000005e3c3409c5e000a0100000000000000"),
+            (15184, 0x41e, "000005e2000005e3c32837a400050100000000000000"),
+            (15186, 0x42e, "000005e24042e5283fce4a720000"),
+        )]
+        fan = wire.PiercingEvidence({1507: {"template": 281}}, wire.simulation_tick, 20)
+        fan.cast(1507, self.row(15163, 0, b"")[1], 1)
+        for pid, (direction, endpoint) in enumerate((
+            ("bf7f8e9abd70da3c", "c0a66a423f0000003f901eea"),
+            ("bf7caeba3e245191", "c0a35c643f000000403f57c6"),
+            ("bf761cc6be8cebd0", "c09c61503f000000bf36b870"),
+        ), 8643):
+            ident = struct.pack(">I", pid)
+            launch = bytes.fromhex("3e3270a040523a83000000003fd018e2" + direction*2 + "41a00000004d1616")
+            fan.fire(1507, 758.5, ident+launch)
+            fan.detonate(pid, self.row(15179, 0, b"")[1], ident+bytes.fromhex(endpoint+"01"))
+        amount = -192.61080932617188
+        fan.hit(1507, 1506, rows[6][1], amount)
+
+        def accepts(events):
+            return wire.rise_tendril_crossing(events, 5, 1507, 1506, amount, rows[7][1], fan)
+
+        self.assertTrue(accepts(rows))
+        for index, offset in ((0, 357), (0, 569), (0, 158), (1, 202), (2, 4), (3, 7), (4, 4),
+                              (4, 20), (5, 16), (6, 11), (7, 13), (8, 9)):
+            with self.subTest(index=index, offset=offset):
+                self.assertFalse(accepts(self.flipped(rows, index, offset)))
+        self.assertFalse(accepts(rows[:-1]))
+        self.assertFalse(accepts(rows[:7]+rows[6:]))
+        self.assertFalse(accepts(rows[:4]+[self.row(15177, 0x403, rows[4][3])]+rows[5:]))
+        fan.ends[8643].clear()
+        self.assertFalse(accepts(rows))
+
     def test_kraken_crossing_requires_complete_fan_route_build_and_payments(self):
         actor, target = 1505, 6405
         caster = bytearray(hero(281, actor, 2, 22))
@@ -818,6 +863,37 @@ def frame(t, op, body):
 
 
 class CheckpointMotionTests(unittest.TestCase):
+    def test_fold_pad_return_needs_masked_identity_pulses_and_exact_stop(self):
+        mode = b"*GameMode_HF_SoloBots*".ljust(64, b"\0")
+        settings = struct.pack(">I28x64s4xB", 1500, mode, 1)
+        opening = bytearray(hero(446, 1505, 2, 22))
+        opening[18:30] = bytes.fromhex("42a670a43fdf9ffa3f3851ec")
+        masked = bytearray(opening)
+        masked[18:30] = bytes.fromhex("c06369603be7a8f8bfaf3f22")
+        masked[713:737] = bytes.fromhex("010101010101010100000f00000000000000000000000000")
+        rows = [(0, 0., 0x3f3, opening), (31, 310., 0x3e9, settings),
+                (31, 310., 0x3f3, masked), (31, 310., 0x470, b"\0"),
+                (31, 313.15, 0x3f8, bytes.fromhex("1642a670a43f3851ec"))]
+        for t, handle in [(318., 0x2d81), (318.5, 0x2d84)]:
+            for definition, seconds in [(251, 1.5), (253, 5.)]:
+                rows.append((31, t, 0x43e, AralWireTests.grant(1505, 1505, definition, seconds, handle)))
+                handle += 1
+        rows += [(31, 318.95, 0x3fb, bytes.fromhex("000005e142a670a43fdf9ffa3f3851ec000000000000")),
+                 (31, 318.95, 0x42e, bytes.fromhex("000005e142a670a43f3851ec"))]
+
+        def check(events):
+            return wire.fold_platform_return(events, len(events)-1, 1505)
+
+        self.assertTrue(check(rows))
+        self.assertTrue(check(rows[:4]+rows[5:]))
+        self.assertFalse(check(rows[:5]+rows[7:]))
+        for j, offset in [(0, 19), (1, 100), (2, 723), (4, 3), (5, 15), (6, 8),
+                          (7, 7), (8, 15), (9, 11), (9, 21), (10, 5)]:
+            with self.subTest(row=j, offset=offset):
+                changed = bytearray(rows[j][3])
+                changed[offset] ^= 1
+                self.assertFalse(check(rows[:j]+[(*rows[j][:3], changed)]+rows[j+1:]))
+
     def test_fold_masked_dash_endpoint_requires_the_exact_launch_fix(self):
         # 8033dd36 #4266..69 repeats the origin immediately after 0403.
         # c65272bb chunk 1 #67 supplies the masked checkpoint layout.
@@ -1080,6 +1156,54 @@ class AralWireTests(unittest.TestCase):
             if change == "duplicate":
                 rows.insert(12, rows[11])
             self.assertEqual(wire.rise_mad_cannon(rows, 10, 1500, 1501, damage, self.at_tick(24)), not change, change)
+
+    def test_posthumous_first_sigil_contact_requires_the_complete_amplified_burst(self):
+        rows = self.sigil_rows("", rise=True)[:8]
+        caster = bytearray(rows[0][3])
+        struct.pack_into(">I", caster, 566, 5)
+        victim = bytearray(rows[1][3])
+        struct.pack_into(">ff", victim, 202, 60.006988525390625, 115.)
+        struct.pack_into(">f", victim, 346, 338.63665771484375)
+        rows[:2] = [(0, 0., 0x3f3, caster), (0, 0., 0x3f3, victim),
+                    (0, .5, 0x430, struct.pack(">II", 4300, 1502)),
+                    (0, .5, 0x43e, self.grant(4300, 4300, 61, 2.2))]
+        rows[4:4] = [(0, .5, 0x41d, struct.pack(">If4B", a, 160., 6, 0, 1, 0))
+                     for a in range(1500, 1510, 2)]
+        # f277ef7f, 1529.60 to 1540.60. 106 idle debits followed
+        # by four active samples, all after the caster's death.
+        hits = set()
+        for n in range(1, 111):
+            t = self.at_tick(20+2*n)
+            if n == 59:
+                rows += [(0, t, 0x430, struct.pack(">II", 1500, 1501)),
+                         (0, t, 0x428, struct.pack(">IIfB", 1500, 0x589c2e36, 8.5, 1))]
+            if n > 106:
+                hits.add(len(rows))
+                rows.append((0, t, 0x41e, self.hit(1501, 1500, -13.18147087097168)))
+            if n == 110:
+                for actor, amount in [(1501, -149.99618530273438), (3000, -206.25), (3001, -103.125)]:
+                    hits.add(len(rows))
+                    rows.append((0, t, 0x41e, self.hit(actor, 1500, amount)))
+                rows.append((0, t, 0x445, struct.pack(">II", 4000, 42)))
+            debit = -1000 * (4 if n > 106 else 1) / 120
+            rows.append((0, t, 0x41d, struct.pack(">If4B", 4000, debit, 0, 0, 1, 0)))
+        rows.append((0, t, 0x40b, struct.pack(">I", 4000)))
+
+        def accepted(events):
+            return wire.sigil_payments(events, {1500: 269, 4300: 331, 3001: 333},
+                                       lambda actor: actor == 3000, {0})[0]
+
+        self.assertEqual(accepted(rows), hits)
+        first = min(hits)
+        self.assertFalse(accepted(rows[:first]+rows[first:first+1]+rows[first:]))
+        self.assertFalse(accepted(rows[:2]+[(*rows[2][:3], rows[2][3][:4])]+rows[3:]))
+        for j, offset in [(0, 569), (1, 202), (1, 346), (2, 3), (3, 15), (5, 4),
+                          (19, 5), (-3, 7), (-1, 3), *((j, 11) for j in hits)]:
+            with self.subTest(row=j, offset=offset):
+                changed = bytearray(rows[j][3])
+                changed[offset] ^= 1
+                j %= len(rows)
+                self.assertFalse(accepted(rows[:j]+[(*rows[j][:3], bytes(changed))]+rows[j+1:]))
 
     def test_full_idle_sigil_requires_first_slot_upgrade_and_all_120_debits(self):
         for change in ("", "level", "slot", "stale", "rank", "missing", "damage", "aura", "destroy", "death", "cp"):
@@ -4428,6 +4552,25 @@ class OblivionReleaseTests(unittest.TestCase):
 
 
 class VanguardWalkTests(unittest.TestCase):
+    def test_fold_paired_vanguard_after_dismiss_only_covers_remaining_steps(self):
+        karas = bytearray(hero(926, 1501, 2, 18))
+        struct.pack_into(">f", karas, 74, 6.)
+        start = frame(700., 0x3f3, karas) + frame(700., 0x3f3, hero(257, 1503, 2, 19))
+        for change in ("", "prefix", "short", "cancel", "unpaired"):
+            with self.subTest(change=change):
+                data = frame(710., 0x3f3, karas)
+                if change != "prefix":
+                    data += frame(710., 0x470, b"\0")
+                t = 710.2 if change == "short" else 710.05
+                data += frame(t, 0x43e, bytes.fromhex("000005dd000005df400000003d020207"))
+                if change != "unpaired":
+                    data += frame(t, 0x43e, bytes.fromhex("000005dd000005df400000003d030206"))
+                if change == "cancel":
+                    data += frame(710.25, 0x445, struct.pack(">II", 1501, 0x3d02))
+                data += frame(710.45, 0x42e, struct.pack(">Iff", 1501, 3.775, 0.))
+                result = replay_chunks(start, data, source="manifest:standard_bots_solo")
+                self.assertEqual(result["checks"]["abs_walk_speed_within_cap"]["pass"], not change)
+
     def test_fold_normal_cap_separates_only_the_paired_allied_vanguard(self):
         for change in ("", "caster", "side", "barrier", "duration", "duplicate", "late", "cancel", "distance"):
             ally = bytearray(hero(243, 1505, 2, 21))
