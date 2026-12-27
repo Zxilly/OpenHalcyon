@@ -438,10 +438,8 @@ async fn idris(path: Route) {
     delta(b[0], ActorResource::SecondaryResource, -70.);
     cast_anchor(&b[1..], 0, aim, origin, 30000);
     cast_anchor(&b[9..], 1, aim, origin, 30001);
-    // The local dash is computed from the accepted point. Its endpoint
-    // differs from #27562 by two ULPs in X and Z (see extractor notes).
-    // The reconnect must replay this exact live launch.
-    let destination = [0xbf75_0714, 0x3d19_2e1f, 0x4063_4a32];
+    // ff8a37e1 #27562. Reconnect must replay the exact retail launch.
+    let destination = [0xbf75_0716, 0x3d19_2e1f, 0x4063_4a30];
     movement(b[12], OWNER, ForcedMoveMode::Dash, 0x4110_0146, destination);
     let launch = b[12].clone();
     let (opening, m) = view(&mut d, path).await;

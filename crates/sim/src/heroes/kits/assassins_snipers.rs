@@ -780,10 +780,20 @@ fn idris_shroudstep_dash(ctx: &mut HeroKitContext<'_, '_>, aim: Position) {
     if origin.dist(aim) < 0.001 || status.root.active(ctx.tick) || status.stun.active(ctx.tick) {
         return;
     }
-    let (dx, dy) = unit_dir(origin, aim);
+    // ff8a37e1 #27552..62: retain the coordinate differences through
+    // normalization. The direction and the final position each round once.
+    let delta = |p: Position| {
+        (
+            f64::from(p.x) - f64::from(origin.x),
+            f64::from(p.y) - f64::from(origin.y),
+        )
+    };
+    let (dx, dy) = delta(aim);
+    let length = dx.hypot(dy);
+    let (dx, dy) = ((dx / length) as f32, (dy / length) as f32);
     let point = |distance| Position {
-        x: origin.x + dx * distance,
-        y: origin.y + dy * distance,
+        x: dx.mul_add(distance, origin.x),
+        y: dy.mul_add(distance, origin.y),
     };
     let clear =
         |p| ctx.room.spell_motion_clear(origin, p) && ctx.room.project_spell_landing(p) == Some(p);
@@ -808,7 +818,8 @@ fn idris_shroudstep_dash(ctx: &mut HeroKitContext<'_, '_>, aim: Position) {
         let speed = if clipped {
             IDRIS_DASH_SPEED
         } else {
-            origin.dist(end) / IDRIS_DASH_SECONDS
+            let (x, y) = delta(end);
+            x.hypot(y) as f32 / IDRIS_DASH_SECONDS
         };
         ctx.move_self_forced(end, crate::ForcedMoveKind::Dash, speed, 0.);
     }
@@ -867,6 +878,47 @@ fn idris_path_projection_tracks_the_simulated_range_bonus() {
         world.entity_attack_range(0),
         range + halcyon_data::ability_profiles::IDRIS_CRYSTAL_RANGE_BONUS
     );
+}
+
+#[test]
+fn idris_shroudstep_matches_every_aral_dash_coordinate_and_speed() {
+    // ff8a37e1 JSONL: 0416 row, 042E origin, 0416 aim, 0403 landing and speed.
+    // The request before #27552 is outside range. Use the published play.
+    #[rustfmt::skip]
+    let captures = [
+        (9550,  [0xc1933e4b, 0xbf1087ee], [0xc1b710f5, 0xbea6be1c], [0xc1b73134, 0xbea65000], 0x41100145),
+        (27552, [0xc08b761a, 0x40cff06c], [0xbf750a0a, 0x40634ad5], [0xbf750716, 0x40634a30], 0x41100146),
+        (37388, [0xc211c1bf, 0xbf9f3136], [0xc201eb62, 0x3ee1c028], [0xc2013197, 0x3f04a351], 0x41100146),
+        (48436, [0x419551c1, 0x40fae818], [0x41b94eb0, 0x40fe9785], [0x41b94ebc, 0x40fe9786], 0x41100145),
+        (52135, [0xc1a04772, 0x40d98eaa], [0xc1c03139, 0x4096eb6e], [0xc1c03143, 0x4096eb59], 0x41100147),
+        (72301, [0xc25b2044, 0x3cda37a9], [0xc263e0d8, 0x40723d0a], [0xc2642eb4, 0x407a98d3], 0x41100145),
+        (76712, [0xc2627f3a, 0xbecd2a8a], [0xc2722f55, 0xbe5d28f5], [0xc2747a20, 0xbe418527], 0x4110014a),
+        (82088, [0x410740d6, 0xbff96d8b], [0x414a12bd, 0xbff2eaed], [0x414f3f78, 0xbff269dc], 0x41100146),
+        (86427, [0x41e9113f, 0x4016285a], [0x41c9a366, 0x3e278860], [0x41c9990a, 0x3e24a7b7], 0x41100146),
+    ];
+    let point = |[x, y]: [u32; 2]| Position {
+        x: f32::from_bits(x),
+        y: f32::from_bits(y),
+    };
+    for (row, origin, aim, landing, speed_bits) in captures {
+        let mut world = crate::World::new(7, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[1, 0, 1, 0, 0, 1]).unwrap();
+        world.use_aral_lane().unwrap();
+        world.entities[0].type_id = T::Idris.as_raw();
+        world.entities.set_position(0, point(origin));
+        let mut events = Vec::new();
+        idris_shroudstep_dash(
+            &mut HeroKitContext::new(&mut world, &mut events, 0),
+            point(aim),
+        );
+        let end = world.entities.position(0);
+        assert_eq!([end.x.to_bits(), end.y.to_bits()], landing, "#{row}");
+        assert!(events.iter().any(|ev| matches!(
+            ev, crate::Event::Combat(crate::CombatEvent::ForcedMove { kind: crate::ForcedMoveKind::Dash, speed, .. })
+                if speed.to_bits() == speed_bits
+        )), "#{row}");
+    }
 }
 
 #[test]
