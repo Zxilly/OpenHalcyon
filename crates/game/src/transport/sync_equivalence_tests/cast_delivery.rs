@@ -852,3 +852,6 @@ delivery_routes!(
     boomstick,
     unseen_prism_upgrade
 );
+
+#[path = "rank_delivery.rs"]
+mod rank_delivery;
