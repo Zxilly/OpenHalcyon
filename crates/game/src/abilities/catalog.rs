@@ -1636,7 +1636,19 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                         });
                         if let Some(body) = point {
                             resolved_point = Some(aim);
-                            reply = Message::ability_point_used(wire, aim, body.selector);
+                            // The spear travels along the projected ray, but both
+                            // 0416s and the 040E repeat the 0412 aim verbatim, even
+                            // beyond reach (2becf48d #15279, ff8a37e1 #81233).
+                            let play = if room.legacy_aral()
+                                && hero == halcyon_data::EntityTemplate::Varya.as_raw()
+                                && slot == AbilitySlot::A
+                                && m.is(Opcode::RequestPointAbility)
+                            {
+                                requested
+                            } else {
+                                aim
+                            };
+                            reply = Message::ability_point_used(wire, play, body.selector);
                         }
                     }
                     if hero == halcyon_data::EntityTemplate::Idris.as_raw()

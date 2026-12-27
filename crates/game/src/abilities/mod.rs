@@ -674,27 +674,45 @@ fn is_paid_energy_cast(frames: &[Message]) -> bool {
 
 /// An enemy in sight range can witness the release that reveals a walker
 /// even when the previous visibility snapshot hid the caster (8033dd36
-/// #5038..42). Only this prefix is public. Keep unrelated grants and stat
+/// #5038..42). Only the release is public. Keep unrelated grants and stat
 /// deltas hidden, and send only payment and play beyond sight range.
 fn fog_energy_cast_messages(room: &Room, team: u8, frames: &[Message]) -> Batch {
     use halcyon_protocol::{BuffDefinition, Fields, Opcode, PositionBody};
-    if let Some(prefix @ [cost, stop, play, anchor, reveal]) = frames.first_chunk()
+    let self_grant = |message: &Message, actor: u32, definition: BuffDefinition| {
+        message.is(Opcode::ApplyBuffCompact)
+            && matches!(message.fields(), Ok(Fields::BuffApplication(buff))
+                if buff.prefix.definition == definition.as_raw()
+                    && buff.prefix.source == actor && buff.prefix.target == actor)
+    };
+    if let Some((prefix @ [cost, stop, play, anchor, reveal], rest)) = frames.split_first_chunk()
         && let Some(payment) = halcyon_protocol::ResourceChange::read(cost)
         && stop.is(Opcode::StopActor)
         && play.is(Opcode::PlayPointAbility)
         && anchor.is(Opcode::MoveToCorrection)
-        && reveal.is(Opcode::ApplyBuffCompact)
-        && let Ok(Fields::BuffApplication(buff)) = reveal.fields()
-        && buff.prefix.definition == BuffDefinition::Revealed.as_raw()
-        && buff.prefix.source == buff.prefix.target
-        && buff.prefix.source == payment.actor
+        && self_grant(reveal, payment.actor, BuffDefinition::Revealed)
         && let Ok(pos) = PositionBody::read_body(&anchor.body)
-        && pos.actor == buff.prefix.source
+        && pos.actor == payment.actor
         && room
             .world
             .any_ally_within_sight(team, Position { x: pos.x, y: pos.y })
     {
-        return prefix.to_vec();
+        // 2becf48d #7907..7915. The default spear has a second play
+        // at the same aim and origin, with its own reveal and stun watch.
+        let mut release = prefix.to_vec();
+        if let Some(tail @ [child, correction, sight, watch]) = rest.first_chunk()
+            && correction == anchor
+            && child.is(Opcode::PlayPointAbility)
+            && self_grant(sight, pos.actor, BuffDefinition::Revealed)
+            && self_grant(watch, pos.actor, BuffDefinition::VaryaSpearWatchForStun)
+            && let Ok(primary) = halcyon_protocol::PlayPointAbilityBody::read_body(&play.body)
+            && let Ok(second) = halcyon_protocol::PlayPointAbilityBody::read_body(&child.body)
+            && primary.actor == pos.actor
+            && second.actor == pos.actor
+            && primary.coordinates == second.coordinates
+        {
+            release.extend_from_slice(tail);
+        }
+        return release;
     }
     frames
         .iter()

@@ -1423,3 +1423,144 @@ async fn varya_basic_beam_refreshes_before_chain_and_only_pays_for_secondary_hop
         });
     }
 }
+
+// 2becf48d #7907..7915, enemy view. The old sight snapshot hides
+// the walker, but the opposing hero is within range of both reveals.
+#[tokio::test]
+async fn walking_spear_reveals_both_plays_across_the_brush_edge() {
+    aral(EntityTemplate::Varya, |r, rx| {
+        let mut enemy = watch_from(r, 5);
+        prepared_spear(r, 1);
+        r.world.entities.set_level(0, 4);
+        let origin = Position {
+            x: f32::from_bits(0xc0400064),
+            y: f32::from_bits(0x4116528a),
+        };
+        let aim = [0xc15b3fb4, 0x3d192e1f, 0x4121c34b].map(f32::from_bits);
+        r.world.entities.set_position(0, origin);
+        r.world.entities.set_position(
+            1,
+            Position {
+                x: origin.x + 2.,
+                ..origin
+            },
+        );
+        r.world
+            .command(
+                1,
+                Command::MoveTo(Position {
+                    x: origin.x + 10.,
+                    ..origin
+                }),
+            )
+            .unwrap();
+        advance(r, rx, 2);
+        drain(&mut enemy);
+        r.world.entities.set_position(0, origin);
+        r.visible[1].remove(&1);
+        let request = RequestPointAbilityBody {
+            coordinates: aim,
+            selector: 0,
+        }
+        .encode_padded();
+        r.receive(0, 0, request).unwrap();
+        advance(r, rx, 1);
+        let sent = drain(&mut enemy);
+        let start = sent
+            .iter()
+            .position(|m| {
+                ResourceChange::read(m).is_some_and(|c| c.actor == 1500 && c.value == -475.)
+            })
+            .unwrap();
+        let cast = &sent[start..start + 9];
+        let stop = halcyon_protocol::StopActorBody::read_exact_or_padded(&cast[1].body).unwrap();
+        assert_eq!(
+            stop.values.map(f32::to_bits),
+            [0xc0400064, 0x3d192e1f, 0x4116528a]
+        );
+        for (index, selector) in [(2, 0), (5, 1)] {
+            assert_eq!(
+                cast[index],
+                Message::ability_point_used(1500, aim, selector)
+            );
+            assert_eq!(cast[index + 1], Message::position(1500, origin.x, origin.y));
+            let sight = grant(&cast[index + 2]).unwrap().prefix;
+            assert_eq!(
+                (sight.definition, sight.duration_bits),
+                (Def::Revealed.as_raw(), 0x4066)
+            );
+        }
+        let watch = grant(&cast[8]).unwrap().prefix;
+        assert_eq!(
+            (watch.definition, watch.duration_bits),
+            (Def::VaryaSpearWatchForStun.as_raw(), 0x3c66)
+        );
+        let mut extra = cast.to_vec();
+        extra.push(cast[4].clone());
+        assert_eq!(
+            crate::abilities::fog_energy_cast_messages(r, 1, &extra),
+            cast
+        );
+        extra[6] = Message::position(1501, origin.x, origin.y);
+        assert_eq!(
+            crate::abilities::fog_energy_cast_messages(r, 1, &extra),
+            cast[..5]
+        );
+    });
+}
+
+// The server echoes the same point on both plays and at launch, even
+// where the combat order must use the shorter legal target.
+#[tokio::test]
+async fn moving_spears_keep_the_requested_aim_beyond_projectile_reach() {
+    for (level, rank, talent, origin, requested, projected) in [
+        // 2becf48d #15279, #15285, #15288, #15447.
+        (
+            5,
+            3,
+            1,
+            [0xc099bd4c, 0x41145ce6],
+            [0xc1805836, 0x3b800648, 0x403b696a],
+            [0xc17dd257, 0x4041e300],
+        ),
+        // ff8a37e1 #81233, #81238, #81241, #81373.
+        (
+            10,
+            5,
+            20,
+            [0x4037b74b, 0x4105f27b],
+            [0xc18ad95d, 0x3b77eee0, 0x408cddd8],
+            [0xc1892e37, 0x408e2d2a],
+        ),
+    ] {
+        aral(EntityTemplate::Varya, |r, rx| {
+            prepared_spear(r, talent);
+            r.world.entities.set_level(0, level);
+            r.world.entities.set_ability_ranks(0, [rank, 1, 1]);
+            let [x, y] = origin.map(f32::from_bits);
+            r.world.entities.set_position(0, Position { x, y });
+            let coordinates = requested.map(f32::from_bits);
+            let input = RequestPointAbilityBody {
+                coordinates,
+                selector: 0,
+            }
+            .encode_padded();
+            assert_eq!(r.receive(0, 0, input.clone()).unwrap(), [input]);
+            let order = r.seats[0].native_abilities.catalog_cast.as_ref().unwrap();
+            let [x, y] = projected.map(f32::from_bits);
+            assert_eq!(order.target, CastTarget::Point(Position { x, y }));
+            let frames = advance(r, rx, TICK_HZ + 2);
+            let plays: Vec<_> = frames
+                .iter()
+                .filter(|m| m.is(Opcode::PlayPointAbility))
+                .map(|m| PlayPointAbilityBody::read_body(&m.body).unwrap())
+                .filter(|play| play.actor == 1500)
+                .map(|play| (play.selector, play.coordinates.map(f32::to_bits)))
+                .collect();
+            assert_eq!(plays, [(0, requested), (1, requested)]);
+            let launch = frames.iter().find_map(shots).unwrap();
+            assert_eq!(launch.values[..3], coordinates);
+            assert_eq!(launch.values[3], f32::from(rank == 5));
+        });
+    }
+}
