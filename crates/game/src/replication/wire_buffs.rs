@@ -2191,6 +2191,17 @@ mod lane_contacts {
         items: &[u32],
         run: impl FnOnce(&mut Room, &mut mpsc::Receiver<Delivery>),
     ) {
+        aral_view(hero, Unit::Gwen, level, items, 5, run);
+    }
+
+    fn aral_view(
+        hero: Unit,
+        victim: Unit,
+        level: u8,
+        items: &[u32],
+        viewer: usize,
+        run: impl FnOnce(&mut Room, &mut mpsc::Receiver<Delivery>),
+    ) {
         let data = GameData::builtin();
         let rooms = Rooms::new(
             "127.0.0.1".parse().unwrap(),
@@ -2214,7 +2225,7 @@ mod lane_contacts {
         room.admitted = true;
         for (i, name) in [
             hero.hero_id().unwrap(),
-            "Gwen",
+            victim.hero_id().unwrap(),
             "Ardan",
             "Alpha",
             "Lyra",
@@ -2229,7 +2240,7 @@ mod lane_contacts {
         room.world.enable_builtin_hero_kits();
         room.phase(RoomPhase::Running);
         let (tx, mut rx) = mpsc::channel(4096);
-        let player = room.players[5];
+        let player = room.players[viewer];
         let (seat, channel, _, _) = room.attach(player, tx, watch::channel(false).0).unwrap();
         let actor = wire_id(room.world.entities[seat].id).into();
         for frame in [
@@ -2256,6 +2267,233 @@ mod lane_contacts {
                 .unwrap();
         }
         run(&mut room, &mut rx);
+    }
+
+    // Retain the retail hand, opening XZ, viewer team, sight pair and all
+    // damage/vamp operands through contact. A repeated 61 fails equality.
+    #[tokio::test]
+    async fn aral_hero_releases_keep_one_sight_pair_through_impact() {
+        use Unit::*;
+        macro_rules! contact {
+            ($hero:ident, $victim:ident, $level:literal, $items:expr, $viewer:literal,
+             $x:literal, $z:literal, $alt:literal, $play:literal, $($hit:expr),+) => {
+                aral_view($hero, $victim, $level, &$items, $viewer, |r, rx| {
+                    strike(r, rx, $victim, Position {x: f32::from_bits($x), y: f32::from_bits($z)}, $alt,
+                       &[Play($play), Anchor, Reveal(0x4066), Global(0x4066), $($hit),+]);
+                });
+            };
+        }
+        // 8033dd36 #5180, ff8a37e1 #10306, b98d3255 #6580.
+        contact!(
+            Ylva,
+            Amael,
+            4,
+            [505, 500],
+            2,
+            0x408790a8,
+            0x3e303c33,
+            false,
+            11,
+            Damage(0xc2c11a7c, 5, 0, 0),
+            Vamp(0x411a7b97, 5, 0, 0)
+        );
+        contact!(
+            Lance,
+            Alpha,
+            4,
+            [534],
+            5,
+            0xc0a968c5,
+            0xbf6db0a6,
+            true,
+            9,
+            Damage(0xc29869ee, 5, 0, 0)
+        );
+        contact!(
+            Amael,
+            Inara,
+            4,
+            [458, 499, 460, 477, 467, 504],
+            2,
+            0xc0da5800,
+            0x40fe516b,
+            true,
+            9,
+            Damage(0xc2a4234f, 5, 0, 0),
+            Vamp(0x40834f73, 5, 0, 0)
+        );
+        // 8454884c #6261, 36d93919 #10260, 2f7085e8 #8376.
+        contact!(
+            Ringo,
+            Karas,
+            4,
+            [490, 459, 459],
+            2,
+            0xc0b0fb64,
+            0x40563b59,
+            false,
+            8,
+            Damage(0xc284b841, 5, 0, 0)
+        );
+        contact!(
+            Vox,
+            Hero009,
+            5,
+            [490, 499, 459],
+            5,
+            0x4146dc48,
+            0x407d55af,
+            true,
+            11,
+            Damage(0xc259ee58, 5, 0, 0),
+            Vamp(0x402e5847, 5, 0, 0),
+            Damage(0xc1cfc656, 1, 1, 0),
+            Vamp(0x3fa63845, 5, 0, 0)
+        );
+        contact!(
+            Ylva,
+            Skye,
+            4,
+            [461, 458, 518, 469],
+            5,
+            0xc187f530,
+            0x40fbd547,
+            false,
+            11,
+            Damage(0xc2ad1cdb, 5, 0, 0)
+        );
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum CastRow {
+        Energy(f32),
+        SelfPlay,
+        Grant(u16, u16),
+        Override(u32, u32),
+        Attribute(u8, u8, f32),
+        Cooldown(u32),
+    }
+    use CastRow::*;
+
+    fn self_release(
+        room: &mut Room,
+        rx: &mut mpsc::Receiver<Delivery>,
+        rank: u8,
+        ticks: u64,
+    ) -> Vec<CastRow> {
+        use halcyon_protocol::{
+            ActorResource, AttributeChange, ModifyCooldownBody, OverrideAbilityBody, ResourceChange,
+        };
+        let actor = room.world.entities[0].id;
+        let wire = u32::from(wire_id(actor));
+        room.world.entities.set_ability_ranks(0, [rank, 0, 0]);
+        while rx.try_recv().is_ok() {}
+        room.world
+            .command(
+                actor,
+                Command::Cast {
+                    slot: halcyon_sim::AbilitySlot::A,
+                    target: halcyon_sim::CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
+        let mut rows = Vec::new();
+        for _ in 0..ticks {
+            room.tick();
+            while let Ok(d) = rx.try_recv() {
+                let batch = d.reservation().map_or(Cow::Borrowed(d.messages()), |ids| {
+                    ids.rewritten(d.messages()).unwrap()
+                });
+                for m in batch.iter() {
+                    if let Some(c) = ResourceChange::read(m) {
+                        if c.actor == wire && c.resource() == ActorResource::Energy && c.value < 0.
+                        {
+                            rows.push(Energy(c.value));
+                        }
+                    } else if m.is(Opcode::PlayTargetAbility) {
+                        let p = PlayTargetAbilityBody::read_exact_or_padded(&m.body).unwrap();
+                        if p.actor == wire {
+                            assert_eq!((p.target, p.selector), (u32::MAX, 0));
+                            rows.push(SelfPlay);
+                        }
+                    } else if let Some(c) = AttributeChange::read(m) {
+                        if c.actor == wire {
+                            rows.push(Attribute(c.index, c.layer, c.value));
+                        }
+                    } else if m.is(Opcode::ModifyCooldown) {
+                        let cd = ModifyCooldownBody::read_exact_or_padded(&m.body).unwrap();
+                        if cd.owner == wire {
+                            rows.push(Cooldown(cd.key));
+                        }
+                    } else if m.is(Opcode::OverrideAbility) {
+                        let o = OverrideAbilityBody::read_exact_or_padded(&m.body).unwrap();
+                        if o.actor == wire {
+                            rows.push(Override(o.key, o.replacement));
+                        }
+                    } else if let Ok(Fields::BuffApplication(b)) = m.fields()
+                        && b.prefix.target == wire
+                        && b.prefix.source == wire
+                    {
+                        rows.push(Grant(b.prefix.definition, b.prefix.duration_bits));
+                    }
+                }
+            }
+        }
+        rows
+    }
+
+    #[tokio::test]
+    async fn ylva_charge_control_carries_the_self_slow_13213() {
+        aral_view(Unit::Ylva, Unit::Gwen, 5, &[], 2, |room, rx| {
+            room.world.entities.set_position(0, Position::default());
+            assert_eq!(
+                self_release(room, rx, 3, 4),
+                [
+                    Energy(-35.),
+                    SelfPlay,
+                    Grant(1047, 0x4600),
+                    Grant(1048, 0x3e66)
+                ]
+            );
+            let actor = u32::from(wire_id(room.world.entities[0].id));
+            for _ in 0..=6 * TICK_HZ {
+                room.tick();
+                while let Ok(d) = rx.try_recv() {
+                    for m in d.messages() {
+                        if let Some(a) = halcyon_protocol::AttributeChange::read(m) {
+                            assert_ne!((a.actor, a.index, a.layer), (actor, 18, 2), "{a:?}");
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn tony_jawbreaker_opens_with_five_overrides_12464() {
+        let (_rooms, _, shared, mut rx, _) = crate::protocol_invariants_tests::confirm_solo_roster(
+            KnownQueue::SoloBots.as_str(),
+            Some(&["Tony"]),
+            Some(halcyon_data::BotDifficulty::VeryEasy),
+            None,
+        );
+        let mut room = shared.lock().unwrap();
+        assert_eq!(
+            self_release(&mut room, &mut rx, 1, 2),
+            [
+                Energy(-40.),
+                SelfPlay,
+                Grant(61, 0x4066),
+                Grant(860, 0x4400),
+                Override(2, 1),
+                Override(3, 1),
+                Override(10, 1),
+                Override(11, 1),
+                Override(12, 1),
+                Attribute(16, 1, 1.8),
+                Grant(863, 0x4400)
+            ]
+        );
     }
 
     // 36d93919 #12886..12922 (6703), #12993..13037 (6737), same 042E.

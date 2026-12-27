@@ -4,6 +4,7 @@ use super::{Contact, Receipt};
 use crate::ecs::events::ImpactTrigger;
 use crate::ecs::rules::Layout;
 use crate::{ImpactSight, Kind, Room};
+use halcyon_data::EntityTemplate;
 
 impl Room<'_> {
     pub(super) fn grant_impact_sight(
@@ -74,12 +75,32 @@ impl Room<'_> {
                             hit.contact.origin,
                             crate::DamageOrigin::BasicAttack | crate::DamageOrigin::AttackBonus
                         ) || effect == crate::ImpactEffect::VoxPerk);
+                    // Ordinary hero contacts in 8033dd36 #5180, ff8a37e1
+                    // #10306, b98d3255 #6580, 8454884c #6261, 36d93919
+                    // #10260 and 2f7085e8 #8376 share the release grant.
+                    // Keep critical hits and other kits' on-hit effects
+                    // (e.g. Reim's Frostguard) on their own sight path.
+                    let hero_hit = post_kind == Kind::Hero
+                        && self.is_aral_lane()
+                        && !hit.contact.critical
+                        && (hit.contact.origin == crate::DamageOrigin::BasicAttack
+                            || effect == crate::ImpactEffect::VoxPerk)
+                        && matches!(
+                            EntityTemplate::from_raw(self.entities[src_idx].type_id),
+                            Some(
+                                EntityTemplate::Ylva
+                                    | EntityTemplate::Lance
+                                    | EntityTemplate::Amael
+                                    | EntityTemplate::Ringo
+                                    | EntityTemplate::Vox
+                            )
+                        );
                     // c65272bb #16999..17001: 61/66 on release, no
                     // second 61 at the tower's 041E (#17091).
                     let tower_hit = hit.outer_tower
                         && self.is_solo_rise()
                         && hit.contact.origin == crate::DamageOrigin::BasicAttack;
-                    let released = (rise_hit || lane_hit || tower_hit)
+                    let released = (rise_hit || lane_hit || hero_hit || tower_hit)
                         && self.entities[src_idx].kind == Kind::Hero
                         && self
                             .entities

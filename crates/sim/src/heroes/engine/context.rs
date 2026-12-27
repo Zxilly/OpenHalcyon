@@ -4737,6 +4737,21 @@ impl Room<'_> {
             .map_or(0, |i| self.active_mark_stacks(i, mark, None))
     }
 
+    /// Magnitude captured when Ylva began charging. Retain it for the
+    /// matching speed restoration even after the control ends.
+    pub fn ylva_charge_slow(&self, index: usize) -> Option<(f32, bool)> {
+        let hero = self.entities.get(index)?;
+        if hero.type_id != halcyon_data::EntityTemplate::Ylva.as_raw() {
+            return None;
+        }
+        let kit = self.entities.hero_kit(index)?;
+        let active = kit
+            .marks
+            .get(&marks::YLVA_CHARGING)
+            .is_some_and(|m| self.tick < m.until);
+        Some((kit.values[2], active))
+    }
+
     /// Returns `GameData`-hydrated wire cooldowns for `(type_id, slot, form)`, falling back
     /// to compiled [`halcyon_data::ability_profiles`] defaults when supplement data is absent.
     pub fn kit_wire_cooldowns(&self, type_id: u16, slot: AbilitySlot, form: u8) -> [f32; 5] {

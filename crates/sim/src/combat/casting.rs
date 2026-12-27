@@ -364,9 +364,14 @@ impl Room<'_> {
         policy
     }
 
-    /// Release projection uses the same path selection as cast admission.
+    /// Whether the effect handles cooldown presentation without a release
+    /// 0428. Tony's three punch overrides in Solo Rise (c65272bb #12465..74,
+    /// #16967..76) still start the server timer on the initial cast.
     pub fn cooldown_follows_effect(&self, index: usize, slot: AbilitySlot) -> bool {
         self.actor_cast_policy(index, slot).cooldown == CooldownAt::EffectEnd
+            || (slot == AbilitySlot::A
+                && self.entities[index].type_id == Hero::Tony.as_raw()
+                && self.is_solo_rise())
     }
 
     #[cfg(test)]

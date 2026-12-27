@@ -1197,3 +1197,127 @@ fn actor_only_callback_is_rejected_before_any_commit() {
     assert_eq!(w.state_digest(), digest);
     assert!(w.state.pending_item_events.is_empty());
 }
+
+#[test]
+fn aral_hero_contact_only_reopens_cleared_attack_sight() {
+    for hero in ["Ylva", "Lance", "Amael", "Ringo", "Vox"] {
+        for clear in [false, true] {
+            let mut w = aral(hero);
+            w.entities.set_position(1, Position { x: 1., y: 4. });
+            w.command(1, Command::Attack(2)).unwrap();
+            let mut released = None;
+            let mut hit = false;
+            for _ in 0..crate::TICK_HZ * 2 {
+                let events = w.step();
+                let end = w.entities.status(0).attack_reveal_until[1];
+                if events.iter().any(|e| {
+                    matches!(
+                        e,
+                        Event::Combat(CombatEvent::Damage {
+                            source: 1,
+                            target: 2,
+                            ..
+                        })
+                    )
+                }) {
+                    let release = released.expect("no release before contact");
+                    assert!(w.tick > release);
+                    assert_eq!(
+                        end,
+                        if clear { w.tick } else { release } + crate::combat::ATTACK_REVEAL_TICKS,
+                        "{hero}"
+                    );
+                    hit = true;
+                    break;
+                }
+                if released.is_none() && w.attack_revealed_this_tick(0) {
+                    released = Some(w.tick);
+                    if clear {
+                        w.clear_attack_reveal(1);
+                    }
+                }
+            }
+            assert!(hit, "{hero}");
+        }
+    }
+}
+
+#[test]
+fn ylva_self_slow_lasts_through_both_charge_phases() {
+    let mut w = aral("Ylva");
+    // Sample after the independently decaying opening speed boost.
+    w.tick = 35 * crate::TICK_HZ;
+    w.entities.set_ability_ranks(0, [3, 1, 0]);
+    let before = w.actor_move_speed_snapshot(0);
+    w.command(
+        1,
+        Command::Cast {
+            slot: A,
+            target: SelfCast,
+        },
+    )
+    .unwrap();
+    for tick in 1..=40 {
+        w.step();
+        if matches!(tick, 4 | 40) {
+            let speed = w.actor_move_speed_snapshot(0);
+            assert_eq!(speed.effective, before.effective * 0.7);
+            assert_eq!(speed.pct_amp, before.pct_amp - 0.3);
+        }
+    }
+    assert!(w.cancel_ylva_charge(1));
+    assert_eq!(w.actor_move_speed_snapshot(0), before);
+}
+
+#[test]
+fn solo_jawbreaker_keeps_the_server_timer_without_a_release_cooldown_packet() {
+    let data = GameData::builtin();
+    let mut w = World::from_data(77, 10, data).unwrap();
+    w.select_hero(0, "Tony", data).unwrap();
+    w.enable_builtin_hero_kits();
+    w.use_sovereigns_rise_5v5(Some(data)).unwrap();
+    w.configure_solo_rise_owner(0);
+    w.entities.set_ability_ranks(0, [1, 0, 0]);
+    w.tick = 35 * crate::TICK_HZ;
+    w.entities.set_position(0, Position::default());
+    let before = w.actor_move_speed_snapshot(0);
+    assert!(w.cooldown_follows_effect(0, A));
+    assert!(!w.cooldown_follows_effect(0, B));
+    assert!(!aral("Tony").cooldown_follows_effect(0, A));
+    w.command(
+        1,
+        Command::Cast {
+            slot: A,
+            target: SelfCast,
+        },
+    )
+    .unwrap();
+    let release = (0..crate::TICK_HZ)
+        .find_map(|_| {
+            w.step()
+                .iter()
+                .any(|e| {
+                    matches!(
+                        e,
+                        Event::Combat(CombatEvent::Cast {
+                            source: 1,
+                            slot: A,
+                            ..
+                        })
+                    )
+                })
+                .then_some(w.tick)
+        })
+        .unwrap();
+    assert_eq!(
+        w.actor_cooldowns(1).unwrap()[0],
+        release + 12 * crate::TICK_HZ
+    );
+    let speed = w.actor_move_speed_snapshot(0);
+    assert_eq!(speed.flat_bonus, before.flat_bonus);
+    assert_eq!(speed.effective, before.effective + 2.);
+    for _ in 0..4 * crate::TICK_HZ {
+        w.step();
+    }
+    assert_eq!(w.actor_move_speed_snapshot(0), before);
+}

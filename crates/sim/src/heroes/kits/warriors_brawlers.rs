@@ -3569,6 +3569,13 @@ fn tony_a_cast(
     } else {
         (BuffStatKind::AttackSpeed, aspd)
     };
+    // Solo Rise c65272bb #12464..74: 863 carries movement locally.
+    // Only the range bonus is published as a stat delta.
+    let movement = if ctx.room.is_solo_rise() {
+        BuffStatKind::ActionSpeed
+    } else {
+        BuffStatKind::MoveSpeedFlat
+    };
     ctx.bind_mark_stats(
         marks::TONY_A_BOOST,
         &[
@@ -3577,7 +3584,7 @@ fn tony_a_cast(
                 halcyon_data::ability_profiles::TONY_JAWBREAKER_RANGE_BONUS,
             ),
             speed,
-            (BuffStatKind::MoveSpeedFlat, ms),
+            (movement, ms),
         ],
     );
     ctx.reset_attack_cd();
