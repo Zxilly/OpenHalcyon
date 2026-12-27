@@ -11,6 +11,7 @@ enum Step {
     Point(u8, u32, u32),
     Target(u8, u32),
     Cooldown(u32, f32),
+    Adjust(u32, f32),
     Energy(u32, u8),
     Secondary(u32, u8),
     Barrier(u32, u8),
@@ -51,8 +52,10 @@ fn actions(d: &Duel, start: usize) -> Vec<(u64, Step)> {
                     if p.owner != OWNER {
                         continue;
                     }
-                    assert_eq!(p.cooldown_mode(), Some(halcyon_protocol::CooldownMode::Set));
-                    Cooldown(p.key, p.value)
+                    match p.cooldown_mode().unwrap() {
+                        halcyon_protocol::CooldownMode::Set => Cooldown(p.key, p.value),
+                        halcyon_protocol::CooldownMode::Adjust => Adjust(p.key, p.value),
+                    }
                 }
                 Some(Opcode::ModifyActorResource) => {
                     let r = ResourceChange::read(m).unwrap();
@@ -1262,3 +1265,6 @@ async fn fold_attack_elevation(path: Route) {
 
 #[path = "release_contacts.rs"]
 mod release_contacts;
+
+#[path = "../../../tests/sync_equivalence/control_windows.rs"]
+mod control_windows;

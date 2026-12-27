@@ -231,3 +231,6 @@ macro_rules! clocks {
 clocks!(running, Running);
 clocks!(cancelled, Cancelled);
 clocks!(expired, Expired);
+
+#[path = "../../../tests/sync_equivalence/witnessed_sight.rs"]
+mod witnessed_sight;
