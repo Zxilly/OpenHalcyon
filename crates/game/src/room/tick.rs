@@ -589,13 +589,14 @@ impl Room {
         frames: &mut [crate::replication::SeatTickFrame],
     ) {
         use halcyon_protocol::BuffDefinition::{
-            BlackfeatherUltBonusDefense, BlockDebuffs, FlickerBSlow, GraceAGuardOmni, ItemTravel,
-            KarasWindBlur, SamuelBStandingInDarkField, Slow,
+            BlackfeatherUltBonusDefense, BlockDebuffs, Cleanse, FlickerBSlow, GraceAGuardOmni,
+            ItemTravel, KarasWindBlur, SamuelBStandingInDarkField, Slow,
         };
         let replacements: &[_] = if legacy {
             &[
                 ItemTravel,
                 Slow,
+                Cleanse,
                 SamuelBStandingInDarkField,
                 FlickerBSlow,
                 BlockDebuffs,

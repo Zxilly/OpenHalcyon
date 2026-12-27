@@ -684,6 +684,7 @@ fn is_field_pulse(def: BuffDefinition) -> bool {
     matches!(
         def,
         BuffDefinition::Slow
+            | BuffDefinition::Cleanse
             | BuffDefinition::FlickerBSlow
             | BuffDefinition::KarasWindBlur
             | BuffDefinition::SamuelBStandingInDarkField
@@ -2157,7 +2158,7 @@ impl ClientActorMirror {
                     // field and to creeps slowed while the caster is in fog.
                     // A reveal on step three must extend the witnessed timer.
                     let tracked = definition.filter(|&def| {
-                        (actor.is_hero && is_slow(def))
+                        (actor.is_hero && (is_slow(def) || def == BuffDefinition::Cleanse))
                             || matches!(
                                 def,
                                 BuffDefinition::SamuelBStandingInDarkField
@@ -3674,10 +3675,12 @@ mod tests {
     #[test]
     fn aral_field_pulses_keep_the_fractional_step_for_casters_heroes_and_creeps() {
         use crate::abilities::hero_wire::packets::apply_buff;
-        use BuffDefinition::{FlickerBSlow, SamuelBStandingInDarkField};
+        use BuffDefinition::{Cleanse, FlickerBSlow, SamuelBStandingInDarkField};
         // 1103a103 at 400.60 and 1104a104 at 233.65. Flicker's
         // caster returns to sight three steps into the original pulse.
         for (actor, source, instance, def) in [
+            // 1104a104 +787, Malene's Shadow Dash pulses at 399.55..400.35.
+            (1501, 1501, 18703, Cleanse),
             (1505, 1505, 19054, SamuelBStandingInDarkField),
             (1501, 1502, 15428, FlickerBSlow),
             (2731, 1502, 15429, FlickerBSlow),
