@@ -388,6 +388,7 @@ PHINN_TEMPLATE = 279
 GRUMPJAW_TEMPLATE = 396
 METAL_JACKET = 471
 FOLD_BASE_TURRET, FOLD_BASE_WEAPON = 369, 300.
+FOLD_OUTER_TURRET, FOLD_OUTER_WEAPON = 371, 200.
 LIVING_ARMOR_FULL = .70
 JACKET_REDUCTION = .15
 SLOW_OPERAND_OFFSET = BUFF_PREFIX.size + 2  # extended application's stack count
@@ -1096,6 +1097,55 @@ class TurretEvidence:
         if self.ramp_peak(tower, hero, burst, chain, hits, barriers, raw, 0.) is None:
             return None
         return first / 2.25
+
+    def plated_opener(self, tower, hero, burst, shots, hits, resets, deaths):
+        """Prove a Fold outer turret's absorbed first shot before two plated hits."""
+        # units_full HF_OuterTurret (371), ff8a37e1 #83706/84116/86328.
+        # The negative 041D delta itself measures the opener, even when
+        # the previous balance is old. Only use deltas leaving shield.
+        if len(burst) != 3 or burst[-1][0] not in deaths:
+            return None
+        first, end = burst[0][0], burst[-1][0]
+        chain = [s for s in shots if s[0] < first][-2:] + [s for s in shots if first <= s[0] < end]
+        if (len(chain) != 4 or len({pid for _, pid, _ in chain if pid}) != 4
+                or any(a != hero for _, _, a in chain)
+                or any(not 0 < b[0] - a[0] <= 5 for a, b in zip(chain, chain[1:]))):
+            return None
+        start = chain[0][0]
+        ticks = [simulation_tick(s[0]) for s in chain]
+        if (None in ticks or any(start <= t <= end for t in resets)
+                or any(start <= t < end for t in deaths)
+                or [(t, a, d) for t, a, d in hits if start <= t <= end]
+                != [(t, hero, d) for t, d in burst]):
+            return None
+        windups = {t - BLITZ_TURRET_WINDUP_TICKS: hero for t in ticks}
+        left, right = min(windups), max(windups)
+        if (windups != {t: a for t, a in self.windups[tower].items() if left <= t <= right}
+                or any(left <= t <= right for t, _ in self.weapon_changes[tower])):
+            return None
+        drops = [(t, d) for t, d in self.shield_losses[hero] if start < t < chain[1][0]]
+        if len(drops) != 1:
+            return None
+        when, loss = drops[0]
+        armor = self.armor_at(hero, when)
+        if (armor is None or simulation_tick(when) is None or when - start > 1.
+                or not math.isclose(loss, FOLD_OUTER_WEAPON * 100 / (100 + armor), abs_tol=.001)):
+            return None
+        # Joule's directional Heavy Plating can change between shots. Require
+        # the sim's exact rear-side multiplier on both nonlethal hits. Never
+        # derive a multiplier from the suspect ratio or scale up the peak.
+        plated = loss * .75
+        for i, ((fired, _, _), (t, damage)) in enumerate(zip(chain[1:], burst)):
+            if (not 0 < t - fired <= 1. or (i < 2 and t >= chain[i + 2][0])
+                    or (tower, hero, t) not in self.weapon_impacts
+                    or (i < 2 and self.armor_at(hero, t) != armor)
+                    or self.reduction(hero, t)):
+                return None
+            if i < 2 and not math.isclose(damage, plated * (1.625, 2.25)[i], abs_tol=.001):
+                return None
+        if not 0 < burst[-1][1] < burst[1][1]:
+            return None
+        return AbsorbedTurretShot(hero, loss, already_capped=False)
 
     def armored_switch(self, tower, hero, burst, shots, hits, resets, barriers):
         """Prove a blocked base-turret opener and all three hits on Grumpjaw."""
@@ -8607,6 +8657,12 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             if absorbed is None:
                 absorbed = confirmed_tony_opener(
                     hero_a, b[0], shots, all_t_hits, resets, tony_barrier_pairs.get(hero_a)
+                )
+            if (absorbed is None and source_kind == "manifest:standard_bots_solo"
+                    and entity_tpl.get(turret_a) == FOLD_OUTER_TURRET
+                    and entity_tpl.get(hero_a) == JouleBeam.TEMPLATE):
+                absorbed = turret_evidence.plated_opener(
+                    turret_a, hero_a, b, shots, all_t_hits, resets, hero_death_times[hero_a]
                 )
             if absorbed and not absorbed.already_capped:
                 first_d = absorbed.equivalent_opener or absorbed.damage

@@ -3698,6 +3698,43 @@ class TurretBarrierTests(unittest.TestCase):
             self.assertEqual(result["checks"]["turret_damage_ramps_on_heroes"]["pass"],
                              change in ("", "barrage"), change)
 
+    def test_fold_plating_requires_absorbed_opener_two_ramped_hits_and_death(self):
+        # Fold +787 d0f36fff 309.30..313.15. HF_OuterTurret has 200 weapon,
+        # and retail ff8a37e1 #83706/84116/86328 give the three multipliers.
+        for change in ("", "tower", "victim", "armor", "windup", "duplicate", "target",
+                       "zero", "loss", "absolute", "first", "second", "death", "late", "mode"):
+            tower = bytearray(120)
+            struct.pack_into(">III", tower, 0, 370 if change == "tower" else 371, 0, 2102)
+            tower[116] = 32
+            victim = bytearray(hero(245 if change == "victim" else 253, 1506, 1, 17))
+            struct.pack_into(">f", victim, 294, 5.)
+            struct.pack_into(">f", victim, 190, 58.65 if change == "armor" else 58.64)
+            loss = -126.071609 if change != "loss" else -126.081609
+            events = [
+                (304., 0x3f2, tower), (304., 0x3f3, victim),
+                (305.75, *self.shield(100. if change == "zero" else 231.241058)),
+                (309.3, 0x41d, struct.pack(">IfBB4x", 1506, 105.169449 if change == "absolute"
+                                            else loss, 4, int(change == "absolute"))),
+                (310.7, *self.hit(153.64978 + .01 * (change == "first"))),
+                (311.85, *self.hit(212.74585 + .01 * (change == "second"))),
+                (313.15, *self.hit(147.26483)),
+            ]
+            for i, t in enumerate((309., 310., 311.65, 312.65)):
+                if i or change != "windup":
+                    events.append((t - .3, 0x415, struct.pack(">IIB", 2102, 1506, 0)))
+                events.append((t, *self.shot(3688 if change == "duplicate" else 3688 + i,
+                                             18 if change == "target" and not i else 17)))
+            if change != "death":
+                events.append((313.2 if change == "late" else 313.15, 0x430,
+                               struct.pack(">II6x", 1506, 2102)))
+            data = b"".join(frame(*row) for row in sorted(events, key=lambda r: r[0]))
+            source = "manifest:5v5_bots_solo" if change == "mode" else "manifest:standard_bots_solo"
+            result = replay_chunks(data, source=source)
+            self.assertEqual(result["checks"]["turret_damage_ramps_on_heroes"]["pass"], not change, change)
+            if not change:
+                entry, = result["metrics"]["combat"]["turret_fresh_bursts"]
+                self.assertEqual((entry["shielded_damage"], entry["ratio"]), (126.072, 1.688))
+
     def test_fold_intervention_requires_both_guard_windows_and_every_turret_hit(self):
         # Fold, 379.95..383.85. The 1.625 and 2.25 shots follow the
         # ff8a37e1 #83706/84116/86328 ramp before mitigation.
