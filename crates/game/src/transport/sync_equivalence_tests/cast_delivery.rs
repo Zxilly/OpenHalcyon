@@ -888,3 +888,9 @@ mod scene_changes;
 
 #[path = "masked_timers.rs"]
 mod masked_timers;
+
+#[path = "rank_transitions.rs"]
+mod rank_transitions;
+
+#[path = "witnessed_motion.rs"]
+mod witnessed_motion;

@@ -5244,6 +5244,13 @@ pub(super) fn replay_client_until(id: &str, ticks: u64, purchases: &[u32]) -> (C
     (replay.client, start)
 }
 
+/// Inspect the teammate's rewritten release alongside the caster's checkpoint.
+pub(super) fn witnessed_cast(id: &str) -> (Client, Vec<Message>) {
+    let (mut replay, _) = run_action(&load(id));
+    let witness = replay.observer.as_mut().unwrap().drain();
+    (replay.client, witness)
+}
+
 /// Read the recording seat's messages when a private reply differs from the broadcast.
 pub(super) fn replay_observer(id: &str) -> Vec<Message> {
     let (mut replay, _) = run_action(&load(id));
