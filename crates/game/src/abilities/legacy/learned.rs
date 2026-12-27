@@ -3,6 +3,7 @@
 //! the hero's primary selector, not the zero-based skill button.
 use crate::abilities::catalog;
 use crate::replication::messages::wire_id;
+use crate::room::state::Seat;
 use crate::transport::{Delivery, TeamBatch};
 use crate::{Message, Room};
 use halcyon_protocol::{
@@ -171,9 +172,42 @@ fn sync_reboot_recharge(owner: u32, instance: u32, remaining: f32, grant: &mut V
 
 /// Virtual players learn before their actions are submitted for this tick.
 /// Human requests reply separately and do not generate Learned events.
+// ActorDeath clears the generic mirror. A running 684 survives that
+// clear (c65272bb #14431..34), but only on the original connection.
+pub(in crate::abilities) struct RebootGrant {
+    generation: u64,
+    instance: u32,
+    until: u64,
+}
+
+fn remember_recharge(room: &mut Room, source: u32, instance: u32) {
+    for (seat, view) in room.seats.iter_mut().zip(&room.scene_views) {
+        if let Some(&until) = view
+            .mirror
+            .get(source)
+            .and_then(|hero| hero.active_buffs.get(&instance))
+            && let Some(peer) = seat.gameplay_peer()
+        {
+            let grant = RebootGrant {
+                generation: peer.generation,
+                instance,
+                until,
+            };
+            seat.native_abilities.reboot_at_death.insert(source, grant);
+        }
+    }
+}
+
 pub(in crate::abilities) fn publish(room: &mut Room, events: &[Event]) {
     super::energy::plan_cast_order(room, events);
     for event in events {
+        if let Event::Lifecycle(halcyon_sim::LifecycleEvent::Death { id, .. }) = *event
+            && let Some(AlphaRebootTimer::Recharging { instance, .. }) =
+                room.world.alpha_reboot_timer(id)
+            && let Some(instance) = instance.checked_add(u32::from(wire_id(0)))
+        {
+            remember_recharge(room, id, instance);
+        }
         let Event::Progression(ProgressionEvent::Learned { source, slot }) = *event else {
             continue;
         };
@@ -201,6 +235,7 @@ pub(in crate::abilities) fn publish(room: &mut Room, events: &[Event]) {
 /// recovery and learning C (ff8a37e1 +919, 287.70 -> 327.95).
 pub(in crate::abilities) fn witnessed_rank<'a>(
     view: &crate::replication::slots::tower_aggro::View,
+    seat: Option<&Seat>,
     tick: u64,
     source: u32,
     batch: &'a [Message],
@@ -209,11 +244,23 @@ pub(in crate::abilities) fn witnessed_rank<'a>(
         && let Some(update) = last.buff_mutation()
         && matches!(update.change, BuffChange::Duration(_))
         && update.target == u32::from(wire_id(source))
-        && !view
+        && view
             .mirror
             .get(source)
             .and_then(|hero| hero.active_buffs.get(&update.instance))
-            .is_some_and(|&until| until > tick)
+            .is_none_or(|&until| until <= tick)
+        && !seat.is_some_and(|seat| {
+            seat.native_abilities
+                .reboot_at_death
+                .get(&source)
+                .is_some_and(|grant| {
+                    grant.instance == update.instance
+                        && grant.until > tick
+                        && seat
+                            .gameplay_peer()
+                            .is_some_and(|peer| peer.generation == grant.generation)
+                })
+        })
     {
         return rest;
     }
@@ -255,7 +302,7 @@ pub(in crate::abilities) fn publish_grant(
             };
             let team = usize::from(room.world.entities[index].team);
             let records = if public_len < batch.len() && room.visible[team].contains(&source) {
-                let witnessed = witnessed_rank(view, tick, source, batch);
+                let witnessed = witnessed_rank(view, Some(seat), tick, source, batch);
                 if witnessed.len() == batch.len() {
                     visible.get_or_insert_with(|| TeamBatch::new(batch.clone()))
                 } else {
@@ -274,10 +321,19 @@ pub(in crate::abilities) fn publish_grant(
     // whose opening declared the hero without a native scene.
     room.project_observer_views(|view, _| {
         view.knows(source)
-            .then(|| witnessed_rank(view, tick, source, grant).to_vec())
+            .then(|| witnessed_rank(view, None, tick, source, grant).to_vec())
     });
     if let Some(index) = requester {
-        batch.truncate(witnessed_rank(&room.scene_views[index], tick, source, batch).len());
+        batch.truncate(
+            witnessed_rank(
+                &room.scene_views[index],
+                Some(&room.seats[index]),
+                tick,
+                source,
+                batch,
+            )
+            .len(),
+        );
     }
 }
 
@@ -380,10 +436,24 @@ mod tests {
             .unwrap();
             view.declarations(&[spawn.clone(), grant]);
             let expected = if seat == 1 { &rank[..2] } else { &rank };
-            assert_eq!(witnessed_rank(view, 805, 5, &rank), expected);
+            assert_eq!(witnessed_rank(view, None, 805, 5, &rank), expected);
             assert_eq!(
-                witnessed_rank(view, 85 * halcyon_sim::TICK_HZ, 5, &rank),
+                witnessed_rank(view, None, 85 * halcyon_sim::TICK_HZ, 5, &rank),
                 &rank[..2]
+            );
+        }
+        remember_recharge(&mut room, 5, 3419);
+        room.seats[4].peers[1].as_mut().unwrap().generation += 1;
+        for i in [0, 1, 4] {
+            room.scene_views[i]
+                .mirror
+                .observe_sent(&Message::actor_death(1504, 1500), 806);
+            let view = &room.scene_views[i];
+            assert_eq!(witnessed_rank(view, None, 807, 5, &rank), &rank[..2]);
+            let expected = if i == 0 { &rank } else { &rank[..2] };
+            assert_eq!(
+                witnessed_rank(view, Some(&room.seats[i]), 807, 5, &rank),
+                expected
             );
         }
     }

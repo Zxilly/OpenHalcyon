@@ -42,6 +42,7 @@ const LORELAI: u16 = EntityTemplate::Lorelai.as_raw();
 #[derive(Default)]
 pub(crate) struct NativeAbilities {
     pub(crate) learned_at: Option<u64>,
+    reboot_at_death: std::collections::BTreeMap<u32, legacy::learned::RebootGrant>,
     pending_spear: Option<halcyon_protocol::PlayPointAbilityBody>,
     chakram_height: f32,
     walked_at: Option<u64>,
@@ -371,6 +372,7 @@ fn witness_batch(
             if rank {
                 let rows = legacy::learned::witnessed_rank(
                     &room.scene_views[index],
+                    Some(seat),
                     tick,
                     source,
                     messages,
@@ -393,8 +395,9 @@ fn witness_batch(
     }
     if rank && messages.last().and_then(Message::buff_mutation).is_some() {
         room.project_observer_views(|view, _| {
-            view.knows(source)
-                .then(|| legacy::learned::witnessed_rank(view, tick, source, messages).to_vec())
+            view.knows(source).then(|| {
+                legacy::learned::witnessed_rank(view, None, tick, source, messages).to_vec()
+            })
         });
         return;
     }

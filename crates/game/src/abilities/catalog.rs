@@ -1531,6 +1531,7 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
             reply.truncate(
                 native_abilities::legacy::learned::witnessed_rank(
                     &room.scene_views[seat],
+                    Some(&room.seats[seat]),
                     room.world.tick,
                     id,
                     &reply,
