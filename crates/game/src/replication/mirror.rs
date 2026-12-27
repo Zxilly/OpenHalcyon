@@ -51,6 +51,11 @@ pub(crate) const RESPAWN_APPROACH_FLAG: u8 = 1;
 pub(crate) const PROTECTIVE_CORRECTION_MIN_DIST: f32 = 0.6;
 /// Maximum drift (`u`) handled by `0x042E` smoothing; larger desyncs snap via `0x0409(0)`.
 pub(crate) const PROTECTIVE_CORRECTION_MAX_DIST: f32 = 5.0;
+/// Split a two-second Pursuit (up to 5.5 units of extra travel) at the
+/// midpoint of the smoothing range. A preceding boosted leg can already
+/// have consumed some of the available distance at the last checkpoint.
+const PURSUIT_ANCHOR_DISTANCE: f32 =
+    (PROTECTIVE_CORRECTION_MAX_DIST + PROTECTIVE_CORRECTION_MIN_DIST) * 0.5;
 
 /// Official Recall (`Withdraw`) primary channel buff definition (`0x0019`).
 const RECALL_BUFF_PRIMARY_DEF: u16 = 25;
@@ -847,6 +852,7 @@ pub(crate) struct MirroredActor {
     // Pursuit can advertise only the armed attack, without its speed grant.
     pursuit_until: u64,
     pursuit_extra_distance: f32,
+    pursuit_walk: f32,
     // Rally is a local, decaying speed grant. Its latest pulse can outlast sight.
     rally_speed: Option<u32>,
     // First short leg out of the fountain, as seen without local Homeguard.
@@ -1151,7 +1157,17 @@ impl MirroredActor {
         let ordinary = self.effective_speed().max(0.) * (tick - last) as f32 / TICK_HZ as f32;
         let distance =
             (position.x - self.last_known_pos.x).hypot(position.y - self.last_known_pos.y);
-        distance - ordinary >= PROTECTIVE_CORRECTION_MAX_DIST - PROTECTIVE_CORRECTION_MIN_DIST
+        // Rally refreshes during a pursuit. A new target waypoint can
+        // inherit a stale origin even when the old leg was predicted
+        // perfectly at the locally boosted speed.
+        let threshold = if self.has_rally_speed(tick)
+            && self.active_move.is_some_and(|path| path.target.is_some())
+        {
+            PROTECTIVE_CORRECTION_MIN_DIST
+        } else {
+            PROTECTIVE_CORRECTION_MAX_DIST - PROTECTIVE_CORRECTION_MIN_DIST
+        };
+        distance - ordinary >= threshold
     }
 
     /// Dead-reckons the client's rendered position forward to `tick`.
@@ -1576,6 +1592,7 @@ impl ClientActorMirror {
                 flat_decay_active: false,
                 pursuit_until: 0,
                 pursuit_extra_distance: 0.,
+                pursuit_walk: 0.,
                 rally_speed: None,
                 departure_walk: None,
                 inventory_instances: Default::default(),
@@ -1830,6 +1847,7 @@ impl ClientActorMirror {
                     }
                     actor.last_corr_tick = Some(tick);
                     actor.pursuit_extra_distance = 0.;
+                    actor.pursuit_walk = 0.;
                     if actor.departure_walk.is_some() {
                         actor.departure_walk = Some(pos);
                     }
@@ -2999,6 +3017,37 @@ impl ClientActorMirror {
         }
     }
 
+    /// ARAL can omit both Pursuit grants, leaving no client-side timer.
+    /// Count only walked steps, since a prior stop or a turn can make the
+    /// displacement from the last public position underestimate the boost.
+    pub(crate) fn anchor_pursuit_walk(
+        &mut self,
+        id: u32,
+        step: Option<(Position, f32)>,
+        tick: u64,
+        movement: &mut Batch,
+    ) {
+        let Some(actor) = self.get_mut(id) else {
+            return;
+        };
+        let Some((point, extra)) = step.filter(|_| {
+            actor.visible
+                && !actor.dead
+                && actor.active_move.is_some()
+                && actor.forced_move_until_tick.is_none_or(|end| tick >= end)
+        }) else {
+            actor.pursuit_walk = 0.;
+            return;
+        };
+        actor.pursuit_walk += extra / TICK_HZ as f32;
+        // Leave room for the preceding leg when a seek starts mid-walk.
+        if actor.pursuit_walk >= PURSUIT_ANCHOR_DISTANCE && !self.recent_hero_corr(id, tick) {
+            let anchor = Message::position(wire_id(id), point.x, point.y);
+            self.observe_sent(&anchor, tick);
+            movement.push(anchor);
+        }
+    }
+
     /// Most retail ARAL pursuits carry the post-step origin (637/689 in
     /// ff8a37e1, 201/201 in b98d3255). Restore the origin on resuming
     /// pursuit after a stop. A waypoint update on a moving path keeps its
@@ -3357,8 +3406,7 @@ impl ClientActorMirror {
         // even if our boosted prediction still agrees with the simulation.
         let pursuit_anchor = tick < mirrored.pursuit_until
             && mirrored.active_move.is_some()
-            && mirrored.pursuit_extra_distance
-                >= PROTECTIVE_CORRECTION_MAX_DIST - PROTECTIVE_CORRECTION_MIN_DIST;
+            && mirrored.pursuit_extra_distance >= PURSUIT_ANCHOR_DISTANCE;
         let departure_anchor = mirrored.active_move.is_some()
             && mirrored.departure_walk.is_some_and(|walk| {
                 (walk.x - authoritative.x).hypot(walk.y - authoritative.y)
@@ -4109,6 +4157,8 @@ mod tests {
                 if mirror.protective_position_sync(1, pos, unexpected_elevation, tick, &mut out) {
                     let ordinary = spawn.move_speed * tick as f32 / TICK_HZ as f32;
                     assert!(pos.x - ordinary < PROTECTIVE_CORRECTION_MAX_DIST);
+                    // Leave room for a preceding homeguard leg (Rise d8f6ff75).
+                    assert!(pos.x - ordinary + 2. < PROTECTIVE_CORRECTION_MAX_DIST);
                     assert_eq!(out, [Message::position(wire_id(1), pos.x, pos.y)]);
                 }
             }
@@ -4179,6 +4229,59 @@ mod tests {
             mirror.record_move_issued(1, goal, Some(2), 4., 4);
             assert_eq!(mirror.get(1).unwrap().pursuit_restart, None);
         }
+    }
+
+    #[test]
+    fn rally_bounds_pursuit_drift_but_leaves_point_orders_alone() {
+        let (_, mut mirror) = blitz_hero(700., 1000., 0.);
+        let pulse = crate::abilities::hero_wire::packets::apply_buff(
+            1500,
+            1503,
+            32,
+            BuffDefinition::InaraCSpeedBoost,
+            7.,
+        )
+        .unwrap();
+        mirror.observe_sent(&pulse, 1);
+        mirror.observe_sent(&Message::position(1500, 0., 0.), 1);
+        let goal = Position { x: 10., y: 0. };
+        let actor = mirror.get_mut(1).unwrap();
+        actor.move_speed_base = 4.;
+        actor.move_speed_flat = 0.;
+        actor.move_speed_pct = 0.;
+        let point = Position { x: 2.4, y: 0. };
+        mirror.record_move_issued(1, goal, None, 6., 2);
+        assert!(!mirror.get(1).unwrap().needs_pursuit_anchor(point, 9));
+        mirror.record_move_issued(1, goal, Some(2), 6., 3);
+        assert!(!mirror.get(1).unwrap().needs_pursuit_anchor(point, 8));
+        assert!(mirror.get(1).unwrap().needs_pursuit_anchor(point, 9));
+        mirror.observe_sent(&Message::position(1500, point.x, point.y), 9);
+        assert!(!mirror.get(1).unwrap().needs_pursuit_anchor(point, 10));
+    }
+
+    #[test]
+    fn pursuit_walk_only_counts_continuous_visible_steps() {
+        let mut mirror = ClientActorMirror::default();
+        let mut spawn = HeroSpawnBody::new(242, 0, 1500, 1, 16);
+        spawn.hp = 100.;
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        mirror.record_move_issued(1, Position { x: 40., y: 0. }, None, 7.35, 0);
+        let mut movement = Vec::new();
+        for tick in 1..=42 {
+            let point = Position {
+                x: tick as f32 * 7.35 / TICK_HZ as f32,
+                y: 0.,
+            };
+            mirror.get_mut(1).unwrap().visible = tick != 15;
+            let step = (tick != 20).then_some((point, 2.75));
+            mirror.anchor_pursuit_walk(1, step, tick, &mut movement);
+            if tick < 41 {
+                assert!(movement.is_empty());
+            } else if tick == 41 {
+                assert_eq!(movement, [Message::position(1500, point.x, point.y)]);
+            }
+        }
+        assert_eq!(movement.len(), 1);
     }
 
     #[test]

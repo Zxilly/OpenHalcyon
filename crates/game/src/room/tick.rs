@@ -531,6 +531,34 @@ impl Room {
         scene::spawn_stage::collect_into_frames(self, &mut seat_frames);
         scene::collect_shops_into_frames(self, &mut seat_frames);
         self.collect_scene_views_into_frames(legacy || self.solo_scene(), &mut seat_frames);
+        if legacy {
+            let tick = self.world.tick;
+            for (index, hero) in self
+                .world
+                .entities
+                .iter()
+                .enumerate()
+                .take_while(|(_, hero)| hero.kind == halcyon_sim::Kind::Hero)
+                .filter(|(_, hero)| {
+                    hero.type_id == halcyon_data::EntityTemplate::Catherine.as_raw()
+                })
+            {
+                let step = self.world.pursuit_speed(hero.id).and_then(|boost| {
+                    let point = self.world.entities.walked_position(index, tick)?;
+                    let speed = self.world.actor_move_speed_snapshot(index);
+                    let ordinary = (speed.base + speed.flat_bonus) * (1. + speed.pct_amp);
+                    Some((point, (speed.effective - ordinary).clamp(0., boost)))
+                });
+                for (view, frame) in self.scene_views.iter_mut().zip(&mut seat_frames) {
+                    view.mirror.anchor_pursuit_walk(
+                        hero.id,
+                        step,
+                        tick,
+                        &mut frame.phase2_movement,
+                    );
+                }
+            }
+        }
         if self.is_standard_blitz() {
             for (view, frame) in self.scene_views.iter_mut().zip(&mut seat_frames) {
                 view.mirror

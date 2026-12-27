@@ -578,6 +578,17 @@ struct Rules {
     cooldown_seconds: f32,
 }
 impl Room<'_> {
+    /// Merciless Pursuit's movement window is independent of the armed hit.
+    pub fn pursuit_speed(&self, actor: u32) -> Option<f32> {
+        self.entities
+            .status(self.index(actor)?)
+            .captain_effects
+            .read()
+            .pursuit
+            .filter(|p| self.tick < p.speed_until)
+            .map(|p| p.speed)
+    }
+
     pub(crate) fn native_crystal(&self, caster: usize) -> f32 {
         let cp = self.entities[caster].item_stats.crystal;
         if !self.is_aral_lane() {
