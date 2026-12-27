@@ -855,3 +855,6 @@ delivery_routes!(
 
 #[path = "rank_delivery.rs"]
 mod rank_delivery;
+
+#[path = "rank_contacts.rs"]
+mod rank_contacts;

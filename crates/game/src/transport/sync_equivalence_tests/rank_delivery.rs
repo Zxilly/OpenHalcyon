@@ -4,7 +4,7 @@ use halcyon_sim::{Event, ItemEvent};
 
 const ARAL_FLOOR: u32 = 0x3d19_2e1f;
 
-fn rank_two(queue: KnownQueue, hero: &str) -> Duel {
+pub(super) fn rank_two(queue: KnownQueue, hero: &str) -> Duel {
     let d = if queue == SoloBots {
         interruptions::rise(hero)
     } else {
