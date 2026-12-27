@@ -240,6 +240,15 @@ impl Cast {
                 if foesplitter {
                     hero_wire::red_mist::foesplitter(room, source, &mut batch);
                 }
+                if matches!(
+                    (hero, slot, self.target),
+                    (Some(Hero::Saw), AbilitySlot::B, CastTarget::Point(_))
+                ) {
+                    batch.push(hero_wire::field::suppressing_fire_sound(
+                        source,
+                        &mut room.ability_wire,
+                    ));
+                }
             }
             Cue::Celeste => hero_wire::celeste::aral_cast(room, index, slot, play, &mut batch),
             Cue::CrimsonFang(victim) => {
@@ -352,6 +361,57 @@ mod tests {
     use crate::abilities::tests::aral_streams;
     use halcyon_protocol::{BuffDefinition, Fields};
     use halcyon_sim::{CombatEvent, Command, Position};
+
+    #[tokio::test]
+    async fn suppressing_fire_anchors_reveals_then_grants_one_self_sound() {
+        // 36d93919 #20951..55, before the first projectile. The fixture
+        // ending at #20954 only checks through Reveal.
+        let (_rooms, shared, caster, mut streams) = aral_streams(Hero::Saw);
+        let mut room = shared.lock().unwrap();
+        room.world.use_aral_lane().unwrap();
+        room.world.set_external_bot_driver(true);
+        room.world.tick = 30 * halcyon_sim::TICK_HZ;
+        room.world.entities.set_position(
+            0,
+            Position {
+                x: 77.39094,
+                y: 2.5087738,
+            },
+        );
+        room.scene_views[0].declarations(&[caster]);
+        room.visible[0].insert(1);
+        energy::publish(
+            &mut room,
+            &CombatEvent::CastReleased {
+                source: 1,
+                slot: AbilitySlot::B,
+                target: CastTarget::Point(Position {
+                    x: 70.30851,
+                    y: 4.5488515,
+                }),
+                energy_spent: Some(50.),
+            }
+            .into(),
+        );
+        let batch = streams[0].try_recv().unwrap().into_records();
+        assert_eq!(batch.len(), 5);
+        assert_eq!(batch[0], energy::payment(1, 50.));
+        assert!(batch[1].is(Opcode::PlayPointAbility));
+        assert!(batch[2].is(Opcode::MoveToCorrection));
+        let grant = |i: usize| {
+            assert!(batch[i].is(Opcode::ApplyBuffCompact));
+            let Fields::BuffApplication(b) = batch[i].fields().unwrap() else {
+                panic!()
+            };
+            b.prefix
+        };
+        let reveal = grant(3);
+        let sound = grant(4);
+        assert_eq!(reveal.definition, BuffDefinition::Revealed.as_raw());
+        assert_eq!((sound.definition, sound.duration_bits), (448, 0x4200));
+        assert_eq!((sound.target, sound.source), (1500, 1500));
+        assert_ne!(reveal.instance, sound.instance);
+    }
 
     #[tokio::test]
     async fn karas_gust_and_devils_dust_stop_only_a_walking_caster_before_play() {

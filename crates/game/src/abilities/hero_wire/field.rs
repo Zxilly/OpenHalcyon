@@ -392,6 +392,28 @@ pub(in crate::abilities) fn reveal(
     ));
 }
 
+// KindredBuffs row Buff_SAW_SuppressingFire_SoundFx. This is a one-shot
+// presentation effect, independent of channel pulses and the Strafe stance.
+#[repr(u16)]
+enum CastSound {
+    SawSuppressingFire = 448,
+}
+
+pub(in crate::abilities) fn suppressing_fire_sound(
+    source: u32,
+    state: &mut AbilityWireState,
+) -> Message {
+    let actor = u32::from(super::wire_id(source));
+    packets::apply_buff_raw(
+        actor,
+        actor,
+        state.alloc_buff(),
+        CastSound::SawSuppressingFire as u16,
+        3.,
+    )
+    .expect("native Suppressing Fire sound")
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Contact {
     pub(super) source: u32,
