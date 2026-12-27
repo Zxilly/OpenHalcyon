@@ -873,6 +873,57 @@ class SkaarfBurns:
               and self.ignited_pools.get(target) == (source, t)):
             self.pool_expires[target] = (source, t + duration)
 
+    def fold_release(self, rows, i, died):
+        """Prove a Goop already in flight when death precedes landing in the same tick."""
+        # 2becf48d #5659..61, #5805..07: ignition and timed lifetime
+        # replace oil. Bind both grants to the pool at the paid point.
+        ci, t, _, lifetime = rows[i]
+        if died != t or i < 7 or not (end := aral_grant(lifetime)):
+            return
+        pool, actor, bits, handle, definition = end
+        if (not pool or not handle or bits != 0x4500 or definition != self.POOL_LIFETIME
+                or self.heroes.get(actor, {}).get("template") != self.TEMPLATE):
+            return
+        spawn, oil, sight, ignition = rows[i-4:i]
+        if (spawn[:3] != (ci, t, OP_ENTITY_SPAWN) or len(spawn[3]) <= ENTITY_SLOT_OFFSET
+                or aral_actor(spawn[3][ENTITY_OWNER_OFFSET:]) != actor
+                or aral_actor(spawn[3]) != self.POOL_TEMPLATE or aral_actor(spawn[3][8:]) != pool):
+            return
+        handles = {handle}
+        for row, owner, duration, kind in ((oil, actor, 0xbc00, self.OIL),
+                                           (sight, pool, 0x4066, 61),
+                                           (ignition, actor, 0xbc00, self.GOOP_IGNITED)):
+            if (row[:3] != (ci, t, OP_APPLY_BUFF_COMPACT) or not (g := aral_grant(row[3]))
+                    or g[:3] != (pool, owner, duration) or g[4] != kind
+                    or not g[3] or g[3] in handles):
+                return
+            handles.add(g[3])
+        tick = simulation_tick(t)
+        if tick is None:
+            return
+        death = debit = False
+        for j in range(i-5, -1, -1):
+            chunk, when, op, b = rows[j]
+            step = simulation_tick(when)
+            if chunk != ci or step is None or step < tick - 7:
+                return
+            if aral_actor(b) != actor:
+                continue
+            if op == OP_ACTOR_DEATH:
+                if death or when != t or not zero_padded(b, 8):
+                    return
+                death = True
+            elif op == OP_MOD_COOLDOWN:
+                if (not death or debit or step != tick - 5 or not zero_padded(b, 13)
+                        or NOTE_COOLDOWN.unpack_from(b) != (actor, self.GOOP_COOLDOWN_KEY, 0x40d4cccd, 1)):
+                    return
+                debit = True
+            elif op == OP_PLAY_PT_ABILITY:
+                if (debit and step == tick - 7 and zero_padded(b, 17)
+                        and b[16] == 1 and b[4:16] == spawn[3][12:24]):
+                    self.pool_expires[pool] = (actor, t + self.POOL_MAX_SECONDS)
+                return
+
     def retire_pool(self, actor):
         self.ignited_pools.pop(actor, None)
         self.pool_expires.pop(actor, None)
@@ -5318,7 +5369,7 @@ def fold_gust_origin(rows, cast, actor, target, basic):
     return None
 
 
-def fold_gust_cast(rows, i, actor, stationary=None):
+def fold_gust_cast(rows, i, actor, stationary=None, *, minion=None):
     # Fold anchors before PlayPointAbility and immediately debits Gust.
     ci, t, _, body = rows[i]
     if not i or i+1 >= len(rows) or not zero_padded(body, 17):
@@ -5339,6 +5390,32 @@ def fold_gust_cast(rows, i, actor, stationary=None):
             if op != OP_MOVE_CORR or aral_actor(fix) != actor:
                 continue
             face, play = rows[j-1], rows[j+1]
+            # A lane attack can interleave the face/fix and the basic.
+            # Prove both plays, both independent reveals and the matching
+            # projectile slots before using this earlier stationary origin.
+            # 8454884c #5470..5556 still requires a separate Gust blade,
+            # first swept contact and slow (Karas A +1808/+2016).
+            if (minion and j+5 < i and face[:3] == (ci, at, OP_MOVE_AND_FACE)
+                    and zero_padded(face[3], 20) and play[:3] == (ci, at, OP_PLAY_TGT_ABILITY)
+                    and zero_padded(play[3], 9) and play[3][8] == 0):
+                own, reveal, other, shot = rows[j+2:j+6]
+                lane = aral_actor(play[3])
+                target = aral_actor(face[3][4:])
+                g = aral_grant(reveal[3])
+                h = aral_grant(other[3])
+                caster = recent_declaration(rows, i, actor)
+                victim = recent_declaration(rows, i, target)
+                other_target = aral_actor(play[3][4:])
+                if (caster and victim and minion(lane) and minion(other_target) and other_target != lane
+                        and own[:3] == (ci, at, OP_PLAY_TGT_ABILITY)
+                        and reveal[:3] == other[:3] == (ci, at, OP_APPLY_BUFF_COMPACT)
+                        and g and h and g[:3] == (actor, actor, 0x4066)
+                        and h[:3] == (lane, lane, 0x4066) and g[4] == h[4] == 61
+                        and g[3] and h[3] and g[3] != h[3] and shot[:3] == (ci, at, OP_FIRE_PROJ)
+                        and zero_padded(shot[3], 17) and aral_actor(shot[3])
+                        and struct.unpack_from(">H", shot[3], 12)[0] in KARAS_BASICS
+                        and shot[3][14:17] == bytes([caster[HERO_SLOT_OFFSET]] * 2 + [victim[HERO_SLOT_OFFSET]])):
+                    play = own
             # Movement for other actors can separate the two-packet stop
             # from the cast. The caster must still be at that exact stop.
             if (at == t and face[:3] == (ci, t, OP_STOP_ACTOR)
@@ -5416,6 +5493,83 @@ def binary32(value):
     return struct.unpack(">f", struct.pack(">f", value))[0]
 
 
+def rise_mad_cannon(rows, i, actor, target, damage, followup):
+    """Verify a short Mad Cannon flight overlapping the next basic release."""
+    # Ability__SAW__C +4512, +4800, +4872: rank two, 275 + WP
+    # with no crystal power, 20 s cooldown and 40 energy. Require the
+    # preceding basic's own impact, its weapon gain and the distinct
+    # shell's 0410, without changing the general 150 ms flight minimum.
+    ci, t, _, basic = rows[i]
+    tick = simulation_tick(t)
+    caster = recent_declaration(rows, i, actor)
+    victim = recent_declaration(rows, i, target)
+    if (not caster or not victim or tick is None or simulation_tick(followup) != tick + 4
+            or aral_actor(caster[HERO_RANKS_OFFSET+8:]) != 2
+            or struct.unpack_from(">3f", caster, HERO_CRYSTAL_OFFSET) != (0., 0., 0.)
+            or not zero_padded(basic, 17) or not aral_actor(basic)):
+        return False
+    slots = bytes([caster[HERO_SLOT_OFFSET]] * 2 + [victim[HERO_SLOT_OFFSET]])
+    weapon, bonus, scale = struct.unpack_from(">3f", caster, HERO_WEAPON_OFFSET)
+    shield, defense, amp = struct.unpack_from(">3f", victim, HERO_SHIELD_OFFSET)
+    if (basic[12:17] != b"\x00\x65" + slots or not (weapon > 0 and bonus >= 0
+            and shield > 0 and defense >= 0 and scale == amp == 0)):
+        return False
+    first = i
+    while first and rows[first-1][0] == ci and rows[first-1][1] >= t - .45:
+        first -= 1
+    fires, hits, gains, casts, ends = [], [], [], [], []
+    for j in range(first, len(rows)):
+        chunk, when, op, b = rows[j]
+        if chunk != ci or when > followup:
+            break
+        at = simulation_tick(when)
+        if op == OP_FIRE_PROJ and len(b) >= 17 and b[14] == slots[0]:
+            if not zero_padded(b, 17) or b[14:17] != slots or not aral_actor(b):
+                return False
+            fires.append((j, at, aral_actor(b), struct.unpack_from(">H", b, 12)[0]))
+        elif op == OP_DETONATE_PROJ:
+            ends.append((j, at, b))
+        elif op == OP_HEALTH_IMPACT and b[:8] == struct.pack(">II", target, actor):
+            if not zero_padded(b, ARAL_IMPACT.size):
+                return False
+            hits.append((j, at, *ARAL_IMPACT.unpack_from(b)[2:]))
+            if when == followup and hits[-1][3] == BASIC_ATTACK_IMPACT_WORD:
+                break  # Later payments belong to subsequent attacks.
+        elif op == OP_MOD_ATTR and aral_actor(b) == actor and b[4:8] == bytes.fromhex("ffffffff") and b[12:13] == b"\x04":
+            if not zero_padded(b, 15) or b[13:15] != b"\x01\0":
+                return False
+            gains.append((j, at, struct.unpack_from(">f", b, 8)[0]))
+        elif op == OP_PLAY_TGT_ABILITY and aral_actor(b) == actor and zero_padded(b, 9) and b[8] == 3:
+            if j == 0 or j+2 >= i or b[4:8] != bytes.fromhex("ffffffff"):
+                return False
+            debit, buff, cooldown = rows[j-1], rows[j+1], rows[j+2]
+            if (debit[:3] != (ci, when, OP_MOD_RES) or not zero_padded(debit[3], 12)
+                    or debit[3][:12] != struct.pack(">If4B", actor, -40., 2, 0, 1, 0)
+                    or buff[:3] != (ci, when, OP_MOD_ATTR) or not zero_padded(buff[3], 15)
+                    or buff[3][:15] != struct.pack(">IIf3B", actor, actor, 40., 4, 1, 0)
+                    or cooldown[:3] != (ci, when, OP_MOD_COOLDOWN) or not zero_padded(cooldown[3], 13)
+                    or NOTE_COOLDOWN.unpack_from(cooldown[3]) != (actor, 0xc3bc8107, 0x41a00000, 1)):
+                return False
+            casts.append(at)
+    if (casts != [tick-8] or len(fires) != 3 or len(hits) != 3
+            or len({f[2] for f in fires}) != 3 or rows[fires[1][0]][3][4:12] != basic[4:12]
+            or [(f[1], f[3]) for f in fires] != [(tick-6, 101), (tick-2, 103), (tick, 101)]):
+        return False
+    shell = fires[1]
+    det = [(j, at, b) for j, at, b in ends if aral_actor(b) == shell[2]]
+    before, blast, after = hits
+    gains = [g for g in gains if g[0] < i]
+    if (len(det) != 1 or det[0][1] != tick or not zero_padded(det[0][2], 17)
+            or det[0][2][16] != 1 or len(gains) != 1 or gains[0][1:] != (tick-2, 5.)
+            or not shell[0] < before[0] < gains[0][0] < i < blast[0] < det[0][0] < after[0]
+            or before[1] != tick-2 or before[2] >= 0 or before[3:] != (BASIC_ATTACK_IMPACT_WORD, 0, 0)
+            or blast[1:] != (tick, damage, CRYSTAL_IMPACT_WORD, 1, 0)
+            or after[1] != tick+4 or after[2] >= 0 or after[3:] != before[3:]):
+        return False
+    expected = (275 + weapon + bonus + gains[0][2]) * 100 / (100 + shield + defense)
+    return -damage == binary32(expected)
+
+
 class SigilEvidence:
     """Follow a single Imperial Sigil from the point play through its last debit."""
 
@@ -5431,6 +5585,7 @@ class SigilEvidence:
         self.hits = set()
         self.residue = None
         self.closed = None
+        self.overdrive_granted = False
 
     @classmethod
     def placed(cls, rows, i, owner, rank, slot, cast_ticks):
@@ -5467,9 +5622,34 @@ class SigilEvidence:
                 if (launch is not None and cast is not None and launch-cast == cast_ticks
                         and 0 < born-launch <= 12 and (born-launch) % SIGIL_INTERVAL == 0
                         and data[4:8]+data[12:16] == point):
-                    return cls(owner, child, point, born, *handles[1:], rank)
+                    field = cls(owner, child, point, born, *handles[1:], rank)
+                    if rank == 4 and cast_ticks == SIGIL_RISE_LAUNCH_TICKS:
+                        field.overdrive_granted = field.upgraded_before_cast(rows, j)
+                    return field
                 break
         return None
+
+    def upgraded_before_cast(self, rows, i):
+        # A checkpoint can precede the rank-four -> five upgrade.
+        # Bind the first-slot grant to its level. A later declaration
+        # must independently confirm rank five at detonation.
+        ci = rows[i][0]
+        granted = False
+        for j in range(i-1, -1, -1):
+            chunk, _, op, body = rows[j]
+            if chunk != ci or (op == OP_HERO_SPAWN and aral_actor(body[8:]) == self.owner):
+                break
+            if aral_actor(body) != self.owner:
+                continue
+            if op == OP_GRANT_ABILITY:
+                if granted or not zero_padded(body, 8) or aral_actor(body[4:]) != 0:
+                    return False
+                granted = True
+            elif op == OP_LEVEL_UP:
+                return granted and zero_padded(body, 8) and aral_actor(body[4:]) == 1
+            elif op in (OP_ACTOR_DEATH, OP_ACTOR_RESPAWN):
+                break
+        return False
 
     def debit(self, rows, i, death, shields, minion, prior_heal=None):
         ci, t, _, b = rows[i]
@@ -5530,13 +5710,19 @@ class SigilEvidence:
         if (death is not None and self.born < death * REPLAY_TICK_HZ and cost == 1
                 and self.cost == SIGIL_SAMPLES and binary32(self.units - amount) < .001
                 and self.units >= amount
-                and self.rank == 5 and self.pulses and self.closed == (ci, t)
+                and self.closed == (ci, t)
+                # A completely idle field has no prior hero pulse. Prove
+                # all 120 consecutive idle debits and the full 12 s life
+                # (Ability__Lyra__A) instead of inferring a missing payment.
+                and ((self.rank == 5 and self.pulses)
+                     or (self.overdrive_granted and not self.heal and len(payments) == 1
+                         and simulation_tick(t) == self.born + SIGIL_SAMPLES * SIGIL_INTERVAL))
                 and payments and len({p[1] for p in payments}) == len(payments)
                 and all(minion(a) and value == -(80 + 4*50 + 50) * .5 for _, a, value in payments)
                 and [p[0] for p in payments] == list(range(i-1-len(payments), i-1))
                 and self.closed_at_debit(rows, i)):
             owner = recent_declaration(rows, i, self.owner)
-            if (owner and aral_actor(owner[HERO_RANKS_OFFSET:]) == self.rank
+            if (owner and aral_actor(owner[HERO_RANKS_OFFSET:]) == 5
                     and struct.unpack_from(">3f", owner, HERO_CRYSTAL_OFFSET) == (0., 0., 0.)):
                 self.hits.update(p[0] for p in payments)
         if self.units <= amount:
@@ -5648,6 +5834,9 @@ def sigil_payments(rows, templates, minion, rise_chunks, *, aral=False):
             if ranks.get(actor) != rank:
                 rates.pop(actor, None)
             ranks[actor] = rank
+            for field in fields.values():
+                if field.owner == actor and rank != 5:
+                    field.overdrive_granted = False
             base, flat, pct = struct.unpack_from(">3f", b, HERO_SHIELD_OFFSET)
             shields[actor] = (base + flat) * (1 + pct)
         elif op == OP_ACTOR_DEATH:
@@ -9132,7 +9321,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     origin = struct.unpack_from(">ff", records[record_index+1][3], 4)
                     landings.gust_cast(a, t, sel, origin, struct.unpack_from(">3f", body, 4))
                 elif fold and entity_tpl.get(a) == KARAS:
-                    gust = fold_gust_cast(records, record_index, a, walking_position(a, t))
+                    gust = fold_gust_cast(records, record_index, a, walking_position(a, t),
+                                          minion=is_unowned_lane_minion)
                     if gust is not None:
                         origin, slow = gust
                         landings.gust_cast(a, t, sel, origin, struct.unpack_from(">3f", body, 4),
@@ -9530,6 +9720,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     tgt, src, entity_tpl.get(tgt), df,
                     struct.unpack_from(">e", body, 8)[0], t, hero_dead_since.get(src)
                 )
+                if fold and df == SkaarfBurns.POOL_LIFETIME and op == OP_APPLY_BUFF_COMPACT:
+                    burns.fold_release(records, record_index, hero_dead_since.get(src))
             if src in hero_set and df >= 301 and df not in NON_HERO_HIGH_BUFF_DEFS:
                 team_hero_spec_buffs[hero_meta[src]["team"]] += 1
         elif op == OP_MOD_BUFF_DURATION:
@@ -10739,6 +10931,10 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         if (not has_intervening_fire and not piercing.confirms(sh, tg, tp, *bonuses[0])
                 and not (len(bonuses) == 1 and landings.confirms(sh, tg, tp, cur_opd, bonuses[0][1]))):
             if len(bonuses) == 1 and bonuses[0][1] == 1:
+                if (source_kind == "manifest:5v5_bots_solo" and entity_tpl[sh] == SAW_TEMPLATE
+                        and tg in hero_set and cur_opd == 101
+                        and rise_mad_cannon(records, fire_index, sh, tg, bonuses[0][0], tf_first)):
+                    continue
                 if (fold and entity_tpl[sh] == ARAL_BARON and entity_tpl.get(tg) == TANK_MINION
                         and fold_ion_impact(records, fire_index, sh, tg, bonuses[0][0], tf_first)):
                     continue

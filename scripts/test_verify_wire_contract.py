@@ -629,6 +629,97 @@ class AralWireTests(unittest.TestCase):
         rows.append((0, t, 0x40b, struct.pack(">I", 4000)))
         return rows
 
+    def test_fold_goop_landing_on_death_needs_paid_aim_and_owned_ignition(self):
+        # 2becf48d #5659..61 and #5805..07. Fold grants are compact.
+        for change in ("", "aim", "cooldown", "death", "owner", "oil", "sight", "ignition", "life", "reuse"):
+            rows = [(0, self.at_tick(193), 0x416, struct.pack(">IfffB", 1500, float(change == "aim"), 0., 0., 1)),
+                    (0, 9.75, 0x428, struct.pack(">IIfB", 1500, 0x50996529, 6.65 + (change == "cooldown"), 1)),
+                    (0, 10., 0x430, struct.pack(">II", 1500 + (change == "death"), 1501)),
+                    (0, 10., 0x3f2, self.spawn(375, 1500 + (change == "owner"))),
+                    (0, 10., 0x43e, self.grant(4000, 1500, 491, -1., 41)),
+                    (0, 10., 0x43e, self.grant(4000, 4000, 61, 2.2, 42)),
+                    (0, 10., 0x43e, self.grant(4000, 1500, 492, -1., 43)),
+                    (0, 10., 0x43e, self.grant(4000, 1500, 39, 5. + (change == "life"), 44 - (change == "reuse")))]
+            if change in ("oil", "sight", "ignition"):
+                rows.pop({"oil": 4, "sight": 5, "ignition": 6}[change])
+            burns = wire.SkaarfBurns({1500: {"template": 255}})
+            burns.fold_release(rows, len(rows)-1, 10.)
+            self.assertEqual(burns.has_ignited_pool(1500, 14.8), not change, change)
+            self.assertFalse(burns.has_ignited_pool(1500, 15.5))
+
+    def test_fold_gust_interleaved_lane_attack_needs_both_reveals_and_hero_slots(self):
+        for change in ("", "fix", "lane", "owned", "victim", "other", "grant", "slot", "projectile", "cooldown"):
+            rows = [(0, 0., 0x3f3, hero(926, 1500, 1, 18)), (0, 0., 0x3f3, hero(245, 1501, 2, 19)),
+                    (0, 1., 0x3fa, struct.pack(">IIfff", 1500, 1501, 3., 0., 5.)),
+                    (0, 1., 0x42e, struct.pack(">Iff", 1500, 3., 5. + (change == "fix"))),
+                    (0, 1., 0x415, struct.pack(">IIB", 4000, 4001, int(change == "lane"))),
+                    (0, 1., 0x415, struct.pack(">IIB", 1500, 1501 + (change == "victim"), 9)),
+                    (0, 1., 0x43e, self.grant(1500, 1500, 61, 2.2, 41)),
+                    (0, 1., 0x43e, self.grant(4000, 4000 + (change == "other"), 61, 2.2, 42 - (change == "grant"))),
+                    (0, 1., 0x40d, struct.pack(">IIIH3B", 47, 1, 0, 0 if change == "projectile" else 222,
+                                              18, 18, 19 + (change == "slot"))),
+                    (0, 1.25, 0x416, struct.pack(">IfffB", 1500, 4., 0., 6., 0)),
+                    (0, 1.25, 0x428, struct.pack(">IIfB", 1500, 0x6caed088, 7.2 + (change == "cooldown"), 1))]
+            self.assertEqual(wire.fold_gust_cast(rows, 9, 1500, (3., 5.),
+                                                 minion=lambda a: a in (4000, 4001) and change != "owned"),
+                             None if change else ((3., 5.), 2.5), change)
+
+    def test_rise_mad_cannon_requires_distinct_shell_and_both_basic_payments(self):
+        # SAW C +4512, +4800, +4872. Recorded 0x041E f32, independent of verifier formula.
+        for change in ("", "rank", "cost", "weapon", "shell", "target", "gain", "damage", "end", "late",
+                       "duplicate", "followup", "school"):
+            caster, victim = bytearray(hero(250, 1500, 1, 17)), bytearray(hero(245, 1501, 2, 22))
+            struct.pack_into(">I", caster, 574, 2 + (change == "rank"))
+            struct.pack_into(">fff", caster, 214, 100., 200. + (change == "weapon"), 0.)
+            struct.pack_into(">fff", victim, 202, 52.733009338378906, 70., 0.)
+            damage = -260.4014587402344 + (change == "damage")
+
+            def shot(pid, profile, slot=22):
+                return struct.pack(">IIIH3B", pid, 0x97210b3e, 0, profile, 17, 17, slot)
+
+            rows = [(0, self.at_tick(tick), op, body) for tick, op, body in [
+                (0, 0x3f3, caster), (0, 0x3f3, victim),
+                (12, 0x41d, struct.pack(">If4B", 1500, -40. + (change == "cost"), 2, 0, 1, 0)),
+                (12, 0x415, struct.pack(">IIB", 1500, 0xffffffff, 3)),
+                (12, 0x41c, struct.pack(">IIf3B", 1500, 1500, 40., 4, 1, 0)),
+                (12, 0x428, struct.pack(">IIfB", 1500, 0xc3bc8107, 20., 1)),
+                (14, 0x40d, shot(70, 101)), (18, 0x40d, shot(71, 103 + (change == "shell"), 22 + (change == "target"))),
+                (18, 0x41e, self.hit(1501, 1500, -157.95, 5, 0)),
+                (18, 0x41c, struct.pack(">IIf3B", 1500, 0xffffffff, 5. + (change == "gain"), 4, 1, 0)),
+                (20, 0x40d, shot(72, 101)), (20, 0x41e, self.hit(1501, 1500, damage, 10, 1 + (change == "school"))),
+                (20 + (change == "late"), 0x410, struct.pack(">IfffB", 71 + (change == "end"), -40., .5, -2., 1)),
+                (24, 0x41e, self.hit(1501, 1500, -166.85, 5, int(change == "followup"))),
+                (24, 0x41e, self.hit(1501, 1500, -745.18))]]
+            if change == "duplicate":
+                rows.insert(12, rows[11])
+            self.assertEqual(wire.rise_mad_cannon(rows, 10, 1500, 1501, damage, self.at_tick(24)), not change, change)
+
+    def test_full_idle_sigil_requires_first_slot_upgrade_and_all_120_debits(self):
+        for change in ("", "level", "slot", "stale", "rank", "missing", "damage", "aura", "destroy", "death", "cp"):
+            rows = self.sigil_rows("", rise=True)[:8]
+            struct.pack_into(">I", rows[0][3], 566, 4)
+            rows[2:2] = [(0, .25, 0x434, struct.pack(">II", 1500, 1 + (change == "level"))),
+                         (0, .5, 0x43a, struct.pack(">II", 1500, int(change == "slot")))]
+            confirmed = bytearray(rows[0][3])
+            struct.pack_into(">I", confirmed, 566, 5 - (change == "rank"))
+            struct.pack_into(">f", confirmed, 158, float(change == "cp"))
+            for n in range(1, 121):
+                t = self.at_tick(20 + 2*n)
+                if n == 5 or n == 95:
+                    checkpoint = rows[0][3] if n == 5 and change == "stale" else confirmed
+                    rows.append((1 if n == 5 else 2, t, 0x3f3, checkpoint))
+                if n == 50 and change != "death":
+                    rows.extend([(1, t, 0x430, struct.pack(">II", 1500, 1501)),
+                                 (1, t, 0x428, struct.pack(">IIfB", 1500, 0x589c2e36, 7., 1))])
+                if n == 120:
+                    rows.extend([(2, t, 0x41e, self.hit(3000, 1500, -165. + (change == "damage"))),
+                                 (2, t, 0x445, struct.pack(">II", 4000, 42 + (change == "aura")))])
+                if n != 40 or change != "missing":
+                    rows.append((int(n >= 5) + int(n >= 95), t, 0x41d, struct.pack(">If4B", 4000, -25/3, 0, 0, 1, 0)))
+            rows.append((2, t, 0x40b, struct.pack(">I", 4000 + (change == "destroy"))))
+            hits, _ = wire.sigil_payments(rows, {1500: 269}, lambda a: a == 3000, {0, 1, 2})
+            self.assertEqual(hits, set() if change else {len(rows)-4}, change)
+
     def test_idle_sigil_detonation_requires_exact_overdrive_build_and_terminal_meter(self):
         # ff8a37e1 #56388..89, DetonateDamageHeroes 80 + 4*50 + 50.
         for change in ("", "rank", "cp", "missing", "early", "duplicate", "value", "close", "owned", "death"):
