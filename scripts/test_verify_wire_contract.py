@@ -558,6 +558,34 @@ class AralWireTests(unittest.TestCase):
             self.assertEqual(result["metrics"]["movement"]["walk_segments_evaluated"], 1, change)
             self.assertEqual(result["checks"]["abs_walk_speed_within_cap"]["pass"], not change, change)
 
+    def test_aral_correction_on_unfinished_pursuit_keeps_the_walk_clock(self):
+        # 8454884c #7388..89, #7421, #7472. The intervening fix is on
+        # the old path. Supply a 20 Hz clock and a measured final position.
+        for change in ("", "order", "anchor", "off_path", "reached", "reverse", "speed"):
+            with self.subTest(change=change):
+                actor = bytearray(hero(440, 1504, 1, 20))
+                struct.pack_into(">f", actor, HERO_MOVE_SPEED_OFFSET, 6.3)
+                order = bytes.fromhex("14c102591b3d192e1f4111d2f001")
+                fix = bytes.fromhex("000005e0c1223de741135c870000")
+                extension = bytes.fromhex("14c0b775cd3d192e1f410f999f01")
+                if change == "off_path":
+                    fix = struct.pack(">Iff", 1504, -10.14, 9.6)
+                rows = [frame(*self.scene[1:]), frame(0., 0x3f3, actor)]
+                if change != "order":
+                    rows.append(frame(40., 0x3f9, order))
+                if change != "anchor":
+                    rows.append(frame(40., 0x42e, bytes.fromhex("000005e0c1407d9b4114d1d10000")))
+                rows.extend([
+                    frame(40.3, 0x42e, fix),
+                    frame(40.6 if change == "reached" else 40.5, 0x3f9,
+                          order if change == "reverse" else extension),
+                    frame(41., 0x42e, struct.pack(">Iff", 1504, -4.6 if change == "speed" else -5.9, 9.)),
+                ])
+                result = replay_chunks(b"".join(rows), source="manifest:casual_aral")
+                self.assertEqual(result["metrics"]["movement"]["walk_segments_evaluated"], 1)
+                for name in ("walk_speed_excess_lt_10pct", "abs_walk_speed_within_cap"):
+                    self.assertEqual(result["checks"][name]["pass"], not change)
+
     def test_rally_pursuit_requires_a_continuing_path_between_equal_pulses(self):
         from verify_wire_contract import AralEvidence
         # Inara, b98d3255 #17472..18701. The replay advances at 20 Hz.

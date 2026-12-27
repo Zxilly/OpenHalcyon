@@ -4785,6 +4785,27 @@ class AralEvidence:
                 return 0.
         return self.pulse_distance(pulses, start, end, 2.5)
 
+    def extends_pursuit(self, moves, anchor, fix, pursuit):
+        # 8454884c #7388..89, #7421, #7472. A 042E on the outstanding
+        # 03F9 path corrects position without stopping the walk. The next
+        # 03F9 extends that path before the hero can reach its old end.
+        start, x, z, origin, _ = anchor
+        at, cx, cz, _, _ = fix
+        if not self.enabled or origin != "042E" or start >= at:
+            return False
+        orders = [(t, op, (dx, dz)) for t, op, dx, dz in moves if start <= t <= pursuit]
+        if len(orders) != 2 or orders[0][:2] != (start, OP_SRV_MOVE) or orders[1][:2] != (pursuit, OP_SRV_MOVE):
+            return False
+        dest, extension = orders[0][2], orders[1][2]
+        travelled = math.dist((x, z), (cx, cz))
+        remaining = math.dist((cx, cz), dest)
+        # Require the fix to divide the original segment at wire precision.
+        # Even at the normal cap the old destination is still ahead.
+        return (0 < travelled <= 7.5 * (at - start)
+                and remaining > 7.5 * (pursuit - at)
+                and binary32(travelled + remaining) == binary32(math.dist((x, z), dest))
+                and (dest[0] - cx) * (extension[0] - dest[0]) + (dest[1] - cz) * (extension[1] - dest[1]) > 0)
+
     def rally_pursuit(self, actor, moves, at, pursuit):
         # b98d3255 #17472..18701. The ongoing Spirit Walk path crosses
         # the correction. The pursuit records its first step after moving.
@@ -8037,7 +8058,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                             or aral.enabled and op1 == "042E" and command == OP_MOVE_TO):
                         first_move = tick_start(first_move)
                     elif (op0 == op1 == "042E" and command == OP_SRV_MOVE
-                          and aral.rally_pursuit(a, mv_list, t0, first_move)):
+                          and (aral.rally_pursuit(a, mv_list, t0, first_move)
+                               or (i and aral.extends_pursuit(mv_list, pts[i-1], pts[i], first_move)))):
                         first_move = t0
                     walk_t0 = max(t0, first_move)
             walk_dt = t1 - walk_t0
