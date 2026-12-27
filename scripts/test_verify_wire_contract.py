@@ -412,6 +412,47 @@ class IndependentLandingTests(unittest.TestCase):
         time = struct.unpack(">f", struct.pack(">f", tick / 20))[0]
         return tick // 200, time, opcode, bytes(body)
 
+    def test_overdrive_wands_need_both_payments_and_unmasked_shield(self):
+        # Fold d27eeffe #69929..70133. Native Samuel A rank five,
+        # 210 raw, 70% against the tank, 3 s cooldown.
+        caster = bytearray(hero(276, 1502, 1, 19))
+        struct.pack_into(">I", caster, 566, 5)
+        victim = bytearray(hero(403, 1505, 2, 22))
+        struct.pack_into(">f", victim, 202, 20.)
+        struct.pack_into(">f", victim, 294, 10.)
+        tank = bytearray(122)
+        struct.pack_into(">III", tank, 0, 289, 0, 4198)
+        struct.pack_into(">IB", tank, 112, 0xffffffff, 73)
+        rows = [self.row(17420, 0x3f2, tank), self.row(17600, 0x3f3, caster),
+                self.row(17600, 0x3f3, victim)]
+        rows.extend(self.row(tick, op, bytes.fromhex(body)) for tick, op, body in (
+            (17758, 0x416, "000005de4178dd6f3be7a8f8409ff64f01"),
+            (17759, 0x428, "000005de81077edd404000000100"),
+            (17759, 0x40f, "000013a93e3270a0413bfb030000000040a2b2a23f7fef78bcb7fe663f7fef78bcb7fe6641f0000000621313"),
+            (17760, 0x41e, "00001066000005dec3130000000a0100"),
+            (17760, 0x410, "000013a94153f9763f00000040a19ea401"),
+            (17779, 0x40f, "000013ad3e3270a0413bfb030000000040a2b2a23f7fef78bcb7fe693f7fef78bcb7fe6941f0000000621313"),
+            (17780, 0x40d, "000013ae45f6bf5800000000005f131316"),
+            (17780, 0x41e, "000005e1000005dec2f5bc87000a0100"),
+            (17780, 0x410, "000013ad4153f9763f00000040a19ea401"),
+            (17783, 0x41e, "000005e1000005dec33e7bba00050000"),
+        ))
+        struct.pack_into(">ff", victim, 202, 52.733, 18.181818)
+        rows.append(self.row(17800, 0x3f3, victim))
+
+        def accepts(records):
+            return wire.fold_overdrive_wands(records, 9, 1502, 1505, -122.86821746826172, rows[12][1])
+
+        self.assertTrue(accepts(rows))
+        self.assertFalse(accepts(rows[:-1]))
+        self.assertFalse(accepts(rows[:11] + rows[10:]))
+        self.assertFalse(accepts(rows[:-1] + [self.row(17795, 0x434, struct.pack(">II", 1505, 1)), rows[-1]]))
+        for index, offset in ((0, 3), (0, 115), (1, 569), (2, 202), (3, 16), (4, 8), (5, 41),
+                              (6, 8), (7, 3), (8, 42), (9, 16), (10, 9), (11, 4), (11, 16),
+                              (12, 13), (13, 202), (13, 294)):
+            with self.subTest(index=index, offset=offset):
+                self.assertFalse(accepts(self.flipped(rows, index, offset)))
+
     def test_split_wands_need_two_ends_and_one_victim_per_bolt(self):
         # Fold 50726f74, #541..697 in chunk 46. First victim Ozo,
         # then Ringo. The basic projectile has a third independent ID.
@@ -1916,6 +1957,33 @@ class AralWireTests(unittest.TestCase):
             self.assertEqual(e.marked_hit(rows, len(rows)-1, 9.), valid)
             rows[-4] = (1, 11., 0x42e, struct.pack(">Iff", 1500, 1., 2.))
             self.assertFalse(e.marked_hit(rows, len(rows)-1, 9.))
+
+    def test_single_rank_one_mine_contact_requires_the_predeath_trap_to_disarm(self):
+        # One contact from 8033dd36 #15091..93, #15106/08/09/21,
+        # with the trap ID mapped to the fixture's child.
+        rows = [self.scene, (0, 8., 0x3f2, self.spawn(437, 1503))]
+        rows.extend((0, 11., op, bytes.fromhex(body)) for op, body in (
+            (0x43e, "000005e0000005df3e6600001712041f"),
+            (0x42e, "000005e0413ee6d540cf2587"),
+            (0x43e, "000005df000005df4200000017290421"),
+            (0x43e, "000005e0000005df2e66000017170420"),
+            (0x43e, "000005e0000005df3e000000172b003e"),
+            (0x41e, "000005e0000005dfc31e4571040a0100"),
+            (0x43e, "00000fa000000fa0450000001719041e"),
+        ))
+
+        def accepts(records, death=9.):
+            evidence = wire.AralEvidence(records, {1503: 436})
+            for i in range(8):
+                evidence.observe(records, i)
+            return evidence.marked_hit(records, 7, death)
+
+        self.assertTrue(accepts(rows))
+        self.assertFalse(accepts(rows, 8.))
+        self.assertFalse(accepts(rows[:-1]))
+        for index, offset in ((2, 8), (3, 3), (4, 7), (5, 15), (6, 9), (7, 13), (8, 3), (8, 15)):
+            with self.subTest(index=index):
+                self.assertFalse(accepts(IndependentLandingTests.flipped(rows, index, offset)))
 
     def test_binding_mine_roots_every_victim_before_its_damage_wave(self):
         from verify_wire_contract import AralEvidence
@@ -4714,6 +4782,47 @@ class BlitzBoostTests(unittest.TestCase):
 
 
 class TurretBarrierTests(unittest.TestCase):
+    def test_base_turret_needs_barrier_plating_and_benediction_before_cap(self):
+        # HF_BaseTurret 300, ff8a37e1 #83706/84116/86328 multipliers.
+        # Fold d0f36fff: the first HP payment precedes Guard's effect.
+        tower, actor, grace = 2013, 1502, 1504
+        for change in ("", "team", "caster", "rank", "cooldown", "handle", "duration", "defense", "cancel",
+                       "armor", "shield", "first", "cap", "target", "duplicate", "reset", "death"):
+            evidence = wire.TurretEvidence()
+            evidence.armor[actor].append((0., 8., 76.37001 + (change == "armor"), 0., 0.))
+            evidence.shield_losses[actor].append((1.5, 170.096924 + (change == "shield")))
+            burst = [(2.5, 207.305649 + (change == "first")), (3.5, 212.408569 - (change == "cap")),
+                     (4.3, 78.168831)]
+            shots = [(1.+n, 10 if change == "duplicate" else 10+n,
+                      actor + (n == 0 and change == "target")) for n in range(4)]
+            hits = [(t, actor, amount) for t, amount in burst]
+            for t, _, _ in shots:
+                evidence.windups[tower][int(t * 20) - 6] = actor
+            for t, _ in burst:
+                evidence.weapon_impacts.add((tower, actor, t))
+            caster = bytearray(hero(406, grace, 1 + (change == "team"), 21))
+            struct.pack_into(">I", caster, 566, 4 + (change == "rank"))
+            rows = [(0, 0., 0x3f3, hero(253, actor, 1, 19)),
+                    (0, 0., 0x3f3, bytes(caster)),
+                    (0, 2.5, 0x415, struct.pack(">IIB", grace + (change == "caster"), 1501, 0)),
+                    (0, 2.5, 0x428, struct.pack(">IIfB", grace, 0x2985e68e, 12. + (change == "cooldown"), 1))]
+            for n, (target, source, seconds, definition) in enumerate((
+                    (grace, grace, 3., 923), (1500, grace, 2., 923),
+                    (actor, grace, 2. + (change == "duration"), 923),
+                    (1500, 1500, 2., 2), (actor, actor, 2., 2 + (change == "defense")),
+                    (grace, grace, 3., 923))):
+                rows.append((0, 2.5, 0x43e, struct.pack(">IIeIH", target, source, seconds,
+                                                        1 if change == "handle" else n+1, definition)))
+            if change == "cancel":
+                rows.append((0, 3., 0x445, struct.pack(">II", actor, 3)))
+            result = evidence.plated_opener(rows, 369, tower, actor, burst, shots, hits,
+                                            [3.] if change == "reset" else [],
+                                            [] if change == "death" else [4.3])
+            if change:
+                self.assertIsNone(result, change)
+            else:
+                self.assertAlmostEqual(burst[1][1] / result.equivalent_opener, 2.25, places=5)
+
     def test_middle_turret_requires_plating_shield_and_exact_lethal_balance(self):
         # HF_MiddleTurret 250, ff8a37e1 #83706/84116/86328. Both
         # nonlethal impacts and the remaining HP are independent inputs.

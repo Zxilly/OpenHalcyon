@@ -274,6 +274,7 @@ ARAL_PAD_INVALIDATIONS = {
     OP_ACTOR_DEATH, OP_ACTOR_DEAD, OP_ACTOR_RESPAWN,
 }
 GRACE_TEMPLATE = 406
+BENEDICTION_COOLDOWN = 0x2985E68E
 GRACE_GUARD_OMNI = 923
 GRACE_INTERVENTION = 931
 TALENT_BONUS_DEFENSE = 2
@@ -282,6 +283,7 @@ INTERVENTION_RELEASE_TICKS = 35
 GRACE_PASSIVE_REDUCTION = 0.08
 GRACE_PASSIVE_CP, GRACE_PASSIVE_CAP = .0005, .2  # Ability__Grace__A PASSIVE_DR
 GRACE_GUARD_REDUCTION = 0.4
+BENEDICTION_ALLY_REDUCTION = GRACE_GUARD_REDUCTION * .65
 KINETIC_TEMPLATE = 420
 KINETIC_TRACER_PROFILE, KINETIC_TRACER = 0x52913ACF, 143
 TRACER_MAX_STACKS, TRACER_DAMAGE_PER_STACK = 4, 18.
@@ -1465,9 +1467,62 @@ class TurretEvidence:
                 hp = None
         return None
 
-    def plated_opener(self, tower, hero, burst, shots, hits, resets, deaths):
-        """Prove a Fold outer turret's absorbed first shot before two plated hits."""
-        # units_full HF_OuterTurret (371), ff8a37e1 #83706/84116/86328.
+    @staticmethod
+    def benediction_guard(rows, hero, first, end):
+        """Prove Grace's two-ally Benediction on the first HP impact tick."""
+        # Native Ability__Grace__A cooldown 0x2985e68e, Kindred 923/2.
+        # The shielded launch predates the cast. The capped launch must
+        # have the allied guard, not Divine Intervention's full reduction.
+        grants, casts, debits = [], [], []
+        for i, (_, t, op, b) in enumerate(rows):
+            if t > first:
+                break
+            if t != first:
+                continue
+            if op == OP_APPLY_BUFF_COMPACT and (g := aral_grant(b)) and g[4] in (
+                    GRACE_GUARD_OMNI, TALENT_BONUS_DEFENSE):
+                grants.append((i, g))
+            elif op == OP_PLAY_TGT_ABILITY and zero_padded(b, 9) and b[8] == 0:
+                casts.append((i, aral_actor(b)))
+            elif op == OP_MOD_COOLDOWN and zero_padded(b, 13) and b[4:13] == struct.pack(
+                    ">IfB", BENEDICTION_COOLDOWN, 12., 1):
+                debits.append((i, aral_actor(b)))
+        if len(grants) != 6 or len(debits) != 1:
+            return False
+        debit, source = debits[0]
+        caster = recent_declaration(rows, debit, source)
+        victim = recent_declaration(rows, debit, hero)
+        ally = grants[1][1][0]
+        if (not caster or not victim or aral_actor(caster) != GRACE_TEMPLATE
+                or aral_actor(caster[HERO_RANKS_OFFSET:]) not in range(1, 5)
+                or any(struct.unpack_from(">3f", caster, HERO_CRYSTAL_OFFSET))
+                or caster[12:16] != victim[12:16] or len({source, ally, hero}) != 3
+                or sum(j < debit and a == source for j, a in casts) != 1
+                or debit >= grants[0][0] or not first < end < first + 2.):
+            return False
+        expected = [(source, source, 0x4200, GRACE_GUARD_OMNI),
+                    (ally, source, 0x4000, GRACE_GUARD_OMNI),
+                    (hero, source, 0x4000, GRACE_GUARD_OMNI),
+                    (ally, ally, 0x4000, TALENT_BONUS_DEFENSE),
+                    (hero, hero, 0x4000, TALENT_BONUS_DEFENSE),
+                    (source, source, 0x4200, GRACE_GUARD_OMNI)]
+        handles = {g[3] for _, g in grants}
+        if (len(handles) != 6 or 0 in handles
+                or [(*g[:3], g[4]) for _, g in grants] != expected):
+            return False
+        for j in range(grants[2][0]+1, len(rows)):
+            _, t, op, b = rows[j]
+            if t > end:
+                break
+            if (op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF, OP_MOD_BUFF_DURATION)
+                    and aral_actor(b) == hero and aral_actor(b[4:]) in handles):
+                return False
+        return True
+
+    def plated_opener(self, rows, template, tower, hero, burst, shots, hits, resets, deaths):
+        """Prove a Fold turret's absorbed first shot before two plated hits."""
+        # units_full HF_OuterTurret (371), HF_BaseTurret (369),
+        # ff8a37e1 #83706/84116/86328.
         # The negative 041D delta itself measures the opener, even when
         # the previous balance is old. Only use deltas leaving shield.
         if len(burst) != 3 or burst[-1][0] not in deaths:
@@ -1495,9 +1550,18 @@ class TurretEvidence:
             return None
         when, loss = drops[0]
         armor = self.armor_at(hero, when)
-        if (armor is None or simulation_tick(when) is None or when - start > 1.
-                or not math.isclose(loss, FOLD_OUTER_WEAPON * 100 / (100 + armor), abs_tol=.001)):
+        weapon = {FOLD_OUTER_TURRET: FOLD_OUTER_WEAPON, FOLD_BASE_TURRET: FOLD_BASE_WEAPON}.get(template)
+        if (not weapon or armor is None or simulation_tick(when) is None or when - start > 1.
+                or not math.isclose(loss, weapon * 100 / (100 + armor), abs_tol=.001)):
             return None
+        guard = 1.
+        if template == FOLD_BASE_TURRET:
+            if (not self.benediction_guard(rows, hero, first, end)
+                    or any(b - a != REPLAY_TICK_HZ for a, b in zip(ticks, ticks[1:]))):
+                return None
+            # grace_a_cast shares 65% of ACTIVE_DR. The first HP hit
+            # resolves before the buff, the next projectile after it.
+            guard -= BENEDICTION_ALLY_REDUCTION
         # Joule's directional Heavy Plating can change between shots. Require
         # the sim's exact rear-side multiplier on both nonlethal hits. Never
         # derive a multiplier from the suspect ratio or scale up the peak.
@@ -1508,11 +1572,12 @@ class TurretEvidence:
                     or (i < 2 and self.armor_at(hero, t) != armor)
                     or self.reduction(hero, t)):
                 return None
-            if i < 2 and not math.isclose(damage, plated * (1.625, 2.25)[i], abs_tol=.001):
+            if i < 2 and not math.isclose(damage, plated * (1.625, 2.25 * guard)[i], abs_tol=.001):
                 return None
         if not 0 < burst[-1][1] < burst[1][1]:
             return None
-        return AbsorbedTurretShot(hero, loss, already_capped=False)
+        equivalent = plated * guard if template == FOLD_BASE_TURRET else None
+        return AbsorbedTurretShot(hero, loss, already_capped=False, equivalent_opener=equivalent)
 
     @staticmethod
     def base_switch_chain(hero, burst, shots, hits, resets):
@@ -4505,6 +4570,107 @@ def fold_empowered_bolt(rows, i, actor, target, damage, followup):
             and len({actor, target, left[1][1], left[2][1]}) == 4)
 
 
+def fold_overdrive_wands(rows, i, actor, target, damage, followup):
+    """A rank-five wand hits a tank minion, the other a newly visible hero."""
+    # Ability__Samuel__A +2072/+2424/+2720/+2800. Both definition 98
+    # rays terminate on their first step. The 95 basic has its own ID.
+    ci, at, opcode, basic = rows[i]
+    tick = simulation_tick(at)
+    caster = recent_declaration(rows, i, actor)
+    victim = recent_declaration(rows, i, target)
+    if (tick is None or opcode != OP_FIRE_PROJ or not caster or not victim or aral_actor(caster) != SAMUEL
+            or aral_actor(caster[HERO_RANKS_OFFSET:]) != 5
+            or any(struct.unpack_from(">3f", caster, HERO_CRYSTAL_OFFSET))
+            or struct.unpack_from(">3f", victim, HERO_SHIELD_OFFSET) != (20., 0., 0.)
+            or {aral_actor(b[12:]) for b in (caster, victim)} != {1, 2}
+            or not zero_padded(basic, 17) or not aral_actor(basic)):
+        return False
+    slot = caster[HERO_SLOT_OFFSET]
+    if basic[12:17] != struct.pack(">HBBB", SAMUEL_BASIC, slot, slot, victim[HERO_SLOT_OFFSET]):
+        return False
+    first = tick - REPLAY_TICK_HZ - 1
+    casts, debits, bolts, hits, ends = [], [], [], [], defaultdict(list)
+    left = i
+    while left and rows[left-1][0] == ci and at - rows[left-1][1] < 1.2:
+        left -= 1
+    for j in range(left, len(rows)):
+        chunk, t, op, b = rows[j]
+        if chunk != ci or t > followup:
+            break
+        step = simulation_tick(t)
+        if step is None:
+            return False
+        if op == OP_PLAY_PT_ABILITY and aral_actor(b) == actor:
+            casts.append((step, b))
+        elif op == OP_MOD_COOLDOWN and aral_actor(b) == actor:
+            debits.append((step, b))
+        elif op == OP_FIRE_DIR_PROJ and b[42:43] == bytes([slot]):
+            bolts.append((step, b))
+        elif op == OP_DETONATE_PROJ:
+            ends[b[:4]].append((step, j, b))
+        elif (op == OP_HEALTH_IMPACT and aral_actor(b[4:]) == actor
+              and (step == first+1 or aral_actor(b) == target)):
+            if not zero_padded(b, ARAL_IMPACT.size):
+                return False
+            hits.append((step, j, ARAL_IMPACT.unpack_from(b)))
+    if (len(casts) != 1 or casts[0][0] != first-1 or not zero_padded(casts[0][1], 17)
+            or casts[0][1][16] != 1 or len(debits) != 1 or debits[0][0] != first
+            or not zero_padded(debits[0][1], 13)
+            or struct.unpack_from(">IIfB", debits[0][1]) != (actor, SAMUEL_A_COOLDOWN, 3., 1)
+            or [s for s, _ in bolts] != [first, tick-1]
+            or [s for s, _, _ in hits] != [first+1, tick, simulation_tick(followup)]
+            or hits[1][1] != i+1 or hits[1][2] != (target, actor, damage, CRYSTAL_IMPACT_WORD, 1, 0)
+            or hits[2][2][3:] != (BASIC_ATTACK_IMPACT_WORD, 0, 0) or not -math.inf < hits[2][2][2] < 0):
+        return False
+    aim = struct.unpack_from(">f4xf", casts[0][1], 4)
+    rays = samuel_rays(bolts[0][1], bolts[1][1], aim, slot)
+    if not rays or rays[0][1] != rays[1][1]:
+        return False
+    for (pid, origin, direction), (_, bolt), (step, index, _) in zip(rays, bolts, hits):
+        if pid == aral_actor(basic) or len(ends[bolt[:4]]) != 1:
+            return False
+        when, terminal, body = ends[bolt[:4]][0]
+        if when != step or terminal <= index or len(body) != END.size:
+            return False
+        _, x, y, z, flag = END.unpack(body)
+        point = tuple(o + d * SAMUEL_SPEED / REPLAY_TICK_HZ for o, d in zip(origin, direction))
+        if y != .5 or flag != 1 or not math.dist(point, (x, z)) < 1e-5:
+            return False
+    raw = 60 + 4*30 + 30
+    _, index, hit = hits[0]
+    if hit[0] in (actor, target) or hit[2:] != (-raw * .7, CRYSTAL_IMPACT_WORD, 1, 0):
+        return False
+    for j in range(index-1, -1, -1):
+        _, _, op, b = rows[j]
+        if op in (OP_DESTROY_ENTITY, OP_ACTOR_DEATH) and aral_actor(b) == hit[0]:
+            return False
+        if op == OP_ENTITY_SPAWN and aral_actor(b[8:]) == hit[0]:
+            if (len(b) <= ENTITY_SLOT_OFFSET or aral_actor(b) != TANK_MINION
+                    or aral_actor(b[ENTITY_OWNER_OFFSET:]) != 0xffffffff):
+                return False
+            break
+    else:
+        return False
+    # A masked Fold checkpoint carries level-one shield. Require the
+    # next full declaration with no intervening defense or level change.
+    for j in range(i+1, len(rows)):
+        chunk, _, op, b = rows[j]
+        if chunk > ci+1:
+            break
+        if op == OP_HERO_SPAWN and aral_actor(b[8:]) == target:
+            if (chunk != ci+1 or len(b) <= HERO_SLOT_OFFSET or b[:16] != victim[:16]
+                    or b[HERO_SLOT_OFFSET] != victim[HERO_SLOT_OFFSET]
+                    or b[HERO_LEVEL_OFFSET:HERO_LEVEL_OFFSET+4] != victim[HERO_LEVEL_OFFSET:HERO_LEVEL_OFFSET+4]):
+                return False
+            base, flat, pct = struct.unpack_from(">3f", b, HERO_SHIELD_OFFSET)
+            return (base > 20 and flat >= 0 and pct == 0
+                    and math.isclose(-damage, raw * 100 / (100 + base + flat), abs_tol=.001))
+        if aral_actor(b) == target and (op in (OP_LEVEL_UP, OP_ITEM_GRANT, OP_ACTOR_DEATH)
+                                        or (op == OP_MOD_ATTR and b[12:13] == bytes([8]))):
+            return False
+    return False
+
+
 def fold_split_wands(rows, i, actor, target, damage, followup):
     """Malice & Verdict hit different victims. Only wand two hit the basic target."""
     # Ability__Samuel__A +2072/+2424/+2720/+2800. Rank four deals
@@ -6699,9 +6865,11 @@ class AralEvidence:
                 targets.append(root[0])
                 handles.update((root[3], owner[3]))
                 j += 3
-            if len(targets) < 2:
-                continue
+            # 8033dd36 #8557..8559 and #15091..15093 show the rank-one
+            # 1055/042E/1057 triplet per contact. A lone victim needs the
+            # same complete wave, including 1054 on the original trap.
             witnessed = False
+            sight_handles = []
             for target in targets:
                 mark = grant(j)
                 if not mark or mark[:3] != (target, source, 0x2e66) or mark[4] != MINE_MARK:
@@ -6710,6 +6878,7 @@ class AralEvidence:
                 j += 1
                 sight = grant(j)
                 if sight and sight[:3] == (target, source, 0x3e00) and sight[4] == 62:
+                    sight_handles.append(sight[3])
                     j += 1
                 if (j >= len(rows) or rows[j][:3] != (ci, t, OP_HEALTH_IMPACT)
                         or not zero_padded(rows[j][3], ARAL_IMPACT.size)):
@@ -6720,7 +6889,10 @@ class AralEvidence:
                 witnessed |= j == i
                 j += 1
             aftermath = grant(j)
-            if (witnessed and len(handles) == 3 * len(targets) and 0 not in handles
+            if len(targets) == 1 and (initial[2] != 0x3e66 or not sight_handles):
+                continue
+            handles.update(sight_handles)
+            if (witnessed and len(handles) == 3 * len(targets) + len(sight_handles) and 0 not in handles
                     and aftermath and aftermath[0] == aftermath[1] and aftermath[2] == 0x4500
                     and aftermath[4] == 1054 and aftermath[3] and aftermath[3] not in handles):
                 owner, template, born = self.children.get(aftermath[0], (None, None, None))
@@ -11176,10 +11348,11 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     hero_a, b[0], shots, all_t_hits, resets, tony_barrier_pairs.get(hero_a)
                 )
             if (absorbed is None and source_kind == "manifest:standard_bots_solo"
-                    and entity_tpl.get(turret_a) == FOLD_OUTER_TURRET
+                    and entity_tpl.get(turret_a) in (FOLD_OUTER_TURRET, FOLD_BASE_TURRET)
                     and entity_tpl.get(hero_a) == JouleBeam.TEMPLATE):
                 absorbed = turret_evidence.plated_opener(
-                    turret_a, hero_a, b, shots, all_t_hits, resets, hero_death_times[hero_a]
+                    records, entity_tpl[turret_a], turret_a, hero_a, b, shots, all_t_hits, resets,
+                    hero_death_times[hero_a]
                 )
             if absorbed and not absorbed.already_capped:
                 first_d = absorbed.equivalent_opener or absorbed.damage
@@ -11374,7 +11547,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                         and fold_empowered_bolt(records, fire_index, sh, tg, bonuses[0][0], tf_first)):
                     continue
                 if (single_bolt and fold and tg in hero_set
-                        and fold_split_wands(records, fire_index, sh, tg, bonuses[0][0], tf_first)):
+                        and (fold_split_wands(records, fire_index, sh, tg, bonuses[0][0], tf_first)
+                             or fold_overdrive_wands(records, fire_index, sh, tg, bonuses[0][0], tf_first))):
                     continue
                 if (fold and entity_tpl.get(tg) == HF_CAPTURED_KRAKEN and entity_tpl[sh] == ARAL_MALENE
                         and cur_opd == MALENE_LIGHT_BASIC
