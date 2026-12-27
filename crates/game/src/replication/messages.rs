@@ -321,6 +321,11 @@ pub(crate) fn spawn_stage_height(world: &World, pos: halcyon_sim::Position, fall
 /// A resumed slide has moved away from the declaration point. Its old Y
 /// is only a fallback when the new point has no terrain sample.
 pub(crate) fn fold_ground_height(world: &World, pos: halcyon_sim::Position, fallback: f32) -> f32 {
+    if world.on_fold_spawn_ramp(pos)
+        && let Some(height) = world.ground_height(pos).filter(|y| y.is_finite())
+    {
+        return height;
+    }
     if world.in_spawn_stage(0, pos) {
         return world
             .ground_height(pos)
@@ -2079,6 +2084,59 @@ mod combat_tests {
                 .position,
             [101., ground, 3.]
         );
+    }
+
+    #[test]
+    fn fold_stationary_declaration_keeps_the_stop_height_inside_the_spawn_stage() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_halcyon_fold().unwrap();
+        world.install_map_data(data).unwrap();
+        // dafbeff4 chunk 120 row 1446, followed by chunk 121 row 39.
+        let point = halcyon_sim::Position {
+            x: f32::from_bits(0xc293da43),
+            y: f32::from_bits(0x3fde2dc2),
+        };
+        assert!(world.in_spawn_stage(0, point));
+        world.entities.set_position(5, point);
+        let stop = movement_point(&world, point);
+        assert_eq!(stop[1].to_bits(), 0x3e69e877);
+        let body = hero_spawn_body(Some(&world), world.entities.view(5), &[], Some(data));
+        assert_eq!(body.position, stop);
+        assert_eq!(
+            fold_ground_height(&world, point, FOLD_BLUE_FOUNTAIN_HEIGHT),
+            stop[1]
+        );
+    }
+
+    #[test]
+    fn fold_respawn_pads_retain_their_platform_height() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_halcyon_fold().unwrap();
+        world.install_map_data(data).unwrap();
+        for index in 0..6 {
+            let actor = world.entities.view(index);
+            let pad = actor.position();
+            let platform = if actor.team == 0 {
+                FOLD_BLUE_FOUNTAIN_HEIGHT
+            } else {
+                FOLD_RED_FOUNTAIN_HEIGHT
+            };
+            let expected = world
+                .ground_height(pad)
+                .filter(|y| y.is_finite() && *y > 0.5)
+                .unwrap_or(platform);
+            assert_eq!(spawn_stage_height(&world, pad, 0.), expected);
+            assert_eq!(
+                hero_spawn_body(Some(&world), actor, &[], Some(data)).position[1],
+                expected
+            );
+        }
     }
 
     #[test]

@@ -609,6 +609,14 @@ impl Room<'_> {
         Ok(())
     }
 
+    /// The shop and regeneration region extends down the fountain ramp.
+    /// Only the actual roster anchors need the raised platform fallback.
+    pub fn on_fold_spawn_ramp(&self, pos: Position) -> bool {
+        matches!(&self.layout, Layout::HalcyonFold { hero_starts } | Layout::Blitz { hero_starts, .. }
+            if !hero_starts.contains(&pos))
+            && (self.in_spawn_stage(0, pos) || self.in_spawn_stage(1, pos))
+    }
+
     pub fn halcyon_fold_state(&self) -> Option<&FoldState> {
         self.state.halcyon_fold.as_deref()
     }
