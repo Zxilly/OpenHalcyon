@@ -10,15 +10,40 @@ use halcyon_sim::{BotDiagnostics, Event};
 use halcyon_sim::{CombatEvent, LifecycleEvent};
 use std::time::{Duration, Instant};
 
+fn fold_soul_meter(id: u32) -> crate::Message {
+    use halcyon_protocol::{BuffApplication, BuffDefinition, BuffExtras, BuffPrefix};
+    let definition = BuffDefinition::BaptistePerkSoulStacks;
+    let actor = u32::from(crate::replication::messages::wire_id(id));
+    BuffApplication {
+        prefix: BuffPrefix {
+            target: actor,
+            source: actor,
+            instance: scene::spawn_stage::periodic_instance(definition, id),
+            definition: definition.as_raw(),
+            duration_bits: BuffApplication::INFINITE_DURATION_BITS,
+        },
+        extras: Some(BuffExtras {
+            stacks: 0,
+            words: [0; 4],
+        }),
+        suffix: &[],
+    }
+    .to_message()
+    .expect("permanent Reap controller")
+}
+
 /// Sight reconciliation can copy the remaining timer of a field pulse
 /// that the ability projector is about to deliver in full to this seat.
 /// Keep the authoritative application, including its original duration.
-fn coalesce_flicker_reveal(frame: &mut crate::replication::SeatTickFrame) {
+fn coalesce_field_reveal(frame: &mut crate::replication::SeatTickFrame) {
     use halcyon_protocol::{BuffDefinition, Fields, Opcode};
     let pulse = |message: &crate::Message| {
         if message.is(Opcode::ApplyBuffCompact)
             && let Ok(Fields::BuffApplication(grant)) = message.fields()
-            && grant.prefix.definition == BuffDefinition::FlickerBSlow.as_raw()
+            && matches!(
+                BuffDefinition::from_raw(grant.prefix.definition),
+                Some(BuffDefinition::FlickerBSlow | BuffDefinition::Slow)
+            )
         {
             return Some(grant.prefix);
         }
@@ -41,6 +66,7 @@ fn coalesce_flicker_reveal(frame: &mut crate::replication::SeatTickFrame) {
                 break;
             }
             if let Some(full) = pulse(later)
+                && full.definition == reveal.definition
                 && (full.target, full.source, full.instance)
                     == (reveal.target, reveal.source, reveal.instance)
             {
@@ -539,6 +565,22 @@ impl Room {
                 face_attack_on_arrival(&self.world, &view.mirror, frame);
                 order_reveal_teleports(frame);
                 share_root_anchor(&self.world, frame);
+                order_bulwark_contact(&mut frame.phase4_impacts_health);
+            }
+        }
+        // Fold's opening does not include the permanent Reap meter. Declare
+        // it before the first fragment or reset can name its periodic slot.
+        if self.world.tick == 1 && self.world.halcyon_fold_state().is_some() {
+            for hero in self.world.entities.iter().take(aral::SEATS) {
+                if hero.type_id != halcyon_data::EntityTemplate::Baptiste.as_raw() {
+                    continue;
+                }
+                let meter = fold_soul_meter(hero.id);
+                for (view, frame) in self.scene_views.iter().zip(&mut seat_frames) {
+                    if view.knows(hero.id) {
+                        frame.phase1_declare_aoi.push(meter.clone());
+                    }
+                }
             }
         }
         self.close_replaced_grants(legacy, &mut seat_frames);
@@ -656,7 +698,7 @@ impl Room {
         } else if self.is_standard_blitz() {
             // A second wearer replaces the target's sprint slot. On a lethal
             // tick death clears that slot only after the new grant is sent.
-            &[FlickerBSlow, KarasWindBlur, ItemWarTreadsSpeed]
+            &[Slow, FlickerBSlow, KarasWindBlur, ItemWarTreadsSpeed]
         } else if self.world.halcyon_fold_state().is_some() {
             &[BlackfeatherUltBonusDefense, GraceAGuardOmni]
         } else {
@@ -664,7 +706,7 @@ impl Room {
         };
         for (view, frame) in self.scene_views.iter().zip(frames) {
             if self.is_standard_blitz() {
-                coalesce_flicker_reveal(frame);
+                coalesce_field_reveal(frame);
             }
             view.mirror
                 .close_replaced_grants(self.world.tick, frame, replacements);
@@ -1277,7 +1319,8 @@ impl Room {
                     }
                     match m.known_opcode() {
                         Some(Opcode::ModifyBuffDuration | Opcode::ModifyBuffStack)
-                            if follows_buff_application(&msgs[..i], m) =>
+                            if follows_buff_application(&msgs[..i], m)
+                                || follows_buff_application(&frame.phase5_cleanup_clock, m) =>
                         {
                             frame.phase5_cleanup_clock.push(m.clone());
                         }
@@ -1718,14 +1761,42 @@ fn order_reveal_teleports(frame: &mut crate::replication::SeatTickFrame) {
     }
 }
 
-/// Like a stun interrupting a lane swing, Chill Winds pins the victim
-/// immediately after the grant. Share that exact point with the swing.
+// ff8a37e1 #6539..6544. Keep the short immunity immediately before
+// its damage, even when the contact also changes the victim's movement.
+fn order_bulwark_contact(batch: &mut [crate::Message]) {
+    use halcyon_protocol::{AttributeChange, BuffDefinition, Fields, ImpactBody, Opcode};
+    for i in 2..batch.len() {
+        if batch[i].is(Opcode::HealthImpact)
+            && batch[i - 2].is(Opcode::ApplyBuffCompact)
+            && let Some(delta) = AttributeChange::read(&batch[i - 1])
+            && delta.index == AttributeChange::MOVE_SPEED_INDEX
+            && let Ok(Fields::BuffApplication(app)) = batch[i - 2].fields()
+            && app.prefix.definition == BuffDefinition::LyraBulwarkImmunity.as_raw()
+            && app.prefix.target == delta.actor
+            && let Ok(hit) = ImpactBody::read_body(&batch[i].body)
+            && (hit.source, hit.target) == (app.prefix.source, app.prefix.target)
+            && hit.operand < 0.
+        {
+            batch.swap(i - 2, i - 1);
+        }
+    }
+}
+
+/// A root and a lane swing can pin the victim to the same point.
+/// Share the correction only when both anchors match exactly.
 fn share_root_anchor(world: &halcyon_sim::World, frame: &mut crate::replication::SeatTickFrame) {
     use halcyon_protocol::{BuffDefinition, Fields, Opcode, PlayTargetAbilityBody, PositionBody};
-    for pair in frame.phase5_cleanup_clock.windows(2) {
+    for pair in frame
+        .phase4_impacts_health
+        .windows(2)
+        .chain(frame.phase5_cleanup_clock.windows(2))
+    {
         if pair[0].is(Opcode::ApplyBuffCompact)
             && let Ok(Fields::BuffApplication(grant)) = pair[0].fields()
-            && grant.prefix.definition == BuffDefinition::ReimImmobilize.as_raw()
+            && matches!(
+                BuffDefinition::from_raw(grant.prefix.definition),
+                Some(BuffDefinition::ReimImmobilize | BuffDefinition::YlvaMineRoot)
+            )
             && pair[1].is(Opcode::MoveToCorrection)
             && let Ok(point) = PositionBody::read_body(&pair[1].body)
             && point.actor == grant.prefix.target
@@ -2960,28 +3031,30 @@ mod surrender_tail_tests {
     }
 
     #[test]
-    fn blitz_reveal_keeps_only_the_full_same_frame_flicker_pulse() {
+    fn blitz_reveal_keeps_only_the_full_same_frame_field_pulse() {
         use crate::abilities::hero_wire::packets::apply_buff;
-        use halcyon_protocol::BuffDefinition::FlickerBSlow;
-        let pulse = |actor, source, id, duration| {
-            apply_buff(actor, source, id, FlickerBSlow, duration).unwrap()
-        };
-        let mut frame = crate::replication::SeatTickFrame::default();
-        let mut expected = Vec::new();
-        for (actor, id) in [(1500, 9577), (1502, 9578), (2346, 9579), (2348, 9580)] {
-            frame.phase1_declare_aoi.push(pulse(actor, 1503, id, 0.1));
-            expected.push(pulse(actor, 1503, id, 0.15));
+        use halcyon_protocol::BuffDefinition::{FlickerBSlow, Slow};
+        for definition in [FlickerBSlow, Slow] {
+            let pulse = |actor, source, id, duration| {
+                apply_buff(actor, source, id, definition, duration).unwrap()
+            };
+            let mut frame = crate::replication::SeatTickFrame::default();
+            let mut expected = Vec::new();
+            for (actor, id) in [(1500, 9577), (1502, 9578), (2346, 9579), (2348, 9580)] {
+                frame.phase1_declare_aoi.push(pulse(actor, 1503, id, 0.1));
+                expected.push(pulse(actor, 1503, id, 0.15));
+            }
+            let other = [
+                pulse(1501, 1503, 9577, 0.1),
+                pulse(1500, 1505, 9577, 0.1),
+                pulse(1500, 1503, 9581, 0.1),
+            ];
+            frame.phase1_declare_aoi.extend(other.clone());
+            frame.phase5_cleanup_clock = expected.clone();
+            coalesce_field_reveal(&mut frame);
+            assert_eq!(frame.phase1_declare_aoi, other);
+            assert_eq!(frame.phase5_cleanup_clock, expected);
         }
-        let other = [
-            pulse(1501, 1503, 9577, 0.1),
-            pulse(1500, 1505, 9577, 0.1),
-            pulse(1500, 1503, 9581, 0.1),
-        ];
-        frame.phase1_declare_aoi.extend(other.clone());
-        frame.phase5_cleanup_clock = expected.clone();
-        coalesce_flicker_reveal(&mut frame);
-        assert_eq!(frame.phase1_declare_aoi, other);
-        assert_eq!(frame.phase5_cleanup_clock, expected);
     }
 
     #[tokio::test]
@@ -3729,30 +3802,97 @@ mod surrender_tail_tests {
     }
 
     #[test]
-    fn aral_root_and_lane_swing_share_only_an_identical_anchor() {
-        let mut world = halcyon_sim::World::new(3, 6);
-        world.entities[1].kind = halcyon_sim::Kind::Minion;
-        let swing = Message::ability_target_used(1501, 1500, 0);
-        let fix = Message::position(1501, 1., 2.);
-        let grant = crate::abilities::hero_wire::packets::apply_buff(
-            1501,
-            1500,
-            1234,
-            halcyon_protocol::BuffDefinition::ReimImmobilize,
-            1.,
-        )
-        .unwrap();
-        let mut frame = crate::replication::SeatTickFrame {
-            phase3_cast_launch: vec![swing.clone(), fix.clone()],
-            phase5_cleanup_clock: vec![grant.clone(), Message::position(1501, 1., 3.)],
-            ..Default::default()
+    fn bulwark_keeps_the_immunity_and_its_own_impact_together() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use halcyon_protocol::{AttributeChange, BuffDefinition};
+        let grant = apply_buff(1501, 1502, 1234, BuffDefinition::LyraBulwarkImmunity, 2.5).unwrap();
+        let speed = AttributeChange::flat_move_speed(1501, -1. / 6.).message();
+        for source in [1502, 1503] {
+            let hit = Message::health_impact(1501, source, -177., 10, 1, 0);
+            let mut batch = [grant.clone(), speed.clone(), hit.clone()];
+            order_bulwark_contact(&mut batch);
+            assert_eq!(batch[usize::from(source == 1502)], grant);
+            assert_eq!(batch[2], hit);
+        }
+    }
+
+    #[test]
+    fn fold_meter_owns_reap_reset_and_split_stack_batches_follow_the_grant() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use halcyon_protocol::{BuffDefinition, BuffStack, Fields};
+        let meter = fold_soul_meter(3);
+        let Ok(Fields::BuffApplication(app)) = meter.fields() else {
+            panic!("missing Reap controller")
         };
-        share_root_anchor(&world, &mut frame);
-        assert_eq!(frame.phase3_cast_launch, [swing.clone(), fix.clone()]);
-        frame.phase5_cleanup_clock[1] = fix.clone();
-        share_root_anchor(&world, &mut frame);
-        assert_eq!(frame.phase3_cast_launch, [swing]);
-        assert_eq!(frame.phase5_cleanup_clock, [grant, fix]);
+        assert_eq!(app.extras.unwrap().stacks, 0);
+        let reset =
+            scene::hero_passives::controller_stack(3, BuffDefinition::BaptistePerkSoulStacks, 0);
+        assert!(follows_buff_application(&[meter], &reset));
+        let update = BuffStack {
+            target: 1505,
+            instance: 20003,
+            count: 2,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap();
+        for target in [1504, 1505] {
+            let grant =
+                apply_buff(target, 1504, 20003, BuffDefinition::FortressBleeding, 5.).unwrap();
+            assert_eq!(follows_buff_application(&[grant], &update), target == 1505);
+        }
+    }
+
+    #[test]
+    fn crucible_immunity_is_not_a_replacement_of_its_own_projection() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use halcyon_protocol::{
+            BuffDefinition::{BlockDebuffs, ItemReflexBlock},
+            HeroSpawnBody,
+        };
+        let mut mirror = crate::replication::mirror::ClientActorMirror::default();
+        mirror.observe_declaration(&HeroSpawnBody::new(242, 0, 1500, 4, 16).encode(), 0, true);
+        let immunity = apply_buff(1500, 1503, 3868, BlockDebuffs, 1.5).unwrap();
+        mirror.observe_sent(&immunity, 7482);
+        for id in [3867, 3866] {
+            let barrier = apply_buff(1500, 1503, id, ItemReflexBlock, 1.5).unwrap();
+            let mut frame = crate::replication::SeatTickFrame {
+                phase1_declare_aoi: vec![barrier, immunity.clone()],
+                ..Default::default()
+            };
+            mirror.close_replaced_grants(7482, &mut frame, &[BlockDebuffs]);
+            assert_eq!(
+                frame.phase1_declare_aoi.len(),
+                if id == 3867 { 2 } else { 3 }
+            );
+        }
+    }
+
+    #[test]
+    fn aral_root_and_lane_swing_share_only_an_identical_anchor() {
+        for definition in [
+            halcyon_protocol::BuffDefinition::ReimImmobilize,
+            halcyon_protocol::BuffDefinition::YlvaMineRoot,
+        ] {
+            let mut world = halcyon_sim::World::new(3, 6);
+            world.entities[1].kind = halcyon_sim::Kind::Minion;
+            let swing = Message::ability_target_used(1501, 1500, 0);
+            let fix = Message::position(1501, 1., 2.);
+            let grant =
+                crate::abilities::hero_wire::packets::apply_buff(1501, 1500, 1234, definition, 1.)
+                    .unwrap();
+            let mut frame = crate::replication::SeatTickFrame {
+                phase3_cast_launch: vec![swing.clone(), fix.clone()],
+                phase5_cleanup_clock: vec![grant.clone(), Message::position(1501, 1., 3.)],
+                ..Default::default()
+            };
+            share_root_anchor(&world, &mut frame);
+            assert_eq!(frame.phase3_cast_launch, [swing.clone(), fix.clone()]);
+            frame.phase5_cleanup_clock[1] = fix.clone();
+            share_root_anchor(&world, &mut frame);
+            assert_eq!(frame.phase3_cast_launch, [swing]);
+            assert_eq!(frame.phase5_cleanup_clock, [grant, fix]);
+        }
     }
 
     #[test]

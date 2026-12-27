@@ -1262,6 +1262,20 @@ impl ClientActorMirror {
                 {
                     continue;
                 }
+                // Crucible allocates the barrier and immunity together, with
+                // consecutive effect IDs. Projection already observed this
+                // fresh pair. Neither slot belongs to a previous activation.
+                if prefix.definition == BuffDefinition::BlockDebuffs.as_raw()
+                    && batch[..index - 1].iter().rev().take(2).any(|m| {
+                        matches!(m.fields(), Ok(Fields::BuffApplication(prior))
+                            if prior.prefix.definition == BuffDefinition::ItemReflexBlock.as_raw()
+                            && prior.prefix.target == prefix.target
+                            && prior.prefix.source == prefix.source
+                            && prior.prefix.instance.checked_add(1) == Some(prefix.instance))
+                    })
+                {
+                    continue;
+                }
                 let Some(actor) = prefix
                     .target
                     .checked_sub(u32::from(wire_id(0)))
@@ -2985,9 +2999,7 @@ impl ClientActorMirror {
                 || actor.dead
                 || !actor.visible
                 || actor.pursuit_restart != Some(world.tick)
-                || actor
-                    .last_corr_tick
-                    .is_some_and(|last| world.tick <= last + 1)
+                || self.recent_hero_corr(id, world.tick)
                 || self.in_forced_move(id, world.tick)
             {
                 continue;
@@ -4092,6 +4104,10 @@ mod tests {
         let pos = Position::default();
         let goal = Position { x: 5., y: 1. };
         mirror.try_emit_tracked_stop(1, pos, 5);
+        mirror.observe_sent(&Message::position(1500, 0., 0.), 6);
+        assert!(mirror.recent_hero_corr(1, 8));
+        assert!(mirror.recent_hero_corr(1, 13));
+        assert!(!mirror.recent_hero_corr(1, 14));
         mirror.record_move_issued(1, goal, Some(2), 4., 8);
         assert_eq!(mirror.get(1).unwrap().pursuit_restart, Some(8));
         mirror.record_move_issued(1, goal, Some(3), 4., 12);
