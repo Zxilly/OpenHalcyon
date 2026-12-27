@@ -1368,8 +1368,13 @@ impl Room<'_> {
         // may need clipping even when the slowed movement is below the cap.
         let mut stat18_effective = ((e.stats.speed + flat_bonus) * (1. + base_amp) * pace).max(0.);
         if e.kind == Kind::Hero {
-            let cap = MoveSpeedSnapshot::MAX_HERO_SPEED.max(e.stats.speed);
-            stat18_effective = stat18_effective.min(cap);
+            // Permanent boot controllers contribute to ordinary walking even
+            // though the client adds them outside StatBlock[18]. Reserve room
+            // for that contribution in both the walk and the unslowed layers.
+            // Temporary action boosts still apply separately below.
+            let walk_cap = MoveSpeedSnapshot::MAX_HERO_SPEED.max(e.stats.speed);
+            stat18_effective = stat18_effective.min((walk_cap - boot_bucket0 * pace).max(0.));
+            let cap = (walk_cap - boot_bucket0).max(e.stats.speed);
             let mult = 1. + base_amp;
             // Cap `flat_bonus` using `mult.max(1.0)` so `base + flat_bonus <= cap`
             // holds even when the permanent amp is negative (`mult < 1.0`); otherwise
@@ -8244,6 +8249,31 @@ mod tests {
         w.entities.set_respawn(0, w.tick + 1);
         w.step();
         assert_eq!(w.actor_secondary_resource(1), Some((100.0, 100.0)));
+    }
+
+    #[test]
+    fn aral_permanent_boot_speed_shares_the_walk_cap_with_flat_haste() {
+        let mut world = World::from_data(23, 6, halcyon_data::GameData::builtin()).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        world.tick = 40 * TICK_HZ;
+        world.entities.set_gold(0, 50_000);
+        world.purchase(1, BasicItem::HalcyonChargers).unwrap();
+        let tick = world.tick;
+        let status = world.entities.status_mut(0);
+        status.water_speed_bonus = Some(4.);
+        status.water_speed_until = tick + TICK_HZ;
+        let walk = world.actor_move_speed_snapshot(0);
+        let declared = (walk.base + walk.flat_bonus) * (1. + walk.pct_amp);
+        assert_eq!(walk.effective, MoveSpeedSnapshot::MAX_HERO_SPEED);
+        assert!((declared + 0.5 - walk.effective).abs() < 1e-5);
+        world
+            .entities
+            .status_mut(0)
+            .slow_from(2, 0.5, tick + TICK_HZ, tick);
+        let slowed = world.actor_move_speed_snapshot(0);
+        assert_eq!(slowed.flat_bonus, walk.flat_bonus);
+        assert!(slowed.effective < walk.effective);
     }
 
     #[test]
