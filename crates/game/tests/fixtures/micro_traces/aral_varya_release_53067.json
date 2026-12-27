@@ -1,0 +1,144 @@
+{
+  "id": "aral_varya_release_53067",
+  "source_capture": "20260404_195459_2becf48d/packets.bin",
+  "source_lines": [
+    53067,
+    53075
+  ],
+  "mode": "aral",
+  "subject_hero": "Varya",
+  "viewer": "enemy",
+  "level": 8,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -81.41145324707031,
+      29.005037307739258
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      -79.41145324707031,
+      29.005037307739258
+    ],
+    "target_hp": null,
+    "talent_slot": 0,
+    "talent_level": 1,
+    "quick_spear": true
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 0,
+    "rank": 5,
+    "absolute": true,
+    "x": -80.6783676147461,
+    "y_bits": 1043997130,
+    "z": 26.069412231445312
+  },
+  "step_ticks": 20,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -375.0
+      },
+      "delta_bits": 3283845120,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 0,
+        "y_bits": 1043997130,
+        "xz_bits": [
+          3265354579,
+          1104186920
+        ]
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          3265450666,
+          1105726033
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 12603
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "point_play",
+        "selector": 2,
+        "y_bits": 1043997130,
+        "xz_bits": [
+          3265354579,
+          1104186920
+        ]
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          3265450666,
+          1105726033
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 12604
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 968
+      },
+      "capture_instance": 12553
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 965
+      },
+      "duration_bits": 14336,
+      "capture_instance": 12605
+    }
+  ],
+  "forbidden_opcodes": []
+}

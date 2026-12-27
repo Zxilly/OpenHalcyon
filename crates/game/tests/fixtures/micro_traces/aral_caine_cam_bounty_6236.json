@@ -1,0 +1,65 @@
+{
+  "id": "aral_caine_cam_bounty_6236",
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    6236,
+    6239
+  ],
+  "mode": "aral",
+  "subject_hero": "Caine",
+  "viewer": "enemy",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      6.0,
+      0.0
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "destroy_enemy_scout_cam"
+  },
+  "step_ticks": 4,
+  "expected_sequence": [
+    {
+      "opcode": "ActionActorDie",
+      "actor": "target",
+      "matcher": {
+        "kind": "subject_kill"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 4697
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 5.0
+      },
+      "delta_bits": 1084227584,
+      "resource_mode": 0
+    }
+  ],
+  "forbidden_opcodes": []
+}
