@@ -1,0 +1,105 @@
+{
+  "id": "aral_ringo_reveal_tank_11268_impact",
+  "wire_instances": true,
+  "source_capture": "20260403_213752_b98d3255.jsonl",
+  "source_lines": [
+    11268,
+    11315
+  ],
+  "mode": "aral",
+  "subject_hero": "Ringo",
+  "viewer": "enemy",
+  "level": 5,
+  "pre_state": {
+    "hp": 500.0,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -9.759069442749023,
+      1.6504755020141602
+    ],
+    "items": [
+      472,
+      500,
+      458,
+      460,
+      517
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": [
+      -8.759069442749023,
+      1.6504755020141602
+    ],
+    "target_hp": null,
+    "world_template": 289,
+    "alternate_swing": true
+  },
+  "action": {
+    "kind": "attack_from_rest"
+  },
+  "step_ticks": 14,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 9
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          3239847206,
+          1070809800
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 5471
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": -118.0,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": 11.800000190734863,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "definition": 66
+    }
+  ]
+}

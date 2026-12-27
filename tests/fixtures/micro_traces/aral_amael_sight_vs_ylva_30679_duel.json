@@ -1,0 +1,112 @@
+{
+  "id": "aral_amael_sight_vs_ylva_30679_duel",
+  "wire_instances": true,
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    30679,
+    30733
+  ],
+  "mode": "aral",
+  "subject_hero": "Amael",
+  "viewer": "enemy",
+  "level": 7,
+  "pre_state": {
+    "hp": 500.0,
+    "energy": null,
+    "gold": null,
+    "position": [
+      57.68621063232422,
+      5.500311851501465
+    ],
+    "items": [
+      502,
+      518,
+      495,
+      495,
+      495,
+      495,
+      495,
+      495,
+      495,
+      495,
+      495,
+      495,
+      495,
+      495,
+      495
+    ],
+    "active_buffs": [],
+    "target_hero": "Ylva",
+    "target_position": [
+      58.68621063232422,
+      5.500311851501465
+    ],
+    "target_hp": null,
+    "target_items": [
+      505,
+      500,
+      460,
+      463
+    ],
+    "target_level": 7
+  },
+  "action": {
+    "kind": "attack_from_rest"
+  },
+  "step_ticks": 13,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 8
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1114029742,
+          1085276814
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 7943
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 66
+      },
+      "duration_bits": 16486,
+      "capture_instance": 7944
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": -80.11768341064453,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

@@ -1,0 +1,394 @@
+{
+  "id": "aral_8033_amael_payouts_43556_10",
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    43556,
+    45040
+  ],
+  "mode": "aral",
+  "subject_hero": "Amael",
+  "viewer": "enemy",
+  "level": 8,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": 1000,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      502,
+      518,
+      495,
+      495,
+      495,
+      495,
+      495,
+      495,
+      495,
+      495,
+      495,
+      495,
+      495,
+      495,
+      495,
+      539,
+      516,
+      524,
+      506,
+      458
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "xp": 144.7
+  },
+  "action": {
+    "kind": "income_tick"
+  },
+  "step_ticks": 181,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 15.0
+      },
+      "delta_bits": 1097859072,
+      "resource_mode": 0,
+      "resource_flags": [
+        0,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 1.8
+      },
+      "delta_bits": 1072064102,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 15.0
+      },
+      "delta_bits": 1097859072,
+      "resource_mode": 0,
+      "resource_flags": [
+        0,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 1.8
+      },
+      "delta_bits": 1072064102,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 15.0
+      },
+      "delta_bits": 1097859072,
+      "resource_mode": 0,
+      "resource_flags": [
+        0,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 1.8
+      },
+      "delta_bits": 1072064102,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 15.0
+      },
+      "delta_bits": 1097859072,
+      "resource_mode": 0,
+      "resource_flags": [
+        0,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 1.8
+      },
+      "delta_bits": 1072064102,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 15.0
+      },
+      "delta_bits": 1097859072,
+      "resource_mode": 0,
+      "resource_flags": [
+        0,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 1.8
+      },
+      "delta_bits": 1072064102,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 15.0
+      },
+      "delta_bits": 1097859072,
+      "resource_mode": 0,
+      "resource_flags": [
+        0,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 1.8
+      },
+      "delta_bits": 1072064102,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 15.0
+      },
+      "delta_bits": 1097859072,
+      "resource_mode": 0,
+      "resource_flags": [
+        0,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 1.8
+      },
+      "delta_bits": 1072064102,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 15.0
+      },
+      "delta_bits": 1097859072,
+      "resource_mode": 0,
+      "resource_flags": [
+        0,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 1.8
+      },
+      "delta_bits": 1072064102,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 15.0
+      },
+      "delta_bits": 1097859072,
+      "resource_mode": 0,
+      "resource_flags": [
+        0,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 1.8
+      },
+      "delta_bits": 1072064102,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 15.0
+      },
+      "delta_bits": 1097859072,
+      "resource_mode": 0,
+      "resource_flags": [
+        0,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 1.8
+      },
+      "delta_bits": 1072064102,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionLevelUp",
+      "actor": "subject",
+      "matcher": {
+        "kind": "level_delta",
+        "delta": 1
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 39,
+        "layer": 0,
+        "exact_delta": 170.0
+      },
+      "delta_bits": 1126825984
+    }
+  ],
+  "forbidden_opcodes": []
+}

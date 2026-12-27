@@ -1,0 +1,93 @@
+{
+  "id": "aral_ringo_reveal_karas_6261_impact",
+  "wire_instances": true,
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    6261,
+    6353
+  ],
+  "mode": "aral",
+  "subject_hero": "Ringo",
+  "viewer": "teammate",
+  "level": 4,
+  "pre_state": {
+    "hp": 500.0,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -5.53068733215332,
+      3.34737229347229
+    ],
+    "items": [
+      490,
+      459,
+      459
+    ],
+    "active_buffs": [],
+    "target_hero": "Karas",
+    "target_position": [
+      -4.53068733215332,
+      3.34737229347229
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "attack_from_rest"
+  },
+  "step_ticks": 13,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 8
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          3232824164,
+          1079393113
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 4241
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 66
+      },
+      "duration_bits": 16486,
+      "capture_instance": 4242
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": -66.35987091064453,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

@@ -1,0 +1,101 @@
+{
+  "id": "aral_lance_sight_vs_alpha_43129_duel",
+  "wire_instances": true,
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    43129,
+    43198
+  ],
+  "mode": "aral",
+  "subject_hero": "Lance",
+  "viewer": "enemy",
+  "level": 8,
+  "pre_state": {
+    "hp": 500.0,
+    "energy": null,
+    "gold": null,
+    "position": [
+      13.2437162399292,
+      6.517064094543457
+    ],
+    "items": [
+      534,
+      471
+    ],
+    "active_buffs": [],
+    "target_hero": "Alpha",
+    "target_position": [
+      14.2437162399292,
+      6.517064094543457
+    ],
+    "target_hp": null,
+    "target_items": [
+      505,
+      500,
+      502,
+      460,
+      460,
+      539
+    ],
+    "target_level": 8
+  },
+  "action": {
+    "kind": "attack_from_rest"
+  },
+  "step_ticks": 13,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 8
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1096017475,
+          1087409098
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 9345
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 66
+      },
+      "duration_bits": 16486,
+      "capture_instance": 9346
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": -87.57575988769531,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

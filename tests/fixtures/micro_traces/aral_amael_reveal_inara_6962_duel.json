@@ -1,0 +1,116 @@
+{
+  "id": "aral_amael_reveal_inara_6962_duel",
+  "wire_instances": true,
+  "source_capture": "20260403_213752_b98d3255.jsonl",
+  "source_lines": [
+    6962,
+    7032
+  ],
+  "mode": "aral",
+  "subject_hero": "Amael",
+  "viewer": "teammate",
+  "level": 4,
+  "pre_state": {
+    "hp": 500.0,
+    "energy": null,
+    "gold": null,
+    "position": [
+      2.4519450664520264,
+      3.572697162628174
+    ],
+    "items": [
+      458,
+      499,
+      460,
+      477,
+      467,
+      504
+    ],
+    "active_buffs": [],
+    "target_hero": "Inara",
+    "target_position": [
+      3.4519450664520264,
+      3.572697162628174
+    ],
+    "target_hp": null,
+    "alternate_swing": true,
+    "target_items": [
+      490,
+      459,
+      459
+    ],
+    "target_level": 4
+  },
+  "action": {
+    "kind": "attack_from_rest"
+  },
+  "step_ticks": 13,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 9
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          1075637419,
+          1080338194
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 4789
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 66
+      },
+      "duration_bits": 16486,
+      "capture_instance": 4790
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": -82.06896209716797,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": 4.103448390960693,
+        "flags": [
+          0,
+          0
+        ]
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

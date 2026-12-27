@@ -76,6 +76,29 @@ class ExtractMicroTracesTests(unittest.TestCase):
                 code = traces.main([str(self.capture), "--repo-root", str(self.root), *arguments])
         return code, output.getvalue(), errors.getvalue()
 
+    def test_upgrade_requires_live_handles_and_exact_cancel_regrant_pairs(self):
+        spec = traces.shop_pair("upgrade", self.capture.name, (2, 5), ACTOR, "Ardan", 12, "enemy",
+                                [], (539, 497), (275, 273), upgrade=True, reused=(275, 273))
+        self.assertIn(traces.CANCEL_BUFF, spec.opcodes)
+        first, second = buff(ACTOR, 275, 8475), buff(ACTOR, 273, 2089)
+        cancel = removal(traces.CANCEL_BUFF, ACTOR, 8475)
+        other = removal(traces.CANCEL_BUFF, ACTOR, 2089)
+
+        def verify(packets):
+            self.write({"dir": "S->C", "dec": p.hex()} for p in packets)
+            traces.verify_controller_reuse(self.capture, spec)
+
+        verify([first, second, cancel, other, first, second])
+        for packets in (
+            [first, first, cancel, other, first, second],
+            [first, second, cancel, cancel, first, second],
+            [first, second, cancel, first, other, second],
+            [first, second, cancel, other, first, buff(ACTOR, 273, 9999)],
+            [first, second, cancel, other, second, first],
+        ):
+            with self.subTest(packets=packets), self.assertRaises(traces.CaptureError):
+                verify(packets)
+
     def test_both_capture_layouts_give_the_same_sequence(self):
         packets = [gold(ACTOR, 1.0), gold(ACTOR, -300.0), level_up(ACTOR, 1)]
         sequences = []
