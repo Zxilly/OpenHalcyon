@@ -2,14 +2,32 @@
 //! Each boundary settles an already paid hit, even on exhaustion.
 use crate::ecs::score::DamageSchool;
 use crate::ecs::world::basic_attack_collision_radius;
-use crate::heroes::engine::{
-    HeroKitContext, RONA_WHIRLWIND_PULSE_COST as COST, RONA_WHIRLWIND_PULSE_TICKS as PERIOD,
-    seconds_to_ticks,
-};
+use crate::heroes::engine::{HeroKitContext, seconds_to_ticks};
 use crate::{AbilitySlot, ImpactEffect, Kind, TICK_HZ};
 
 #[cfg(test)]
 mod tests;
+
+// Resolve both sides of each prepaid interval from the cast rank. The
+// tick-rounded interval also determines the damage and cancellation tail.
+pub(crate) fn interval(ctx: &HeroKitContext<'_, '_>, rank: u8) -> (u64, f32) {
+    let v = ctx.vars("Ability__Rona__C", rank);
+    let rate = v.var3("TickPerSecond", [2.; 3]).max(1.);
+    let ticks = seconds_to_ticks(1. / rate).max(1);
+    let cost = v.var3("RageCostPerSecond", [25.; 3]) * ticks as f32 / TICK_HZ as f32;
+    (ticks, cost)
+}
+
+pub(crate) fn active_interval(ctx: &HeroKitContext<'_, '_>) -> (u64, f32) {
+    let rank = ctx
+        .kit()
+        .and_then(|k| k.rona_whirlwind_fortification.as_ref())
+        .map_or_else(
+            || ctx.room.entities.ability_ranks(ctx.caster)[AbilitySlot::C.idx()].max(1),
+            |s| s.rank,
+        );
+    interval(ctx, rank)
+}
 
 pub(crate) fn start_cooldown(ctx: &mut HeroKitContext<'_, '_>) -> f32 {
     // #25929 and #71812: 10.625 with 15% CDR and 10 with 20% CDR.
@@ -89,28 +107,30 @@ fn hit(ctx: &mut HeroKitContext<'_, '_>, radius: f32, dps: f32, ticks: u64) {
 
 pub(crate) fn cancel(ctx: &mut HeroKitContext<'_, '_>, next_tick: u64, radius: f32) {
     // #51087..93 (cancel) and #60275..82 (B) leave the remaining rage intact.
-    let since = next_tick.saturating_sub(PERIOD);
-    let elapsed = ctx.tick.saturating_sub(since).min(PERIOD);
+    let (period, _) = active_interval(ctx);
+    let since = next_tick.saturating_sub(period);
+    let elapsed = ctx.tick.saturating_sub(since).min(period);
     hit(ctx, radius, pulse_damage(ctx), elapsed);
 }
 
 pub(crate) fn pulse(ctx: &mut HeroKitContext<'_, '_>, next_tick: &mut u64, radius: f32) -> bool {
+    let (period, cost) = active_interval(ctx);
     while ctx.tick >= *next_tick {
         let due = *next_tick;
-        *next_tick += PERIOD;
+        *next_tick += period;
         ctx.pulse_rona_fortification(due);
         let dps = pulse_damage(ctx);
-        if ctx.resource() < COST {
+        if ctx.resource() < cost {
             ctx.finish_rona_whirlwind();
             // #71811..38: only the elapsed fraction beyond the boundary
             // precedes SET 0. An exact 20 Hz boundary has no extra impact.
-            hit(ctx, radius, dps, (ctx.tick - due) % PERIOD);
+            hit(ctx, radius, dps, (ctx.tick - due) % period);
             ctx.clear_rona_bloodrage();
-            hit(ctx, radius, dps, PERIOD);
+            hit(ctx, radius, dps, period);
             return false;
         }
-        ctx.spend_resource(COST);
-        hit(ctx, radius, dps, PERIOD);
+        ctx.spend_resource(cost);
+        hit(ctx, radius, dps, period);
     }
     true
 }

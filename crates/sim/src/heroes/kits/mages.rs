@@ -1860,7 +1860,9 @@ fn skye_a_cast(
 ) -> Result<bool, &'static str> {
     let range = 9.0 + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
     let v = ctx.vars("Ability__Skye__A", rank);
-    let dur = v.var("Duration", [3.0; 5]);
+    let dur = v
+        .var("Duration", [3.0; 5])
+        .min(v.var("MAX_DURATION", [3.; 5]));
     let shots_per_second = v.var("ShotsPerSecond", [10.0; 5]);
     let slow = v
         .var_scaled("Slow Amount", [0.; 5], 0., 0., 0.003, 0.)

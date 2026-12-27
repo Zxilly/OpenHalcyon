@@ -506,45 +506,56 @@ pub(super) static ALPHA: HeroKitSpec = HeroKitSpec::new(
 // 5. Baptiste (tid=399)
 // ============================================================================
 
-static BAPTISTE_A_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::skillshot(
-    ValueSpec::var_scaled(
-        "Damage",
-        [80.0, 120.0, 160.0, 200.0, 280.0],
-        1.2,
-        0.0,
-        0.0,
-        0.0,
-    ),
-    DamageKind::Crystal,
-    native_range("Ability__Baptiste__A"),
-    ValueSpec::var("PROJECTILE_SPEED", [17.0; 5]),
-    // The 1.0 contact radius on a standard hero includes its 0.7 body.
-    // At #17346 the bottle is still 2.19 units from the turret center.
-    ValueSpec::constant(0.3),
-)
-.with_splash(
-    ValueSpec::var_scaled(
-        "AreaDamage",
-        [40.0, 60.0, 80.0, 100.0, 140.0],
-        0.62,
-        0.0,
-        0.0,
-        0.0,
-    ),
-    2.5,
-)
-.with_slow(
-    ValueSpec::var("SLOW_STRENGTH", [0.6; 5]),
-    ValueSpec::var("SLOW_DURATION", [0.8, 0.8, 0.8, 0.8, 1.2]),
-)
-.with_minion_mult(0.5)];
+fn bad_mojo(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    const ABILITY: &str = "Ability__Baptiste__A";
+    let reduction = ctx.var(ABILITY, rank, "MINION_DAMAGE_REDUCTION", [0.5; 5]);
+    let shot = PrimitiveEffect::skillshot(
+        ValueSpec::var_scaled(
+            "Damage",
+            [80.0, 120.0, 160.0, 200.0, 280.0],
+            1.2,
+            0.0,
+            0.0,
+            0.0,
+        ),
+        DamageKind::Crystal,
+        native_range(ABILITY),
+        ValueSpec::var("PROJECTILE_SPEED", [17.0; 5]),
+        // The 1.0 contact radius on a standard hero includes its 0.7 body.
+        // At #17346 the bottle is still 2.19 units from the turret center.
+        ValueSpec::constant(0.3),
+    )
+    .with_splash(
+        ValueSpec::var_scaled(
+            "AreaDamage",
+            [40.0, 60.0, 80.0, 100.0, 140.0],
+            0.62,
+            0.0,
+            0.0,
+            0.0,
+        ),
+        2.5,
+    )
+    .with_slow(
+        ValueSpec::var("SLOW_STRENGTH", [0.6; 5]),
+        ValueSpec::var("SLOW_DURATION", [0.8, 0.8, 0.8, 0.8, 1.2]),
+    )
+    .with_minion_mult(1. - reduction);
+    ctx.exec_primitives(ABILITY, slot, rank, target, &[shot]);
+    Ok(true)
+}
 
 pub(super) static BAPTISTE: HeroKitSpec = HeroKitSpec::new(
     T::Baptiste,
     HeroicPerkSpec::new("Reap")
         .on_attack(super::baptiste::basic)
         .on_ability_dmg(super::baptiste::spell),
-    slot(T::Baptiste, S::A, CastTargeting::Directional).with_effects(BAPTISTE_A_EFFS),
+    slot(T::Baptiste, S::A, CastTargeting::Directional).with_exec(bad_mojo),
     slot(T::Baptiste, S::B, CastTargeting::TargetEnemy).with_exec(super::baptiste::ordained),
     slot(T::Baptiste, S::C, CastTargeting::Directional).with_exec(super::baptiste::shade),
 );
@@ -613,7 +624,10 @@ pub(super) fn land_feint(ctx: &mut HeroKitContext<'_, '_>, rank: u8, j: usize, o
     let speed = vars.var("MoveSpeed", [2.2; 5]);
     let duration = vars.var("SpeedDuration", [3.0; 5]);
     let aral = ctx.room.is_aral_lane();
-    let apply = rank.clamp(1, 5);
+    let apply = vars
+        .var("NumHeartThrobStacksApplied", [1., 2., 3., 4., 5.])
+        .round()
+        .clamp(1., 5.) as u8;
     let dur = heartthrob_seconds(ctx);
     let stacks = if aral {
         ctx.mark_stacks(j, marks::HEARTTHROB)
@@ -887,7 +901,7 @@ fn grumpjaw_a_cast(
     ctx.move_self(goal);
     let end = ctx.caster_pos();
     let d_mult = ctx.talent_dmg_mult(slot);
-    let (dmg, slow_dur, slow, radius) = {
+    let (dmg, slow_dur, slow, radius, minion_mult) = {
         let v = ctx.vars("Ability__Grumpjaw__A", rank);
         let base = v.var_cp("Damage", [75.0, 110.0, 145.0, 180.0, 250.0], 0.75);
         let per = v.var_cp(
@@ -900,17 +914,25 @@ fn grumpjaw_a_cast(
             v.var("Victim Slow Duration", [1.0, 1.3, 1.6, 1.9, 2.5]),
             v.var("Victim Slow Amount", [0.65; 5]),
             v.var("Damage Radius", [3.5; 5]),
+            v.var("Minion Damage Multiplier", [0.5; 5]),
         )
+    };
+    let damage_for = |kind| {
+        if kind == Kind::Minion {
+            dmg * minion_mult
+        } else {
+            dmg
+        }
     };
     let hits = ctx.enemies_in_radius(end, radius, false);
     for &j in &hits {
-        ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
+        let amount = damage_for(ctx.room.entities[j].kind);
+        ctx.deal_damage(j, amount, DamageSchool::Crystal, 0.0, false);
         ctx.apply_slow(j, slow, slow_dur);
     }
     if ctx.talent_special() == TalentSpecial::GrumpjawGrumpyPathDamage {
         let ratio = ctx.talent_mod("SWIPE_TO_CHARGE_DAMAGE").unwrap_or(0.9);
         let rad = ctx.talent_mod("RADIUS").unwrap_or(1.2) + 1.0;
-        let path_dmg = dmg * ratio;
         let caster_team = ctx.caster_team();
         let path_hits: Vec<usize> = (0..ctx.room.entities.len())
             .filter(|&j| {
@@ -924,6 +946,7 @@ fn grumpjaw_a_cast(
             })
             .collect();
         for pj in path_hits {
+            let path_dmg = damage_for(ctx.room.entities[pj].kind) * ratio;
             ctx.deal_damage(pj, path_dmg, DamageSchool::Crystal, 0.0, false);
             ctx.apply_slow(pj, slow, slow_dur);
         }
@@ -1441,23 +1464,40 @@ fn krul_on_tick(ctx: &mut HeroKitContext<'_, '_>) {
     }
 }
 
+// Basic hits, Dead Man's Rush and Hellrazor all apply Spectral Smite's mark.
+pub(crate) fn apply_weakness(
+    ctx: &mut HeroKitContext<'_, '_>,
+    target: usize,
+    count: u8,
+) -> (u8, f32) {
+    let rank = ctx.room.entities.ability_ranks(ctx.caster)[AbilitySlot::B.idx()].max(1);
+    let vars = ctx.vars("Ability__Krul__B", rank);
+    let cap = vars
+        .var("MAX_STACKS", [8.; 5])
+        .round()
+        .clamp(1., u8::MAX as f32) as u8;
+    let duration = vars.var_cp("DURATION", [4.; 5], 0.005);
+    (
+        ctx.add_mark(target, marks::WEAKNESS, count, cap, duration),
+        duration,
+    )
+}
+
 fn krul_on_basic_attack(
     ctx: &mut HeroKitContext<'_, '_>,
     target_idx: usize,
     _base: f32,
     _crit: bool,
 ) -> (f32, DamageSchool) {
-    let stacks = ctx.add_mark(target_idx, marks::WEAKNESS, 1, 8, 4.0);
-    let ls_per = if ctx.room.entities.ability_ranks(ctx.caster)[1] >= 5 {
-        0.075
-    } else {
-        0.05
-    };
+    let (stacks, duration) = apply_weakness(ctx, target_idx, 1);
+    let rank = ctx.room.entities.ability_ranks(ctx.caster)[AbilitySlot::B.idx()].max(1);
+    let vars = ctx.vars("Ability__Krul__B", rank);
+    let ls_per = vars.var("LIFESTEAL_PER_STACK", [0.05, 0.05, 0.05, 0.05, 0.075]);
     ctx.add_represented_buff(
         ctx.caster,
         BuffStatKind::Lifesteal,
         ls_per * f32::from(stacks),
-        4.0,
+        duration,
         crate::SimBuffKind::KrulSpectralSmiteDebuff,
     );
     (0.0, DamageSchool::Weapon)
@@ -1475,7 +1515,7 @@ fn krul_a_cast(
         let dmg = ctx.dmg("Ability__Krul__A", rank, 0, [0.0; 5], (0.7, 1.4, 0.0))
             * ctx.talent_dmg_mult(slot);
         ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, true);
-        ctx.add_mark(j, marks::WEAKNESS, 1, 8, 4.0);
+        apply_weakness(ctx, j, 1);
     }
     let bar = ctx.var_cp(
         "Ability__Krul__A",
@@ -1749,12 +1789,13 @@ fn ozo_a_step(
     let next_stage = if stage >= 2 { 0 } else { stage + 1 };
     let d_mult = ctx.talent_dmg_mult(slot);
     let h_mult = ctx.talent_heal_mult(slot);
-    let (win, dmg, heal_per_hit) = {
+    let (win, dmg, heal_per_hit, nonhero_ratio) = {
         let v = ctx.vars("Ability__Ozo__A1", rank);
         (
             v.var("ComboWindowDuration", [5.0; 5]),
             v.dmg(0, [25.0, 35.0, 45.0, 55.0, 65.0], 0.75, 0.2, 1.0) * d_mult,
             v.var_cp("HealPerHeroHit", [20.0, 40.0, 60.0, 80.0, 100.0], 0.15) * h_mult,
+            v.var("HERO_VS_NON_HEROES", [0.3; 5]),
         )
     };
     let pos = ctx.resolve_target_pos(target, 4.5);
@@ -1772,7 +1813,7 @@ fn ozo_a_step(
         total_heal += if is_hero {
             heal_per_hit
         } else {
-            heal_per_hit * 0.3
+            heal_per_hit * nonhero_ratio
         };
     }
     if total_heal > 0.0 {
@@ -1823,8 +1864,10 @@ fn ozo_b_bounce_hop(
             v.var("SlowDuration", [1.; 5]),
             v.var_cp("FinalDamage", [80.0, 160.0, 240.0, 320.0, 400.0], 0.7) * mult,
             v.var("FinalRadius", [3.9; 5]),
-            v.var("FinalBounceSpeedBoost", [3.0; 5]),
-            v.var("SpeedBoostDuration", [2.0; 5]),
+            v.var("FinalBounceSpeedBoost", [3.0; 5])
+                .min(v.var("Speed_Boost_Cap", [4.5; 5])),
+            v.var("SpeedBoostDuration", [2.0; 5])
+                .min(v.var("SpeedBoostDurationCap", [2.5; 5])),
         )
     };
     let fort_mult = ctx.talent_mod("FORTIFIED_HEALTH_MODIFIER").unwrap_or(1.0);
@@ -2658,10 +2701,10 @@ fn rona_c_cast(
     rank: u8,
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
-    use crate::heroes::engine::{RONA_WHIRLWIND_PULSE_COST, RONA_WHIRLWIND_PULSE_TICKS};
+    let (period, cost) = super::red_mist::interval(ctx, rank);
 
     let aral = ctx.room.is_aral_lane();
-    if aral && ctx.resource() < RONA_WHIRLWIND_PULSE_COST {
+    if aral && ctx.resource() < cost {
         return Err("insufficient bloodrage");
     }
     let (dps, fort, fort_duration, rad) = {
@@ -2680,7 +2723,7 @@ fn rona_c_cast(
     };
     ctx.start_rona_fortification(rank, fort, fort_duration);
     if aral {
-        ctx.spend_resource(RONA_WHIRLWIND_PULSE_COST);
+        ctx.spend_resource(cost);
         ctx.reset_slot_cd_for_event(slot);
     }
     ctx.set_unstoppable(ctx.caster, 3.0);
@@ -2694,12 +2737,8 @@ fn rona_c_cast(
         KitEffectKind::ground_zone(
             slot.idx() as u8,
             if aral { rad } else { rad.max(2.3) },
-            RONA_WHIRLWIND_PULSE_TICKS,
-            if aral {
-                ctx.tick + RONA_WHIRLWIND_PULSE_TICKS
-            } else {
-                ctx.tick
-            },
+            period,
+            if aral { ctx.tick + period } else { ctx.tick },
             u64::MAX,
             dps,
             DamageSchool::Weapon,

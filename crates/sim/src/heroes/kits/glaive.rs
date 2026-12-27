@@ -249,6 +249,7 @@ fn basic_hit(w: &mut Room<'_>, attacker: usize, victim: usize, events: &mut Vec<
 pub(crate) struct Bloodsong {
     damage: [f32; 2],
     swings: [u64; 2],
+    remaining: usize,
     radius: f32,
     pub(crate) end: u64,
 }
@@ -269,7 +270,10 @@ pub(super) fn cast(ctx: &mut HeroKitContext<'_, '_>, rank: u8) {
     ];
     let second = ctx.tick + seconds_to_ticks(v.var3("SecondSwingDelay", [0.2; 3]));
     let third = second + seconds_to_ticks(v.var3("ThirdSwingDelay", [0.1; 3]));
-    let end = third + seconds_to_ticks(v.var3("PostCastLock", [0.2; 3]));
+    // Each of the three authored swings has its own delay and damage row.
+    let count = v.var3("NumberOfSwings", [3.; 3]).round().clamp(1., 3.) as usize;
+    let last = [ctx.tick, second, third][count - 1];
+    let end = last + seconds_to_ticks(v.var3("PostCastLock", [0.2; 3]));
     let origin = ctx.caster_pos();
     let targets = ctx.enemies_in_radius(origin, radius, false);
     if ctx.talent_special() == TalentSpecial::GlaiveBloodsongStun {
@@ -287,6 +291,7 @@ pub(super) fn cast(ctx: &mut HeroKitContext<'_, '_>, rank: u8) {
         KitEffectKind::Bloodsong(Bloodsong {
             damage,
             swings: [second, third],
+            remaining: count - 1,
             radius,
             end,
         }),
@@ -311,7 +316,10 @@ impl Bloodsong {
             }
             return false;
         }
-        if let Some(index) = self.swings.iter().position(|tick| *tick == ctx.tick) {
+        if let Some(index) = self.swings[..self.remaining]
+            .iter()
+            .position(|tick| *tick == ctx.tick)
+        {
             // #27818 hits 1501 on the first swing only.
             for target in ctx.enemies_in_radius(ctx.caster_pos(), self.radius, false) {
                 ctx.deal_damage(target, self.damage[index], DamageSchool::Crystal, 0., false);

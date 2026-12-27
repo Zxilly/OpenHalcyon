@@ -11115,4 +11115,274 @@ mod hydrated_casts {
             (50. + w.entities[0].weapon_power() * 0.5) * 2.
         );
     }
+
+    fn change_curve(
+        world: &mut World,
+        hero: &HeroKitSpec,
+        slot: AbilitySlot,
+        key: &str,
+        expected: &[f32],
+        second: f32,
+    ) {
+        let ab = match slot {
+            A => &hero.a,
+            B => &hero.b,
+            C => &hero.c,
+        };
+        let book = std::sync::Arc::make_mut(&mut world.abilities)
+            .hero_kits
+            .as_mut()
+            .unwrap();
+        let row = book
+            .heroes
+            .get_mut(hero.hero_id)
+            .unwrap()
+            .abilities
+            .get_mut(ab.ability_id)
+            .unwrap()
+            .vars
+            .get_mut(key)
+            .unwrap();
+        assert_eq!(row.ranks, expected, "{key}");
+        row.ranks[1] = second;
+    }
+
+    #[test]
+    fn feint_applies_the_ranked_heartthrob_count_on_landing() {
+        let (mut w, _, enemy) = matchup(&BLACKFEATHER, A, &[]);
+        change_curve(
+            &mut w,
+            &BLACKFEATHER,
+            A,
+            "NumHeartThrobStacksApplied",
+            &[1., 2., 3., 4., 5.],
+            4.,
+        );
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        assert!(
+            BLACKFEATHER.a.custom_exec.unwrap()(&mut ctx, A, 2, CastTarget::Entity(enemy)).unwrap()
+        );
+        assert_eq!(w.kit_mark_stacks(enemy, marks::HEARTTHROB), 4);
+    }
+
+    #[test]
+    fn spectral_smite_caps_weakness_and_scales_the_matching_lifesteal() {
+        let (mut w, _, enemy) =
+            matchup(&KRUL, B, &[("MAX_STACKS", 8., 2.), ("DURATION", 4., 1.25)]);
+        change_curve(
+            &mut w,
+            &KRUL,
+            B,
+            "LIFESTEAL_PER_STACK",
+            &[0.05, 0.05, 0.05, 0.05, 0.075],
+            0.125,
+        );
+        let victim = w.entities.gameplay_index(enemy).unwrap();
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        assert!(KRUL.a.custom_exec.unwrap()(&mut ctx, A, 2, CastTarget::Entity(enemy)).unwrap());
+        for _ in 0..2 {
+            KRUL.perk.on_basic_attack.unwrap()(&mut ctx, victim, 50., false);
+        }
+        let mark = w.entities.hero_kit(victim).unwrap().marks[&marks::WEAKNESS];
+        // Krul B +3360 adds 0.005 seconds per crystal power, including
+        // the matchup's 150 CP on top of the replacement 1.25 seconds.
+        assert_eq!((mark.stacks, mark.until), (2, w.tick + 40));
+        assert!(
+            w.entities
+                .hero_kit(0)
+                .unwrap()
+                .buffs
+                .iter()
+                .any(|b| b.stat == BuffStatKind::Lifesteal
+                    && b.amount == 0.25
+                    && b.until == mark.until)
+        );
+    }
+
+    #[test]
+    fn grumpy_charge_reduces_only_lane_minion_damage() {
+        let damage = |kind, multiplier| {
+            let (mut w, _, enemy) = matchup(
+                &GRUMPJAW,
+                A,
+                &[("Minion Damage Multiplier", 0.5, multiplier)],
+            );
+            let victim = w.entities.gameplay_index(enemy).unwrap();
+            w.entities[victim].kind = kind;
+            let before = w.entities.hp(victim);
+            let target = CastTarget::Point(w.entities.position(victim));
+            let mut events = Vec::new();
+            let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+            assert!(GRUMPJAW.a.custom_exec.unwrap()(&mut ctx, A, 2, target).unwrap());
+            before - w.entities.hp(victim)
+        };
+        let native = damage(Kind::Minion, 0.5);
+        assert!(native > 0.);
+        assert!((damage(Kind::Minion, 0.25) * 2. - native).abs() < 0.001);
+        assert_eq!(damage(Kind::Hero, 0.5), damage(Kind::Hero, 0.25));
+    }
+
+    #[test]
+    fn three_ring_circus_reduces_only_nonhero_healing() {
+        let heal = |kind| {
+            let (mut w, _, enemy) = matchup(&OZO, A, &[("HERO_VS_NON_HEROES", 0.3, 0.5)]);
+            let victim = w.entities.gameplay_index(enemy).unwrap();
+            w.entities[victim].kind = kind;
+            w.entities.set_hp(0, 1000.);
+            let mut events = Vec::new();
+            let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+            assert!(OZO.a.custom_exec.unwrap()(&mut ctx, A, 2, CastTarget::Entity(enemy)).unwrap());
+            w.entities.hp(0) - 1000.
+        };
+        let hero = heal(Kind::Hero);
+        assert!(hero > 0.);
+        assert!((heal(Kind::Minion) * 2. - hero).abs() < 0.001);
+    }
+
+    #[test]
+    fn acrobounce_final_hop_caps_both_speed_and_lifetime() {
+        let (mut w, _, enemy) = matchup(
+            &OZO,
+            B,
+            &[
+                ("Speed_Boost_Cap", 4.5, 1.25),
+                ("SpeedBoostDurationCap", 2.5, 1.),
+            ],
+        );
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        ctx.kit_or_insert().step_stage[B.idx()] = 2;
+        assert!(OZO.b.custom_exec.unwrap()(&mut ctx, B, 2, CastTarget::Entity(enemy)).unwrap());
+        let kit = w.entities.hero_kit(0).unwrap();
+        assert_eq!(kit.marks[&marks::OZO_BOUNCE_SPEED].until, w.tick + 20);
+        assert!(
+            kit.buffs
+                .iter()
+                .any(|b| b.stat == BuffStatKind::MoveSpeedFlat
+                    && b.amount == 1.25
+                    && b.until == w.tick + 20)
+        );
+    }
+
+    #[test]
+    fn shroudstep_uses_the_ranked_weapon_amplifier() {
+        let (mut w, ..) = matchup(&IDRIS, A, &[]);
+        change_curve(
+            &mut w,
+            &IDRIS,
+            A,
+            "Empowered Damage Amp",
+            &[0.3, 0.3, 0.3, 0.3, 0.5],
+            0.75,
+        );
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        assert!(IDRIS.a.custom_exec.unwrap()(&mut ctx, A, 2, CastTarget::Point(EAST)).unwrap());
+        assert_eq!(
+            w.entities.hero_kit(0).unwrap().empowered_bonus_damage,
+            w.entities[0].weapon_power() * 0.75
+        );
+    }
+
+    #[test]
+    fn troublemaker_full_dash_takes_the_loaded_duration() {
+        let (w, ..) = release_at(&REZA, B, &[("DASH_DURATION", 0.2, 0.5)], Some(EAST));
+        assert_eq!(w.entities.position(0).x, 30.);
+        assert_eq!(
+            w.entities.hero_kit(0).unwrap().forced_move_lock_until,
+            w.tick + 10
+        );
+    }
+
+    #[test]
+    fn bad_mojo_snapshots_minion_damage_after_reduction() {
+        let (w, ..) = release_at(
+            &super::super::BAPTISTE,
+            A,
+            &[("MINION_DAMAGE_REDUCTION", 0.5, 0.125)],
+            Some(EAST),
+        );
+        assert!(w.entities.spells::<KitEffect>().any(|e| matches!(
+            e.kind,
+            KitEffectKind::Projectile {
+                minion_mult: 0.875,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn forward_barrage_caps_both_the_channel_and_shot_budget() {
+        let (w, ..) = release_at(
+            &super::super::SKYE,
+            A,
+            &[("MAX_DURATION", 3., 1.5)],
+            Some(EAST),
+        );
+        let kit = w.entities.hero_kit(0).unwrap();
+        assert_eq!(kit.recast_until[A.idx()], w.tick + 30);
+        assert_eq!(kit.counters[0], 14);
+    }
+
+    #[test]
+    fn bloodsong_locks_through_the_last_enabled_swing() {
+        let (w, ..) = release(&super::super::GLAIVE, C, &[("NumberOfSwings", 3., 2.)]);
+        let end = w.tick + 8;
+        assert_eq!(w.entities.combat_clock(0).next_attack, end);
+        assert!(
+            w.entities
+                .spells::<KitEffect>()
+                .any(|e| matches!(&e.kind, KitEffectKind::Bloodsong(song) if song.end == end))
+        );
+    }
+
+    #[test]
+    fn gauntlet_opening_shortens_blood_for_blood_to_the_loaded_time() {
+        let (mut w, ..) = matchup(&super::super::ARDAN, C, &[("BCooldownSetTo", 0., 1.5)]);
+        w.entities.cooldown_mut(0)[B.idx()] = 100;
+        let mut events = Vec::new();
+        let pos = w.entities.position(0);
+        super::super::gauntlet::land(&mut HeroKitContext::new(&mut w, &mut events, 0), pos, 2);
+        let mut field = w
+            .entities
+            .spells::<KitEffect>()
+            .find_map(|e| match &e.kind {
+                KitEffectKind::Gauntlet(field) => Some(field.clone()),
+                _ => None,
+            })
+            .unwrap();
+        w.tick += 2;
+        assert!(field.advance(&mut HeroKitContext::new(&mut w, &mut events, 0), pos));
+        assert_eq!(w.entities.cooldown(0)[B.idx()], w.tick + 30);
+    }
+
+    #[test]
+    fn red_mist_debits_the_loaded_rate_at_each_pulse() {
+        let (mut w, ..) = matchup(
+            &RONA,
+            C,
+            &[("RageCostPerSecond", 25., 32.), ("TickPerSecond", 2., 4.)],
+        );
+        w.set_kit_resource(0, 50., 0., &mut Vec::new());
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        assert!(RONA.c.custom_exec.unwrap()(&mut ctx, C, 2, CastTarget::SelfCast).unwrap());
+        assert!(w.entities.spells::<KitEffect>().any(|e| matches!(
+            e.kind,
+            KitEffectKind::GroundZone {
+                ticks_interval: 5,
+                ..
+            }
+        )));
+        let mut due = w.tick + 5;
+        w.tick = due;
+        assert!(super::super::red_mist::pulse(
+            &mut HeroKitContext::new(&mut w, &mut events, 0),
+            &mut due,
+            1.9
+        ));
+        assert_eq!((due, w.kit_resource(1)), (w.tick + 5, 42.));
+    }
 }

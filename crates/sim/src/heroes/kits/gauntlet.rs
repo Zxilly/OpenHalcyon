@@ -43,6 +43,7 @@ pub(crate) struct Field {
     half_width: f32,
     damage: f32,
     stun: f32,
+    strike_cooldown: u64,
     immunity: f32,
     contacts: BTreeMap<u32, Contact>,
 }
@@ -56,6 +57,7 @@ pub(crate) fn land(ctx: &mut HeroKitContext<'_, '_>, origin: Position, rank: u8)
     let field = Field {
         start,
         end,
+        strike_cooldown: seconds_to_ticks(v.var3("BCooldownSetTo", [0.; 3])),
         radius: v.var3("ArenaRadius", [7.; 3]),
         half_width: 0.5 * v.var3("ArenaWallThickness", [1.; 3]),
         damage: v.dmg3_cp(0, [400., 500., 600.], 2.5) * ctx.talent_dmg_mult(AbilitySlot::C),
@@ -86,7 +88,7 @@ impl Field {
         let opening = ctx.tick == self.start;
         if opening {
             ctx.add_resource(ctx.resource_max());
-            ctx.reset_slot_cd(AbilitySlot::B);
+            ctx.cap_slot_cd(AbilitySlot::B, self.strike_cooldown);
         }
         let team = ctx.caster_team();
         for j in 0..ctx.room.entities.len() {

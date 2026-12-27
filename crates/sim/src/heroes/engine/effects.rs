@@ -1,7 +1,7 @@
 use super::{
     BuffStatKind, DamageKind, HeroKitContext, HomingImpact, KitEffect, KitEffectKind,
-    PrimitiveEffect, ProjectileImpact, RONA_WHIRLWIND_PULSE_COST, RONA_WHIRLWIND_ZONE,
-    clamp_map_pos, dir_between, marks, point_to_segment_dist, seconds_to_ticks, slot_from_idx,
+    PrimitiveEffect, ProjectileImpact, RONA_WHIRLWIND_ZONE, clamp_map_pos, dir_between, marks,
+    point_to_segment_dist, seconds_to_ticks, slot_from_idx,
 };
 use crate::combat::persistent_spells::{Phase, TimedSpell};
 use crate::combat::{AbilitySlot, CastTarget};
@@ -1814,7 +1814,7 @@ impl KitEffect {
                                 );
                                 ctx.apply_stun(j, base_stun * factor);
                                 ctx.apply_slow(j, 0.45, slow_duration);
-                                ctx.add_mark(j, marks::WEAKNESS, apply_stacks, 8, 4.0);
+                                crate::heroes::kits::apply_weakness(&mut ctx, j, apply_stacks);
                             }
                             ProjectileImpact::BaptisteShade {
                                 fear, direction, ..
@@ -2159,7 +2159,8 @@ impl KitEffect {
                             );
                         }
                         ctx.pulse_rona_fortification(tick);
-                        if !ctx.spend_resource(RONA_WHIRLWIND_PULSE_COST) {
+                        let (_, cost) = crate::heroes::kits::red_mist::active_interval(&ctx);
+                        if !ctx.spend_resource(cost) {
                             ctx.finish_rona_whirlwind();
                             return false;
                         }

@@ -1,4 +1,7 @@
 use super::*;
+
+const COST: f32 = 12.5;
+const PERIOD: u64 = TICK_HZ / 2;
 use crate::{
     BasicItem, CastTarget, CombatEvent, Event, ItemEvent, Position, ProgressionEvent, World,
 };

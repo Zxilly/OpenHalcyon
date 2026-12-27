@@ -1841,6 +1841,11 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         self.cut_slot_ticks(slot, seconds_to_ticks(seconds));
     }
 
+    pub(crate) fn cap_slot_cd(&mut self, slot: AbilitySlot, remaining: u64) {
+        let ready = self.room.entities.cooldown(self.caster)[slot.idx()];
+        self.shorten_slot_cd(slot, ready.saturating_sub(self.tick + remaining));
+    }
+
     pub(crate) fn reset_slot_cd(&mut self, slot: AbilitySlot) {
         self.shorten_slot_cd(slot, u64::MAX);
     }

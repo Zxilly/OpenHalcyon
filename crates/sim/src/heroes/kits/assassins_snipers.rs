@@ -870,7 +870,12 @@ fn idris_a_cast(
         let duration = v.var("Barrier Duration", [2.; 5]);
         ctx.grant_barrier(ctx.caster, bar, duration, None);
     }
-    let emp_amp = if rank >= 5 { 0.5 } else { 0.3 };
+    let emp_amp = ctx.var(
+        "Ability__Idris__A",
+        rank,
+        "Empowered Damage Amp",
+        [0.3, 0.3, 0.3, 0.3, 0.5],
+    );
     let bonus_wp = ctx.room.entities[ctx.caster].weapon_power() * emp_amp;
     let window = ctx.var(
         "Ability__Idris__A",
@@ -1917,8 +1922,15 @@ fn reza_b_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let origin = ctx.caster_pos();
-    let dest = ctx.resolve_target_pos(target, 6.0);
-    ctx.move_self_forced(dest, crate::ForcedMoveKind::Dash, 30.0, 0.0);
+    const REACH: f32 = 6.;
+    let dest = ctx.resolve_target_pos(target, REACH);
+    let travel = ctx.var("Ability__Reza__B", rank, "DASH_DURATION", [0.2; 5]);
+    ctx.move_self_forced(
+        dest,
+        crate::ForcedMoveKind::Dash,
+        REACH / travel.max(1. / TICK_HZ as f32),
+        0.0,
+    );
     let (dmg, emp, emp_dur) = {
         let v = ctx.vars("Ability__Reza__B", rank);
         (
