@@ -12,12 +12,13 @@ use crate::{
     replication::{AttackReveal, Batch, SeatTickFrame, messages::wire_id},
 };
 use halcyon_data::RingoAttack;
-use halcyon_sim::{BasicLaunch, Position, ProjectileId, World};
+use halcyon_sim::{BasicLaunch, CombatEvent, Event, LifecycleEvent, Position, ProjectileId, World};
 
 #[derive(Default)]
 pub(crate) struct Releases {
     ordered: Vec<(usize, Release)>,
     sight: Vec<(u32, Grants)>,
+    last_shots: Vec<(usize, u32)>,
 }
 
 pub(crate) struct Release {
@@ -43,6 +44,22 @@ impl Releases {
         let events = plan.events();
         let world = &room.world;
         for (index, event) in events.iter().enumerate() {
+            // The phase-three muzzle precedes the phase-four death, but
+            // team projection drops the shooter before collecting shots.
+            // Preserve only the teams that could already see the shooter.
+            if let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = *event
+                && room.legacy_aral()
+                && events[..index].iter().any(|e| {
+                    matches!(e,
+                    Event::Combat(CombatEvent::BasicProjectile { source, .. }) if *source == id)
+                })
+            {
+                for (team, visible) in room.visible.iter().enumerate() {
+                    if visible.contains(&id) {
+                        releases.last_shots.push((team, id));
+                    }
+                }
+            }
             let Some(swing) = Swing::read(event) else {
                 continue;
             };
@@ -119,6 +136,23 @@ impl Releases {
             }
         }
         releases
+    }
+
+    pub(crate) fn collect_projectiles(
+        mut self,
+        room: &mut Room,
+        events: &[Event],
+        parities: &[bool],
+        frames: &mut [SeatTickFrame],
+    ) {
+        // Keep registration, target visibility and connection generation
+        // checks in the normal launch path. Only undo our own insertions.
+        self.last_shots
+            .retain(|&(team, id)| room.visible[team].insert(id));
+        crate::replication::npc_projectile::collect_prepared(room, events, parities, &self, frames);
+        for (team, id) in self.last_shots {
+            room.visible[team].remove(&id);
+        }
     }
 
     pub(crate) fn get(&self, event: usize) -> Option<&Release> {

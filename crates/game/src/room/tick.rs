@@ -3,7 +3,7 @@ use super::state::Room;
 use crate::abilities;
 use crate::host::admin_views::{RoomEndReason, RoomPhase};
 use crate::modes::{aral, fold_blitz, fun_modes, scene};
-use crate::replication::{npc_attack, npc_projectile};
+use crate::replication::npc_attack;
 use crate::transport;
 use halcyon_protocol::ce::{KnownQueue, NativeMode};
 use halcyon_sim::{BotDiagnostics, Event};
@@ -492,13 +492,7 @@ impl Room {
         if legacy {
             aral::spin_up::collect(self, &events, &mut seat_frames);
         }
-        npc_projectile::collect_prepared(
-            self,
-            &events,
-            &attack_parities,
-            &releases,
-            &mut seat_frames,
-        );
+        releases.collect_projectiles(self, &events, &attack_parities, &mut seat_frames);
         scene::spawn_stage::collect_into_frames(self, &mut seat_frames);
         scene::collect_shops_into_frames(self, &mut seat_frames);
         self.collect_scene_views_into_frames(legacy || self.solo_scene(), &mut seat_frames);

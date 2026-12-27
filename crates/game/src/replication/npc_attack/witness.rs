@@ -187,6 +187,68 @@ async fn a_zero_delay_shot_follows_its_displaced_play_without_granting_sight_ear
 }
 
 #[tokio::test]
+async fn aral_last_shot_requires_sight_and_release_before_death() {
+    // 8033dd36 +701. Ylva's muzzle at 184.50 precedes her death.
+    // Caine takes the resulting projectile two ticks later.
+    for (visible, before_death) in [(true, true), (false, true), (true, false)] {
+        let shared = aral_tests::room_with_six_seats();
+        let r = &mut *shared.lock().unwrap();
+        r.world.use_aral_lane().unwrap();
+        r.world.entities[0].type_id = EntityTemplate::Ylva.as_raw();
+        let _rx = aral_tests::connect(r, 0);
+        declare(r, 0);
+        declare(r, 3);
+        let mut frames = vec![SeatTickFrame::default(); r.seats.len()];
+        let generation = r.seats[0].gameplay_peer().unwrap().generation;
+        let projectile = ProjectileId::Hero(224);
+        let release_tick = r.world.tick;
+        npc_projectile::collect_into_frames(r, &[attack(224)], &[], &mut frames);
+        r.world.tick += 2;
+        let mut events = [
+            CombatEvent::BasicProjectile {
+                projectile,
+                source: 1,
+                target: 4,
+                release_tick,
+                secondary: None,
+            }
+            .into(),
+            Event::Lifecycle(halcyon_sim::LifecycleEvent::Death { id: 1, killer: 4 }),
+        ];
+        if !before_death {
+            events.swap(0, 1);
+        }
+        if !visible {
+            r.visible[0].remove(&1);
+        }
+        r.world.entities.set_hp(0, 0.);
+        let plan = contacts::Plan::prepare(r, &events);
+        let releases = Releases::prepare(r, &plan, &[], &[]);
+        r.visible[0].remove(&1);
+        releases.collect_projectiles(r, &events, &[], &mut frames);
+        assert!(!r.visible[0].contains(&1));
+        assert_eq!(
+            r.scene_views[0].saw_projectile(projectile, generation),
+            visible && before_death
+        );
+        assert!(!r.scene_views[0].saw_projectile(projectile, generation + 1));
+        assert_eq!(
+            frames[0]
+                .phase3_cast_launch
+                .iter()
+                .filter(|m| matches!(
+                    m.fields(),
+                    Ok(Fields::Projectile(
+                        halcyon_protocol::ProjectileAction::FireTracked(_)
+                    ))
+                ))
+                .count(),
+            usize::from(visible && before_death)
+        );
+    }
+}
+
+#[tokio::test]
 async fn separate_muzzles_grant_sight_only_when_visible_to_that_connection() {
     let data = halcyon_data::GameData::builtin();
     for hero in ["Gwen", "Kestrel", "Ringo", "Lyra", "Baron"] {
