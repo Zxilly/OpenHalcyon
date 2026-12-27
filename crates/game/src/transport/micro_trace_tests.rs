@@ -285,6 +285,9 @@ struct MicroPreState {
     lane_allies: Vec<String>,
     #[serde(default)]
     lane_contributors: Vec<LaneAlly>,
+    /// The higher seat has earned a bounty, breaking the initial income tie.
+    #[serde(default)]
+    prior_last_hit: bool,
     lane_pair: Option<[[f32; 2]; 2]>,
     /// The match's first hero kill, which pays extra, already happened.
     #[serde(default)]
@@ -1300,6 +1303,16 @@ impl Replay {
             MicroMode::Rise5v5Solo => {
                 let picks: Vec<&str> = if let Some(ally) = fixture.pre_state.lane_allies.first() {
                     vec![subject, "Ringo", ally]
+                } else if matches!(fixture.action, MicroAction::AdvanceToRespawn)
+                    && subject_seat != SUBJECT_SEAT
+                {
+                    // Rise assigns a different pad to each of the five seats on a side.
+                    let picks = vec![
+                        "Tony", "Skye", "Gwen", "Alpha", "Lance", "Lyra", "Varya", "Idris",
+                        "Inara", "Baron",
+                    ];
+                    assert_eq!(picks[subject_seat], subject);
+                    picks
                 } else if subject_seat == TEAMMATE_SEAT {
                     vec!["Tony", "Ringo", subject]
                 } else {
@@ -3559,7 +3572,77 @@ impl Replay {
             .set_position(TEAMMATE2_SEAT, old);
     }
 
+    fn prepare_prior_last_hit(&mut self) {
+        // Wallet changes alone do not count as earned income. Take a different
+        // creep out of sharing range so neither helper has an ambient stack.
+        let saved = self.target;
+        for _ in 0..FIRST_WAVE_LIMIT_TICKS {
+            let other = {
+                let room = self.client.room.lock().unwrap();
+                let e = &room.world.entities;
+                (0..e.len())
+                    .find(|&i| {
+                        e[i].kind == Kind::Minion
+                            && e[i].team != e[SUBJECT_SEAT].team
+                            && e[i].id != saved
+                            && e.hp(i) > 0.
+                    })
+                    .map(|i| e[i].id)
+            };
+            if let Some(id) = other {
+                self.target = id;
+                break;
+            }
+            self.client.step(&[]);
+        }
+        assert_ne!(saved, self.target);
+        let index = self.target_index();
+        let side = Position { x: 20., y: 0. };
+        let bounty = {
+            let mut room = self.client.room.lock().unwrap();
+            let e = &mut room.world.entities;
+            e.set_position(index, side);
+            e.set_hp(index, 1.);
+            e.set_position(TEAMMATE2_SEAT, Position { x: 21., y: 0. });
+            if e[index].type_id == EntityTemplate::LeadMinion.as_raw() {
+                160
+            } else {
+                70
+            }
+        };
+        self.client
+            .step(&[(self.ally2, Command::Attack(self.target))]);
+        if self.target_hp() > 0. {
+            self.step_until_hurt();
+        }
+        assert_eq!(self.target_hp(), 0.);
+        self.client.step(&[(self.ally2, Command::MoveTo(side))]);
+        let room = self.client.room.lock().unwrap();
+        assert_eq!(
+            room.world
+                .player_score(self.ally2)
+                .unwrap()
+                .gold_income
+                .last_hit_bounties,
+            bounty
+        );
+        assert_eq!(
+            room.world
+                .player_score(self.ally)
+                .unwrap()
+                .gold_income
+                .last_hit_bounties,
+            0
+        );
+        assert!(room.world.ambient_gold(self.ally).is_none());
+        self.target = saved;
+    }
+
     fn prepare_lane_assists(&mut self, state: &MicroPreState) {
+        if state.prior_last_hit {
+            assert_eq!(state.lane_allies.len(), 2);
+            self.prepare_prior_last_hit();
+        }
         let target = self.target_index();
         {
             let mut room = self.client.room.lock().unwrap();
@@ -3609,6 +3692,16 @@ impl Replay {
                 .entities
                 .position(seat);
             self.client.step(&[(actor, Command::MoveTo(stop))]);
+            // Varya can still have a bolt in flight. Let it land before
+            // attributing the next contact to a different helper.
+            if state.lane_contributors.len() == 2
+                && state.lane_allies[if seat == TEAMMATE_SEAT { 0 } else { 1 }] == "Varya"
+            {
+                for _ in 0..TICK_HZ / 2 {
+                    self.client.step(&[]);
+                }
+                assert!(self.target_hp() > 0.);
+            }
         }
     }
 
@@ -11210,11 +11303,12 @@ fn assert_shared_wave(id: &str) {
             "{id} payout step {index}: {actual:?}"
         );
         if actual.opcode == Opcode::ApplyBuffExtended {
-            let seat = if fixture.pre_state.lane_allies.len() == 2 {
-                TEAMMATE2_SEAT
-            } else {
-                TEAMMATE_SEAT
-            };
+            let seat =
+                if fixture.pre_state.lane_allies.len() == 2 && !fixture.pre_state.prior_last_hit {
+                    TEAMMATE2_SEAT
+                } else {
+                    TEAMMATE_SEAT
+                };
             assert_eq!(
                 actual.buff_source,
                 Some(u32::from(wire_id(seat as u32 + 1)))
@@ -11859,7 +11953,10 @@ fn assert_trace_group(id: &str) {
     for (index, step) in expected.iter().enumerate() {
         let packet = packets[start + index];
         assert!(step.accepts(packet), "{id} step {index}: {packet:?}");
-        if packet.opcode == Opcode::ApplyBuffCompact {
+        if matches!(
+            packet.opcode,
+            Opcode::ApplyBuffCompact | Opcode::ApplyBuffExtended
+        ) {
             let source = if packet.actor == ActorRoleOnWire::Target {
                 replay.target
             } else {
@@ -14163,4 +14260,130 @@ async fn micro_trace_aral_varya_spear_98981() {
 #[tokio::test]
 async fn micro_trace_aral_blackfeather_elusiveness_17558() {
     assert_trace_group("aral_blackfeather_elusiveness_17558");
+}
+
+mod lane_income {
+    use super::*;
+
+    macro_rules! traces {
+        ($check:ident, $($name:ident),+ $(,)?) => {
+            $(
+                #[tokio::test]
+                async fn $name() {
+                    $check(stringify!($name));
+                }
+            )+
+        };
+    }
+
+    traces!(
+        assert_trace_group,
+        rise_solo_alpha_return_16813,
+        rise_solo_baron_return_27929,
+        rise_solo_idris_return_32877,
+    );
+
+    traces!(
+        assert_shared_wave,
+        aral_varya_tank_split_11644,
+        aral_lyra_tank_split_11728,
+        aral_lyra_lead_split_12400,
+        aral_lyra_ranged_split_13913,
+        aral_lyra_tank_split_16244,
+        aral_varya_ranged_split_22427,
+        aral_lance_lead_split_22508,
+        aral_varya_tank_split_31410,
+        aral_lyra_tank_split_31616,
+        aral_varya_lead_split_31908,
+        aral_lyra_tank_split_35064,
+        aral_lance_lead_split_35409,
+        aral_lyra_ranged_split_35456,
+        aral_alpha_tank_split_39862,
+        aral_idris_tank_split_46003,
+        aral_alpha_lead_split_46074,
+        aral_alpha_tank_split_46270,
+        aral_lyra_ranged_split_53431,
+        aral_lyra_tank_split_54157,
+        aral_varya_lead_split_54983,
+        aral_alpha_tank_split_62273,
+        aral_idris_tank_split_64602,
+        aral_idris_ranged_split_64890,
+        aral_varya_tank_split_68521,
+        aral_varya_tank_split_68699,
+        aral_varya_lead_split_68862,
+        aral_varya_tank_split_70920,
+        aral_idris_tank_split_78893,
+        aral_idris_ranged_split_83087,
+        aral_varya_lead_split_86489,
+        aral_varya_tank_split_90052,
+        aral_varya_lead_split_91127,
+        aral_lyra_ranged_split_92772,
+        aral_lyra_tank_split_94551,
+        aral_lyra_ranged_split_95684,
+        aral_caine_tank_split_10303,
+        aral_caine_lead_split_15076,
+        aral_ylva_tank_split_22378,
+        aral_celeste_ranged_split_29177,
+        aral_ylva_tank_split_30783,
+        aral_caine_tank_split_40536,
+        aral_caine_lead_split_40766,
+        aral_glaive_ranged_split_7861,
+        aral_inara_tank_split_7969,
+        aral_ringo_ranged_split_14695,
+        aral_inara_tank_split_15153,
+        aral_lance_tank_split_15668,
+        aral_karas_lead_split_10142,
+        aral_ardan_ranged_split_10690,
+        aral_hero016_tank_split_20369,
+        aral_hero016_tank_split_29241,
+        aral_hero016_ranged_split_29911,
+        aral_karas_tank_split_33143,
+        aral_karas_tank_split_33243,
+        aral_hero016_ranged_split_37992,
+        aral_ringo_lead_split_39005,
+        aral_hero016_ranged_split_40246,
+        aral_ardan_ranged_split_41319,
+        aral_karas_tank_split_41601,
+        aral_ringo_tank_split_42768,
+        aral_ardan_tank_split_44477,
+        aral_hero016_tank_split_49373,
+        aral_ringo_lead_split_50328,
+        aral_hero016_tank_split_54055,
+        aral_ringo_tank_split_56372,
+        aral_ringo_lead_split_56815,
+        aral_hero016_ranged_split_69972,
+        aral_lorelai_lead_split_71100,
+        aral_hero016_tank_split_74594,
+        aral_hero016_ranged_split_75318,
+        aral_hero016_tank_split_76247,
+        aral_ringo_tank_split_79142,
+        aral_hero016_tank_split_79260,
+        aral_ringo_lead_split_79508,
+        aral_karas_lead_split_87564,
+        aral_vox_lead_split_5673,
+        aral_magnus_tank_split_11056,
+        aral_magnus_ranged_split_11438,
+        aral_magnus_lead_split_13815,
+        aral_hero010_tank_split_7239,
+        aral_hero010_tank_split_7719,
+        aral_hero010_lead_split_8835,
+        aral_ylva_tank_split_15877,
+        aral_hero010_ranged_split_17004,
+        aral_hero010_lead_split_17447,
+        aral_caine_tank_split_18195,
+        aral_hero010_lead_split_41138,
+        aral_hero010_lead_split_42728,
+        aral_ylva_tank_split_50213,
+        aral_varya_lead_split_50515,
+        aral_blackfeather_tank_split_6411,
+        aral_gwen_ranged_split_6942,
+        aral_gwen_lead_split_11538,
+        aral_gwen_ranged_split_11679,
+        aral_gwen_tank_split_13646,
+        aral_gwen_tank_split_17913,
+        aral_ylva_tank_split_18728,
+        aral_gwen_ranged_split_19340,
+        aral_ylva_lead_split_19757,
+        aral_gwen_tank_split_20498,
+    );
 }

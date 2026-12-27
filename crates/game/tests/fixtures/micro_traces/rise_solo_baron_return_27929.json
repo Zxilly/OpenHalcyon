@@ -1,0 +1,87 @@
+{
+  "id": "rise_solo_baron_return_27929",
+  "source_capture": "vgr_decoded.jsonl",
+  "source_lines": [
+    27929,
+    27932
+  ],
+  "mode": "rise5v5_solo",
+  "subject_hero": "Baron",
+  "viewer": "subject",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "subject_seat": 9
+  },
+  "action": {
+    "kind": "advance_to_respawn"
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionActorRespawn",
+      "actor": "subject",
+      "matcher": {
+        "kind": "respawn",
+        "bits": [
+          1119617024,
+          0,
+          1086324736
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Extended",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 251
+      },
+      "duration_bits": 16384,
+      "grant_stacks": 7,
+      "grant_words": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "capture_instance": 13242
+    },
+    {
+      "opcode": "ActionApplyBuff_Extended",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 174
+      },
+      "duration_bits": 15872,
+      "grant_stacks": 1,
+      "grant_words": [
+        0,
+        0,
+        451,
+        0
+      ],
+      "capture_instance": 13243
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 173
+      },
+      "duration_bits": 48128,
+      "capture_instance": 13244
+    }
+  ],
+  "forbidden_opcodes": []
+}

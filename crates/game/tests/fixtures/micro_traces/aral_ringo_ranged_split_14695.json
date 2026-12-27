@@ -1,0 +1,171 @@
+{
+  "id": "aral_ringo_ranged_split_14695",
+  "source_capture": "20260403_213752_b98d3255.jsonl",
+  "source_lines": [
+    14695,
+    14705
+  ],
+  "mode": "aral",
+  "subject_hero": "Ringo",
+  "viewer": "enemy",
+  "level": 5,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": 1.0,
+    "lane_allies": [
+      "Lance",
+      "Inara"
+    ],
+    "lane_contributors": [],
+    "prior_last_hit": true
+  },
+  "action": {
+    "kind": "kill_ranged_minion"
+  },
+  "step_ticks": 10,
+  "expected_sequence": [
+    {
+      "opcode": "ActionActorDie",
+      "actor": "target",
+      "matcher": {
+        "kind": "subject_kill"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 6187
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 70.0
+      },
+      "delta_bits": 1116471296,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 14,
+        "sign": 1,
+        "exact_delta": 1.0
+      },
+      "delta_bits": 1065353216,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 15,
+        "sign": 1,
+        "exact_delta": 1.0
+      },
+      "delta_bits": 1065353216,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionApplyBuff_Extended",
+      "actor": "ally",
+      "matcher": {
+        "kind": "buff",
+        "definition": 44
+      },
+      "duration_bits": 13312,
+      "grant_stacks": 1,
+      "grant_words": [
+        1112670208,
+        0,
+        0,
+        0
+      ],
+      "capture_instance": 6184
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "ally",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 52.5
+      },
+      "delta_bits": 1112670208,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionApplyBuff_Extended",
+      "actor": "ally",
+      "matcher": {
+        "kind": "buff",
+        "definition": 45
+      },
+      "duration_bits": 48128,
+      "grant_stacks": 53,
+      "grant_words": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "capture_instance": 6185
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 4.8
+      },
+      "delta_bits": 1083808154,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "ally2",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 4.8
+      },
+      "delta_bits": 1083808154,
+      "resource_mode": 0
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "ally",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 4.8
+      },
+      "delta_bits": 1083808154,
+      "resource_mode": 0
+    }
+  ],
+  "forbidden_opcodes": []
+}
