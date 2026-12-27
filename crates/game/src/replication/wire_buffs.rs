@@ -1785,3 +1785,312 @@ mod tests {
         }
     }
 }
+
+// Compare the compact IDs after delivery reservations are resolved. Actors
+// and handles are match-local, so bind them and compare the remaining fields.
+#[cfg(test)]
+mod lane_contacts {
+    use super::*;
+    use crate::{Room, RoomPhase, Rooms, replication::messages::wire_id, transport::Delivery};
+    use halcyon_data::{EntityTemplate as Unit, GameData};
+    use halcyon_protocol::{
+        ConfirmSceneOwnerBody, ImpactBody, PlayTargetAbilityBody, ce::KnownQueue,
+    };
+    use halcyon_sim::{BasicItem, Command, Position};
+    use halcyon_types::{MatchHost, Reservation};
+    use tokio::sync::{mpsc, watch};
+    use uuid::Uuid;
+
+    #[derive(Debug, PartialEq)]
+    enum Contact {
+        Play(u8),
+        Anchor,
+        Reveal(u16),
+        Damage(u32, u16, u8, u8),
+        Vamp(u32, u16, u8, u8),
+    }
+    use Contact::*;
+
+    fn strike(
+        room: &mut Room,
+        rx: &mut mpsc::Receiver<Delivery>,
+        template: Unit,
+        origin: Position,
+        alternate: bool,
+        expected: &[Contact],
+    ) {
+        let actor = room.world.entities[0].id;
+        let index = (0..120 * TICK_HZ)
+            .find_map(|_| {
+                room.tick();
+                let entities = &room.world.entities;
+                (0..entities.len()).find(|&i| {
+                    entities[i].type_id == template.as_raw()
+                        && entities[i].team != entities[0].team
+                        && entities.hp(i) > 0.
+                })
+            })
+            .expect("enemy wave");
+        let target = room.world.entities[index].id;
+        room.world.entities.set_hp(0, 500.);
+        room.world.entities.set_position(0, origin);
+        room.world.entities.set_position(
+            index,
+            Position {
+                x: origin.x + 1.,
+                ..origin
+            },
+        );
+        room.attack_swing_parity.insert(actor, alternate);
+        // Publish the initial placement before the attack. Only the ARAL
+        // releases have a fresh 042E after play, outside the correction window.
+        let settle = if room.legacy_aral() {
+            crate::replication::mirror::ClientActorMirror::HERO_CORRECTION_MIN_TICKS
+        } else {
+            1
+        };
+        for _ in 0..settle {
+            room.tick();
+        }
+        while rx.try_recv().is_ok() {}
+        room.world.command(actor, Command::Attack(target)).unwrap();
+        let source = u32::from(wire_id(actor));
+        let victim = u32::from(wire_id(target));
+        let mut sequence = Vec::new();
+        for _ in 0..14 {
+            room.tick();
+            while let Ok(delivery) = rx.try_recv() {
+                let messages = delivery.messages();
+                let batch = match delivery.reservation() {
+                    Some(r) => r.rewritten(messages).unwrap(),
+                    None => Cow::Borrowed(messages),
+                };
+                for m in batch.iter() {
+                    if m.is(Opcode::PlayTargetAbility) {
+                        let p = PlayTargetAbilityBody::read_exact_or_padded(&m.body).unwrap();
+                        if p.actor == source {
+                            assert_eq!(p.target, victim);
+                            sequence.push(Play(p.selector));
+                        }
+                    } else if m.is(Opcode::MoveToCorrection) {
+                        let p = halcyon_protocol::PositionBody::read_body(&m.body).unwrap();
+                        if p.actor == source {
+                            assert_eq!(
+                                [p.x.to_bits(), p.y.to_bits()],
+                                [origin.x.to_bits(), origin.y.to_bits()]
+                            );
+                            sequence.push(Anchor);
+                        }
+                    } else if m.is(Opcode::ApplyBuffCompact) {
+                        let Fields::BuffApplication(grant) = m.fields().unwrap() else {
+                            panic!("compact buff")
+                        };
+                        let b = grant.prefix;
+                        if b.target == source
+                            && matches!(
+                                BuffDefinition::from_raw(b.definition),
+                                Some(BuffDefinition::Revealed | BuffDefinition::GloballyVisible)
+                            )
+                        {
+                            assert_eq!(
+                                (b.source, b.definition),
+                                (source, BuffDefinition::Revealed.as_raw())
+                            );
+                            assert!(
+                                (FIRST_DYNAMIC_INSTANCE..=u32::from(u16::MAX))
+                                    .contains(&b.instance)
+                            );
+                            sequence.push(Reveal(b.duration_bits));
+                        }
+                    } else if m.is(Opcode::HealthImpact) {
+                        let h = ImpactBody::read_body(&m.body).unwrap();
+                        if (h.source, h.target) == (source, victim) {
+                            sequence.push(Damage(h.operand.to_bits(), h.word, h.byte, h.flag));
+                        } else if h.target == source && (h.operand > 0. || h.source == u32::MAX) {
+                            assert_eq!(h.source, u32::MAX);
+                            sequence.push(Vamp(h.operand.to_bits(), h.word, h.byte, h.flag));
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(sequence, expected);
+    }
+
+    fn enemy_view(
+        hero: Unit,
+        level: u8,
+        items: &[u32],
+        run: impl FnOnce(&mut Room, &mut mpsc::Receiver<Delivery>),
+    ) {
+        let data = GameData::builtin();
+        let rooms = Rooms::new(
+            "127.0.0.1".parse().unwrap(),
+            "127.0.0.1".into(),
+            8,
+            Some(Arc::clone(data)),
+        );
+        let match_id = Uuid::from_u128(0x4d54_0045);
+        rooms
+            .reserve(Reservation {
+                match_id,
+                players: (1..=6).map(Uuid::from_u128).collect(),
+                teams: vec![0, 1, 0, 1, 0, 1],
+                mode: KnownQueue::CasualAral.as_str().into(),
+                difficulty: None,
+                talent_levels: vec![],
+            })
+            .unwrap();
+        let shared = rooms.room(match_id).unwrap();
+        let mut room = shared.lock().unwrap();
+        room.admitted = true;
+        for (i, name) in [
+            hero.hero_id().unwrap(),
+            "Gwen",
+            "Ardan",
+            "Alpha",
+            "Lyra",
+            "Malene",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            room.world.select_hero(i, name, data).unwrap();
+            room.picks[i].name = name.into();
+        }
+        room.world.enable_builtin_hero_kits();
+        room.phase(RoomPhase::Running);
+        let (tx, mut rx) = mpsc::channel(4096);
+        let player = room.players[5];
+        let (seat, channel, _, _) = room.attach(player, tx, watch::channel(false).0).unwrap();
+        let actor = wire_id(room.world.entities[seat].id).into();
+        for frame in [
+            Message::known(Opcode::RequestSceneSnapshot, [0; 6]),
+            ConfirmSceneOwnerBody { actor, flag: 1 }.encode_padded(),
+            Message::known(Opcode::SceneReadyConfirm, [0; 6]),
+        ] {
+            room.receive(seat, channel, frame).unwrap();
+        }
+        room.seats[seat].world_actor_written = true;
+        let opening = crate::modes::aral::opening(&mut room, seat, None);
+        room.scene_views[seat].accept_guard_links(&opening);
+        room.world_connected(seat, channel);
+        room.tick();
+        let actor = room.world.entities[0].id;
+        let start = room.world.entities.level(0);
+        room.world
+            .practice_add_levels(actor, level - start)
+            .unwrap();
+        room.world.entities.set_gold(0, 20_000);
+        for &item in items {
+            room.world
+                .purchase(actor, BasicItem::from_template(item).unwrap())
+                .unwrap();
+        }
+        run(&mut room, &mut rx);
+    }
+
+    // 36d93919 #12886..12922 (6703), #12993..13037 (6737), same 042E.
+    #[tokio::test]
+    async fn vox_tank_12886_and_12993() {
+        enemy_view(Unit::Vox, 5, &[490, 499, 459], |r, rx| {
+            strike(
+                r,
+                rx,
+                Unit::TankMinion,
+                Position {
+                    x: f32::from_bits(0x4224_2a09),
+                    y: f32::from_bits(0x4079_bfe6),
+                },
+                false,
+                &[
+                    Play(10),
+                    Anchor,
+                    Reveal(0x4066),
+                    Damage(0xc29e_0000, 5, 0, 0),
+                    Vamp(0x407c_cccd, 5, 0, 0),
+                    Damage(0xc208_0000, 1, 1, 0),
+                    Vamp(0x3fd9_999a, 5, 0, 0),
+                ],
+            );
+        });
+    }
+    // 2f7085e8 #20586..20627 (7601), #20918..20932 (7649).
+    #[tokio::test]
+    async fn blackfeather_first_mark_20586_and_20918() {
+        for (unit, x, y) in [
+            (Unit::TankMinion, 0xc21d_ee1b, 0x4091_f698),
+            (Unit::LeadMinion, 0xc221_faa7, 0x409c_0a1c),
+        ] {
+            enemy_view(
+                Unit::Blackfeather,
+                6,
+                &[459, 459, 477, 462, 512],
+                |r, rx| {
+                    strike(
+                        r,
+                        rx,
+                        unit,
+                        Position {
+                            x: f32::from_bits(x),
+                            y: f32::from_bits(y),
+                        },
+                        true,
+                        &[
+                            Play(8),
+                            Anchor,
+                            Reveal(0x4066),
+                            Damage(0xc2ea_0000, 5, 0, 0),
+                        ],
+                    );
+                },
+            );
+        }
+    }
+    // 8454884c #17383..17404 (5594).
+    #[tokio::test]
+    async fn blackfeather_first_vamp_17383() {
+        enemy_view(
+            Unit::Blackfeather,
+            6,
+            &[505, 500, 460, 463, 458],
+            |r, rx| {
+                strike(
+                    r,
+                    rx,
+                    Unit::LeadMinion,
+                    Position {
+                        x: f32::from_bits(0xc0e1_45a2),
+                        y: f32::from_bits(0x4096_11ac),
+                    },
+                    true,
+                    &[
+                        Play(8),
+                        Anchor,
+                        Reveal(0x4066),
+                        Damage(0xc336_0000, 5, 0, 0),
+                        Vamp(0x4191_999a, 5, 0, 0),
+                    ],
+                );
+            },
+        );
+    }
+    // c65272bb #18079..18107 (11080).
+    #[tokio::test]
+    async fn inara_ranged_18079() {
+        let (_rooms, _, shared, mut rx, _) = crate::protocol_invariants_tests::confirm_solo_roster(
+            KnownQueue::SoloBots.as_str(),
+            Some(&["Inara"]),
+            Some(halcyon_data::BotDifficulty::VeryEasy),
+            None,
+        );
+        strike(
+            &mut shared.lock().unwrap(),
+            &mut rx,
+            Unit::MinionRange5v5,
+            Position::default(),
+            true,
+            &[Play(10), Reveal(0x4066), Damage(0xc2ab_999a, 5, 0, 0)],
+        );
+    }
+}

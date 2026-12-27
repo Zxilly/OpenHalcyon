@@ -878,7 +878,16 @@ fn blackfeather_heartthrob_basic_strikes_follow_crystal_ratio_and_target_cap() {
                 false,
             );
             assert_eq!(school, DamageSchool::Crystal);
-            assert!((damage - f32::from(hit.min(cap)) * expected_per_stack).abs() < 0.001);
+            assert_eq!(
+                world.kit_mark_stacks(target, marks::HEARTTHROB),
+                hit.min(cap)
+            );
+            let paid = if target_kind == Kind::Minion {
+                hit - 1
+            } else {
+                hit
+            };
+            assert_eq!(damage, f32::from(paid.min(cap)) * expected_per_stack);
         }
     }
 }

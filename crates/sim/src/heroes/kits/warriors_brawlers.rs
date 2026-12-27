@@ -577,15 +577,18 @@ fn bf_on_basic_attack(
     _crit: bool,
 ) -> (f32, DamageSchool) {
     let dur = heartthrob_seconds(ctx);
-    let cap = if matches!(
-        ctx.room.entities[target_idx].kind,
-        Kind::Minion | Kind::Neutral
-    ) {
+    let kind = ctx.room.entities[target_idx].kind;
+    let cap = if matches!(kind, Kind::Minion | Kind::Neutral) {
         2
     } else {
         5
     };
-    let stacks = ctx.add_mark(target_idx, marks::HEARTTHROB, 1, cap, dur);
+    // 8454884c, lead 5002: #17402 weapon only, #17591 one stack,
+    // #17724 two. Minions pay for existing stacks even on a refresh.
+    // The hero contact includes the newly applied stack (lethal_heartthrob).
+    let prior = (kind == Kind::Minion).then(|| ctx.mark_stacks(target_idx, marks::HEARTTHROB));
+    let applied = ctx.add_mark(target_idx, marks::HEARTTHROB, 1, cap, dur);
+    let stacks = prior.unwrap_or(applied).min(cap);
     ctx.add_resource(10.0);
     let level = f32::from(ctx.room.entities.level(ctx.caster).saturating_sub(1));
     let per_stack = 5.0 + 5.0 * level / 11.0 + ctx.eval_inputs().cp * 0.18;

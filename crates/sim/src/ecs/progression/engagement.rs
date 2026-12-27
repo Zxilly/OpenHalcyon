@@ -64,12 +64,16 @@ impl Room<'_> {
                                     crate::heroes::engine::marks::VARYA_CHAIN_PRIMARY,
                                     Some(src),
                                 ) > 0));
-                    // ARAL b98d3255 #24029..24067. A lane basic grants
-                    // sight on release, once, even when the weapon lands
-                    // several ticks later. Keep the original expiry.
+                    // ARAL b98d3255 #24029, 36d93919 #12886 and Solo
+                    // c65272bb #18079 grant sight on release only. Vox's
+                    // perk travels with the weapon but uses the spell path.
+                    // His separate Zoom and resonance bolts do not qualify.
                     let lane_hit = post_kind == Kind::Minion
-                        && self.is_aral_lane()
-                        && hit.contact.origin == crate::DamageOrigin::BasicAttack;
+                        && (self.is_aral_lane() || self.is_solo_rise())
+                        && (matches!(
+                            hit.contact.origin,
+                            crate::DamageOrigin::BasicAttack | crate::DamageOrigin::AttackBonus
+                        ) || effect == crate::ImpactEffect::VoxPerk);
                     let released = (rise_hit || lane_hit)
                         && self.entities[src_idx].kind == Kind::Hero
                         && self
