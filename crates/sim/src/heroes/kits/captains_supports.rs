@@ -97,10 +97,8 @@ fn adagio_b_cast(
     let (stacks, dur, base, self_extra, burn_bonus) = {
         let v = ctx.vars("Ability__Adagio__B", rank);
         (
-            v.var("EmpoweredAttackStacks", [5.0, 5.0, 5.0, 5.0, 7.0])
-                .round()
-                .max(1.0) as u8,
-            v.var("Stack_Duration", [6.0; 5]),
+            v.ranked("EmpoweredAttackStacks").round().max(1.0) as u8,
+            v.ranked("Stack_Duration"),
             v.var_cp("BaseBonusDamage", [30.0, 50.0, 70.0, 90.0, 130.0], 0.6),
             if self_cast {
                 v.var_cp("SelfBonusDamage", [5.0, 10.0, 15.0, 20.0, 30.0], 0.3)
@@ -419,11 +417,11 @@ fn catherine_a_cast(
     let (ms, dur, win, reach, stun, dmg) = {
         let v = ctx.vars("Ability__Catherine__A", rank);
         (
-            v.var("SpeedBoostStrength", [2.75; 5]),
-            v.var("SpeedBoostDuration", [1.5, 1.5, 1.5, 1.5, 2.0]),
-            v.var("StunWindow", [1.5, 1.5, 1.5, 1.5, 2.0]),
-            v.var("BonusBasicAttackRange", [1.; 5]),
-            v.var("StunDuration", [0.7, 0.7, 0.7, 0.7, 0.8]),
+            v.ranked("SpeedBoostStrength"),
+            v.ranked("SpeedBoostDuration"),
+            v.ranked("StunWindow"),
+            v.ranked("BonusBasicAttackRange"),
+            v.ranked("StunDuration"),
             v.dmg_cp(0, [35.0, 60.0, 85.0, 110.0, 135.0], 1.0) * d_mult,
         )
     };
@@ -443,8 +441,8 @@ fn catherine_b_cast(
     let (dur, rad, dps) = {
         let v = ctx.vars("Ability__Catherine__B", rank);
         (
-            v.var("BubbleDuration", [4.0; 5]),
-            v.var("BurnRange", [3.2; 5]),
+            v.ranked("BubbleDuration"),
+            v.ranked("BurnRange"),
             v.dmg_cp(0, [45.0, 65.0, 85.0, 105.0, 125.0], 0.5) * d_mult,
         )
     };
@@ -763,10 +761,10 @@ fn flicker_b_cast(
     let (rad, dur, dps, slow, end_dmg) = {
         let v = ctx.vars("Ability__Flicker__B", rank);
         (
-            v.var("Range", [4.0; 5]),
-            v.var("DUST_DURATION", [3.0; 5]),
+            v.ranked("Range"),
+            v.ranked("DUST_DURATION"),
             v.dmg_cp(0, [20.0, 40.0, 60.0, 80.0, 120.0], 0.5),
-            v.var("SlowStrength", [0.4, 0.45, 0.5, 0.55, 0.65]),
+            v.ranked("SlowStrength"),
             v.dmg_cp(1, [80.0, 140.0, 200.0, 260.0, 380.0], 1.0),
         )
     };
@@ -1827,16 +1825,16 @@ fn lyra_c_cast(
     let (range, portal_dur, portal_rad, speed, spd_dur) = {
         let v = ctx.vars("Ability__Lyra__C", rank);
         (
-            v.var3("Range", [10.0, 20.0, 30.0]),
-            v.var3("Portal Duration", [8.5; 3]),
-            v.var3("Portal Radius", [1.2; 3]),
-            v.var3("Decaying Speed Boost", [2.4; 3]),
-            v.var3("Speed Boost Duration", [1.0; 3]),
+            v.ranked("Range"),
+            v.ranked("Portal Duration"),
+            v.ranked("Portal Radius"),
+            v.ranked("Decaying Speed Boost"),
+            v.ranked("Speed Boost Duration"),
         )
     };
     let enemy_delay = ctx
         .vars("Ability__Lyra__C", rank)
-        .var3("Portal Enemy Use Delay", [1.; 3]);
+        .ranked("Portal Enemy Use Delay");
     let aim = ctx.resolve_target_pos(target, range);
     let Some(dest) = ctx.room.project_spell_landing(aim) else {
         return Ok(true);
@@ -1852,7 +1850,7 @@ fn lyra_c_cast(
     let enemy_open_tick = opens_at + seconds_to_ticks(enemy_delay);
     let cooldown_ticks = seconds_to_ticks(
         ctx.vars("Ability__Lyra__C", rank)
-            .var3("Portal Use Cooldown", [4.5; 3]),
+            .ranked("Portal Use Cooldown"),
     );
     for (position, goal, caster_transit) in
         [(origin, dest, Some(caster_tick)), (dest, origin, None)]
@@ -2196,9 +2194,9 @@ fn viola_b_cast(
     let (range, slow, slow_dur) = {
         let v = ctx.vars("Ability__Viola__B", rank);
         (
-            v.var("Range", [11.; 5]),
-            v.var("SLOW_STRENGTH", [0.25, 0.3, 0.35, 0.4, 0.45]),
-            v.var("SLOW_DURATION", [1.0, 1.0, 1.0, 1.0, 1.5]),
+            v.ranked("Range"),
+            v.ranked("SLOW_STRENGTH"),
+            v.ranked("SLOW_DURATION"),
         )
     };
     let (origin, _, end) = ctx.aim_ray(target, range);
@@ -2668,13 +2666,13 @@ fn hero057_c_cast(
         let v = ctx.vars("Ability__Hero057__C", rank);
         let rate = v.frequency("Ticks_Per_Second", 2.);
         (
-            v.var3("DURATION", [5.0; 3]),
-            v.var3("CLOUD_DURATION", [5.; 3]),
+            v.ranked("DURATION"),
+            v.ranked("CLOUD_DURATION"),
             (TICK_HZ as f32 / rate).round().max(1.) as u64,
-            v.var3("Radius", [4.0; 3]),
+            v.ranked("Radius"),
             v.var_cp("DAMAGE", [50.0, 100.0, 150.0, 150.0, 150.0], 0.3),
-            v.var3("ATTACKSPEED", [0.3, 0.4, 0.5]),
-            v.var3("MOVESPEED_BONUS", [2.0; 3]),
+            v.ranked("ATTACKSPEED"),
+            v.ranked("MOVESPEED_BONUS"),
         )
     };
     let center = ctx.caster_pos();

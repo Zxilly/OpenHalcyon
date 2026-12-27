@@ -215,11 +215,11 @@ fn celeste_b_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Celeste__B", rank);
-    let delay = v.var("Damage Delay", [0.8; 5]);
-    let rad = v.var("Damage Range", [2.1; 5]);
+    let delay = v.ranked("Damage Delay");
+    let rad = v.ranked("Damage Range");
     let dmg =
         v.var_cp("Damage", [100.0, 175.0, 250.0, 325.0, 475.0], 0.4) * ctx.talent_dmg_mult(slot);
-    let stun = v.var("StunDuration", [1.0, 1.0, 1.0, 1.0, 1.5]);
+    let stun = v.ranked("StunDuration");
     let center = ctx.resolve_target_pos(target, CELESTE_CORE_RANGE);
     let offsets: &[(f32, f32)] = if ctx.talent_special() == TalentSpecial::CelesteFourCollapses {
         &[(1.6, 0.0), (-1.6, 0.0), (0.0, 1.6), (0.0, -1.6)]
@@ -1183,9 +1183,9 @@ fn petal_c_cast(
 
 fn petal_plant_seed(ctx: &mut HeroKitContext<'_, '_>, pos: Position, rank: u8) {
     let v = ctx.vars("Ability__Petal__A", rank);
-    let sprout = v.var("DelayBeforeSpawnMinion", [1.; 5]);
-    let arm = v.var("DelayBeforeExplode", [1.2; 5]);
-    let end_tick = ctx.tick + seconds_to_ticks(v.var("Seed Lifetime", [12.; 5]));
+    let sprout = v.ranked("DelayBeforeSpawnMinion");
+    let arm = v.ranked("DelayBeforeExplode");
+    let end_tick = ctx.tick + seconds_to_ticks(v.ranked("Seed Lifetime"));
     let owner = ctx.caster_id();
     if ctx
         .room
@@ -1470,11 +1470,11 @@ fn samuel_b_cast(
     let v = ctx.vars("Ability__Samuel__B", rank);
     let range = v.var("Range", [14.0, 18.0, 22.0, 26.0, 30.0]);
     let (origin, (dx, dy), _) = ctx.aim_ray(target, range);
-    let rad = v.var("Dark Field Radius", [6.0; 5]);
+    let rad = v.ranked("Dark Field Radius");
     let dps = v.var_cp("Dark Field DPS", [20.0, 30.0, 40.0, 50.0, 60.0], 0.1);
-    let drift = v.var("Dark Field Speed", [2.8; 5]);
-    let form_delay = v.var("Dark Field Formation Time", [0.4; 5]);
-    let minion_mult = 1. - v.var("MINION_DAMAGE_REDUCTION", [0.5; 5]);
+    let drift = v.ranked("Dark Field Speed");
+    let form_delay = v.ranked("Dark Field Formation Time");
+    let minion_mult = 1. - v.ranked("MINION_DAMAGE_REDUCTION");
     let mut dur = 6.0;
     let mut slow = 0.0;
     let mut drift_speed = 1.0;
@@ -1524,10 +1524,10 @@ fn samuel_c_cast(
 ) -> Result<bool, &'static str> {
     let center = ctx.resolve_target_pos(target, 12.0);
     let v = ctx.vars("Ability__Samuel__C", rank);
-    let warn = v.var3("Warning Time", [1.0; 3]);
-    let rad = v.var3("Radius", [4.0; 3]);
+    let warn = v.ranked("Warning Time");
+    let rad = v.ranked("Radius");
     let dmg = v.dmg3_cp(0, [200.0, 325.0, 450.0], 1.0);
-    let mut sleep_dur = v.var3("CC Duration", [2.0, 2.5, 3.0]);
+    let mut sleep_dur = v.ranked("CC Duration");
     let unwaking = ctx.talent_special() == TalentSpecial::SamuelSleepNeverWakes;
     if unwaking && let Some(s) = ctx.talent_mod("SLEEP_DURATION") {
         sleep_dur += s;
@@ -2491,8 +2491,8 @@ fn varya_b_cast(
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Varya__B", rank);
-    let charge_time = v.var("TIME_TO_FULL_CHARGE", [0.9; 5]);
-    let window = v.var("CHARGE_AND_DASH_WINDOW", [3.; 5]);
+    let charge_time = v.ranked("TIME_TO_FULL_CHARGE");
+    let window = v.ranked("CHARGE_AND_DASH_WINDOW");
     ctx.kit_or_insert().timers[0] = ctx.tick + seconds_to_ticks(charge_time);
     ctx.room
         .entities
@@ -2627,13 +2627,13 @@ fn varya_c_cast(
     varya_speed(ctx, None);
     let v = ctx.vars("Ability__Varya__C", rank);
     let damage = v.var_cp("PER_STRIKE_DAMAGE", [120., 180., 240., 240., 240.], 0.75);
-    let radius = v.var3("PER_STRIKE_RADIUS", [1.6, 1.8, 2.0]);
-    let windup = v.var3("CAST_DURATION", [2.4; 3]);
-    let first_delay = (v.var3("FIRST_STRIKE_DELAY", [3.; 3]) - windup).max(0.0);
-    let interval = v.var3("STRIKE_AGAIN_DELAY", [1.2; 3]);
-    let warning = v.var3("PER_STRIKE_WARNING", [0.8; 3]);
-    let repeat_mult = v.var3("REPEAT_DAMAGE_REDUCED", [0.5; 3]);
-    let minion_mult = v.var3("MINION_DAMAGE", [0.5; 3]);
+    let radius = v.ranked("PER_STRIKE_RADIUS");
+    let windup = v.ranked("CAST_DURATION");
+    let first_delay = (v.ranked("FIRST_STRIKE_DELAY") - windup).max(0.0);
+    let interval = v.ranked("STRIKE_AGAIN_DELAY");
+    let warning = v.ranked("PER_STRIKE_WARNING");
+    let repeat_mult = v.ranked("REPEAT_DAMAGE_REDUCED");
+    let minion_mult = v.ranked("MINION_DAMAGE");
     let mut strikes = vec![
         Child::VaryaStrikeA,
         Child::VaryaStrikeB,

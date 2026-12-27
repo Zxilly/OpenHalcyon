@@ -726,13 +726,11 @@ fn bf_b_cast(
     let (range, dmg, bar, focus, duration) = {
         let v = ctx.vars("Ability__Blackfeather__B", rank);
         (
-            v.var("Range", [7.0, 7.0, 7.0, 7.0, 9.0]),
+            v.ranked("Range"),
             v.dmg(0, [80.0, 120.0, 160.0, 200.0, 240.0], 1.8, 0.0, 1.2) * d_mult,
-            (v.var("BarrierGainOnHitHero", [125.0, 200.0, 275.0, 350.0, 425.0])
-                + bonus_hp * v.var("BarrierHealthRatio", [0.05; 5]))
-                * b_mult,
-            v.var("FocusGainOnHitHero", [40.; 5]),
-            v.var("BARRIER_DURATION", [2.; 5]),
+            (v.ranked("BarrierGainOnHitHero") + bonus_hp * v.ranked("BarrierHealthRatio")) * b_mult,
+            v.ranked("FocusGainOnHitHero"),
+            v.ranked("BARRIER_DURATION"),
         )
     };
     let (origin, _, end) = ctx.aim_ray(target, range);

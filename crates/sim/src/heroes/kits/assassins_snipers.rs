@@ -651,9 +651,9 @@ fn gwen_b_cast(
 ) -> Result<bool, &'static str> {
     ctx.cleanse_cc(ctx.caster);
     let v = ctx.vars("Ability__Gwen__B", rank);
-    let imm = v.var("CC Immunity Duration", [0.5; 5]);
-    let ms = v.var("Speed Boost Amount", [2.5, 2.8, 3.1, 3.4, 4.0]);
-    let dur = v.var("Speed Boost Duration", [2.2; 5]);
+    let imm = v.ranked("CC Immunity Duration");
+    let ms = v.ranked("Speed Boost Amount");
+    let dur = v.ranked("Speed Boost Duration");
     ctx.set_unstoppable(ctx.caster, imm);
     ctx.add_action_speed_boost(ctx.caster, ms, dur);
     let talent_reset = ctx.room.entities.speed_loader(ctx.caster).is_some();
@@ -1651,9 +1651,9 @@ fn koshka_b_cast(
             v.var_cp("BARRIER_PER_HIT", [25.0, 45.0, 65.0, 85.0, 125.0], 0.3),
             v.dmg(1, [40.0, 70.0, 100.0, 130.0, 190.0], 1.5, 0.3, 0.0) * ctx.talent_dmg_mult(slot),
             v.var("BARRIER_DURATION", [2.0; 5]),
-            v.var("Empowered_Attack_Stacks", [2.0; 5]).round().max(1.0) as u8,
-            v.var("Stack_Duration", [4.; 5]),
-            v.var("DamageRadius", [3.9; 5]),
+            v.ranked("Empowered_Attack_Stacks").round().max(1.0) as u8,
+            v.ranked("Stack_Duration"),
+            v.ranked("DamageRadius"),
         )
     };
     let mut hero_hits = 0u8;
@@ -2701,17 +2701,17 @@ fn silvernail_b_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Silvernail__B", rank);
-    let range = v.var("RANGE", [9.0, 9.0, 9.0, 9.0, 11.0]);
-    let radius = v.var("IMPACT_RADIUS", [3.0; 5]);
-    let flight = seconds_to_ticks(v.var("SHOT_TRAVEL_TIME", [0.6; 5]));
-    let dur = v.var("DAMAGE_DURATION", [4.0; 5]);
+    let range = v.ranked("RANGE");
+    let radius = v.ranked("IMPACT_RADIUS");
+    let flight = seconds_to_ticks(v.ranked("SHOT_TRAVEL_TIME"));
+    let dur = v.ranked("DAMAGE_DURATION");
     let burst = v.dmg_cp(0, [50.0, 90.0, 130.0, 170.0, 250.0], 1.0);
     let dot_tick = v.dmg_cp(1, [5.0, 10.0, 15.0, 20.0, 30.0], 0.2) * ctx.talent_dmg_mult(slot);
     ctx.add_buff(
         ctx.caster,
         BuffStatKind::MoveSpeedFlat,
-        v.var("BONUS_MSPD_STRENGTH", [1.0; 5]),
-        v.var("BONUS_MSPD_DURATION", [1.2; 5]),
+        v.ranked("BONUS_MSPD_STRENGTH"),
+        v.ranked("BONUS_MSPD_DURATION"),
     );
 
     let center = ctx.resolve_target_pos(target, range);

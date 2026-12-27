@@ -10360,6 +10360,7 @@ fn check_grumpjaw_swallow(mut world: World, index: usize) {
 }
 
 mod hydrated_casts {
+    mod fields;
     mod measures;
     mod projectiles;
     mod reach;
