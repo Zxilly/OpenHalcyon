@@ -340,10 +340,6 @@ async fn dead_purchase_restores_exact_inventory_and_zero_health_in_every_opening
     }
 }
 
-// Wave 32 CX1: after fallen() and upgrade() at tick 9, a tick 10 seek
-// restores item 509/2009 and controller 296 but omits 823 and its range
-// while dead. The buyer, late observer and reconnect retain 823/7064.
-// Compare ff8a37e1 #29593..99 against the dead roster visibility filter.
 #[tokio::test]
 async fn observers_and_returning_dead_buyers_keep_both_fresh_handles() {
     let mut d = fallen();
@@ -381,9 +377,6 @@ async fn an_attached_ally_gets_the_buyers_exact_receipt_including_both_path_hand
 
 // ff8a37e1 #633..685. Each row is target, source, logical slot and
 // the compact wire handle reserved by this seeded room.
-// Wave 32 CX1: at tick 200 opening_duel().observer() has zero of the
-// six public 043F icons. RespawnIcons::capture only collects respawn visits.
-// The two keeper sources are 2000 and 2008. Preserve them on late attach.
 const ICONS: [(u32, u32, u32, u32); 6] = [
     (1500, 1500, 3149997, 7056),
     (1501, 1501, 3154093, 7045),
@@ -549,3 +542,6 @@ async fn a_second_seek_after_reconnect_does_not_defer_the_respawn_icon() {
     adjacent(&d);
     shop_views(&mut d, true).await;
 }
+
+#[path = "delivery_regressions.rs"]
+mod delivery_regressions;
