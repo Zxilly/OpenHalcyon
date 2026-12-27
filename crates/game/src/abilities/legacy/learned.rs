@@ -196,6 +196,30 @@ pub(in crate::abilities) fn publish(room: &mut Room, events: &[Event]) {
     }
 }
 
+/// The button timer names an ability, but the trailing duration names the
+/// particular 684 grant delivered at recovery. Sight can change between
+/// recovery and learning C (ff8a37e1 +919, 287.70 -> 327.95).
+pub(in crate::abilities) fn witnessed_rank<'a>(
+    view: &crate::replication::slots::tower_aggro::View,
+    tick: u64,
+    source: u32,
+    batch: &'a [Message],
+) -> &'a [Message] {
+    if let Some((last, rest)) = batch.split_last()
+        && let Some(update) = last.buff_mutation()
+        && matches!(update.change, BuffChange::Duration(_))
+        && update.target == u32::from(wire_id(source))
+        && !view
+            .mirror
+            .get(source)
+            .and_then(|hero| hero.active_buffs.get(&update.instance))
+            .is_some_and(|&until| until > tick)
+    {
+        return rest;
+    }
+    batch
+}
+
 /// Skill ranks are public on the registered roster, regardless of sight.
 /// A human player's own stream already receives the complete reply. Other
 /// players see the accepted button echo before the actor-qualified grant
@@ -214,6 +238,8 @@ pub(in crate::abilities) fn publish_grant(
     let grant = &batch[usize::from(requester.is_some())..];
     let mut public = None;
     let mut visible = None;
+    let mut cooldown_only = None;
+    let tick = room.world.tick;
     let travel = grant.iter().find(|m| {
         AttributeChange::read(m)
             .is_some_and(|a| a.index == NativeItemStat::MoveSpeedFlat.wire_index())
@@ -229,7 +255,12 @@ pub(in crate::abilities) fn publish_grant(
             };
             let team = usize::from(room.world.entities[index].team);
             let records = if public_len < batch.len() && room.visible[team].contains(&source) {
-                visible.get_or_insert_with(|| TeamBatch::new(batch.clone()))
+                let witnessed = witnessed_rank(view, tick, source, batch);
+                if witnessed.len() == batch.len() {
+                    visible.get_or_insert_with(|| TeamBatch::new(batch.clone()))
+                } else {
+                    cooldown_only.get_or_insert_with(|| TeamBatch::new(witnessed.to_vec()))
+                }
             } else {
                 public.get_or_insert_with(|| TeamBatch::new(batch[..public_len].to_vec()))
             };
@@ -241,7 +272,13 @@ pub(in crate::abilities) fn publish_grant(
     }
     // A public rank and its controller changes also apply to observers
     // whose opening declared the hero without a native scene.
-    room.project_observer_views(|view, _| view.knows(source).then(|| grant.to_vec()));
+    room.project_observer_views(|view, _| {
+        view.knows(source)
+            .then(|| witnessed_rank(view, tick, source, grant).to_vec())
+    });
+    if let Some(index) = requester {
+        batch.truncate(witnessed_rank(&room.scene_views[index], tick, source, batch).len());
+    }
 }
 
 #[cfg(test)]
@@ -315,6 +352,40 @@ mod tests {
             room.visible[1].insert(5);
         }
         (shared, streams)
+    }
+
+    #[tokio::test]
+    async fn recharge_requires_the_same_unexpired_handle_on_each_connection() {
+        let (shared, _streams) = staged_aral();
+        let mut room = shared.lock().unwrap();
+        let spawn = HeroSpawnBody::new(
+            halcyon_data::EntityTemplate::Alpha.as_raw().into(),
+            0,
+            1504,
+            2,
+            20,
+        )
+        .encode();
+        let mut rank = vec![Message::ability_learned(1504, 2)];
+        sync_reboot_recharge(1504, 3419, 44.75, &mut rank);
+        for (seat, instance) in [(0, 3419), (1, 3420), (4, 3419)] {
+            let view = &mut room.scene_views[seat];
+            let grant = crate::abilities::hero_wire::packets::apply_buff(
+                1504,
+                1504,
+                instance,
+                halcyon_protocol::BuffDefinition::RebootCooldown,
+                85.,
+            )
+            .unwrap();
+            view.declarations(&[spawn.clone(), grant]);
+            let expected = if seat == 1 { &rank[..2] } else { &rank };
+            assert_eq!(witnessed_rank(view, 805, 5, &rank), expected);
+            assert_eq!(
+                witnessed_rank(view, 85 * halcyon_sim::TICK_HZ, 5, &rank),
+                &rank[..2]
+            );
+        }
     }
 
     fn passive_ranks(room: &mut Room, slot: AbilitySlot, rank: u8) {

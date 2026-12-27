@@ -355,6 +355,10 @@ fn witness_batch(
         .and_then(|seat| room.world.entities.get_view(seat as usize))
         .is_some_and(|e| e.id == source && e.type_id == EntityTemplate::Reim.as_raw());
     let mut shared = None;
+    let tick = room.world.tick;
+    let rank = messages
+        .first()
+        .is_some_and(|m| m.is(crate::Opcode::GrantAbility));
     for (index, (seat, actor)) in room.seats.iter().zip(&room.world.entities).enumerate() {
         let visible = &room.visible[actor.team as usize];
         if actor.id != source
@@ -364,6 +368,18 @@ fn witness_batch(
             && target.is_none_or(|id| visible.contains(&id))
             && let Some(peer) = seat.gameplay_peer()
         {
+            if rank {
+                let rows = legacy::learned::witnessed_rank(
+                    &room.scene_views[index],
+                    tick,
+                    source,
+                    messages,
+                );
+                if rows.len() != messages.len() {
+                    peer.send(Delivery::Team(TeamBatch::new(rows.to_vec())));
+                    continue;
+                }
+            }
             let batch = if let Some((team, release)) = &ally_release
                 && *team == actor.team
                 && room.scene_views[index].knows(source)
@@ -374,6 +390,13 @@ fn witness_batch(
             };
             peer.send(Delivery::Team(batch.clone()));
         }
+    }
+    if rank && messages.last().and_then(Message::buff_mutation).is_some() {
+        room.project_observer_views(|view, _| {
+            view.knows(source)
+                .then(|| legacy::learned::witnessed_rank(view, tick, source, messages).to_vec())
+        });
+        return;
     }
     room.publish_observers(messages);
 }

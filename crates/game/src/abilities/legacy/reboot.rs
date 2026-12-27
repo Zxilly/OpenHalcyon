@@ -111,7 +111,15 @@ fn is_alpha(room: &Room, actor: u32) -> bool {
 /// observers without a native scene. Seats retain their team visibility gate.
 fn publish_transition(room: &mut Room, actor: u32, batch: &[Message]) {
     publish_projected_to_seats(room, &[actor], batch, |_| None);
-    room.project_observer_views(|view, _| view.knows(actor).then(|| batch.to_vec()));
+    let tick = room.world.tick;
+    room.project_observer_views(|view, _| {
+        view.knows(actor).then(|| {
+            for grant in batch.iter().filter(|m| m.is(Opcode::ApplyBuffCompact)) {
+                view.mirror.observe_sent(grant, tick);
+            }
+            batch.to_vec()
+        })
+    });
 }
 
 pub(crate) fn start(room: &mut Room, actor: u32, instance: u32) {

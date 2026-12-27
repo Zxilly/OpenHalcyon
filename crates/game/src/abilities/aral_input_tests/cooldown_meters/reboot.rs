@@ -245,6 +245,8 @@ async fn alpha_learn_c_while_reboot_recharging_syncs_c_cooldown_and_684_duration
                 .entities
                 .set_position(1, Position { x: 1., y: 4. });
             attack(room, rx, false);
+            let mut opponent = fields::watch_from(room, 1);
+            let mut teammate = fields::watch_from(room, 2);
             let mut transition = vec![];
             for _ in 0..70 {
                 room.tick();
@@ -263,8 +265,9 @@ async fn alpha_learn_c_while_reboot_recharging_syncs_c_cooldown_and_684_duration
                 ]
             };
 
-            let mut opponent = fields::watch_from(room, 1);
-            let mut teammate = fields::watch_from(room, 2);
+            assert_eq!(reboot_effects(&drain(&mut opponent)), applied);
+            assert_eq!(reboot_effects(&drain(&mut teammate)), applied);
+            let mut late = fields::watch_from(room, 3);
             room.visible[1].remove(&1);
             let reply = learn_c(room);
             assert_eq!(reply.len(), 4);
@@ -273,6 +276,7 @@ async fn alpha_learn_c_while_reboot_recharging_syncs_c_cooldown_and_684_duration
             assert_eq!(room.world.entities.ability_ranks(0)[2], 2);
             assert_eq!(drain(&mut teammate), reply);
             assert_eq!(drain(&mut opponent), reply[..2]);
+            assert_eq!(drain(&mut late), reply[..2]);
 
             // An AI player's level-up takes the event path.
             drain(rx);
@@ -288,6 +292,7 @@ async fn alpha_learn_c_while_reboot_recharging_syncs_c_cooldown_and_684_duration
             assert_eq!(recharge_sync(&drain(rx)), expected(recharging(room)));
             assert_eq!(drain(&mut teammate), reply[1..]);
             assert_eq!(drain(&mut opponent), reply[1..]);
+            assert_eq!(drain(&mut late), reply[1..3]);
         },
     );
 }
