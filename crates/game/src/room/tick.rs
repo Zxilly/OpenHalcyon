@@ -406,6 +406,9 @@ impl Room {
             self.advance_absences();
         }
         aral::death::schedule(self, &events);
+        if legacy {
+            self.retain_summon_cleanup(&events);
+        }
         aral::death::publish_approaches(self, &events);
         let after_purchases = self.publish_aral_items(&events);
         self.record_combat_metrics(&events);
@@ -554,6 +557,7 @@ impl Room {
             aral::resume_visible_dashes(self, &mut seat_frames);
             anchor_suri_strike(&events, &mut seat_frames);
             for (seat, (view, frame)) in self.scene_views.iter().zip(&mut seat_frames).enumerate() {
+                self.resume_recast_grants(seat, frame);
                 view.mirror.resume_lane_sprints(
                     &self.world,
                     &self.ability_wire,
@@ -720,6 +724,67 @@ impl Room {
             }
             view.mirror
                 .close_replaced_grants(self.world.tick, frame, replacements);
+        }
+    }
+
+    // A summoned unit can leave sight before it expires. Keep its delayed
+    // corpse cleanup on connections which declared it, without disclosing
+    // the hidden killing blow. ARAL only recycles a slot after both teams
+    // which saw the unit have received the destroy.
+    fn retain_summon_cleanup(&mut self, events: &[Event]) {
+        for event in events {
+            let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = *event else {
+                continue;
+            };
+            for team in 0..2 {
+                let mut viewers = self
+                    .seats
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, seat)| {
+                        seat.gameplay_peer().is_some() && self.world.entities[*i].team == team
+                    })
+                    .peekable();
+                if viewers.peek().is_some()
+                    && viewers.all(|(i, _)| {
+                        let view = &self.scene_views[i];
+                        view.knows(id) && view.mirror.get(id).is_some_and(|actor| actor.is_summon)
+                    })
+                {
+                    aral::death::witness(&mut self.dead_actors, id, team, &self.seats, &self.world);
+                }
+            }
+        }
+    }
+
+    // The paid cast crosses fog, but the charge and button grants do not.
+    // If sight returns mid-charge, the dash and expiry will still reference
+    // their original handles. Restore just the missing part of that window.
+    fn resume_recast_grants(&self, seat: usize, frame: &mut crate::replication::SeatTickFrame) {
+        use halcyon_data::EntityTemplate;
+        let view = &self.scene_views[seat];
+        let mut snapshot = None;
+        for &index in &frame.aral_returns {
+            let hero = &self.world.entities[index];
+            if !matches!(
+                EntityTemplate::from_raw(hero.type_id),
+                Some(EntityTemplate::Varya | EntityTemplate::Inara)
+            ) {
+                continue;
+            }
+            let Some(sent) = view.mirror.get(hero.id) else {
+                continue;
+            };
+            let actor = u32::from(crate::replication::messages::wire_id(hero.id));
+            let team = self.world.entities[seat].team;
+            let grants = snapshot
+                .get_or_insert_with(|| self.ability_wire.reconnect_frames(&self.world, view, team));
+            frame.phase1_declare_aoi.extend(
+                grants
+                    .iter()
+                    .filter(|message| sent.missing_recast_grant(actor, message))
+                    .cloned(),
+            );
         }
     }
 

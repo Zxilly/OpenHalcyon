@@ -825,6 +825,7 @@ struct ForcedSlide {
 pub(crate) struct MirroredActor {
     pub(crate) slot: u8,
     pub(crate) is_hero: bool,
+    pub(crate) is_summon: bool,
     pub(crate) hero: Option<HeroPresentation>,
     rise_unit: Option<Box<rise::RiseUnit>>,
     pub(crate) visible: bool,
@@ -891,6 +892,29 @@ pub(crate) struct MirroredActor {
 }
 
 impl MirroredActor {
+    pub(crate) fn missing_recast_grant(&self, actor: u32, message: &Message) -> bool {
+        let Ok(Fields::BuffApplication(app)) = message.fields() else {
+            return false;
+        };
+        let grant = app.prefix;
+        grant.target == actor
+            && grant.source == actor
+            && !self.active_buffs.contains_key(&grant.instance)
+            && matches!(
+                BuffDefinition::from_raw(grant.definition),
+                Some(
+                    BuffDefinition::InaraCHasDashAvailable
+                        | BuffDefinition::VaryaBControl
+                        | BuffDefinition::VaryaBComboASwapInIcon
+                        | BuffDefinition::VaryaBComboAPressable
+                        | BuffDefinition::VaryaBChargingFx
+                        | BuffDefinition::VaryaBDoubleDash
+                        | BuffDefinition::VaryaBMoveAvailable
+                        | BuffDefinition::VaryaBMoveDefaultAvailable
+                )
+            )
+    }
+
     // ARAL 00 #47715 still sends all 4.46 HP when less than one point
     // is missing. Clamp each published change before a later impact in
     // the same frame. Only the public maximum may be read through fog.
@@ -1488,6 +1512,15 @@ impl ClientActorMirror {
                 );
                 if let Some(actor) = self.actors.get_mut(&id) {
                     actor.shields.barrier = spawn.barrier();
+                    use halcyon_data::CombatChildTemplate;
+                    actor.is_summon = matches!(
+                        u16::try_from(spawn.template)
+                            .ok()
+                            .and_then(CombatChildTemplate::from_raw),
+                        Some(
+                            CombatChildTemplate::PetalMinion | CombatChildTemplate::FortressMinion
+                        )
+                    );
                     actor.hp_shields.barrier = spawn.barrier();
                 }
                 if let Some(unit) = rise::RiseUnit::declared(spawn)
@@ -1526,6 +1559,7 @@ impl ClientActorMirror {
             MirroredActor {
                 slot,
                 is_hero: hero.is_some(),
+                is_summon: false,
                 hero,
                 rise_unit: None,
                 visible,
@@ -2852,9 +2886,28 @@ impl ClientActorMirror {
         }
     }
 
-    /// When a Blitz minion turns back to settle in its current combat
-    /// cell, the first step is already complete at publication. Sending
-    /// the old origin makes it arrive a tick early on this short return.
+    // A minion can step past its last published point on the first
+    // tick back from pursuit. Check that it actually turned towards
+    // that point and the step follows the new lane waypoint.
+    fn returning_to_lane(
+        origin: Position,
+        step: Position,
+        previous: Position,
+        route: Position,
+    ) -> bool {
+        let dx = step.x - origin.x;
+        let dy = step.y - origin.y;
+        let rx = route.x - origin.x;
+        let ry = route.y - origin.y;
+        route.x == route.x.floor() + 0.5
+            && route.y == route.y.floor() + 0.5
+            && dx * (previous.x - origin.x) + dy * (previous.y - origin.y) > 0.
+            && dx * rx + dy * ry > 0.
+            && (dx * ry - dy * rx).abs() < 0.00001
+    }
+
+    /// On a Blitz minion's return to a combat cell or lane waypoint,
+    /// the first step is already complete at publication.
     pub(crate) fn anchor_blitz_settling_steps(&mut self, world: &World, movement: &mut Batch) {
         for index in 1..movement.len() {
             let [order, anchor] = &mut movement[index - 1..=index] else {
@@ -2888,9 +2941,8 @@ impl ClientActorMirror {
             // combat cell even though this tick starts outside it.
             let in_cell =
                 |p: Position| route.x == p.x.floor() + 0.5 && route.y == p.y.floor() + 0.5;
-            if !in_cell(Position { x: pos.x, y: pos.y }) && !previous.is_some_and(in_cell) {
-                continue;
-            }
+            let settling =
+                in_cell(Position { x: pos.x, y: pos.y }) || previous.is_some_and(in_cell);
             let Some(i) = world.entities.gameplay_index(id) else {
                 continue;
             };
@@ -2903,8 +2955,12 @@ impl ClientActorMirror {
                 // A fresh turn away from the last published point must
                 // retain its origin. Only settle a return towards it.
                 && let Some(previous) = previous
-                && (step.x - previous.x).hypot(step.y - previous.y)
-                    < (pos.x - previous.x).hypot(pos.y - previous.y)
+                && if settling {
+                    (step.x - previous.x).hypot(step.y - previous.y)
+                        < (pos.x - previous.x).hypot(pos.y - previous.y)
+                } else {
+                    Self::returning_to_lane(Position {x: pos.x, y: pos.y}, step, previous, Position {x: route.x, y: route.y})
+                }
             {
                 sent.last_lane_correction = Some(step);
                 *anchor = Message::position(wire_id(id), step.x, step.y);
@@ -3499,8 +3555,15 @@ impl ClientActorMirror {
                     && path.destination == mirrored.predicted_pos
                     && path.destination != destination
             });
+            // Rally's client-local boost can carry a point walk well past
+            // its published origin. Rebase once on the switch to pursuit.
+            let from_waypoint = mirrored
+                .active_move
+                .is_some_and(|path| path.target.is_none())
+                && mirrored.has_rally_speed(tick);
             mirrored.pursuit_restart = (target.is_some()
                 && (stalled
+                    || from_waypoint
                     || (mirrored.active_move.is_none()
                         && mirrored.last_stop_tick.is_some_and(|stop| tick > stop + 1))))
             .then_some(tick);
@@ -4054,6 +4117,71 @@ mod tests {
     }
 
     #[test]
+    fn recast_reveal_restores_only_unseen_self_grants() {
+        let (_, mut mirror) = blitz_hero(700., 1000., 0.);
+        let grant = |source, id, definition| {
+            crate::abilities::hero_wire::packets::apply_buff(1500, source, id, definition, 1.)
+                .unwrap()
+        };
+        for (id, def) in [
+            (41, BuffDefinition::VaryaBChargingFx),
+            (42, BuffDefinition::InaraCHasDashAvailable),
+        ] {
+            let original = grant(1500, id, def);
+            let actor = mirror.get(1).unwrap();
+            assert!(actor.missing_recast_grant(1500, &original));
+            assert!(!actor.missing_recast_grant(1501, &original));
+            assert!(!actor.missing_recast_grant(1500, &grant(1501, id, def)));
+            assert!(
+                !actor
+                    .missing_recast_grant(1500, &grant(1500, id, BuffDefinition::InaraCSpeedBoost))
+            );
+            mirror.observe_sent(&original, 1);
+            assert!(!mirror.get(1).unwrap().missing_recast_grant(1500, &original));
+        }
+    }
+
+    #[test]
+    fn hidden_summon_cleanup_requires_a_combat_child_declaration() {
+        let mut mirror = ClientActorMirror::default();
+        for (template, actor, slot, summon) in [
+            (247, 2434, 40, true),
+            (289, 2435, 41, false),
+            (277, 2436, 42, false),
+        ] {
+            let spawn = EntitySpawnBody::new(template, 0, actor, slot, 2);
+            mirror.observe_declaration(&spawn.encode(), 1, false);
+            let declared = mirror.get(actor - 1499).unwrap();
+            assert!(!declared.visible);
+            assert_eq!(declared.is_summon, summon);
+        }
+    }
+
+    #[test]
+    fn rally_rebases_point_to_pursuit_once() {
+        for boosted in [false, true] {
+            let (_, mut mirror) = blitz_hero(700., 1000., 0.);
+            if boosted {
+                let grant = crate::abilities::hero_wire::packets::apply_buff(
+                    1500,
+                    1503,
+                    31,
+                    BuffDefinition::InaraCSpeedBoost,
+                    9.,
+                )
+                .unwrap();
+                mirror.observe_sent(&grant, 1);
+            }
+            let goal = Position { x: 5., y: 1. };
+            mirror.record_move_issued(1, goal, None, 4., 2);
+            mirror.record_move_issued(1, goal, Some(2), 4., 3);
+            assert_eq!(mirror.get(1).unwrap().pursuit_restart, boosted.then_some(3));
+            mirror.record_move_issued(1, goal, Some(2), 4., 4);
+            assert_eq!(mirror.get(1).unwrap().pursuit_restart, None);
+        }
+    }
+
+    #[test]
     fn aral_rally_refresh_keeps_the_latest_walk_boost_until_its_deadline() {
         let (_, mut mirror) = blitz_hero(700., 1000., 0.);
         let pulse = |id| {
@@ -4424,6 +4552,38 @@ mod tests {
         );
         let seen = mirror.get(hero.id).unwrap().hero.as_ref().unwrap();
         assert_eq!(seen.position, landing);
+    }
+
+    #[test]
+    fn blitz_return_can_overshoot_the_previous_point_on_the_first_step() {
+        let origin = Position { x: -4., y: 0. };
+        let step = Position {
+            x: -3.875,
+            y: 0.125,
+        };
+        let previous = Position { x: -3.95, y: 0. };
+        let route = Position { x: -2.5, y: 1.5 };
+        let returning = ClientActorMirror::returning_to_lane;
+        assert!(returning(origin, step, previous, route));
+        assert!(!returning(origin, step, origin, route));
+        assert!(!returning(
+            origin,
+            step,
+            previous,
+            Position { x: -2.5, y: 0.5 }
+        ));
+        assert!(!returning(
+            origin,
+            step,
+            previous,
+            Position { x: -2., y: 2. }
+        ));
+        assert!(!returning(
+            origin,
+            step,
+            previous,
+            Position { x: -5.5, y: -1.5 }
+        ));
     }
 
     #[test]
