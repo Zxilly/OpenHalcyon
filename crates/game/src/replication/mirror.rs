@@ -619,6 +619,19 @@ pub(crate) fn encode_forced_move(
             );
         }
         ForcedMoveKind::Portal => {
+            // A portal can resolve before ordinary movement. The launch
+            // suppresses this tick's walk order, so include that step in
+            // the snap only if it is still the actor's final placement.
+            let destination = world
+                .entities
+                .gameplay_index(actor_id)
+                .and_then(|index| {
+                    world
+                        .entities
+                        .walked_position(index, world.tick)
+                        .filter(|&step| step == world.entities.position(index))
+                })
+                .unwrap_or(destination);
             out.push(Message::actor_relocation(
                 actor,
                 super::messages::movement_point(world, destination),
@@ -4755,6 +4768,46 @@ mod tests {
         let (tp, _) = TeleportToBody::read_with_padding(&out[0].body).unwrap();
         assert_eq!(tp.flag, 0);
         assert_eq!(tp.position, [11.0, 1.3, 0.0]);
+    }
+
+    #[test]
+    fn portal_snap_includes_a_following_walk_but_never_a_preceding_one() {
+        let mut world = World::new(3, 2);
+        let exit = Position::default();
+        world.entities.set_position(0, exit);
+        world
+            .command(1, halcyon_sim::Command::MoveTo(Position { x: 8., y: 0. }))
+            .unwrap();
+        world.step();
+        let walked = world.entities.walked_position(0, world.tick).unwrap();
+        assert_ne!(walked, exit);
+        let check = |world: &World, expected: Position| {
+            let mut out = Vec::new();
+            encode_forced_move(
+                world,
+                1,
+                ForcedMoveKind::Portal,
+                Position { x: -4., y: 0. },
+                exit,
+                0.,
+                0.,
+                0.,
+                &mut out,
+            );
+            assert_eq!(
+                out,
+                [
+                    Message::actor_relocation(1500, messages::movement_point(world, expected), 0),
+                    Message::position(1500, expected.x, expected.y),
+                ]
+            );
+        };
+        check(&world, walked);
+        world.entities.set_position(0, exit);
+        check(&world, exit);
+        world.entities.set_position(0, walked);
+        world.tick += 1;
+        check(&world, exit);
     }
 
     #[test]
