@@ -57,6 +57,109 @@ async fn openings(rooms: &Rooms, client: &Client, queue: KnownQueue, tick: u64) 
     [seek, observer, reconnect.history[0].1.clone()]
 }
 
+#[tokio::test]
+async fn dead_idris_keeps_one_crystal_path_and_range_before_and_after_the_upgrade() {
+    use crate::replication::wire_buffs::Viewer;
+    use halcyon_protocol::{BuyItemBody, ItemAction};
+
+    let (rooms, room) = aral_room_with_heroes(
+        SEED,
+        ["Idris", "Alpha", "Lyra", "Lorelai", "Varya", "Lance"],
+    );
+    let queue = KnownQueue::CasualAral;
+    let mut client = Client::from_room(queue, rooms.clone(), room);
+    let request = |client: &mut Client, message| {
+        let mut r = client.room.lock().unwrap();
+        let batch = r.receive(0, 1, message).unwrap();
+        let generation = r.seats[0].gameplay_peer().unwrap().generation;
+        let delivered = r
+            .wire_buff_instances
+            .reserve_for(Viewer::Peer(generation), &batch);
+        let wire = delivered.rewritten(&batch).unwrap().into_owned();
+        client.history.push((r.world.tick, batch));
+        drop(r);
+        client.step(&[]);
+        wire
+    };
+    let buy = |item| BuyItemBody { actor: 1500, item }.encode();
+    client
+        .room
+        .lock()
+        .unwrap()
+        .world
+        .entities
+        .set_gold(0, 50_000);
+    for item in [477, 459, 459, 459, 459, 494, 512] {
+        request(&mut client, buy(item));
+    }
+    client
+        .room
+        .lock()
+        .unwrap()
+        .world
+        .practice_add_levels(1, 1)
+        .unwrap();
+    request(
+        &mut client,
+        ItemAction::Activate {
+            instance: 2007,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap(),
+    );
+    let tick = {
+        let mut r = client.room.lock().unwrap();
+        r.world.practice_add_levels(1, 2).unwrap();
+        let death = r.world.apply_true_damage(1, 100_000.);
+        r.tick_with_command_events(death);
+        r.world.tick
+    };
+    client.drain(tick);
+    let check = |batch: &[Message], handle, upgraded| {
+        let mut paths = Vec::new();
+        let mut ranges = Vec::new();
+        let mut controllers = 0;
+        for (i, row) in batch.iter().enumerate() {
+            if let Ok(Fields::BuffApplication(b)) = row.fields()
+                && b.prefix.target == 1500
+            {
+                if b.prefix.definition == BuffDefinition::IdrisPerkCrystalPath.as_raw() {
+                    assert_eq!((b.prefix.source, b.prefix.duration_bits), (1500, 0xbc00));
+                    paths.push((i, b.prefix.instance));
+                } else if b.prefix.definition == BuffDefinition::ItemCanAlternatingCurrent.as_raw()
+                {
+                    controllers += 1;
+                }
+            }
+            if let Some(a) = AttributeChange::read(row)
+                && a.actor == 1500
+                && a.index == 16
+            {
+                ranges.push((i, a.source, a.layer, a.set_mode, a.value.to_bits()));
+            }
+        }
+        assert_eq!(controllers, usize::from(upgraded));
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0].1, handle);
+        assert_eq!(ranges, [(paths[0].0 + 1, u32::MAX, 1, 0, 0x4073_3333)]);
+    };
+    {
+        let r = client.room.lock().unwrap();
+        let frame = Snapshot::capture(&r, 0, tick);
+        assert!(!frame.visible.contains(&1500));
+        check(&frame.render_timeline(&client.history), 3150647, false);
+    }
+    // ff8a37e1 #29593..29601 replaces the path during the receipt.
+    let receipt = request(&mut client, buy(509));
+    assert_eq!(receipt[3].buff_mutation().unwrap().instance, 7060);
+    check(&receipt[6..], 7064, true);
+    let [seek, observer, reconnect] = openings(&rooms, &client, queue, tick + 1).await;
+    check(&seek, 3150647, true);
+    check(&observer, 7064, true);
+    check(&reconnect, 3150647, true);
+}
+
 fn kill_lance(client: &mut Client) {
     let tick = {
         let mut room = client.room.lock().unwrap();

@@ -1557,7 +1557,17 @@ impl Effects {
                 buff.roster_rule()
                     && (hp > 0. || !scene::hero_passives::persists_through_death(buff.prefix))
             });
+            // ff8a37e1 #28068..32118: a dead Idris keeps his path until
+            // the component debit, then gains the replacement before revival.
+            // Only replay a witnessed permanent path on a declared corpse.
+            let dead_path = !solo_rise
+                && !masked_blitz.contains(&buff.prefix.target)
+                && roster_hp
+                    .get(&buff.prefix.target)
+                    .is_some_and(|&hp| hp <= 0.)
+                && idris::permanent_paths(buff.prefix).is_some();
             let masked = roster_rule
+                || dead_path
                 || (masked_blitz.contains(&buff.prefix.target) && blitz::observed_controller(buff));
             // ARAL retains hidden roster slots. A witnessed Bright Bulwark
             // immunity survives both loss of sight and death. Restore its
