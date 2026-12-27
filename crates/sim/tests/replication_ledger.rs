@@ -7305,6 +7305,112 @@ mod cast_accounting {
         assert_eq!(impacts(&events).len(), 0);
     }
 
+    // Exercise both targeted and untargeted rank-two releases on each
+    // map. Observe the whole roster because Rise assigns the first five
+    // seats to one team. Regeneration can overlap even a short windup.
+    fn map_payment(arena: Arena, hero: &str, slot: AbilitySlot, cost: f32) {
+        let mut w = arena.world_with_heroes(&[(0, hero)]);
+        if arena == Arena::Blitz {
+            for _ in 0..BLITZ_PREP_TICKS {
+                w.step();
+            }
+        }
+        let actor = w.entities[0].id;
+        let foe = (1..arena.seats())
+            .find(|&i| w.entities[i].team != w.entities[0].team)
+            .unwrap();
+        w.entities.set_ability_ranks(0, [2; 3]);
+        let origin = Position { x: 0., y: 4. };
+        w.entities.set_position(0, origin);
+        w.entities.set_position(foe, Position { x: 3., ..origin });
+        let target = match hero {
+            "Grumpjaw" => CastTarget::Entity(w.entities[foe].id),
+            "Sayoc" => CastTarget::SelfCast,
+            _ => point(-4.),
+        };
+        let mut roster = ledger::Roster::observe(&w, arena, hero);
+        w.command(actor, Command::Cast { slot, target }).unwrap();
+        let mut events = vec![];
+        for _ in 0..5 * TICK_HZ {
+            let frame = w.step();
+            roster.check(&w, &frame);
+            events.extend(frame);
+        }
+        let releases = events.iter().filter(|e| {
+            matches!(e, Event::Combat(CombatEvent::CastReleased { source, slot: cast, .. })
+                if *source == actor && *cast == slot)
+        });
+        assert_eq!(releases.count(), 1);
+        assert_payment(&events, cost);
+    }
+
+    macro_rules! map_casts {
+        ($mode:ident, $arena:ident) => {
+            mod $mode {
+                use super::*;
+                #[test]
+                fn hangry_is_charged_once_through_the_attack_window() {
+                    map_payment(Arena::$arena, "Grumpjaw", AbilitySlot::B, 40.);
+                }
+                #[test]
+                fn kaku_does_not_rebill_at_the_end_of_stealth() {
+                    map_payment(Arena::$arena, "Sayoc", AbilitySlot::B, 50.);
+                }
+                #[test]
+                fn stake_arming_and_expiry_share_the_initial_debit() {
+                    map_payment(Arena::$arena, "Silvernail", AbilitySlot::A, 35.);
+                }
+                #[test]
+                fn missed_shockwave_has_no_second_debit() {
+                    map_payment(Arena::$arena, "Vox", AbilitySlot::C, 100.);
+                }
+            }
+        };
+    }
+    map_casts!(fold_payments, HalcyonFold);
+    map_casts!(rise_payments, SovereignsRise);
+    map_casts!(blitz_payments, Blitz);
+    map_casts!(lane_payments, Aral);
+
+    #[test]
+    fn x_retsu_rank_two_charges_once_for_burst_and_full_wound() {
+        let hits = ranked_payment("Sayoc", AbilitySlot::C, CastTarget::Entity(2), 100., 61);
+        assert_eq!(hits.len(), 4);
+        assert!(hits[0] > hits[1]);
+        assert_eq!(hits[1..], [hits[1]; 3]);
+    }
+    #[test]
+    fn kaiten_still_pays_when_it_crosses_the_victim() {
+        let hits = ranked_payment("Sayoc", AbilitySlot::A, CastTarget::Entity(2), 55., 25);
+        assert_eq!(hits.len(), 1);
+    }
+    #[test]
+    fn missed_hellrazor_return_is_free() {
+        assert!(ranked_payment("Hero009", AbilitySlot::C, point(-6.), 70., 55).is_empty());
+    }
+    #[test]
+    fn shockwave_and_resonance_use_one_energy_debit() {
+        let hits = ranked_payment("Vox", AbilitySlot::C, point(6.), 100., 50);
+        assert_eq!(hits.len(), 2);
+        assert!(hits[1] > hits[0]);
+    }
+    #[test]
+    fn pulse_slow_does_not_debit_health() {
+        assert!(ranked_payment("Vox", AbilitySlot::B, CastTarget::SelfCast, 70., 30).is_empty());
+    }
+    #[test]
+    fn rocket_leap_miss_preserves_the_rank_two_resource_charge() {
+        assert!(ranked_payment("Joule", AbilitySlot::A, point(-5.), 115., 25).is_empty());
+    }
+    #[test]
+    fn lotus_strike_timeout_has_no_extra_debit() {
+        assert!(ranked_payment("Kensei", AbilitySlot::A, point(-3.), 25., 155).is_empty());
+    }
+    #[test]
+    fn grumpy_swipe_miss_neither_damages_nor_refunds() {
+        assert!(ranked_payment("Grumpjaw", AbilitySlot::A, point(-5.), 60., 40).is_empty());
+    }
+
     fn ranked_dash(hero: &str, slot: AbilitySlot, target: CastTarget, cost: f32) {
         let mut ranks = [1; 3];
         ranks[slot as usize] = 2;

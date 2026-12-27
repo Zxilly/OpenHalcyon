@@ -4640,6 +4640,172 @@ mod lane_contacts {
         repeated_heartthrob(38.);
     }
 
+    // 8454884c #17402..04, #17591..99, #17723..28. The game crate
+    // verifies the two compact grants. Check their authoritative inputs
+    // here, plus the independent displayed and credited equipment heals.
+    fn rose_chain(marked: bool, missing: f32, lethal: bool) {
+        let mut w = Arena::Aral.world_with_heroes(&[(0, "Blackfeather")]);
+        let actor = w.entities[0].id;
+        w.practice_add_levels(actor, 6 - w.entities.level(0))
+            .unwrap();
+        w.entities.set_ability_ranks(0, [3, 2, 1]);
+        w.entities.set_gold(0, 20_000);
+        for template in [505, 500, 460, 463, 458] {
+            w.purchase(actor, BasicItem::from_template(template).unwrap())
+                .unwrap();
+        }
+        let i = (0..120 * TICK_HZ)
+            .find_map(|_| {
+                w.step();
+                w.entities.iter().position(|e| {
+                    e.type_id == EntityTemplate::LeadMinion.as_raw() && e.team != w.entities[0].team
+                })
+            })
+            .unwrap();
+        let victim = w.entities[i].id;
+        let origin = Position { x: 0., y: 4. };
+        let rose = Command::Cast {
+            slot: AbilitySlot::C,
+            target: CastTarget::Point(Position { x: 6., ..origin }),
+        };
+        for (stage, cmd) in [Command::Attack(victim), rose, Command::Attack(victim)]
+            .into_iter()
+            .enumerate()
+            .skip(usize::from(!marked))
+        {
+            w.entities.set_position(0, origin);
+            w.entities.set_position(i, Position { x: 1., ..origin });
+            w.entities.set_hp(0, w.entities.max_hp(0) - missing);
+            if stage == 2 {
+                w.entities.set_hp(
+                    i,
+                    if lethal {
+                        f32::from_bits(0x429510d2)
+                    } else {
+                        300.
+                    },
+                );
+            }
+            let mut d = Duel::new(w, Arena::Aral, "Blackfeather");
+            d.world.command(actor, cmd).unwrap();
+            let (frame, opening) = (0..2 * TICK_HZ)
+                .find_map(|_| {
+                    let hp = d.world.entities.hp(i);
+                    let events = d.world.step();
+                    // Rank one BonusDefenseDuringDash, independently
+                    // priced from the FortifiedHealth grant.
+                    if events.iter().any(|e| {
+                        matches!(e, Event::Combat(CombatEvent::BuffApplied { buff, .. })
+                            if buff.target == actor && buff.kind == SimBuffKind::FortifiedHealth)
+                    }) {
+                        assert_eq!(stage, 1);
+                        d.heroes[0].fortified_health += 75.;
+                    }
+                    d.check(&events);
+                    let hit = events.iter().any(|e| {
+                        matches!(e, Event::Combat(CombatEvent::Damage { source, target, .. })
+                            if (*source, *target) == (actor, victim))
+                    });
+                    hit.then_some((events, hp))
+                })
+                .expect("Blackfeather contact");
+            w = d.world;
+            assert_eq!(w.rose_contact_this_tick(actor, victim), stage == 1);
+            let mut remaining = opening;
+            let mut display = Vec::new();
+            for event in frame {
+                match event {
+                    Event::Item(ItemEvent::EquipmentHeal {
+                        actor: id,
+                        amount,
+                        kind,
+                    }) if id == actor => {
+                        assert_eq!(
+                            kind,
+                            if amount == 30. {
+                                EquipmentHeal::LastHit
+                            } else {
+                                EquipmentHeal::Vampirism
+                            }
+                        );
+                        display.push(amount.to_bits());
+                    }
+                    Event::Combat(CombatEvent::Damage {
+                        source,
+                        target,
+                        amount,
+                        presentation: Some(p),
+                        ..
+                    }) if target == victim => {
+                        remaining -= amount;
+                        if source == actor {
+                            display.push((-w.impact_damage(p, amount)).to_bits());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if stage == 2 && lethal {
+                assert_eq!(remaining, 0.);
+                assert_eq!(
+                    display,
+                    [0x41f00000, 0xc168ba2f, 0x3fba2e8c, 0xc3360000, 0x40ee8150]
+                );
+                assert_eq!(w.player_score(actor).unwrap().lane_last_hits, 1);
+                return;
+            }
+            let expected: &[u32] = match stage {
+                0 => &[0xc3360000, 0x4191999a],
+                1 if marked => &[
+                    0xc0e8ba2f, 0x3f3a2e8c, 0xc2e38000, 0x41360000, 0xc2700000, 0x40c00000,
+                ],
+                1 => &[0xc2e38000, 0x41360000, 0xc2700000, 0x40c00000],
+                _ => &[0xc168ba2f, 0x3fba2e8c, 0xc3360000, 0x4191999a],
+            };
+            assert_eq!(display, expected);
+            assert_eq!(w.entities.hp(i), remaining);
+            let buffs: Vec<_> = w
+                .active_actor_buffs(victim)
+                .into_iter()
+                .filter(|b| b.kind == SimBuffKind::BlackfeatherHeartthrob)
+                .map(|b| (b.source, b.stacks, b.remaining_seconds))
+                .collect();
+            let stacks = if stage == 0 || !marked { 1 } else { 2 };
+            assert_eq!(buffs, [(actor, stacks, 7.)]);
+            if !marked || stage == 2 {
+                return;
+            }
+            w.command(actor, Command::Stop).unwrap();
+            for _ in 0..TICK_HZ {
+                w.step();
+            }
+        }
+    }
+    #[test]
+    fn rose_unmarked_lead_pays_two_components_and_gets_its_first_mark() {
+        rose_chain(false, 100., false);
+    }
+    #[test]
+    fn rose_survivor_gets_no_book_heal() {
+        rose_chain(true, 200., false);
+    }
+    #[test]
+    fn rose_last_hit_displays_book_before_both_vamps() {
+        rose_chain(true, 200., true);
+    }
+    #[test]
+    fn rose_last_hit_with_no_headroom_still_displays_three_heals() {
+        rose_chain(true, 0., true);
+    }
+    #[test]
+    fn rose_last_hit_with_fractional_headroom_clamps_the_credit() {
+        rose_chain(true, 0.5, true);
+    }
+    #[test]
+    fn rose_last_hit_clamps_during_the_last_component() {
+        rose_chain(true, 35., true);
+    }
+
     #[test]
     fn assisted_inara_hits_the_ranged_minion_once() {
         contact("Inara", EntityTemplate::MinionRange5v5, &[], 100., &[-85.8]);
