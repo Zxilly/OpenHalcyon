@@ -5162,3 +5162,251 @@ mod hero_contacts {
         assert_eq!(d.heroes[0].hp, 0.);
     }
 }
+
+mod cast_accounting {
+    use super::*;
+    use ledger::Duel;
+
+    fn duel(hero: &str) -> Duel {
+        face_enemy(lane_duel(hero, [1; 3]), hero)
+    }
+
+    fn point(x: f32) -> CastTarget {
+        CastTarget::Point(Position { x, y: 4. })
+    }
+
+    fn released_slot(events: &[Event], slot: AbilitySlot) -> bool {
+        events.iter().any(|e| {
+            matches!(e, Event::Combat(CombatEvent::CastReleased {
+                source: 1, slot: actual, ..
+            }) if *actual == slot)
+        })
+    }
+
+    fn cast(d: &mut Duel, slot: AbilitySlot, target: CastTarget) -> Vec<Event> {
+        d.cast(slot, target);
+        let mut events = vec![];
+        for _ in 0..3 * TICK_HZ {
+            let frame = d.step();
+            let released = released_slot(&frame, slot);
+            events.extend(frame);
+            if released {
+                return events;
+            }
+        }
+        panic!("missing {slot:?} release");
+    }
+
+    fn impacts(events: &[Event]) -> Vec<f32> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Combat(CombatEvent::Damage {
+                    source: 1,
+                    target: 2,
+                    amount,
+                    ..
+                }) => Some(*amount),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rocket_leap_outer_ring_pays_half_the_center_hit() {
+        let hit = |x| {
+            let mut d = duel("Joule");
+            let events = cast(&mut d, AbilitySlot::A, point(x));
+            let hits = impacts(&events);
+            assert_eq!(hits.len(), 1);
+            assert!(d.heroes[0].energy < d.heroes[0].max_energy);
+            hits[0]
+        };
+        let center = hit(3.);
+        assert!(center > 0.);
+        assert_eq!(hit(6.), center * 0.5);
+    }
+
+    #[test]
+    fn rocket_leap_outside_knockback_still_charges_energy() {
+        let mut d = duel("Joule");
+        let before = d.heroes[0].energy;
+        let events = cast(&mut d, AbilitySlot::A, point(8.));
+        assert!(impacts(&events).is_empty());
+        assert!(d.heroes[0].energy < before);
+        assert_eq!(d.heroes[1].hp, d.heroes[1].max_hp);
+    }
+
+    #[test]
+    fn grumpy_swipe_charges_once_and_hits_only_inside_its_landing_radius() {
+        for (x, count) in [(3., 1), (8., 0)] {
+            let mut d = duel("Grumpjaw");
+            let events = cast(&mut d, AbilitySlot::A, point(x));
+            assert_eq!(impacts(&events).len(), count);
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(
+                        e,
+                        Event::Combat(
+                            CombatEvent::CastStarted {
+                                source: 1,
+                                energy_spent: Some(_),
+                                ..
+                            } | CombatEvent::CastReleased {
+                                source: 1,
+                                energy_spent: Some(_),
+                                ..
+                            }
+                        )
+                    ))
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn pursuit_pays_for_one_pair_of_captain_of_the_guard_stats() {
+        use halcyon_sim::NativeItemStat;
+        let mut d = duel("Catherine");
+        let events = cast(&mut d, AbilitySlot::A, CastTarget::SelfCast);
+        for expected in [NativeItemStat::Armor, NativeItemStat::Shield] {
+            let payments = events.iter().filter(|e| {
+                matches!(e, Event::Combat(CombatEvent::DynamicStatDelta {
+                    actor: 1, source: 1, stat, delta: 2.
+                }) if *stat == expected)
+            });
+            assert_eq!(payments.count(), 1);
+        }
+        assert!(d.heroes[0].energy < d.heroes[0].max_energy);
+        assert!(impacts(&events).is_empty());
+    }
+
+    #[test]
+    fn benediction_charges_the_caster_and_damages_only_the_enemy() {
+        let mut d = duel("Grace");
+        let events = cast(&mut d, AbilitySlot::A, CastTarget::Entity(2));
+        assert_eq!(impacts(&events).len(), 1);
+        assert!(d.heroes[1].hp < d.heroes[1].max_hp);
+        assert_eq!(d.heroes[0].hp, d.heroes[0].max_hp);
+        assert!(d.heroes[0].energy < d.heroes[0].max_energy);
+    }
+
+    #[test]
+    fn divine_intervention_releases_one_capped_self_heal_after_channel() {
+        let mut w = lane_duel("Grace", [1; 3]);
+        w.entities.set_hp(0, w.entities.max_hp(0) - 150.);
+        let mut d = face_enemy(w, "Grace");
+        let start = d.world.tick;
+        let events = cast(&mut d, AbilitySlot::C, CastTarget::Entity(1));
+        assert!(d.world.tick >= start + 36);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    Event::Combat(CombatEvent::Heal {
+                        source: 1,
+                        target: 1,
+                        ..
+                    })
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(d.heroes[0].hp, d.heroes[0].max_hp);
+        // Ability__Grace__C has a channel and cooldown but no energy row.
+        assert_eq!(d.heroes[0].energy, d.heroes[0].max_energy);
+        assert!(!events.iter().any(|e| matches!(e,
+            Event::Combat(CombatEvent::CastStarted { source: 1, energy_spent: Some(cost), .. }
+            | CombatEvent::CastReleased { source: 1, energy_spent: Some(cost), .. }) if *cost != 0.
+        )));
+    }
+
+    #[test]
+    fn missed_on_point_spends_focus_and_reveals_without_a_refund() {
+        for (rank, cost) in [(3, 60.), (5, 40.)] {
+            let mut d = face_enemy(lane_duel("Blackfeather", [1, rank, 1]), "Blackfeather");
+            let events = cast(&mut d, AbilitySlot::B, point(-5.));
+            let charges: Vec<_> = events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Progression(ProgressionEvent::SecondaryResource {
+                        id: 1,
+                        delta,
+                        ..
+                    }) if delta.abs() > 1. => Some(*delta),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(charges, [-cost]);
+            assert!(d.world.attack_revealed_this_tick(0));
+            assert!(impacts(&events).is_empty());
+            assert_eq!(d.heroes[0].barrier, 0.);
+        }
+    }
+
+    #[test]
+    fn impale_miss_debits_thirty_stamina_without_damage() {
+        let mut d = duel("Lance");
+        let events = cast(&mut d, AbilitySlot::A, point(-4.5));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    Event::Progression(ProgressionEvent::SecondaryResource {
+                        id: 1,
+                        delta: -30.,
+                        ..
+                    })
+                ))
+                .count(),
+            1
+        );
+        assert!(impacts(&events).is_empty());
+        for _ in 0..TICK_HZ {
+            assert!(impacts(&d.step()).is_empty());
+        }
+    }
+
+    // Derive non-event shield grants from the release and native rows.
+    // Damage receipts must account for both sides of the split on the next hit.
+    fn fortified_hit(mut d: Duel, slot: AbilitySlot, target: CastTarget, fort: f32) {
+        d.cast(slot, target);
+        for _ in 0..3 * TICK_HZ {
+            let events = d.world.step();
+            let released = released_slot(&events, slot);
+            if released {
+                d.heroes[0].fortified_health = fort;
+            }
+            d.check(&events);
+            if released {
+                let hp = d.heroes[0].hp;
+                let hit = d.world.apply_true_damage(1, 40.);
+                d.check(&hit);
+                assert_eq!(d.paid[0].fortified_absorbed, 20.);
+                assert_eq!(d.heroes[0].hp, hp - 20.);
+                assert_eq!(d.heroes[0].fortified_health, fort - 20.);
+                return;
+            }
+        }
+        panic!("missing fortified grant");
+    }
+
+    #[test]
+    fn kensho_banks_four_seconds_of_weapon_scaled_fortification() {
+        let d = duel("Kensei");
+        let fort = (30. + d.world.entities[0].weapon_power() * 0.5) * 4.;
+        fortified_hit(d, AbilitySlot::B, point(3.), fort);
+    }
+
+    #[test]
+    fn polite_company_includes_both_defenses_and_the_max_health_share() {
+        let d = duel("Phinn");
+        let caster = &d.world.entities[0];
+        let fort = 100. + d.heroes[0].max_hp * 0.05 + (caster.armor() + caster.shield()) * 0.18;
+        fortified_hit(d, AbilitySlot::B, CastTarget::SelfCast, fort);
+    }
+}

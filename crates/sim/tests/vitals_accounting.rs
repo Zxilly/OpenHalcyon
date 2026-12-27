@@ -2877,3 +2877,130 @@ mod recovery {
         assert_eq!(d.heroes[0].hp, d.heroes[0].max_hp);
     }
 }
+
+mod dead_inventory {
+    use super::ledger::{Arena, Duel};
+    use super::*;
+    use halcyon_sim::{Event, ItemEvent, LifecycleEvent};
+
+    fn fallen(hero: &str, equipped: &[BasicItem]) -> Duel {
+        let mut w = aral_accounting_world(hero);
+        for &item in equipped {
+            w.purchase(1, item).unwrap();
+        }
+        w.tick = 60 * TICK_HZ;
+        w.entities.set_position(0, Position { x: 0., y: 4. });
+        w.entities.set_energy(0, 10.);
+        let mut d = Duel::new(w, Arena::Aral, hero);
+        let lethal = d.world.apply_true_damage(1, 100_000.);
+        d.check(&lethal);
+        assert_eq!(d.paid[0].deaths, 1);
+        assert_eq!(d.heroes[0].hp, 0.);
+        d
+    }
+
+    fn upgrade(d: &mut Duel, item: BasicItem, component: BasicItem) {
+        let deadline = d.world.entities.respawn_tick(0);
+        let receipt = d.world.purchase(1, item).unwrap();
+        assert_eq!(
+            receipt
+                .consumed
+                .iter()
+                .filter(|used| used.kind == component)
+                .count(),
+            1
+        );
+        d.check(&[Event::Item(ItemEvent::Purchase(receipt))]);
+        assert_eq!(d.world.entities.respawn_tick(0), deadline);
+        assert_eq!(d.heroes[0].hp, 0.);
+    }
+
+    fn respawn(d: &mut Duel) {
+        let deadline = d.world.entities.respawn_tick(0);
+        assert!((d.world.tick + 1..=d.world.tick + 60 * TICK_HZ).contains(&deadline));
+        while d.world.tick + 1 < deadline {
+            d.step();
+            assert_eq!(d.heroes[0].hp, 0.);
+            assert_eq!(d.paid[0].respawns, 0);
+        }
+        let events = d.step();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Lifecycle(LifecycleEvent::Respawn { id: 1, .. })))
+        );
+        let h = d.heroes[0];
+        assert_eq!((h.hp, h.energy), (h.max_hp, h.max_energy));
+        assert_eq!((h.barrier, h.fortified_health), (0., 0.));
+        d.step();
+        assert_eq!(d.paid[0].respawns, 1);
+    }
+
+    #[test]
+    fn war_treads_replace_travel_health_before_respawn() {
+        let mut d = fallen("Ardan", &[BasicItem::TravelBoots]);
+        let max = d.heroes[0].max_hp;
+        upgrade(&mut d, BasicItem::WarTreads, BasicItem::TravelBoots);
+        assert!(d.heroes[0].max_hp > max);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn chargers_consume_both_components_without_double_crediting_energy() {
+        let mut d = fallen("Ringo", &[BasicItem::TravelBoots, BasicItem::VoidBattery]);
+        let h = d.heroes[0];
+        upgrade(&mut d, BasicItem::HalcyonChargers, BasicItem::TravelBoots);
+        assert_eq!(d.heroes[0].max_energy, h.max_energy);
+        assert!(d.heroes[0].max_hp > h.max_hp);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn lifespring_upgrade_does_not_revive_a_fallen_captain() {
+        let mut d = fallen("Ardan", &[BasicItem::Lifespring]);
+        upgrade(&mut d, BasicItem::FountainOfRenewal, BasicItem::Lifespring);
+        assert_eq!(d.paid[0].hp_gained, 0.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn dead_amael_vamp_upgrade_grants_no_instant_healing() {
+        let mut d = fallen("Amael", &[BasicItem::BookOfEulogies]);
+        let max = d.heroes[0].max_hp;
+        upgrade(&mut d, BasicItem::BarbedNeedle, BasicItem::BookOfEulogies);
+        assert_eq!(d.heroes[0].max_hp, max);
+        assert_eq!(d.paid[0].hp_gained, 0.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn health_component_bought_one_tick_before_respawn_changes_the_refill_cap() {
+        let mut d = fallen("Grace", &[BasicItem::Oakheart]);
+        while d.world.tick + 1 < d.world.entities.respawn_tick(0) {
+            d.step();
+        }
+        let max = d.heroes[0].max_hp;
+        upgrade(&mut d, BasicItem::Dragonheart, BasicItem::Oakheart);
+        assert_eq!(d.heroes[0].max_hp, max + 200.);
+        respawn(&mut d);
+    }
+
+    #[test]
+    fn energy_component_sale_while_dead_removes_the_bonus_from_the_next_life() {
+        let mut d = fallen("Catherine", &[BasicItem::EnergyBattery]);
+        let max = d.heroes[0].max_energy;
+        let battery = d.world.entities[0]
+            .inventory
+            .iter()
+            .find(|i| i.kind == BasicItem::EnergyBattery)
+            .unwrap()
+            .instance;
+        d.world.sell_item(1, battery).unwrap();
+        let events = d.step();
+        assert!(events.iter().any(
+            |e| matches!(e, Event::Item(ItemEvent::ItemSold(s)) if s.sold.instance == battery)
+        ));
+        assert_eq!(d.heroes[0].max_energy, max - 100.);
+        respawn(&mut d);
+    }
+}
