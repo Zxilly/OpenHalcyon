@@ -2051,7 +2051,7 @@ fn stage_growth_before_cast_impacts(
 /// that growth. Match only impacts this seat actually received.
 fn stage_pre_level_damage(events: &[Event], frames: &mut [crate::replication::SeatTickFrame]) {
     use crate::replication::messages::wire_id;
-    use halcyon_protocol::{ImpactBody, LevelUpBody, Opcode};
+    use halcyon_protocol::{ActorResource, ImpactBody, LevelUpBody, Opcode, ResourceChange};
     use halcyon_sim::ProgressionEvent;
 
     for frame in frames {
@@ -2093,7 +2093,27 @@ fn stage_pre_level_damage(events: &[Event], frames: &mut [crate::replication::Se
                             && b.operand == -damage
                     })
             }) {
-                progress.insert(level, impacts.remove(hit));
+                // Keep pre-level combat hits ahead of this actor's staged passive
+                // income and regen so `gold -> xp -> energy -> LevelUp` stays contiguous.
+                let income = progress[..level]
+                    .iter()
+                    .rev()
+                    .take_while(|m| {
+                        ResourceChange::read(m).is_some_and(|c| {
+                            c.actor == actor
+                                && c.set_mode == 0
+                                && c.value > 0.
+                                && matches!(
+                                    c.resource(),
+                                    ActorResource::Hp
+                                        | ActorResource::Energy
+                                        | ActorResource::SpendableGold
+                                        | ActorResource::Experience
+                                )
+                        })
+                    })
+                    .count();
+                progress.insert(level - income, impacts.remove(hit));
             }
         }
     }
@@ -4252,6 +4272,59 @@ mod surrender_tail_tests {
         stage_pre_level_damage(&[damage.clone(), growth, damage], &mut frames);
         assert_eq!(frames[0].phase2b_pre_cast_progress, [hit.clone(), level]);
         assert_eq!(frames[0].phase4_impacts_health, [other, hit]);
+    }
+
+    #[test]
+    fn rise_pre_level_damage_precedes_passive_income_and_level_up() {
+        use halcyon_protocol::{ActorResource, LevelUpBody, ResourceChange};
+        use halcyon_sim::ProgressionEvent;
+        let damage = Event::Combat(CombatEvent::Damage {
+            source: 7,
+            target: 2,
+            amount: 10.387,
+            hp: 630.,
+            presentation: None,
+            effect: Default::default(),
+            projectile: None,
+        });
+        let growth = Event::Progression(ProgressionEvent::Level { id: 2, level: 10 });
+        let hit = Message::health_impact(1501, 1506, -10.387, 5, 1, 0);
+        let res = |resource: ActorResource, value: f32| {
+            ResourceChange {
+                actor: 1501,
+                value,
+                index: resource.raw(),
+                set_mode: 0,
+                flags: [1, 0],
+            }
+            .message()
+        };
+        let hp_regen = res(ActorResource::Hp, 7.77);
+        let gold = res(ActorResource::SpendableGold, 3.0);
+        let xp = res(ActorResource::Experience, 0.6);
+        let energy = res(ActorResource::Energy, 13.87);
+        let level = LevelUpBody {
+            actor: 1501,
+            operand: 1,
+        }
+        .encode_padded();
+        let mut frames = [crate::replication::SeatTickFrame {
+            phase2b_pre_cast_progress: vec![
+                hp_regen.clone(),
+                gold.clone(),
+                xp.clone(),
+                energy.clone(),
+                level.clone(),
+            ],
+            phase4_impacts_health: vec![hit.clone()],
+            ..Default::default()
+        }];
+        stage_pre_level_damage(&[damage, growth], &mut frames);
+        assert_eq!(
+            frames[0].phase2b_pre_cast_progress,
+            [hit, hp_regen, gold, xp, energy, level]
+        );
+        assert!(frames[0].phase4_impacts_health.is_empty());
     }
 
     #[test]
