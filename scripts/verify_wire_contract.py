@@ -1085,6 +1085,60 @@ class AdagioFires:
         until = self.expires.get((source, target))
         return until is not None and body[12:16] == self.BURN and t <= until + TICK_SLACK
 
+    @classmethod
+    def lane_burn(cls, rows, i, source, target, death):
+        """Prove the full seven payments when only heroes get the fire icon."""
+        # Ability__Adagio__A rank five: 180 energy, 0.9 s self-cast
+        # slow (389), seven seconds of Arcane Fire (387), damage each second.
+        _, now, _, hit = rows[i]
+        tick = simulation_tick(now)
+        if (tick is None or not zero_padded(hit, ARAL_IMPACT.size)
+                or hit[:8] != struct.pack(">II", target, source) or hit[12:16] != cls.BURN
+                or not -math.inf < struct.unpack_from(">f", hit, 8)[0] < 0):
+            return False
+        left = i
+        while left and rows[left-1][1] >= now - 8:
+            left -= 1
+        slows = [(j, simulation_tick(t)) for j, (_, t, op, b) in enumerate(rows[left:i], left)
+                 if op == OP_APPLY_BUFF_COMPACT
+                 and (g := aral_grant(b)) and g[:3] == (target, source, 0x3b33)
+                 and g[3] and g[4] == 389]
+        if len(slows) != 1:
+            return False
+        j, start = slows[0]
+        if start is None or not start < death * REPLAY_TICK_HZ < tick <= start + 7 * REPLAY_TICK_HZ:
+            return False
+        batch = rows[j][:2]
+        first = j
+        while first and rows[first-1][:2] == batch:
+            first -= 1
+        cast = struct.pack(">IIB", source, 0xffffffff, 0)
+        cost = struct.pack(">IfBBBB2x", source, -180., 2, 0, 1, 0)
+        if not any(rows[k][2:] == (OP_MOD_RES, cost) and rows[k+1][2] == OP_PLAY_TGT_ABILITY
+                   and zero_padded(rows[k+1][3], len(cast)) and rows[k+1][3].startswith(cast)
+                   for k in range(first, j-1)):
+            return False
+        slowed, burning, payments = set(), set(), []
+        expiry = binary32(start / REPLAY_TICK_HZ + 7)
+        for k in range(first, len(rows)):
+            _, when, code, body = rows[k]
+            if when > expiry:
+                break
+            if when == batch[1] and code == OP_APPLY_BUFF_COMPACT and (grant := aral_grant(body)):
+                actor, caster, bits, instance, definition = grant
+                if caster == source and instance and actor in range(1500, 1506):
+                    if (definition, bits) == (389, 0x3b33):
+                        slowed.add(actor)
+                    elif (definition, bits) == (cls.BUFF_DEF, 0x4700):
+                        burning.add(actor)
+            if code == OP_HEALTH_IMPACT and body[:8] == hit[:8]:
+                payments.append((simulation_tick(when), body))
+            if code in (OP_DESTROY_ENTITY, OP_ACTOR_DEATH) and aral_actor(body) == target:
+                break
+        return bool(slowed & burning) and payments == [
+            (start + n * REPLAY_TICK_HZ, hit) for n in range(1, 8)
+        ]
+
 
 def read_all_records(files: Sequence[Path]) -> List[Tuple[int, float, int, bytes]]:
     return [
@@ -1426,6 +1480,18 @@ class TurretEvidence:
                 or any(left <= t <= right for t, _ in self.weapon_changes[tower])):
             return None
         drops = [(t, loss) for t, loss in self.shield_losses[other] if start < t < chain[1][0]]
+        # A second debit on the next tick need not belong to the tower.
+        # Require the first debit to pay the exact opener below and the
+        # second to exceed what that unstacked shot could have dealt.
+        if len(drops) == 2:
+            (at, _), (later, extra) = drops
+            tick = simulation_tick(at)
+            armor = self.armor_at(other, at)
+            if (tick is None or simulation_tick(later) != tick + 1
+                    or armor is None or self.armor_at(other, later) != armor
+                    or not BLITZ_TURRET_WEAPON * 100 / (100 + armor) + .001 < extra < math.inf):
+                return None
+            drops = drops[:1]
         if len(drops) != 1:
             return None
         for i, ((fired, _, target), (when, value)) in enumerate(zip(chain, drops + burst)):
@@ -5651,6 +5717,100 @@ def kraken_tendril(rows, i, actor, target, damage, followup, fan):
     return fan.tendril_contacts(rays, start, [(tick, damage, point)])
 
 
+def solar_lead(casts, launches, slot, death, contact, count):
+    """ARAL 01 #17510..17523, #17623. Only the lead continues through victims."""
+    if len(casts) != 1 or len(launches) != count:
+        return None
+    start, cast = casts[0]
+    launch, lead = launches[0]
+    if (None in (start, launch, contact) or not zero_padded(cast, 17)
+            or launch != start + 4 * REPLAY_TICK_HZ // 5 or launch >= death * REPLAY_TICK_HZ
+            or not 0 < contact - launch <= 150 * REPLAY_TICK_HZ // 20
+            or not lead[0] or len({shot[0] for _, shot in launches}) != count):
+        return None
+    aim = struct.unpack_from(">f4xf", cast, 4)
+    delta = (aim[0]-lead[2], aim[1]-lead[4])
+    length = math.hypot(*delta)
+    if not length or not math.dist(lead[5:7], [v/length for v in delta]) < 1e-5:
+        return None
+    for n, (step, shot) in enumerate(launches):
+        definition = 18 if n == 0 else 19
+        if (step != launch or not shot[0] or shot[2:7] != lead[2:7] or shot[5:7] != shot[7:9]
+                or shot[9:] != (0., definition, slot, slot)):
+            return None
+    return lead
+
+
+def solar_recall_hit(rows, i, actor, target, death):
+    """A recalled hero steps into a piercing lead star already in flight."""
+    ci, now, _, hit = rows[i]
+    contact = simulation_tick(now)
+    if (contact is None or not zero_padded(hit, ARAL_IMPACT.size)
+            or hit[:8] != struct.pack(">II", target, actor) or hit[12:16] != bytes.fromhex("008a0100")
+            or not -math.inf < struct.unpack_from(">f", hit, 8)[0] < 0):
+        return False
+    left = i
+    while left and rows[left-1][0] == ci:
+        left -= 1
+    slot = victim = pad = origin = None
+    casts, launches, deaths, upgrades, cooldowns = [], [], [], [], []
+    for j in range(left, i):
+        _, t, op, b = rows[j]
+        who = aral_actor(b)
+        if op == OP_HERO_SPAWN and len(b) > HERO_SLOT_OFFSET:
+            if aral_actor(b[8:]) == actor:
+                if slot is not None or who != CELESTE or aral_actor(b[HERO_RANKS_OFFSET+8:]) != 0:
+                    return False
+                slot = b[HERO_SLOT_OFFSET]
+            elif aral_actor(b[8:]) == target:
+                victim = b[HERO_SLOT_OFFSET]
+        elif op == OP_GRANT_ABILITY and who == actor and aral_actor(b[4:]) == 2:
+            if not zero_padded(b, 8):
+                return False
+            upgrades.append(t)
+        elif op == OP_PLAY_PT_ABILITY and who == actor and b[16:17] == b"\x02":
+            cost = struct.pack(">IfBBBB2x", actor, -150., 2, 0, 1, 0)
+            if (j == left or rows[j-1] != (ci, t, OP_MOD_RES, cost)
+                    or rows[j+1][:3] != (ci, t, OP_MOVE_CORR)
+                    or not zero_padded(rows[j+1][3], 12) or aral_actor(rows[j+1][3]) != actor):
+                return False
+            origin = struct.unpack_from(">ff", rows[j+1][3], 4)
+            casts.append((simulation_tick(t), b))
+        elif op == OP_MOD_COOLDOWN and b == struct.pack(">IIfBB", actor, 0x5dfac1d5, 70., 1, 0):
+            cooldowns.append(t)
+        elif op == OP_FIRE_DIR_PROJ and slot is not None and b[42:43] == bytes([slot]):
+            if not zero_padded(b, LAUNCH.size):
+                return False
+            launches.append((simulation_tick(t), LAUNCH.unpack_from(b)))
+        elif op == OP_ACTOR_DEATH and who == actor:
+            deaths.append(t)
+        elif op == OP_ACTOR_RESPAWN and who == actor:
+            return False
+        elif op == OP_TELEPORT_TO and who == target:
+            if (pad or victim is None or not death < t < now or simulation_tick(t) is None
+                    or not zero_padded(b, 17) or b[16]):
+                return False
+            pad = struct.unpack_from(">f4xf", b, 4)
+        elif pad and ((who == target and op in (OP_STOP_ACTOR, OP_MOVE_CORR, OP_MOVE_AND_FACE,
+                                                OP_AUTO_MOVE, OP_ACTOR_DEATH, OP_ACTOR_RESPAWN))
+                      or (op in (OP_SRV_MOVE, OP_MOVE_TO) and b[:1] == bytes([victim]))):
+            return False
+        elif op == OP_HEALTH_IMPACT and b[:8] == hit[:8] and t > death:
+            return False
+    # Ability__Celeste__C rank one has three stars and a 70 s cooldown.
+    lead = solar_lead(casts, launches, slot, death, contact, 3)
+    if (not lead or origin != (lead[2], lead[4]) or pad is None or deaths != [death]
+            or len(upgrades) != 1 or upgrades != cooldowns or simulation_tick(upgrades[0]) != casts[0][0]):
+        return False
+    # ARAL 01 lead speed 20 units/s. Require first contact at this exact
+    # tick, with the preceding step outside the 1.35-unit hit radius.
+    def separation(tick):
+        distance = (tick - launches[0][0]) * 20 / REPLAY_TICK_HZ
+        return math.dist(pad, (lead[2] + lead[5]*distance, lead[4] + lead[6]*distance))
+
+    return separation(contact) <= 1.35 < separation(contact-1)
+
+
 def solar_spellfire(rows, i, actor, target, death):
     """Prove a complete Spellfire train from a pre-death Solar Storm."""
     # ARAL 01 #17510..17523, #17623: the lead pierces, trails terminate.
@@ -5699,23 +5859,9 @@ def solar_spellfire(rows, i, actor, target, death):
     if (deaths != [death] or len(casts) != 1 or len(launches) != 5 or len(wounds) != 1
             or len(payments) != 1 + SkyeVolleys.BURN_PULSES):
         return False
-    start, cast = casts[0]
-    launch, lead = launches[0]
     contact, index = wounds[0]
-    if (None in (start, launch, contact) or not zero_padded(cast, 17)
-            or launch != start + 4 * REPLAY_TICK_HZ // 5 or launch >= death * REPLAY_TICK_HZ
-            or not 0 < contact - launch <= 150 * REPLAY_TICK_HZ // 20
-            or not lead[0] or len({shot[0] for _, shot in launches}) != len(launches)):
+    if solar_lead(casts, launches, slot, death, contact, 5) is None:
         return False
-    aim = struct.unpack_from(">f4xf", cast, 4)
-    delta = (aim[0]-lead[2], aim[1]-lead[4])
-    length = math.hypot(*delta)
-    if not length or not math.dist(lead[5:7], [v/length for v in delta]) < 1e-5:
-        return False
-    for (step, shot), definition in zip(launches, (18, 19, 19, 19, 19)):
-        if (step != launch or not shot[0] or shot[2:7] != lead[2:7] or shot[5:7] != shot[7:9]
-                or shot[9:] != (0., definition, slot, slot)):
-            return False
     step, j, hit = payments[0]
     return (step == contact and index < j < i and zero_padded(hit, ARAL_IMPACT.size)
             and hit[12:16] == bytes.fromhex("008a0100") and struct.unpack_from(">f", hit, 8)[0] < 0
@@ -8255,6 +8401,70 @@ class AralEvidence:
                 and remaining > 7.5 * (pursuit - at)
                 and binary32(travelled + remaining) == binary32(math.dist((x, z), dest))
                 and (dest[0] - cx) * (extension[0] - dest[0]) + (dest[1] - cz) * (extension[1] - dest[1]) > 0)
+
+    def turning_pursuit(self, path, actor, slot, moves, anchor, fix, last):
+        """Confirm an uninterrupted pursuit through a turn in the owner's delivery."""
+        # 8454884c #7388..89, #7421, #7472: a 042E corrects a running
+        # 03F9. For a turn, require both fixes inside the two aim rays,
+        # then a matching face, correction and basic at the end of the walk.
+        start, x, z, origin, _ = anchor
+        at, cx, cz, _, _ = fix
+        end, ex, ez, _, _ = last
+        if not self.enabled or origin != "042E" or not start < at < end:
+            return False
+        orders = [(t, op, (u, v)) for t, op, u, v in moves if start <= t <= end]
+        if (len(orders) != 2 or orders[0][:2] != (start, OP_SRV_MOVE)
+                or orders[1][1] != OP_SRV_MOVE or not at < orders[1][0] < end):
+            return False
+        a, b, c = (x, z), (cx, cz), (ex, ez)
+        old, new = orders[0][2], orders[1][2]
+        if (not all(math.isfinite(v) for p in (a, b, c, old, new) for v in p)
+                or not 0 < math.dist(a, b) <= 7.5 * (at-start)
+                or math.dist(b, old) <= 7.5 * (orders[1][0]-at)
+                or not math.dist(a, new) > math.dist(b, new) > math.dist(c, new) > 0
+                or not math.dist(a, old) < math.dist(a, new)):
+            return False
+
+        def side(u, v, p):
+            return (v[0]-u[0])*(p[1]-u[1]) - (v[1]-u[1])*(p[0]-u[0])
+
+        orientation = side(a, old, new)
+        if any(side(u, v, p) * orientation <= 0 for p in (b, c)
+               for u, v in ((a, old), (old, new), (new, a))):
+            return False
+        data = self.owner_stream(path, actor)
+        if not data:
+            return False
+        owner = False
+        walk = []
+        for t, op, body in vgr_records(data):
+            if t > end:
+                break
+            if op == OP_MATCH_SETTINGS and len(body) >= MATCH_VIEWER.size:
+                owner = MATCH_VIEWER.unpack_from(body) == (actor, ARAL_MODE, self.sides[actor])
+            if t < start:
+                continue
+            if op in (OP_SRV_MOVE, OP_MOVE_TO) and body[:1] == bytes([slot]):
+                if op != OP_SRV_MOVE or len(body) != 14 or body[13] != 1:
+                    return False
+                walk.append((t, op, struct.unpack_from(">f4xf", body, 1)))
+            elif aral_actor(body) == actor:
+                if op == OP_MOVE_CORR and zero_padded(body, 12):
+                    walk.append((t, op, struct.unpack_from(">ff", body, 4)))
+                elif op in (OP_MOVE_AND_FACE, OP_PLAY_TGT_ABILITY):
+                    walk.append((t, op, body))
+                elif op in (OP_STOP_ACTOR, OP_AUTO_MOVE, OP_TELEPORT_TO, OP_ACTOR_DEATH,
+                            OP_ACTOR_RESPAWN, OP_PLAY_PT_ABILITY, OP_MOVE_CORR):
+                    return False
+        if not owner or len(walk) != 7:
+            return False
+        face, attack = walk[4][2], walk[6][2]
+        return (walk == [orders[0], (start, OP_MOVE_CORR, a), (at, OP_MOVE_CORR, b), orders[1],
+                         (end, OP_MOVE_AND_FACE, face), (end, OP_MOVE_CORR, c),
+                         (end, OP_PLAY_TGT_ABILITY, attack)]
+                and zero_padded(face, 20) and zero_padded(attack, 9)
+                and face[:8] == attack[:8] and aral_actor(face[4:]) in self.templates
+                and attack[8] in (8, 9, 10) and struct.unpack_from(">f4xf", face, 8) == c)
 
     def rally_pursuit(self, actor, moves, at, pursuit):
         # b98d3255 #17472..18701. The ongoing Spirit Walk path crosses
@@ -12016,9 +12226,13 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 dt_d = t - hero_dead_since[src]
                 if (dt_d > DEAD_HERO_HIT_WINDOW and not (ci in rise_scene_chunks and record_index in sigil_hits)
                         and not (ci in rise_scene_chunks and entity_tpl.get(src) == CELESTE and tgt in hero_set
-                                 and solar_spellfire(records, record_index, src, tgt, hero_dead_since[src]))
+                                 and (solar_spellfire(records, record_index, src, tgt, hero_dead_since[src])
+                                      or solar_recall_hit(records, record_index, src, tgt, hero_dead_since[src])))
                         and not child_hit and not burns.lingers(src, tgt, t, body)
                         and not adagio_fires.lingers(src, tgt, t, body)
+                        and not (aral.enabled and entity_tpl.get(src) == AdagioFires.TEMPLATE
+                                 and entity_tpl.get(tgt) in BLITZ_LANE_TEMPLATES
+                                 and adagio_fires.lane_burn(records, record_index, src, tgt, hero_dead_since[src]))
                         and not volleys.lingers(src, t, body)
                         and not ((fold or standard_blitz) and volleys.spellfire_tail(
                             records, record_index, src, tgt, hero_dead_since[src], blitz=standard_blitz))):
@@ -12076,7 +12290,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     elif (op0 == op1 == "042E" and command == OP_SRV_MOVE
                           and (aral.rally_pursuit(a, mv_list, t0, first_move)
                                or aral.waypoint_turn(mv_list, pts[i], pts[i+1], boot_passive_speed(a, t0))
-                               or (i and aral.extends_pursuit(mv_list, pts[i-1], pts[i], first_move)))):
+                               or (i and aral.extends_pursuit(mv_list, pts[i-1], pts[i], first_move))
+                               or (i and aral.turning_pursuit(target, a, hero_meta[a]["slot"],
+                                                              mv_list, pts[i-1], pts[i], pts[i+1])))):
                         first_move = t0
                     walk_t0 = max(t0, first_move)
             walk_dt = t1 - walk_t0

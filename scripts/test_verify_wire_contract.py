@@ -889,6 +889,62 @@ class IndependentLandingTests(unittest.TestCase):
         changed[index] = (ci, t, op, bytes(data))
         return changed
 
+    def test_arcane_fire_on_lane_target_requires_the_complete_rank_five_burn(self):
+        # Native 389 marks the self-cast slow. The nearby hero also has 387.
+        rows = [
+            self.row(19487, 0x41d, bytes.fromhex("000005ddc3340000020001000000")),
+            self.row(19487, 0x415, bytes.fromhex("000005ddffffffff000000000000")),
+            self.row(19487, 0x43e, bytes.fromhex("000005df000005dd3b330000d2740185")),
+            self.row(19487, 0x43e, bytes.fromhex("00001d56000005dd3b330000d2760185")),
+            self.row(19487, 0x43e, bytes.fromhex("000005df000005dd47000000d27a0183")),
+        ]
+        hit = bytes.fromhex("00001d56000005ddc2700000000a0100")
+        rows.extend(self.row(19487 + n*20, 0x41e, hit) for n in range(1, 8))
+
+        def accepts(records, death=975.5):
+            return wire.AdagioFires.lane_burn(records, 10, 1501, 7510, death)
+
+        self.assertTrue(accepts(rows))
+        for index, offset in enumerate((5, 8, 15, 9, 9, 3, 7, 12, 14, 8, 13, 15)):
+            self.assertFalse(accepts(self.flipped(rows, index, offset)), index)
+        self.assertFalse(accepts(rows, 974.))
+        self.assertFalse(accepts(rows[:-1]))
+        self.assertFalse(accepts(rows + rows[-1:]))
+        self.assertFalse(accepts(rows[:-1] + [self.row(19626, 0x41e, hit)]))
+        late = self.row(19647, 0x41e, hit)
+        self.assertFalse(wire.AdagioFires.lane_burn(rows + [late], len(rows), 1501, 7510, 975.5))
+
+    def test_rank_one_storm_reaches_recall_on_first_contact_tick(self):
+        rows = [
+            self.row(9800, 0x3f3, hero(285, 1506, 1, 17)),
+            self.row(9800, 0x3f3, hero(249, 1503, 2, 20)),
+            self.row(9884, 0x43a, struct.pack(">II", 1506, 2)),
+            self.row(9884, 0x41d, bytes.fromhex("000005e2c3160000020001000000")),
+            self.row(9884, 0x416, struct.pack(">I3fB", 1506, 6., 0., 0., 2)),
+            self.row(9884, 0x42e, struct.pack(">Iff", 1506, 0., 0.)),
+            self.row(9884, 0x428, bytes.fromhex("000005e25dfac1d5428c00000100")),
+        ]
+        for n, definition in enumerate((18, 19, 19)):
+            rows.append(self.row(9900, 0x40f, struct.pack(
+                ">II8fHBB", 6298+n, 0, 0., 0., 0., 1., 0., 1., 0., 0., definition, 17, 17)))
+        rows.extend((
+            self.row(9911, 0x430, struct.pack(">II", 1506, 1505)),
+            self.row(9956, 0x409, struct.pack(">I3fB", 1503, 93., 0., 0., 0)),
+            self.row(9992, 0x41e, bytes.fromhex("000005df000005e2c39af699008a0100")),
+        ))
+
+        def accepts(records):
+            return wire.solar_recall_hit(records, len(records)-1, 1506, 1503, rows[10][1])
+
+        self.assertTrue(accepts(rows))
+        for j, offset in enumerate((577, 11, 7, 5, 16, 4, 7, 41, 42, 43, 3, 4, 13)):
+            self.assertFalse(accepts(self.flipped(rows, j, offset)), j)
+        for tick in (9991, 9993):
+            self.assertFalse(accepts(rows[:-1] + [self.row(tick, 0x41e, rows[-1][3])]))
+        self.assertFalse(accepts(rows[:8] + rows[9:]))
+        self.assertFalse(accepts(rows[:-1] + [self.row(9970, 0x42e, struct.pack(">Iff", 1503, 94., 0.)),
+                                              rows[-1]]))
+
     def test_rank_two_storm_requires_a_predeath_launch_and_six_identical_wound_ticks(self):
         caster = bytearray(hero(285, 1506, 1, 17))
         struct.pack_into(">I", caster, 574, 2)
@@ -1839,6 +1895,37 @@ class AralWireTests(unittest.TestCase):
                 self.assertEqual(result["metrics"]["movement"]["walk_segments_evaluated"], 1)
                 for name in ("walk_speed_excess_lt_10pct", "abs_walk_speed_within_cap"):
                     self.assertEqual(result["checks"][name]["pass"], not change)
+
+    def test_turning_pursuit_requires_matching_owner_orders_fixes_and_attack(self):
+        ev = wire.AralEvidence([self.scene], {1503: 440, 3779: 287})
+        ev.sides[1503] = 2
+        first = (40., 20., 0., "042E", 5.)
+        fix = (41., 16., 1., "042E", 5.)
+        last = (42., 12., 1., "042E", 5.)
+        moves = [(40., 0x3f9, 10., 3.), (41.5, 0x3f9, 5., 0.)]
+        records = [
+            frame(0., wire.OP_MATCH_SETTINGS, wire.MATCH_VIEWER.pack(1503, wire.ARAL_MODE, 2)),
+            frame(40., 0x3f9, struct.pack(">BfffB", 19, 10., 0., 3., 1)),
+            frame(40., 0x42e, struct.pack(">Iff", 1503, 20., 0.)),
+            frame(41., 0x42e, struct.pack(">Iff", 1503, 16., 1.)),
+            frame(41.5, 0x3f9, struct.pack(">BfffB", 19, 5., 0., 0., 1)),
+            frame(42., 0x3fa, struct.pack(">IIfff", 1503, 3779, 12., 0., 1.)),
+            frame(42., 0x42e, struct.pack(">Iff", 1503, 12., 1.)),
+            frame(42., 0x415, struct.pack(">IIB", 1503, 3779, 9)),
+        ]
+
+        def accepts(packets, middle=fix):
+            with patch.object(ev, "owner_stream", return_value=b"".join(packets)):
+                return ev.turning_pursuit(None, 1503, 19, moves, first, middle, last)
+
+        self.assertTrue(accepts(records))
+        for j in range(len(records)):
+            self.assertFalse(accepts(records[:j] + records[j+1:]), j)
+        self.assertFalse(accepts(records[:4] + [frame(41.25, 0x3fb, struct.pack(">I", 1503))] + records[4:]))
+        self.assertFalse(accepts(records[:-1] + [frame(42., 0x415, struct.pack(">IIB", 1503, 3778, 9))]))
+        outside = records.copy()
+        outside[3] = frame(41., 0x42e, struct.pack(">Iff", 1503, 16., 2.))
+        self.assertFalse(accepts(outside, (41., 16., 2., "042E", 5.)))
 
     def test_rally_pursuit_requires_a_continuing_path_between_equal_pulses(self):
         from verify_wire_contract import AralEvidence
@@ -5480,6 +5567,28 @@ class TurretBarrierTests(unittest.TestCase):
                 self.assertIsNone(peak, change)
             else:
                 self.assertAlmostEqual(peak, 256.0829468, places=4)
+
+    def test_blitz_switch_separates_only_a_larger_next_tick_debit(self):
+        shots = [(t, 20+i, 1502 if not i else 1500) for i, t in enumerate((1., 2., 3., 4.))]
+        burst = [(2.5, 243.75), (3.5, 337.5), (4.5, 337.5)]
+        hits = [(t, 1500, amount) for t, amount in burst]
+        evidence = wire.TurretEvidence()
+        for actor in (1500, 1502):
+            evidence.armor[actor].append((0., 10, 100., 0., 0.))
+        evidence.windups[2015] = {14: 1502, 34: 1500, 54: 1500, 74: 1500}
+        evidence.weapon_impacts = {(2015, actor, t) for t, actor, _ in hits}
+
+        def opener(losses):
+            evidence.shield_losses[1502] = losses
+            return evidence.blitz_shield_switch(2015, 1500, burst, shots, hits, [])
+
+        following = wire.binary32(1.55)
+        self.assertEqual(opener([(1.5, 150.), (following, 210.)]), 150.)
+        for second in (150., 149., math.inf):
+            self.assertIsNone(opener([(1.5, 150.), (following, second)]))
+        self.assertIsNone(opener([(1.5, 149.), (following, 210.)]))
+        self.assertIsNone(opener([(1.5, 150.), (wire.binary32(1.6), 210.)]))
+        self.assertIsNone(opener([(1.5, 150.), (following, 210.), (1.75, 1.)]))
 
     def test_blitz_signed_barrier_switch_requires_all_four_contacts(self):
         for change in ("", "armor", "owner", "delta", "zero", "windup", "duplicate", "target",
