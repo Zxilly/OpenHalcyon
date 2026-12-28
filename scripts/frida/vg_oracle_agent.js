@@ -101,10 +101,13 @@ const HERO_TEMPLATE_OFFSET = 0;
 const heroTemplates = new Map();
 const buffDefinitions = new Map();
 
-// Payload offsets of the actor in the two packets used to align clocks.
+// Payload offsets of the actor in packets used to align clocks.
+// Post-load runtime anchors (ActorRespawn, LevelUp) track the live simulation
+// clock without the synchronous scene-load delay that separates HeroSpawn.
 const ANCHOR_ACTOR_OFFSETS = new Map([
   [Opcode.HeroSpawn, OPCODE_BYTES + 8],
   [Opcode.ActorRespawn, OPCODE_BYTES],
+  [Opcode.LevelUp, OPCODE_BYTES],
 ]);
 
 // Immediate triggers always sample. The others can fire on every regeneration
@@ -382,8 +385,11 @@ function hookDispatchWireMessage() {
         reportError('DispatchWireMessage', error);
       }
     },
-    onLeave(retval) {
-      if ((retval.toInt32() & 0xFF) === 0) {
+    onLeave() {
+      // DispatchWireMessage (0x000CFEC0) returns void (epilogue at 0x000D43E3
+      // restores SEH and returns without writing EAX). Only a truncated frame
+      // shorter than the 2-byte opcode header is a wire error here.
+      if (this.len < OPCODE_BYTES) {
         rxErrors += 1;
         send({ type: 'rx_error', seq: this.seq, ts: this.ts, opcode: this.op, len: this.len, hex_head: this.head });
       } else if (this.anchorActor !== null) {

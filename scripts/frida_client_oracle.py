@@ -1086,6 +1086,7 @@ class WireHeroModel(Authority):
 
     def _level_up(self, at: float, body: bytes) -> None:
         actor, levels = struct.unpack_from(">II", body)
+        self.anchors.append(ServerAnchor(wire.OP_LEVEL_UP, actor, at))
         hero = self.heroes.get(actor)
         if hero is None:
             return
@@ -1420,32 +1421,46 @@ class ClockAlignment:
 def align_clocks(
     client: Sequence[ClientAnchor], server: Sequence[ServerAnchor]
 ) -> Optional[ClockAlignment]:
-    """Find the offset under which most client anchors land on a server anchor."""
-    by_key: Dict[Tuple[int, int], List[float]] = defaultdict(list)
-    for anchor in server:
-        by_key[anchor.opcode, anchor.actor_id].append(anchor.at)
-    pairs = [
-        (index, at - anchor.ts_ms / 1000.0)
-        for index, anchor in enumerate(client)
-        for at in by_key.get((anchor.opcode, anchor.actor_id), ())
-    ]
-    best: Optional[Tuple[int, float, float]] = None
-    for _index, candidate in pairs:
-        residuals: Dict[int, float] = {}
-        for index, offset in pairs:
-            error = offset - candidate
-            if abs(error) <= ANCHOR_TOLERANCE_SECONDS and (
-                index not in residuals or abs(error) < abs(residuals[index])
-            ):
-                residuals[index] = error
-        ordered = sorted(residuals.values())
-        centre = candidate + ordered[len(ordered) // 2]
-        rank = (len(residuals), -sum(map(abs, ordered)), -centre)
-        if best is None or rank > best:
-            best = rank
-    if best is None:
-        return None
-    return ClockAlignment(-best[2], best[0], len(client))
+    """Find the offset under which most client anchors land on a server anchor.
+
+    Opening ``HeroSpawn`` packets arrive before synchronous scene loading finishes
+    (often 3-4 seconds ahead of the live simulation clock on Windows 4.13.0), so
+    post-load runtime anchors (``ActorRespawn``, ``LevelUp``) take precedence when
+    available.
+    """
+    runtime_client = [a for a in client if a.opcode != wire.OP_HERO_SPAWN]
+    runtime_server = [a for a in server if a.opcode != wire.OP_HERO_SPAWN]
+    for min_matches, c_anchors, s_anchors in (
+        (2, runtime_client, runtime_server),
+        (1, client, server),
+    ):
+        if not c_anchors or not s_anchors:
+            continue
+        by_key: Dict[Tuple[int, int], List[float]] = defaultdict(list)
+        for anchor in s_anchors:
+            by_key[anchor.opcode, anchor.actor_id].append(anchor.at)
+        pairs = [
+            (index, at - anchor.ts_ms / 1000.0)
+            for index, anchor in enumerate(c_anchors)
+            for at in by_key.get((anchor.opcode, anchor.actor_id), ())
+        ]
+        best: Optional[Tuple[int, float, float]] = None
+        for _index, candidate in pairs:
+            residuals: Dict[int, float] = {}
+            for index, offset in pairs:
+                error = offset - candidate
+                if abs(error) <= ANCHOR_TOLERANCE_SECONDS and (
+                    index not in residuals or abs(error) < abs(residuals[index])
+                ):
+                    residuals[index] = error
+            ordered = sorted(residuals.values())
+            centre = candidate + ordered[len(ordered) // 2]
+            rank = (len(residuals), -sum(map(abs, ordered)), -centre)
+            if best is None or rank > best:
+                best = rank
+        if best is not None and best[0] >= min_matches:
+            return ClockAlignment(-best[2], best[0], len(c_anchors))
+    return None
 
 
 # --- Differential comparison ------------------------------------------------

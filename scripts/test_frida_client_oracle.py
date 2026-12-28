@@ -1229,8 +1229,8 @@ wire([0x04, 0x1D], 1);
 result.snapshotsWithoutScene = sent.filter((m) => m.type === 'snapshot').length;
 heap.setUint32(0x1FFF0, 42, true);
 ticks[0]();
-wire([0x04, 0x1D], 1);                   // the next packet flushes the request
-wire([0x04, 0x41, 0xAB], 0x100);         // AL == 0: rejected
+wire([0x04, 0x1D], 0);                   // the next packet flushes the request (void return, AL=0)
+wire([0xAB], 0x100);                     // < 2-byte truncated packet -> rx_error
 thread = 2;
 call(0x0054E970, [], 0, { ecx: new Pointer(ACTION) });
 result.callsFromOtherThread = entityCalls;
@@ -1242,13 +1242,13 @@ call(0x0052C240, [new Pointer(ACTION)], 0);
 send(rpc.exports.counters());
 result.sent = sent.slice();
 u32(BUFF + 0x660, 0); // terminate the list, leaving two instances
-function grantPacket(op, instance, definition, accepted) {
-  wire([4, op, 0, 0, 5, 220, 0, 0, 5, 220, 188, 0, 0, 0, 0, instance, 0, definition], accepted);
+function grantPacket(op, instance, definition) {
+  // DispatchWireMessage returns void (EAX is clobbered, often 0).
+  wire([4, op, 0, 0, 5, 220, 0, 0, 5, 220, 188, 0, 0, 0, 0, instance, 0, definition], 0);
 }
-grantPacket(0x3E, 77, 174, 1);
-grantPacket(0x3F, 78, 99, 0);
+grantPacket(0x3E, 77, 174);
 result.partial = readActor(ptr(ACTOR));
-grantPacket(0x3F, 78, 55, 1);
+grantPacket(0x3F, 78, 55);
 result.complete = readActor(ptr(ACTOR));
 console.log(JSON.stringify(result));
 """
@@ -1278,10 +1278,10 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.result["snapshotsWithoutScene"], 0)
         self.assertEqual(self.result["callsFromOtherThread"], 1)
 
-    def test_only_a_false_result_byte_is_a_decode_error(self):
+    def test_only_truncated_frames_are_decode_errors(self):
         self.assertEqual(len(self.trace.rx_errors), 1)
         error = self.trace.rx_errors[0]
-        self.assertEqual((error.opcode, error.length, error.hex_head), (0x0441, 3, "0441ab"))
+        self.assertEqual((error.opcode, error.length, error.hex_head), (None, 1, "ab"))
 
     def test_anchor_names_the_spawned_actor(self):
         self.assertEqual([(a.opcode, a.actor_id) for a in self.trace.anchors], [(0x03F3, HERO)])
@@ -1319,8 +1319,24 @@ class AgentTests(unittest.TestCase):
     def test_counters(self):
         counters = self.result["sent"][-1]
         self.assertEqual((counters["rx_total"], counters["rx_errors"]), (4, 1))
-        self.assertEqual(self.trace.opcode_counts, {0x03F3: 1, 0x041D: 2, 0x0441: 1})
+        self.assertEqual(self.trace.opcode_counts, {0x03F3: 1, 0x041D: 2})
         self.assertEqual(counters["action_counts"], {"vtable_rva_0x100": 1})
+
+    def test_align_clocks_prefers_post_load_runtime_anchors_over_hero_spawn(self):
+        client = [
+            oracle.ClientAnchor(0x03F3, HERO, client_ms(0.0)),
+            oracle.ClientAnchor(0x0434, HERO, client_ms(46.88)),
+            oracle.ClientAnchor(0x0432, HERO, client_ms(47.73)),
+        ]
+        server = [
+            oracle.ServerAnchor(0x03F3, HERO, 0.0),
+            oracle.ServerAnchor(0x0434, HERO, 43.00),
+            oracle.ServerAnchor(0x0432, HERO, 43.85),
+        ]
+        aligned = oracle.align_clocks(client, server)
+        self.assertIsNotNone(aligned)
+        self.assertAlmostEqual(aligned.to_server(client_ms(46.88)), 43.00, places=2)
+        self.assertAlmostEqual(aligned.to_server(client_ms(47.73)), 43.85, places=2)
 
 
 if __name__ == "__main__":
