@@ -11648,6 +11648,11 @@ def attack_contact(opening: str, last: int, items: list[int], *,
                          self_impact_sources=frozenset({0xffffffff}))
 
 
+# Wave 55 CX1: 8033dd36 #41956..59 Ylva A rank 5. In charge_projection
+# (ally_overdrive, enemy_overdrive, owner_overdrive) attach on tick 705,
+# four ticks after ordering A. 1048 is 0x3ccc live and on seek (expires
+# 729); reconnect and late observer emit 0x3ccd (client expiry 730).
+# Compare fresh snapshot duration encoding with the truncated live grant.
 # Wave 55 CX1: attack_contact, 13 ticks, normal 61/66 release, 041e
 # presentation 5, flags 0/0. Each amount below differs by one binary32 ULP
 # (capture -> replay). Use the named opening with these loadouts and end row.

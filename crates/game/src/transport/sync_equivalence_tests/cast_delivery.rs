@@ -939,3 +939,12 @@ mod checkpoint_lifetimes;
 
 #[path = "retail_restoration.rs"]
 mod retail_restoration;
+
+#[path = "native_casts.rs"]
+mod native_casts;
+
+#[path = "equipped_contacts.rs"]
+mod equipped_contacts;
+
+#[path = "charge_projection.rs"]
+mod charge_projection;
