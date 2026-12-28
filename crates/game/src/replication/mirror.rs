@@ -3266,7 +3266,15 @@ impl ClientActorMirror {
     /// Run after observing the final applications and cancellations, including
     /// native replacements. Never put a hidden caster ID on the fallback.
     pub(crate) fn reconcile_pace(&mut self, world: &World, out: &mut Batch) {
-        self.reconcile_view_pace(world, None, out);
+        // A fresh opening already carries the seat's projected charge in
+        // 03F3. The viewer team alone cannot distinguish Ylva from an ally.
+        self.reconcile_pace_using(world, out, |index, actor| {
+            if world.is_aral_lane() && matches!(world.ylva_charge_slow(index), Some((_, true))) {
+                actor.move_speed_pct
+            } else {
+                world.actor_move_speed_snapshot(index).pct_amp
+            }
+        });
     }
 
     pub(crate) fn reconcile_view_pace(
@@ -3274,6 +3282,19 @@ impl ClientActorMirror {
         world: &World,
         aral_seat: Option<usize>,
         out: &mut Batch,
+    ) {
+        self.reconcile_pace_using(world, out, |index, _| {
+            world
+                .actor_move_speed_for_view(index, aral_seat.is_some_and(|seat| seat != index))
+                .pct_amp
+        });
+    }
+
+    fn reconcile_pace_using(
+        &mut self,
+        world: &World,
+        out: &mut Batch,
+        base_pct: impl Fn(usize, &MirroredActor) -> f32,
     ) {
         for (index, entity) in world.entities.iter().enumerate() {
             if entity.kind != Kind::Hero || !world.actor_has_pace(index) {
@@ -3322,9 +3343,7 @@ impl ClientActorMirror {
                                 .is_some_and(|&until| until > world.tick)
                     })
             });
-            let speed =
-                world.actor_move_speed_for_view(index, aral_seat.is_some_and(|seat| seat != index));
-            let desired = (1. + speed.pct_amp) * pace - 1.;
+            let desired = (1. + base_pct(index, actor)) * pace - 1.;
             Self::sync_pct(actor, wire_id(entity.id), desired, EXACT_SPEED_EPSILON, out);
         }
     }
@@ -6025,6 +6044,55 @@ mod tests {
                     && b.prefix.definition == BuffDefinition::RingoAchillesShotSlow.as_raw()
             )).count();
             assert_eq!(grants, usize::from(declared));
+        }
+    }
+
+    #[test]
+    fn aral_reconnect_preserves_ylva_charge_projection_under_an_omitted_slow() {
+        use halcyon_sim::{AbilitySlot, CastTarget, Command};
+        let mut world = aral_world_with_ringo_slow();
+        world.entities[0].type_id = halcyon_data::EntityTemplate::Ylva.as_raw();
+        world.enable_builtin_hero_kits();
+        world.entities.set_ability_ranks(0, [1, 0, 0]);
+        world.entities.set_energy(0, 1000.);
+        world
+            .command(
+                1,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
+        for _ in 0..4 {
+            world.step();
+        }
+        assert_eq!(world.actor_move_speed_snapshot(0).pct_amp, -0.3);
+        let pace = world.actor_unrepresented_pace(0, |_, _| false);
+        assert!(pace < 1.);
+        for (seat, pct) in [(0, -0.3), (1, 0.)] {
+            let mut spawn =
+                messages::hero_spawn_body(Some(&world), world.entities.view(0), &[], None);
+            spawn.slot = 17;
+            super::project_aral_charge(&world, 0, seat, &mut spawn);
+            assert_eq!(spawn.move_speed_pct, pct);
+            let mut opening = vec![spawn.encode()];
+            crate::abilities::AbilityWireState::default().append_reconnect_frames(
+                &world,
+                0,
+                &mut opening,
+            );
+            let changes: Vec<_> = opening
+                .iter()
+                .filter_map(AttributeChange::read)
+                .filter(|a| {
+                    a.actor == u32::from(wire_id(1))
+                        && a.index == MOVE_SPEED_ATTRIBUTE_INDEX
+                        && a.layer == MOVE_SPEED_PCT_LAYER
+                })
+                .map(|a| a.value)
+                .collect();
+            assert_eq!(changes, [(1. + pct) * pace - 1. - pct]);
         }
     }
 
