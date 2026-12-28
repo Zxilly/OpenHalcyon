@@ -139,7 +139,9 @@ impl crate::Room<'_> {
     ) -> Result<(), &'static str> {
         if !matches!(
             self.layout,
-            crate::ecs::rules::Layout::Aral { .. } | crate::ecs::rules::Layout::Blitz { .. }
+            crate::ecs::rules::Layout::Aral { .. }
+                | crate::ecs::rules::Layout::Blitz { .. }
+                | crate::ecs::rules::Layout::SoloMid { .. }
         ) {
             return Err("talents unavailable for mode");
         }

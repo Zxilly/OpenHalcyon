@@ -263,16 +263,21 @@ pub const ARAL_TALENT_HEROES: [AralTalentHero; 25] = [
     },
 ];
 
-/// Returns whether a queue mode uses equippable Hero Talents (ARAL or Blitz).
+/// Returns whether a queue mode uses equippable Hero Talents (ARAL, Blitz, or Practice).
 pub fn supports_talents(mode: &str) -> bool {
     mode == LEGACY_ARAL_QUEUE
         || KnownQueue::parse(mode).is_some_and(|queue| {
-            queue.mode().is_blitz() || queue == KnownQueue::BattleRoyaleBotsSolo
+            queue.mode().is_blitz()
+                || matches!(
+                    queue,
+                    KnownQueue::BattleRoyaleBotsSolo | KnownQueue::Practice
+                )
         })
 }
 
 pub fn valid_talent_levels(mode: &str, seats: usize, grants: &[TalentLevels]) -> bool {
-    let blitz = KnownQueue::parse(mode).is_some_and(|queue| queue.mode().is_blitz());
+    let allow_all_heroes = KnownQueue::parse(mode)
+        .is_some_and(|queue| queue.mode().is_blitz() || queue == KnownQueue::Practice);
     grants.is_empty()
         || (supports_talents(mode)
             && seats == grants.len()
@@ -280,7 +285,7 @@ pub fn valid_talent_levels(mode: &str, seats: usize, grants: &[TalentLevels]) ->
                 ARAL_TALENT_HEROES
                     .iter()
                     .any(|entry| entry.template == *hero)
-                    || (blitz && *hero > 0)
+                    || (allow_all_heroes && *hero > 0)
             }))
 }
 

@@ -122,6 +122,15 @@ class WindowsFlowTests(unittest.TestCase):
             "0x0439 body_bytes=14", "0x0484 body_bytes=6"
         )
         windows.verify_messages(blitz, "blitz")
+        practice = blitz.replace("queue=blitz_bots_solo", "queue=5v5_practice")
+        windows.verify_messages(practice, "practice")
+        with self.assertRaisesRegex(RuntimeError, "missing measurements for 0x0484"):
+            windows.verify_messages(
+                "\n".join(
+                    line for line in practice.splitlines() if "0x0484" not in line
+                ),
+                "practice",
+            )
         with self.assertRaisesRegex(RuntimeError, "missing measurements for 0x0484"):
             windows.verify_messages(
                 "\n".join(line for line in blitz.splitlines() if "0x0484" not in line),

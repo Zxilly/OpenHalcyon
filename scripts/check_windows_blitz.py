@@ -45,6 +45,7 @@ BODY_BYTES = {
 MODE_BODY_BYTES = {
     "3v3": {**BODY_BYTES, 0x0439: 14},
     "blitz": {**BODY_BYTES, 0x0484: 6},
+    "practice": {**BODY_BYTES, 0x0484: 6},
 }
 
 
@@ -216,7 +217,7 @@ def exercise(folder, finish, mode):
     expect("game first client opcode=0x0471")
     expect("game phase=running", 90)
     time.sleep(3)
-    if mode == "blitz":
+    if mode in ("blitz", "practice"):
         # CE guest talents add a picker before the recommended build.
         # Both screens share the Select button. Require the talent request
         # before treating any click at that position as a build selection.

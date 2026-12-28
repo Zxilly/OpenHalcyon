@@ -154,7 +154,11 @@ impl Room {
                 }
             }
             Fields::Live(LiveFields::TalentSelection(selection)) if self.allows_talents() => {
-                out = if fold_blitz::is_blitz(self.known_queue) {
+                out = if fold_blitz::is_blitz(self.known_queue)
+                    || matches!(
+                        self.known_queue,
+                        Some(KnownQueue::Practice | KnownQueue::BattleRoyaleBotsSolo)
+                    ) {
                     fold_blitz::talent_response(self, i, selection)
                 } else {
                     aral::talent_response(self, i, ch, selection)
@@ -1154,10 +1158,7 @@ impl Room {
                 out
             }
             Some(request @ (Opcode::UnequipTalent | Opcode::InvalidateTalent))
-                if self.allows_talents()
-                    && (fold_blitz::is_blitz(self.known_queue)
-                        || self.legacy_aral()
-                        || self.known_queue == Some(KnownQueue::BattleRoyaleBotsSolo))
+                if self.talent_mode_enabled()
                     && (game
                         || (ch == 0
                             && matches!(

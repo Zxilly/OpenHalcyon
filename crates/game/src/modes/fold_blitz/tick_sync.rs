@@ -13,6 +13,7 @@ use crate::transport;
 use halcyon_protocol::{AttributeChange, Flyout, FlyoutText, Message};
 use halcyon_sim::{ActorView, BlitzTalentSlot, Event, Kind, TICK_HZ, World};
 use halcyon_sim::{LifecycleEvent, ObjectiveEvent};
+use halcyon_types::KnownQueue;
 
 pub(crate) fn mode_var_message(key: u32, word: u32) -> Message {
     halcyon_protocol::ModifyGameModeVarBody { key, value: word }.encode_padded()
@@ -188,14 +189,19 @@ pub(crate) fn publish_tick(room: &mut Room, events: &[Event]) {
     }
 }
 
-/// Authorizes and applies a Blitz `0x0481` -> `0x0484` talent equip on either channel.
+/// Authorizes and applies a Blitz, Practice, or solo-ARAL `0x0481` -> `0x0484` talent equip on
+/// either channel.
 pub(crate) fn talent_response(
     room: &mut Room,
     seat: usize,
     selection: halcyon_protocol::TalentSelection,
 ) -> Batch {
     use halcyon_protocol::{EquippedTalent, TalentSelection};
-    if !is_blitz(room.known_queue)
+    if !(is_blitz(room.known_queue)
+        || matches!(
+            room.known_queue,
+            Some(KnownQueue::Practice | KnownQueue::BattleRoyaleBotsSolo)
+        ))
         || room.phase != RoomPhase::Running
         || room.seats[seat].gameplay_peer().is_none()
     {
@@ -205,20 +211,30 @@ pub(crate) fn talent_response(
     let Some(level) = authorize_talent_level(room, seat, hero.type_id, selection) else {
         return Vec::new();
     };
-    let slot = match selection {
-        TalentSelection::Slot0 => BlitzTalentSlot::Slot0,
-        TalentSelection::Slot1 => BlitzTalentSlot::Slot1,
-        TalentSelection::Slot2 => BlitzTalentSlot::Slot2,
-        TalentSelection::NoTalent => BlitzTalentSlot::NoTalent,
-    };
     let actor = hero.id;
     let hero_type_id = hero.type_id;
-    if room
-        .world
-        .equip_blitz_talent(actor, slot, level, room.data.as_deref())
-        .is_err()
-    {
-        return Vec::new();
+    if room.world.blitz_state().is_some() {
+        let slot = match selection {
+            TalentSelection::Slot0 => BlitzTalentSlot::Slot0,
+            TalentSelection::Slot1 => BlitzTalentSlot::Slot1,
+            TalentSelection::Slot2 => BlitzTalentSlot::Slot2,
+            TalentSelection::NoTalent => BlitzTalentSlot::NoTalent,
+        };
+        if room
+            .world
+            .equip_blitz_talent(actor, slot, level, room.data.as_deref())
+            .is_err()
+        {
+            return Vec::new();
+        }
+    } else if let Some(data) = room.data.as_deref() {
+        let resolved = selection
+            .slot()
+            .and_then(|slot| halcyon_sim::World::hero_talent_id(hero_type_id, slot, Some(data)))
+            .zip(std::num::NonZeroU8::new(level));
+        if room.world.set_named_talent(actor, resolved, data).is_err() {
+            return Vec::new();
+        }
     }
     let equipped = EquippedTalent {
         actor: u32::from(messages::wire_id(actor)),
@@ -311,5 +327,57 @@ mod tests {
                 u32::from(messages::wire_id(scorer)),
             )]
         );
+    }
+
+    #[tokio::test]
+    async fn practice_populates_hero_talents_and_handles_equip_and_unequip() {
+        use halcyon_protocol::{
+            Fields, HeroSpawnBody, LiveFields, TalentSelection, UnequipTalentBody,
+        };
+
+        let (_rooms, _, shared, _, _) = crate::protocol_invariants_tests::confirm_seeded_solo_room(
+            "5v5_practice",
+            None,
+            None,
+            Some(1),
+        );
+        let mut room = shared.lock().unwrap();
+        room.unlock_all_talents = true;
+        assert!(room.talent_mode_enabled());
+        let actor = room.world.entities.view(0);
+        let wire_actor = u32::from(messages::wire_id(actor.id));
+        let mut body = HeroSpawnBody::new(u32::from(actor.type_id), 0, wire_actor, 1, 14);
+        crate::room::populate_hero_spawn_body(&room, actor, &mut body);
+        let encoded = body.encode();
+        // Every talent slot in 5v5_practice must carry a positive CE level so the stock
+        // Windows 4.13 client renders valid talent cards instead of Level 0 / OOB garbage.
+        assert!(
+            encoded.body[597..705].iter().any(|&b| b != 0),
+            "5v5_practice 0x03F3 must populate talent descriptors"
+        );
+        let equip = room
+            .receive(0, 0, TalentSelection::Slot0.request())
+            .unwrap();
+        assert!(equip.iter().any(|m| {
+            matches!(
+                m.fields(),
+                Ok(Fields::Live(LiveFields::TalentEquipped(eq)))
+                    if eq.actor == wire_actor
+                        && eq.selection == TalentSelection::Slot0
+                        && eq.level > 0
+            )
+        }));
+        let unequip = room
+            .receive(0, 0, UnequipTalentBody { actor: wire_actor }.encode())
+            .unwrap();
+        assert!(unequip.iter().any(|m| {
+            matches!(
+                m.fields(),
+                Ok(Fields::Live(LiveFields::TalentEquipped(eq)))
+                    if eq.actor == wire_actor
+                        && eq.selection == TalentSelection::NoTalent
+                        && eq.level == 0
+            )
+        }));
     }
 }

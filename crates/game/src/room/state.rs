@@ -687,7 +687,10 @@ impl Room {
         self.allows_talents()
             && (fold_blitz::is_blitz(self.known_queue)
                 || self.legacy_aral()
-                || self.known_queue == Some(KnownQueue::BattleRoyaleBotsSolo))
+                || matches!(
+                    self.known_queue,
+                    Some(KnownQueue::BattleRoyaleBotsSolo | KnownQueue::Practice)
+                ))
     }
 
     pub(crate) fn is_practice_or_tutorial(&self) -> bool {
