@@ -1771,6 +1771,14 @@ impl Room {
                             batch,
                         );
                     if !source_visible && !intersects_vision {
+                        if target.is_none() {
+                            place_departing_sprint(
+                                source,
+                                actor.team,
+                                batch,
+                                &mut frame.phase1_declare_aoi,
+                            );
+                        }
                         // Only close handles the seat already owns. Never
                         // forward the hidden release, aim or new grants.
                         if let Some(view) = view {
@@ -2594,6 +2602,49 @@ fn stage_pre_level_damage(events: &[Event], frames: &mut [crate::replication::Se
                 progress.insert(level - income, impacts.remove(hit));
             }
         }
+    }
+}
+
+// Item use precedes the walk that takes the wearer out of sight. The
+// native client adds a sprint outside StatBlock[18]. Deliver only the
+// self controller before this team's sight loss, never a hidden order.
+fn place_departing_sprint(
+    source: u32,
+    team: u8,
+    batch: &[crate::Message],
+    rows: &mut Vec<crate::Message>,
+) {
+    use halcyon_protocol::{BuffDefinition, Fields, Opcode, VisibilityBody};
+    let [grant] = batch else { return };
+    let Ok(Fields::BuffApplication(app)) = grant.fields() else {
+        return;
+    };
+    let p = app.prefix;
+    if p.source != p.target
+        || wire_to_sim_id(p.target) != Some(source)
+        || !matches!(
+            BuffDefinition::from_raw(p.definition),
+            Some(
+                BuffDefinition::ItemSprintBootsSprint
+                    | BuffDefinition::ItemTravelBootsSprint
+                    | BuffDefinition::ItemJourneyBootsSprint
+                    | BuffDefinition::ItemHalcyonChargersSprint
+                    | BuffDefinition::ItemWarTreadsSpeed
+            )
+        )
+    {
+        return;
+    }
+    if let Some(at) = rows.iter().position(|row| {
+        row.is(Opcode::ModifyVisibility)
+            && VisibilityBody::read_body(&row.body).is_ok_and(|v| {
+                v.actor == p.target
+                    && v.index == team + 1
+                    && v.state != 0
+                    && (v.masks[0] | v.masks[1]) & v.state == 0
+            })
+    }) {
+        rows.insert(at, grant.clone());
     }
 }
 
@@ -4728,6 +4779,37 @@ mod surrender_tail_tests {
                 .resource(),
             ActorResource::Hp
         );
+    }
+
+    #[test]
+    fn sprint_precedes_only_the_wearers_sight_loss() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use halcyon_protocol::BuffDefinition;
+        let sprint = apply_buff(
+            1502,
+            1502,
+            4195175,
+            BuffDefinition::ItemJourneyBootsSprint,
+            2.,
+        )
+        .unwrap();
+        let loss = crate::Message::actor_visibility(1502, 2, 1, [0; 2]);
+        let mut rows = vec![];
+        let batch = std::slice::from_ref(&sprint);
+        place_departing_sprint(3, 1, batch, &mut rows);
+        assert!(rows.is_empty());
+        rows.push(loss.clone());
+        place_departing_sprint(3, 0, batch, &mut rows);
+        place_departing_sprint(4, 1, batch, &mut rows);
+        place_departing_sprint(
+            3,
+            1,
+            &[apply_buff(1502, 1502, 41, BuffDefinition::FlickerCStealth, 8.).unwrap()],
+            &mut rows,
+        );
+        assert_eq!(rows.as_slice(), std::slice::from_ref(&loss));
+        place_departing_sprint(3, 1, batch, &mut rows);
+        assert_eq!(rows, [sprint, loss]);
     }
 
     #[test]
