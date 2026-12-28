@@ -155,7 +155,11 @@ fn turret_then_shimmer() {
 // The same attacker can be revealed locally without publishing team sight.
 // Retain the original wire handles through contact, including a delayed shot.
 async fn release_sight(path: Route, id: &str, selector: u8, outer: bool) {
-    let (seat, start) = replay_client(id);
+    let (seat, start) = if outer {
+        crate::transport::micro_trace_tests::stationary_owner_control(id)
+    } else {
+        replay_client(id)
+    };
     let mut d = Duel {
         seat,
         source: 1,
@@ -228,3 +232,107 @@ sights!(
     alpha_outer => ("rise_alpha_outer_28778",10,true),
     inara_outer => ("rise_inara_outer_26170",10,true),
 );
+
+// c65272bb. Tony receives the attacker's stop and release without the
+// owner's position anchor. Pin the actor separately from the viewing seat.
+mod bot_turrets {
+    use super::*;
+
+    async fn release(path: Route, id: &str, index: usize, hero: EntityTemplate, hand: u8) {
+        let (seat, start) = replay_client(id);
+        let source = {
+            let r = seat.room.lock().unwrap();
+            assert_eq!(r.world.entities[0].type_id, EntityTemplate::Tony.as_raw());
+            let bot = &r.world.entities[index];
+            assert!(bot.bot);
+            assert_eq!(bot.type_id, hero.as_raw());
+            bot.id
+        };
+        let actor = u32::from(wire_id(source));
+        let mut d = Duel {
+            seat,
+            source,
+            victim: 1,
+            enemy: 0,
+        };
+        let mut releases = Vec::new();
+        for (tick, batch) in &d.seat.history[start..] {
+            for (i, m) in batch.iter().enumerate() {
+                if m.is(Opcode::PlayTargetAbility) {
+                    let play = PlayTargetAbilityBody::read_exact_or_padded(&m.body).unwrap();
+                    if play.actor != actor {
+                        continue;
+                    }
+                    assert_eq!(play.selector, hand);
+                    if hero != EntityTemplate::Alpha {
+                        assert!(batch[i - 1].is(Opcode::StopActor));
+                        let stop = StopActorBody::read_exact_or_padded(&batch[i - 1].body).unwrap();
+                        assert_eq!(stop.actor, actor);
+                    }
+                    let pair = [&batch[i + 1], &batch[i + 2]];
+                    let grants = pair.map(|m| {
+                        assert!(m.is(Opcode::ApplyBuffCompact));
+                        application(m).unwrap()
+                    });
+                    for (g, def) in grants.iter().zip([61, 66]) {
+                        assert_eq!(
+                            (g.source, g.target, g.definition, g.duration_bits),
+                            (actor, actor, def, 0x4066)
+                        );
+                    }
+                    assert_ne!(grants[0].instance, grants[1].instance);
+                    releases.push((*tick, grants));
+                }
+            }
+        }
+        assert_eq!(releases.len(), 1);
+        let (tick, grants) = releases[0];
+        let (_, model) = view(&mut d, path).await;
+        for (grant, def) in grants
+            .into_iter()
+            .zip([Def::Revealed, Def::GloballyVisible])
+        {
+            let actual = active(&model, actor, def);
+            if matches!(path, Reconnect | Observer) && def == Def::GloballyVisible {
+                assert!(actual.is_none());
+            } else {
+                let active = actual.unwrap_or_else(|| panic!("{id} {path:?} {def:?}"));
+                // Five ticks after Varya's release a new scene rounds the
+                // remaining 39/20 s to binary16 (1.9501953125). The client
+                // rounds that up to 40 ticks. Seek subtracts 0.25 from the
+                // original binary16 grant (2.19921875) and keeps 39 ticks.
+                let end = if hero == EntityTemplate::Varya {
+                    assert_eq!(d.tick(), tick + 5);
+                    let (bits, end) = match path {
+                        Live => (0x4066, tick + 44),
+                        Seek => (0x3fcc, tick + 44),
+                        Reconnect | Observer => (0x3fcd, tick + 45),
+                    };
+                    assert_eq!(active.prefix.duration_bits, bits);
+                    end
+                } else {
+                    tick + 44
+                };
+                assert_eq!((active.prefix.source, active.expires), (actor, Some(end)));
+                assert_ne!(active.wire_instance, 0);
+                if matches!(path, Live | Seek) {
+                    assert_eq!(active.prefix.instance, grant.instance);
+                }
+            }
+        }
+    }
+
+    async fn inara(path: Route) {
+        release(path, "rise_inara_outer_26170", 2, EntityTemplate::Inara, 10).await;
+    }
+    async fn varya(path: Route) {
+        release(path, "rise_varya_outer_19254", 4, EntityTemplate::Varya, 14).await;
+    }
+    async fn skye(path: Route) {
+        release(path, "rise_skye_outer_16393", 5, EntityTemplate::Skye, 14).await;
+    }
+    async fn alpha(path: Route) {
+        release(path, "rise_alpha_outer_28778", 3, EntityTemplate::Alpha, 10).await;
+    }
+    delivery_routes!(inara, varya, skye, alpha);
+}

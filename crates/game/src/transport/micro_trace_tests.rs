@@ -3180,6 +3180,7 @@ impl Replay {
             self.client.step(&[]);
         }
         if matches!(fixture.action, MicroAction::AttackFromRest)
+            && state.subject_seat.is_some()
             && fixture.expected_sequence[0].opcode == Opcode::StopActor
         {
             self.walk_back();
@@ -5361,6 +5362,18 @@ fn replay(fixture: &MicroTraceFixture) -> Vec<ActualPacket> {
 /// Keep the real seat alive so the client oracle can seek or rejoin after a captured action.
 pub(super) fn replay_client(id: &str) -> (Client, usize) {
     let (replay, start) = run_action(&load(id));
+    (replay.client, start)
+}
+
+/// Stationary owner control for the Rise bot releases. Keep the same gear,
+/// swing, and preparation time, but do not issue the bot's approach order.
+pub(super) fn stationary_owner_control(id: &str) -> (Client, usize) {
+    let mut fixture = load(id);
+    assert!(matches!(fixture.mode, MicroMode::Rise5v5Solo));
+    assert!(matches!(fixture.action, MicroAction::AttackFromRest));
+    assert!(fixture.pre_state.subject_seat.take().is_some());
+    fixture.viewer = Viewer::Subject;
+    let (replay, start) = run_action(&fixture);
     (replay.client, start)
 }
 

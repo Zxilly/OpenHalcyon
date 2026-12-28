@@ -10912,6 +10912,12 @@ WORKSPACE_RELEASES = (
     outer_contact("rise_skye_outer_16393", (16393, 16566), 1519, "Skye", 1, 2009, alternate=True, stopped=True),
     outer_contact("rise_skye_outer_16690", (16690, 16817), 1519, "Skye", 1, 2009, alternate=True),
     outer_contact("rise_skye_outer_16999", (16999, 17091), 1519, "Skye", 1, 2009, alternate=True),
+    # Wave 54 CX1: c65272bb #19253..19283, Varya L1 [459,459] vs 2011.
+    # cargo test --locked -p halcyon-game --lib witnessed_sight::bot_turrets
+    # Tony sees 61/66 at tick 30. At tick 35 the 61 lifetime is 0x3fcc on
+    # seek (0x4066 minus 5 ticks), but 0x3fcd on reconnect and late join
+    # (39/20 s rounded to binary16). Client ceil gives expiry 74 vs 75.
+    # Retail pins the release only. No retail reconnect oracle for this cut.
     outer_contact("rise_varya_outer_19254", (19254, 19283), 1518, "Varya", 1, 2011, alternate=True, stopped=True),
     outer_contact("rise_varya_outer_19727", (19727, 19737), 1518, "Varya", 1, 2011, stopped=True),
     outer_contact("rise_varya_outer_20375", (20375, 20397), 1518, "Varya", 1, 2011),

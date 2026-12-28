@@ -931,5 +931,11 @@ mod native_windows;
 #[path = "warrior_delivery.rs"]
 mod warrior_delivery;
 
+#[path = "support_delivery.rs"]
+mod support_delivery;
+
+#[path = "checkpoint_lifetimes.rs"]
+mod checkpoint_lifetimes;
+
 #[path = "retail_restoration.rs"]
 mod retail_restoration;
