@@ -157,8 +157,18 @@ impl Grant {
     fn expired_at_seek(&self, tick: u64) -> bool {
         use crate::transport::recording::CHUNK_TICKS;
         let start = tick - tick % CHUNK_TICKS;
+        // A seed expires on its advertised timer. Its owner can leave
+        // sight between chunks, so the next prefix need not declare the
+        // child. Early detonations and continuous delivery still need 0445.
+        let cutoff = if self.definition == Some(BuffDefinition::PetalSeedLandMine.as_raw()) {
+            tick
+        } else {
+            start
+        };
         self.created < start
-            && self.checkpoint_end.is_some_and(|end| end <= seconds(start))
+            && self
+                .checkpoint_end
+                .is_some_and(|end| end <= seconds(cutoff))
             && !self
                 .definition
                 .and_then(BuffDefinition::from_raw)
@@ -1353,6 +1363,28 @@ mod tests {
             assert_ne!(live[0], live[1]);
             reservation.rewrite(&mut pulse).unwrap();
             assert_eq!(wire(&pulse), live[usize::from(!restored)..]);
+        }
+    }
+
+    #[test]
+    fn seek_omits_spent_seed_end_but_keeps_early_detonation_and_live_end() {
+        use crate::transport::recording::CHUNK_TICKS;
+        for (elapsed, spent) in [(237, false), (238, true)] {
+            let table = SharedWireBuffInstances::default();
+            table.set_tick(CHUNK_TICKS);
+            let seed = application(
+                40044,
+                30000,
+                BuffDefinition::PetalSeedLandMine.as_raw(),
+                0x49f3,
+            );
+            let original = send(&table, &[seed]);
+            table.set_tick(CHUNK_TICKS + elapsed);
+            let mut end = vec![reference(Opcode::CancelBuff, 40044, 30000)];
+            let reservation = table.reserve(&end);
+            assert_eq!(wire(&reservation.rewritten(&end).unwrap()), original);
+            reservation.rewrite(&mut end).unwrap();
+            assert_eq!(wire(&end), original[usize::from(spent)..]);
         }
     }
 

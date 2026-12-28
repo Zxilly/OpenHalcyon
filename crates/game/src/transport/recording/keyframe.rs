@@ -50,7 +50,11 @@ impl SkyeOwners {
         if prefix.target == prefix.source
             && matches!(
                 BuffDefinition::from_raw(prefix.definition),
-                Some(BuffDefinition::SkyeLockedOnSkye | BuffDefinition::SkyeJumpJetsPending)
+                Some(
+                    BuffDefinition::SkyeLockedOnSkye
+                        | BuffDefinition::SkyeJumpJetsPending
+                        | BuffDefinition::SkyeCircleStrafing
+                )
             )
             && seen(prefix.instance)
         {
@@ -604,7 +608,7 @@ impl Snapshot {
             &mut actors,
         );
         let mut skye_owners = SkyeOwners::default();
-        if solo_rise {
+        {
             let mut resumed = Batch::new();
             room.ability_wire.resume_skye(
                 tick,
@@ -613,6 +617,8 @@ impl Snapshot {
             );
             for row in resumed {
                 if let Ok(Fields::BuffApplication(app)) = row.fields()
+                    && (solo_rise
+                        || app.prefix.definition == BuffDefinition::SkyeCircleStrafing.as_raw())
                     && let Some(id) = app.prefix.target.checked_sub(messages::wire_id(0).into())
                     && let Some(sent) = view.mirror.get(id)
                 {
@@ -888,8 +894,8 @@ impl Snapshot {
         for reboot in &self.reboots {
             reboot.append(&mut out);
         }
+        self.skye_owners.reconcile(&mut out);
         if self.solo_rise {
-            self.skye_owners.reconcile(&mut out);
             promote_rise_grants(&mut out);
             scene::rise_snapshot::order(&mut out);
         }
@@ -1180,6 +1186,9 @@ impl ActiveBuff {
                 | TalentBonusAttackSpeed
                 | SkyeJumpJetsPending
                 | IshtarPassiveBAttackSpeed
+                | TakaHeroicPerkKi
+                | FlickerCStealth
+                | RezaCNetherform
                 | TakaSmokeBombInvisibility,
             ) => self.end.is_some(),
             Some(
@@ -1846,11 +1855,16 @@ impl Effects {
             // ARAL 01 #640..39768 and 02 #14390..27951: public
             // counters keep their original instance through fog and death.
             // A tower's 0447 likewise consumes its opening protection.
-            // ARAL can refresh a witnessed shield or Heartthrob while
+            // ARAL can refresh a witnessed timer while
             // either hero is masked. Both roster slots must already exist.
             let roster_timer = matches!(
                 BuffDefinition::from_raw(buff.prefix.definition),
-                Some(BuffDefinition::ViolaAShield | BuffDefinition::BlackfeatherHeartThrob)
+                Some(
+                    BuffDefinition::ViolaAShield
+                        | BuffDefinition::BlackfeatherHeartThrob
+                        | BuffDefinition::KrulSpectralSmiteDebuff
+                        | BuffDefinition::FlickerBSlow
+                )
             ) && buff.end.is_some_and(|end| end > now)
                 && roster_hp
                     .get(&buff.prefix.target)
@@ -3175,6 +3189,9 @@ mod tests {
             (YlvaACharged, -1.),
             (IshtarPassiveBAttackSpeed, 8.),
             (TakaSmokeBombInvisibility, 3.5),
+            (TakaHeroicPerkKi, 6.),
+            (FlickerCStealth, 8.),
+            (RezaCNetherform, 12.),
         ] {
             let mut hero = HeroSpawnBody::new(243, 0, 1503, 2, 17);
             hero.hp = 400.;
@@ -3240,20 +3257,23 @@ mod tests {
     }
 
     #[test]
-    fn aral_heartthrob_seek_requires_a_living_recipient_and_declared_source() {
+    fn aral_witnessed_debuff_seek_requires_a_living_recipient_and_declared_source() {
+        for definition in [
+            BuffDefinition::BlackfeatherHeartThrob,
+            BuffDefinition::KrulSpectralSmiteDebuff,
+            BuffDefinition::FlickerBSlow,
+        ] {
+            check_roster_timer(definition);
+        }
+    }
+
+    fn check_roster_timer(definition: BuffDefinition) {
         use crate::abilities::hero_wire::packets::apply_buff;
 
         let mut effects = Effects::default();
         effects.observe(
             4208,
-            &[apply_buff(
-                1503,
-                1500,
-                15168,
-                BuffDefinition::BlackfeatherHeartThrob,
-                11.,
-            )
-            .unwrap()],
+            &[apply_buff(1503, 1500, 15168, definition, 11.).unwrap()],
         );
         let mut target = HeroSpawnBody::new(243, 0, 1503, 2, 17);
         target.hp = 400.;
@@ -3267,14 +3287,7 @@ mod tests {
         let grant = seek(4400, vec![target.encode(), source.clone()]);
         assert_eq!(
             grant,
-            [apply_buff(
-                1503,
-                1500,
-                15168,
-                BuffDefinition::BlackfeatherHeartThrob,
-                1.4
-            )
-            .unwrap()]
+            [apply_buff(1503, 1500, 15168, definition, 1.4).unwrap()]
         );
         assert!(seek(4400, vec![target.encode()]).is_empty());
         assert!(seek(4400, vec![source.clone()]).is_empty());
@@ -6223,6 +6236,7 @@ mod tests {
         for (definition, duration) in [
             (BuffDefinition::SkyeLockedOnSkye, -1.),
             (BuffDefinition::SkyeJumpJetsPending, 0.3),
+            (BuffDefinition::SkyeCircleStrafing, 1.8),
         ] {
             let grant = |source, id, d| apply_buff(1519, source, id, definition, d).unwrap();
             let mut owners = SkyeOwners::default();
