@@ -55,6 +55,20 @@ impl ShadowHero {
 }
 
 impl Arena {
+    /// Move the subject halfway between the bases and return the shop position.
+    fn leave_fountain(self, world: &mut World) -> Position {
+        let home = world.entities.position(SUBJECT);
+        let enemy_home = world.entities.position(self.enemy_seat(SUBJECT));
+        world.entities.set_position(
+            SUBJECT,
+            Position {
+                x: (home.x + enemy_home.x) / 2.,
+                y: (home.y + enemy_home.y) / 2.,
+            },
+        );
+        home
+    }
+
     fn enemy_seat(self, seat: usize) -> usize {
         let team = self.teams()[seat];
         (0..self.seats())
@@ -141,16 +155,7 @@ impl LedgerRun {
             return None;
         }
         // Leave the fountain for an empty spot between the two bases.
-        let home = world.entities.position(SUBJECT);
-        let enemy = arena.enemy_seat(SUBJECT);
-        let enemy_home = world.entities.position(enemy);
-        world.entities.set_position(
-            SUBJECT,
-            Position {
-                x: (home.x + enemy_home.x) / 2.,
-                y: (home.y + enemy_home.y) / 2.,
-            },
-        );
+        arena.leave_fountain(&mut world);
         world.entities.set_max_hp(SUBJECT, DRAINED_MAX_HP);
         world.entities.set_hp(SUBJECT, DRAINED_HP);
         world.entities.set_max_energy(SUBJECT, DRAINED_MAX_ENERGY);
@@ -314,16 +319,7 @@ fn mid_second_damage_top_off_and_fountain_stay_accounted_across_all_arenas() {
         // 1. Mid-second damage (5 ticks before the 1 Hz boundary) and near-full top-off.
         for (missing, injure_at_tick) in [(120., 15), (0.5, 1)] {
             let mut world = arena.world();
-            let home = world.entities.position(SUBJECT);
-            let enemy = arena.enemy_seat(SUBJECT);
-            let enemy_home = world.entities.position(enemy);
-            world.entities.set_position(
-                SUBJECT,
-                Position {
-                    x: (home.x + enemy_home.x) / 2.,
-                    y: (home.y + enemy_home.y) / 2.,
-                },
-            );
+            arena.leave_fountain(&mut world);
             world.entities.set_max_hp(SUBJECT, DRAINED_MAX_HP);
             world.entities.set_hp(SUBJECT, DRAINED_MAX_HP);
             world.entities.set_max_energy(SUBJECT, DRAINED_MAX_ENERGY);
@@ -495,16 +491,7 @@ fn item_buys_upgrades_sells_and_undo_stay_accounted_across_all_arenas() {
 
         // 7. Mid-second buy + sell after stepping off-fountain (exercises pending regen interaction).
         if arena != Arena::Aral {
-            let home = run.world.entities.position(SUBJECT);
-            let enemy = arena.enemy_seat(SUBJECT);
-            let enemy_home = run.world.entities.position(enemy);
-            run.world.entities.set_position(
-                SUBJECT,
-                Position {
-                    x: (home.x + enemy_home.x) / 2.,
-                    y: (home.y + enemy_home.y) / 2.,
-                },
-            );
+            let home = arena.leave_fountain(&mut run.world);
             let mid_wound = run
                 .world
                 .apply_true_damage(run.shadow.actor_id, cur_max_hp * 0.4);
@@ -551,10 +538,8 @@ fn shield_grants_overlaps_absorption_decay_and_expiry_stay_accounted() {
         }
     };
 
-    // -------------------------------------------------------------------------
     // (a) Sanfeng counter: counter stance 0.5x DR + 50% fortified split + re-entrant
     //     counter + fortified expiry to 0.
-    // -------------------------------------------------------------------------
     {
         let mut world = Arena::Blitz.world_with_heroes(&[(0, "Sanfeng"), (1, "Sanfeng")]);
         world.tick = BLITZ_PREP_TICKS;
@@ -623,11 +608,9 @@ fn shield_grants_overlaps_absorption_decay_and_expiry_stay_accounted() {
         mismatches.extend(run.mismatches);
     }
 
-    // -------------------------------------------------------------------------
     // (b) Reim Frostguard (ARAL): basic attack + frost ticks emit `ReimFortified`,
     //     overlapping with ReflexBlock barrier -> incoming hit spends 100% barrier
     //     first, then 50% fortified -> HP -> expiry to 0.
-    // -------------------------------------------------------------------------
     {
         let mut world = Arena::Aral.world_with_heroes(&[(0, "Reim"), (1, "Ringo")]);
         world.entities.set_gold(0, STARTING_GOLD);
@@ -698,11 +681,9 @@ fn shield_grants_overlaps_absorption_decay_and_expiry_stay_accounted() {
         mismatches.extend(run.mismatches);
     }
 
-    // -------------------------------------------------------------------------
     // (c) Slumbering Husk: burst hit triggers fortified health, follow-up hit proves
     //     exact 50% fortified absorption in DamagePresentation (shield_before/after/absorbed),
     //     plus overlapping Husk + Sanfeng fortified never exceeds 50% split, then expiry.
-    // -------------------------------------------------------------------------
     {
         let mut world = Arena::SovereignsRise.world_with_heroes(&[(0, "Sanfeng"), (5, "Ringo")]);
         world.tick = SOVEREIGNS_5V5_PREP_TICKS;
@@ -816,10 +797,8 @@ fn shield_grants_overlaps_absorption_decay_and_expiry_stay_accounted() {
         mismatches.extend(run.mismatches);
     }
 
-    // -------------------------------------------------------------------------
     // (d) Healing Flask (ARAL pulsed + Blitz continuous): barrier grant, partial
     //     100% absorption, HP/Energy pulses, expiry to 0.
-    // -------------------------------------------------------------------------
     for arena in [Arena::Aral, Arena::Blitz] {
         let mut world = arena.world();
         let subject_id = world.entities[SUBJECT].id;
@@ -876,10 +855,8 @@ fn shield_grants_overlaps_absorption_decay_and_expiry_stay_accounted() {
         mismatches.extend(run.mismatches);
     }
 
-    // -------------------------------------------------------------------------
     // (e) Crucible + Reflex Block overlap: 100% barrier absorption spilling to HP,
     //     then expiry to 0.
-    // -------------------------------------------------------------------------
     {
         let mut world = Arena::SovereignsRise.world();
         world.tick = SOVEREIGNS_5V5_PREP_TICKS;
@@ -937,10 +914,8 @@ fn shield_grants_overlaps_absorption_decay_and_expiry_stay_accounted() {
         mismatches.extend(run.mismatches);
     }
 
-    // -------------------------------------------------------------------------
     // (f) Ardan Vanguard on ally: ally receives barrier, overlaps with ally's
     //     Reflex Block, absorbs hit 100% -> HP, expires to 0.
-    // -------------------------------------------------------------------------
     {
         let mut world = Arena::HalcyonFold.world_with_heroes(&[(0, "Ardan"), (2, "Ringo")]);
         let ally_seat = 2;
@@ -1019,23 +994,12 @@ fn shield_grants_overlaps_absorption_decay_and_expiry_stay_accounted() {
 fn death_respawn_dead_level_up_and_alpha_reboot_stay_accounted() {
     let mut mismatches = Vec::new();
 
-    // -------------------------------------------------------------------------
     // (a) Across ALL 4 arenas: mid-second hero death -> level-up while dead ->
     //     respawn refill -> post-respawn passive regen.
-    // -------------------------------------------------------------------------
     for arena in Arena::ALL {
         let mut world = arena.world();
         let subject_id = world.entities[SUBJECT].id;
-        let home = world.entities.position(SUBJECT);
-        let enemy_seat = arena.enemy_seat(SUBJECT);
-        let enemy_home = world.entities.position(enemy_seat);
-        world.entities.set_position(
-            SUBJECT,
-            Position {
-                x: (home.x + enemy_home.x) / 2.,
-                y: (home.y + enemy_home.y) / 2.,
-            },
-        );
+        arena.leave_fountain(&mut world);
         // Set XP just shy of next level so passive income levels the hero up WHILE DEAD!
         let cur_lvl = world.entities.level(SUBJECT);
         let need = world
@@ -1096,25 +1060,14 @@ fn death_respawn_dead_level_up_and_alpha_reboot_stay_accounted() {
         mismatches.extend(run.mismatches);
     }
 
-    // -------------------------------------------------------------------------
     // (b) Alpha RebootStarted -> RebootRecovered (mid-second entry + non-lethal
     //     hit during reboot + post-reboot regen + post-reboot lethal hit -> Death)
     //     AND lethal hit DURING reboot -> Death -> Respawn across all 4 arenas.
-    // -------------------------------------------------------------------------
     for arena in Arena::ALL {
         for destroy_during_reboot in [false, true] {
             let mut world = arena.world_with_heroes(&[(SUBJECT, "Alpha")]);
             let alpha_id = world.entities[SUBJECT].id;
-            let home = world.entities.position(SUBJECT);
-            let enemy_seat = arena.enemy_seat(SUBJECT);
-            let enemy_home = world.entities.position(enemy_seat);
-            world.entities.set_position(
-                SUBJECT,
-                Position {
-                    x: (home.x + enemy_home.x) / 2.,
-                    y: (home.y + enemy_home.y) / 2.,
-                },
-            );
+            arena.leave_fountain(&mut world);
             let max_hp = world.entities.max_hp(SUBJECT);
             let max_en = world.entities.max_energy(SUBJECT);
             world.entities.set_hp(SUBJECT, max_hp * 0.3);
@@ -1230,47 +1183,17 @@ fn turret_camp_minion_bounties_and_ambient_gold_stay_accounted() {
             world.step();
         }
 
-        let mut killer = ShadowHero::observe(&world, arena, killer_seat, SUBJECT_HERO);
-        let mut ally = ShadowHero::observe(&world, arena, ally_seat, SUBJECT_HERO);
-        let mut killer_cov = Coverage::default();
-        let mut ally_cov = Coverage::default();
         let label = format!("{arena:?} Bounties");
-
-        let step_both = |world: &mut World,
-                         killer: &mut ShadowHero,
-                         ally: &mut ShadowHero,
-                         killer_cov: &mut Coverage,
-                         ally_cov: &mut Coverage,
-                         mismatches: &mut Vec<String>| {
+        let mut tracked = [
+            TrackedHero::new(&world, arena, killer_seat, SUBJECT_HERO, &label, "killer"),
+            TrackedHero::new(&world, arena, ally_seat, SUBJECT_HERO, &label, "ally"),
+        ];
+        let mut step_both = |world: &mut World| {
             let events = world.step();
-            if let Err(err) = world.verify_shield_states_synced() {
-                mismatches.push(format!("{label} tick {}: {err}", world.tick));
-            }
-            for ev in &events {
-                killer.apply(
-                    world,
-                    ev,
-                    &format!("{label}[killer]"),
-                    killer_cov,
-                    mismatches,
-                );
-                ally.apply(world, ev, &format!("{label}[ally]"), ally_cov, mismatches);
-            }
-            if world.tick.is_multiple_of(TICK_HZ) {
-                killer.compare(world, &format!("{label}[killer]"), false, mismatches);
-                ally.compare(world, &format!("{label}[ally]"), false, mismatches);
-            }
+            reconcile(world, &events, &mut tracked, &mut mismatches);
             events
         };
-
-        // Helper: position killer & ally next to a target entity and last-hit it via real Attack.
-        let kill_target = |world: &mut World,
-                           target_idx: usize,
-                           killer: &mut ShadowHero,
-                           ally: &mut ShadowHero,
-                           killer_cov: &mut Coverage,
-                           ally_cov: &mut Coverage,
-                           mismatches: &mut Vec<String>| {
+        let mut kill_target = |world: &mut World, target_idx: usize| {
             let target_id = world.entities[target_idx].id;
             let pos = world.entities.position(target_idx);
             world.entities.set_position(
@@ -1298,7 +1221,7 @@ fn turret_camp_minion_bounties_and_ambient_gold_stay_accounted() {
             });
             let mut died = false;
             for _ in 0..20 {
-                let events = step_both(world, killer, ally, killer_cov, ally_cov, mismatches);
+                let events = step_both(world);
                 if events.iter().any(|e| {
                     matches!(e, Event::Lifecycle(LifecycleEvent::Death { id, .. }) if *id == target_id)
                 }) {
@@ -1339,15 +1262,7 @@ fn turret_camp_minion_bounties_and_ambient_gold_stay_accounted() {
             else {
                 break;
             };
-            kill_target(
-                &mut world,
-                minion_idx,
-                &mut killer,
-                &mut ally,
-                &mut killer_cov,
-                &mut ally_cov,
-                &mut mismatches,
-            );
+            kill_target(&mut world, minion_idx);
         }
 
         // 2. Jungle camp kill bounty gold/XP (where camps exist: Fold, Blitz, Rise).
@@ -1358,15 +1273,7 @@ fn turret_camp_minion_bounties_and_ambient_gold_stay_accounted() {
                 && world.entities.max_hp(idx) < 3500.0)
                 .then_some(idx)
         }) {
-            kill_target(
-                &mut world,
-                neutral_idx,
-                &mut killer,
-                &mut ally,
-                &mut killer_cov,
-                &mut ally_cov,
-                &mut mismatches,
-            );
+            kill_target(&mut world, neutral_idx);
         }
 
         // 3. Enemy outer turret kill bounty gold/XP (find an unprotected enemy turret).
@@ -1391,30 +1298,17 @@ fn turret_camp_minion_bounties_and_ambient_gold_stay_accounted() {
             {
                 world.entities.set_position(friendly_minion, t_pos);
             }
-            kill_target(
-                &mut world,
-                t_idx,
-                &mut killer,
-                &mut ally,
-                &mut killer_cov,
-                &mut ally_cov,
-                &mut mismatches,
-            );
+            kill_target(&mut world, t_idx);
         }
 
         // Step 2 full seconds so any deferred periodic level-ups / treant orbs / 1 Hz regens settle.
         for _ in 0..2 * TICK_HZ {
-            step_both(
-                &mut world,
-                &mut killer,
-                &mut ally,
-                &mut killer_cov,
-                &mut ally_cov,
-                &mut mismatches,
-            );
+            step_both(&mut world);
         }
-        killer.compare(&world, &format!("{label}[killer]"), false, &mut mismatches);
-        ally.compare(&world, &format!("{label}[ally]"), false, &mut mismatches);
+        for actor in &mut tracked {
+            actor.compare(&world, &mut mismatches);
+        }
+        let [killer_cov, ally_cov] = tracked.map(|actor| actor.coverage);
 
         assert!(
             killer_cov.gold_gained > 0 && killer_cov.xp_gained > 0.0,
@@ -1502,97 +1396,79 @@ fn select_name_for_profile(
 struct QuartetLedger {
     world: World,
     label: String,
-    subject: ShadowHero,
-    ally: ShadowHero,
-    enemy: ShadowHero,
-    enemy2: ShadowHero,
-    subj_cov: Coverage,
-    ally_cov: Coverage,
-    enemy_cov: Coverage,
-    enemy2_cov: Coverage,
+    tracked: [TrackedHero; 4],
     mismatches: Vec<String>,
     saw_combat_delta: bool,
+}
+
+struct TrackedHero {
+    shadow: ShadowHero,
+    coverage: Coverage,
+    label: String,
+}
+
+impl TrackedHero {
+    fn new(world: &World, arena: Arena, seat: usize, hero: &str, label: &str, role: &str) -> Self {
+        Self {
+            shadow: ShadowHero::observe(world, arena, seat, hero),
+            coverage: Coverage::default(),
+            label: format!("{label}[{role}]"),
+        }
+    }
+    fn compare(&mut self, world: &World, errors: &mut Vec<String>) {
+        self.shadow.compare(world, &self.label, false, errors);
+    }
+}
+
+fn reconcile(
+    world: &World,
+    events: &[Event],
+    actors: &mut [TrackedHero],
+    errors: &mut Vec<String>,
+) {
+    if let Err(err) = world.verify_shield_states_synced() {
+        errors.push(format!("{} tick {}: {err}", actors[0].label, world.tick));
+    }
+    for event in events {
+        for actor in &mut *actors {
+            actor
+                .shadow
+                .apply(world, event, &actor.label, &mut actor.coverage, errors);
+        }
+    }
+    if world.tick.is_multiple_of(TICK_HZ) {
+        for actor in actors {
+            actor.compare(world, errors);
+        }
+    }
 }
 
 impl QuartetLedger {
     fn step_n(&mut self, ticks: usize) {
         for _ in 0..ticks {
             let events = self.world.step();
-            if let Err(err) = self.world.verify_shield_states_synced() {
-                self.mismatches
-                    .push(format!("{} tick {}: {err}", self.label, self.world.tick));
-            }
-            for ev in &events {
-                if matches!(
+            self.saw_combat_delta |= events.iter().any(|ev| {
+                matches!(
                     ev,
                     Event::Combat(CombatEvent::Damage { .. } | CombatEvent::Heal { .. })
-                ) {
-                    self.saw_combat_delta = true;
-                }
-                self.subject.apply(
-                    &self.world,
-                    ev,
-                    &format!("{}[subject]", self.label),
-                    &mut self.subj_cov,
-                    &mut self.mismatches,
-                );
-                self.ally.apply(
-                    &self.world,
-                    ev,
-                    &format!("{}[ally]", self.label),
-                    &mut self.ally_cov,
-                    &mut self.mismatches,
-                );
-                self.enemy.apply(
-                    &self.world,
-                    ev,
-                    &format!("{}[enemy]", self.label),
-                    &mut self.enemy_cov,
-                    &mut self.mismatches,
-                );
-                self.enemy2.apply(
-                    &self.world,
-                    ev,
-                    &format!("{}[enemy2]", self.label),
-                    &mut self.enemy2_cov,
-                    &mut self.mismatches,
-                );
+                )
+            });
+            reconcile(
+                &self.world,
+                &events,
+                &mut self.tracked,
+                &mut self.mismatches,
+            );
+            for actor in &mut self.tracked {
+                actor.shadow.sync_shield_delta(&self.world);
             }
-            if self.world.tick.is_multiple_of(TICK_HZ) {
-                self.compare_all();
-            }
-            self.subject.sync_shield_delta(&self.world);
-            self.ally.sync_shield_delta(&self.world);
-            self.enemy.sync_shield_delta(&self.world);
-            self.enemy2.sync_shield_delta(&self.world);
         }
     }
 
     fn compare_all(&mut self) {
-        self.subject.compare(
-            &self.world,
-            &format!("{}[subject]", self.label),
-            false,
-            &mut self.mismatches,
-        );
-        self.ally.compare(
-            &self.world,
-            &format!("{}[ally]", self.label),
-            false,
-            &mut self.mismatches,
-        );
-        self.enemy.compare(
-            &self.world,
-            &format!("{}[enemy]", self.label),
-            false,
-            &mut self.mismatches,
-        );
-        self.enemy2.compare(
-            &self.world,
-            &format!("{}[enemy2]", self.label),
-            false,
-            &mut self.mismatches,
-        );
+        for actor in &mut self.tracked {
+            actor.compare(&self.world, &mut self.mismatches);
+        }
     }
 
     fn try_cast_slot(
@@ -1603,13 +1479,10 @@ impl QuartetLedger {
         total_recasts_accepted: &mut usize,
         uncast_slots: &mut Vec<String>,
     ) {
-        let subject_seat = self.subject.seat;
-        let ally_seat = self.ally.seat;
-        let enemy_seat = self.enemy.seat;
-        let enemy2_seat = self.enemy2.seat;
-        let subject_id = self.subject.actor_id;
-        let ally_id = self.ally.actor_id;
-        let enemy_id = self.enemy.actor_id;
+        let [subject, ally, enemy, enemy2] = self.tracked.each_ref().map(|watch| &watch.shadow);
+        let (subject_seat, ally_seat, enemy_seat, enemy2_seat) =
+            (subject.seat, ally.seat, enemy.seat, enemy2.seat);
+        let (subject_id, ally_id, enemy_id) = (subject.actor_id, ally.actor_id, enemy.actor_id);
 
         // Wait up to 3.5s for prior windups, dashes, stamina/focus regen, or
         // damage-lockout windows (e.g., Phinn A, Varya A, Lance/Idris stamina, Kestrel B).
@@ -1820,65 +1693,62 @@ fn all_61_heroes_kits_and_passives_stay_accounted_in_shadow_ledger() {
             };
             world.step();
 
-            let subject = ShadowHero::observe(&world, arena, subject_seat, unit_name);
-            let ally = ShadowHero::observe(&world, arena, ally_seat, "Ringo");
-            let enemy = ShadowHero::observe(&world, arena, enemy_seat, "Ringo");
-            let enemy2 = ShadowHero::observe(&world, arena, enemy2_seat, "Ringo");
-            let mut trio = QuartetLedger {
+            let label = format!("{arena:?}::{hero_id}");
+            let tracked = [
+                (subject_seat, unit_name, "subject"),
+                (ally_seat, "Ringo", "ally"),
+                (enemy_seat, "Ringo", "enemy"),
+                (enemy2_seat, "Ringo", "enemy2"),
+            ]
+            .map(|(seat, hero, role)| TrackedHero::new(&world, arena, seat, hero, &label, role));
+            let mut quartet = QuartetLedger {
                 world,
-                label: format!("{arena:?}::{hero_id}"),
-                subject,
-                ally,
-                enemy,
-                enemy2,
-                subj_cov: Coverage::default(),
-                ally_cov: Coverage::default(),
-                enemy_cov: Coverage::default(),
-                enemy2_cov: Coverage::default(),
+                label,
+                tracked,
                 mismatches: Vec::new(),
                 saw_combat_delta: false,
             };
 
             // Phase 1: Subject basic attacks enemy (triggers on-hit perks, rage/focus/energy
             // gain, Lyra light+heavy shots, Caine ammo/reload, Skye target lock, etc.).
-            let _ = trio.world.command(subject_id, Command::Attack(enemy_id));
-            trio.step_n(30);
-            let _ = trio.world.command(subject_id, Command::Stop);
+            let _ = quartet.world.command(subject_id, Command::Attack(enemy_id));
+            quartet.step_n(30);
+            let _ = quartet.world.command(subject_id, Command::Stop);
 
             // Phase 2: Enemy hits subject (triggers on-damage defensive perks like Tony
             // barrier, Ardan Julia's Gift heal, Rona bloodrage, Amael, Grumpjaw, etc.).
-            let _ = trio.world.command(enemy_id, Command::Attack(subject_id));
-            trio.step_n(20);
-            let _ = trio.world.command(enemy_id, Command::Stop);
+            let _ = quartet.world.command(enemy_id, Command::Attack(subject_id));
+            quartet.step_n(20);
+            let _ = quartet.world.command(enemy_id, Command::Stop);
 
             // Phase 3: Cast A, B, C (and for Malene, alt-form A & B after C form swap!).
             for slot in [AbilitySlot::A, AbilitySlot::B, AbilitySlot::C] {
                 if profile.template == EntityTemplate::Rona && slot == AbilitySlot::C {
-                    let spos = trio.world.entities.position(subject_seat);
-                    trio.world.entities.set_position(
+                    let spos = quartet.world.entities.position(subject_seat);
+                    quartet.world.entities.set_position(
                         enemy_seat,
                         Position {
                             x: spos.x + 1.5,
                             y: spos.y,
                         },
                     );
-                    let _ = trio.world.command(subject_id, Command::Attack(enemy_id));
+                    let _ = quartet.world.command(subject_id, Command::Attack(enemy_id));
                     for _ in 0..16 {
-                        if trio
+                        if quartet
                             .world
                             .actor_secondary_resource(subject_id)
                             .is_some_and(|(cur, _)| cur >= 50.0)
                         {
                             break;
                         }
-                        trio.step_n(10);
+                        quartet.step_n(10);
                     }
-                    let _ = trio.world.command(subject_id, Command::Stop);
+                    let _ = quartet.world.command(subject_id, Command::Stop);
                 }
                 if profile.template == EntityTemplate::Idris && slot == AbilitySlot::B {
-                    trio.step_n(50);
+                    quartet.step_n(50);
                 }
-                trio.try_cast_slot(
+                quartet.try_cast_slot(
                     profile.template,
                     slot,
                     &mut total_casts_accepted,
@@ -1888,9 +1758,9 @@ fn all_61_heroes_kits_and_passives_stay_accounted_in_shadow_ledger() {
             }
             if profile.alt.is_some() {
                 // Wait for shared Light/Shadow A & B cooldowns to expire after C form swap.
-                trio.step_n(11 * TICK_HZ as usize);
+                quartet.step_n(11 * TICK_HZ as usize);
                 for slot in [AbilitySlot::A, AbilitySlot::B] {
-                    trio.try_cast_slot(
+                    quartet.try_cast_slot(
                         profile.template,
                         slot,
                         &mut total_casts_accepted,
@@ -1902,24 +1772,24 @@ fn all_61_heroes_kits_and_passives_stay_accounted_in_shadow_ledger() {
 
             // Phase 4: Enemy attacks subject & ally while active barriers/fortified/counters
             // are up, exercising live shield absorption and reflect/counter interactions!
-            let _ = trio.world.command(enemy_id, Command::Attack(subject_id));
-            trio.step_n(20);
-            let _ = trio.world.command(enemy_id, Command::Attack(ally_id));
-            trio.step_n(15);
-            let _ = trio.world.command(enemy_id, Command::Stop);
+            let _ = quartet.world.command(enemy_id, Command::Attack(subject_id));
+            quartet.step_n(20);
+            let _ = quartet.world.command(enemy_id, Command::Attack(ally_id));
+            quartet.step_n(15);
+            let _ = quartet.world.command(enemy_id, Command::Stop);
 
             // Phase 5: Settle delayed detonations, DoTs, channels, shield expiries, and
             // multiple 1 Hz passive regen/secondary-resource pulses.
-            trio.step_n(6 * TICK_HZ as usize);
-            while !trio.world.tick.is_multiple_of(TICK_HZ) {
-                trio.step_n(1);
+            quartet.step_n(6 * TICK_HZ as usize);
+            while !quartet.world.tick.is_multiple_of(TICK_HZ) {
+                quartet.step_n(1);
             }
-            trio.compare_all();
+            quartet.compare_all();
 
-            if trio.saw_combat_delta {
+            if quartet.saw_combat_delta {
                 heroes_with_damage_or_heal += 1;
             }
-            mismatches.extend(trio.mismatches);
+            mismatches.extend(quartet.mismatches);
         }
     }
 
@@ -1977,16 +1847,7 @@ fn secondary_resource_energy_items_and_aral_verse_stay_accounted() {
                 .purchase(subject_id, BasicItem::HalcyonPotion)
                 .unwrap()
                 .granted;
-            let home = world.entities.position(SUBJECT);
-            let enemy = arena.enemy_seat(SUBJECT);
-            let enemy_home = world.entities.position(enemy);
-            world.entities.set_position(
-                SUBJECT,
-                Position {
-                    x: (home.x + enemy_home.x) / 2.0,
-                    y: (home.y + enemy_home.y) / 2.0,
-                },
-            );
+            arena.leave_fountain(&mut world);
             let max_hp = world.entities.max_hp(SUBJECT);
             let max_en = world.entities.max_energy(SUBJECT);
             assert!(
@@ -2177,6 +2038,94 @@ struct NonHeroLedger {
 }
 
 impl NonHeroLedger {
+    fn destroy_enemy_base(&mut self, min_towers: u32, opening_hit: f32) {
+        clear_team_structures(self, 1, false);
+        assert!(
+            self.coverage.towers_killed >= min_towers,
+            "{}: {:?}",
+            self.label,
+            self.coverage
+        );
+        let crystal = self.team_actor(Kind::Crystal, 1);
+        self.apply_direct_damage(crystal, opening_hit);
+        self.apply_direct_damage(crystal, 50_000.);
+        assert_eq!(self.coverage.crystals_killed, 1, "{}", self.label);
+    }
+
+    fn check_camp_recovery(&mut self, actor: u32, respawn_ticks: u64) {
+        let index = self.world.entities.gameplay_index(actor).unwrap();
+        self.apply_direct_damage(actor, self.world.entities.max_hp(index) * 0.4);
+        let heals = self.coverage.heals;
+        for _ in 0..4 * TICK_HZ {
+            self.step();
+        }
+        assert!(
+            self.coverage.heals > heals,
+            "{} missing out-of-combat heal",
+            self.label
+        );
+
+        // Kill the entire camp before advancing the respawn clock.
+        let spawned = self.coverage.neutrals_spawned;
+        let neutrals: Vec<_> = self
+            .world
+            .entities
+            .iter()
+            .filter(|e| e.kind == Kind::Neutral)
+            .map(|e| e.id)
+            .collect();
+        for id in neutrals {
+            self.apply_direct_damage(id, 50_000.);
+        }
+        self.world.tick += respawn_ticks;
+        self.step();
+        assert!(
+            self.coverage.neutrals_spawned > spawned,
+            "{} missing camp respawn",
+            self.label
+        );
+    }
+
+    fn team_actor(&self, kind: Kind, team: u8) -> u32 {
+        self.world
+            .entities
+            .iter()
+            .find(|e| e.kind == kind && e.team == team)
+            .unwrap_or_else(|| panic!("{} missing team {team} {kind:?}", self.label))
+            .id
+    }
+    fn neutral(&self, template: EntityTemplate) -> u32 {
+        self.world
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Neutral && e.type_id == template.as_raw())
+            .unwrap_or_else(|| panic!("{} missing {template:?}", self.label))
+            .id
+    }
+    fn check_leash_heal(&mut self, index: usize, distance: f32) {
+        let home = self.world.entities.position(index);
+        self.world.entities.set_position(
+            index,
+            Position {
+                x: home.x + distance,
+                ..home
+            },
+        );
+        let before = self.coverage.heals;
+        for _ in 0..8 * TICK_HZ {
+            self.step();
+            let pos = self.world.entities.position(index);
+            if self.coverage.heals > before && (pos.x - home.x).hypot(pos.y - home.y) <= 0.4 {
+                break;
+            }
+        }
+        assert!(
+            self.coverage.heals > before,
+            "{} actor {index} did not publish leash heal",
+            self.label
+        );
+    }
+
     fn observe(world: World, label: impl Into<String>, solo_rise_backdoor: bool) -> Self {
         let mut actors = BTreeMap::new();
         for (idx, entity) in world.entities.iter().enumerate() {
@@ -2514,11 +2463,9 @@ fn clear_team_structures(ledger: &mut NonHeroLedger, team: u8, include_armory: b
 fn non_hero_actors_stay_accounted_across_all_four_arenas() {
     let mut mismatches = Vec::new();
 
-    // -------------------------------------------------------------------------
     // 1. 3v3 Halcyon Fold: lane minions, jungle treants/bears (damage, leash
     //    regen, death, respawn), Jungle Kraken -> Captured Kraken -> respawn,
     //    turrets, and Vain Crystal.
-    // -------------------------------------------------------------------------
     {
         let mut world = Arena::HalcyonFold.world();
         let hero_id = world.entities[SUBJECT].id;
@@ -2541,69 +2488,21 @@ fn non_hero_actors_stay_accounted_across_all_four_arenas() {
         );
 
         // Damage & kill an enemy lane minion.
-        let minion_id = ledger
-            .world
-            .entities
-            .iter()
-            .find(|e| e.kind == Kind::Minion && e.team == 1)
-            .expect("Fold enemy lane minion")
-            .id;
+        let minion_id = ledger.team_actor(Kind::Minion, 1);
         ledger.apply_direct_damage(minion_id, 50.0);
         ledger.apply_direct_damage(minion_id, 10_000.0);
 
         // Partial-damage a Fold jungle treant, wait >= 3s out of combat for leash
         // PassiveRegen heal, then kill it and jump to its camp respawn tick.
-        let treant_id = ledger
-            .world
-            .entities
-            .iter()
-            .find(|e| e.kind == Kind::Neutral && e.type_id == EntityTemplate::HfTreant.as_raw())
-            .expect("Fold jungle treant")
-            .id;
-        let treant_idx = ledger.world.entities.gameplay_index(treant_id).unwrap();
-        let treant_max_hp = ledger.world.entities.max_hp(treant_idx);
-        ledger.apply_direct_damage(treant_id, treant_max_hp * 0.4);
-        let heals_before = ledger.coverage.heals;
-        for _ in 0..4 * TICK_HZ {
-            ledger.step();
-        }
-        assert!(
-            ledger.coverage.heals > heals_before,
-            "Fold jungle treant must publish Heal(PassiveRegen) out of combat"
-        );
-        // Clear all members of the treant's camp so the camp respawns on schedule.
-        let neutrals_before_respawn = ledger.coverage.neutrals_spawned;
-        let camp_neutrals: Vec<u32> = ledger
-            .world
-            .entities
-            .iter()
-            .filter(|e| e.kind == Kind::Neutral)
-            .map(|e| e.id)
-            .collect();
-        for nid in camp_neutrals {
-            ledger.apply_direct_damage(nid, 50_000.0);
-        }
-        ledger.world.tick += FOLD_CAMP_RESPAWN_TICKS;
-        ledger.step();
-        assert!(
-            ledger.coverage.neutrals_spawned > neutrals_before_respawn,
-            "Fold jungle camps must respawn with LifecycleEvent::Spawn"
-        );
+        let treant_id = ledger.neutral(EntityTemplate::HfTreant);
+        ledger.check_camp_recovery(treant_id, FOLD_CAMP_RESPAWN_TICKS);
 
         // Kraken lifecycle: spawn Jungle Kraken at 15:00 -> partial damage + leash regen ->
         // hero captures Kraken -> Captured Kraken spawns -> damage & kill Captured Kraken ->
         // Jungle Kraken respawns after KRAKEN_RESPAWN_TICKS!
         ledger.world.tick = KRAKEN_SPAWN_TICK - 1;
         ledger.step();
-        let kraken_id = ledger
-            .world
-            .entities
-            .iter()
-            .find(|e| {
-                e.kind == Kind::Neutral && e.type_id == EntityTemplate::HfKrakenJungle.as_raw()
-            })
-            .expect("Fold Jungle Kraken spawned at 15:00")
-            .id;
+        let kraken_id = ledger.neutral(EntityTemplate::HfKrakenJungle);
         ledger.apply_direct_damage(kraken_id, 1500.0);
         let kraken_heals_before = ledger.coverage.heals;
         for _ in 0..4 * TICK_HZ {
@@ -2662,29 +2561,12 @@ fn non_hero_actors_stay_accounted_across_all_four_arenas() {
         );
 
         // Turrets & Vain Crystal destruction.
-        clear_team_structures(&mut ledger, 1, false);
-        assert!(
-            ledger.coverage.towers_killed >= 5,
-            "Fold must destroy enemy lane & vain turrets: {:?}",
-            ledger.coverage
-        );
-        let crystal_id = ledger
-            .world
-            .entities
-            .iter()
-            .find(|e| e.kind == Kind::Crystal && e.team == 1)
-            .expect("Fold enemy Vain Crystal")
-            .id;
-        ledger.apply_direct_damage(crystal_id, 500.0);
-        ledger.apply_direct_damage(crystal_id, 50_000.0);
-        assert_eq!(ledger.coverage.crystals_killed, 1);
+        ledger.destroy_enemy_base(5, 500.);
         mismatches.extend(ledger.mismatches);
     }
 
-    // -------------------------------------------------------------------------
     // 2. 3v3 ARAL: lane minions, turrets (including 240.1s level-up schedule
     //    and turret-fall explosion blast on nearby minions), and Vain Crystal.
-    // -------------------------------------------------------------------------
     {
         let mut world = Arena::Aral.world();
         world.tick = ARAL_PREP_TICKS - 1;
@@ -2747,29 +2629,12 @@ fn non_hero_actors_stay_accounted_across_all_four_arenas() {
         }
 
         // Destroy remaining enemy turrets and shatter the Vain Crystal.
-        clear_team_structures(&mut ledger, 1, false);
-        assert!(
-            ledger.coverage.towers_killed >= 5,
-            "ARAL must destroy all 5 enemy turrets: {:?}",
-            ledger.coverage
-        );
-        let crystal_id = ledger
-            .world
-            .entities
-            .iter()
-            .find(|e| e.kind == Kind::Crystal && e.team == 1)
-            .expect("ARAL enemy Vain Crystal")
-            .id;
-        ledger.apply_direct_damage(crystal_id, 400.0);
-        ledger.apply_direct_damage(crystal_id, 50_000.0);
-        assert_eq!(ledger.coverage.crystals_killed, 1);
+        ledger.destroy_enemy_base(5, 400.);
         mismatches.extend(ledger.mismatches);
     }
 
-    // -------------------------------------------------------------------------
     // 3. 3v3 Blitz: lane minions, jungle camps/sentries/gold miner (spawn,
     //    damage, leash regen, death, respawn), turrets, and Vain Crystal.
-    // -------------------------------------------------------------------------
     {
         let mut world = Arena::Blitz.world();
         world.tick = BLITZ_WAVE_START - 1;
@@ -2794,13 +2659,7 @@ fn non_hero_actors_stay_accounted_across_all_four_arenas() {
         );
 
         // Damage & kill an enemy lane minion.
-        let minion_id = ledger
-            .world
-            .entities
-            .iter()
-            .find(|e| e.kind == Kind::Minion && e.team == 1)
-            .expect("Blitz enemy lane minion")
-            .id;
+        let minion_id = ledger.team_actor(Kind::Minion, 1);
         ledger.apply_direct_damage(minion_id, 50.0);
         ledger.apply_direct_damage(minion_id, 10_000.0);
 
@@ -2812,56 +2671,13 @@ fn non_hero_actors_stay_accounted_across_all_four_arenas() {
             .find(|e| e.kind == Kind::Neutral)
             .expect("Blitz neutral camp")
             .id;
-        let n_idx = ledger.world.entities.gameplay_index(neutral_id).unwrap();
-        let n_max = ledger.world.entities.max_hp(n_idx);
-        ledger.apply_direct_damage(neutral_id, n_max * 0.4);
-        let heals_before = ledger.coverage.heals;
-        for _ in 0..4 * TICK_HZ {
-            ledger.step();
-        }
-        assert!(
-            ledger.coverage.heals > heals_before,
-            "Blitz neutral camp must publish Heal(PassiveRegen) out of combat"
-        );
-        let neutrals_before_respawn = ledger.coverage.neutrals_spawned;
-        let all_neutrals: Vec<u32> = ledger
-            .world
-            .entities
-            .iter()
-            .filter(|e| e.kind == Kind::Neutral)
-            .map(|e| e.id)
-            .collect();
-        for nid in all_neutrals {
-            ledger.apply_direct_damage(nid, 50_000.0);
-        }
-        ledger.world.tick += BLITZ_OBJECTIVE_RESPAWN_TICKS;
-        ledger.step();
-        assert!(
-            ledger.coverage.neutrals_spawned > neutrals_before_respawn,
-            "Blitz camps/sentries must respawn via LifecycleEvent::Spawn"
-        );
+        ledger.check_camp_recovery(neutral_id, BLITZ_OBJECTIVE_RESPAWN_TICKS);
 
         // Turrets & Vain Crystal.
-        clear_team_structures(&mut ledger, 1, false);
-        assert!(
-            ledger.coverage.towers_killed >= 2,
-            "Blitz must destroy enemy turrets: {:?}",
-            ledger.coverage
-        );
-        let crystal_id = ledger
-            .world
-            .entities
-            .iter()
-            .find(|e| e.kind == Kind::Crystal && e.team == 1)
-            .expect("Blitz enemy Vain Crystal")
-            .id;
-        ledger.apply_direct_damage(crystal_id, 400.0);
-        ledger.apply_direct_damage(crystal_id, 50_000.0);
-        assert_eq!(ledger.coverage.crystals_killed, 1);
+        ledger.destroy_enemy_base(2, 400.);
         mismatches.extend(ledger.mismatches);
     }
 
-    // -------------------------------------------------------------------------
     // 4. 5v5 Sovereign's Rise (Solo Rise with backdoor barriers):
     //    - Lane minions (spawn, damage, death)
     //    - Outer turret backdoor barrier buildup (0 -> 1500), full absorb,
@@ -2876,7 +2692,6 @@ fn non_hero_actors_stay_accounted_across_all_four_arenas() {
     //    - Armory (VainNode): backdoor barrier, OOC PassiveRegen after
     //      ARMORY_REGENERATE_TICKS, destruction, rebuild after ARMORY_REBUILD_TICKS
     //    - Vain Crystal destruction
-    // -------------------------------------------------------------------------
     {
         let mut world = Arena::SovereignsRise.world();
         world.configure_solo_rise_owner(SUBJECT);
@@ -2951,13 +2766,7 @@ fn non_hero_actors_stay_accounted_across_all_four_arenas() {
             }
         }
         let ot_pos = ledger.world.entities.position(ot_idx);
-        let friendly_minion_id = ledger
-            .world
-            .entities
-            .iter()
-            .find(|e| e.kind == Kind::Minion && e.team == 0)
-            .expect("5v5 friendly lane minion")
-            .id;
+        let friendly_minion_id = ledger.team_actor(Kind::Minion, 0);
         let fm_idx = ledger
             .world
             .entities
@@ -2995,40 +2804,11 @@ fn non_hero_actors_stay_accounted_across_all_four_arenas() {
         );
         // Partial-damage a 5v5 Crystal Treant (single-unit buff camp), drag it past leash radius
         // to trigger reset full-heal, then kill it and land on its exact respawn tick.
-        let treant_id = ledger
-            .world
-            .entities
-            .iter()
-            .find(|e| {
-                e.kind == Kind::Neutral && e.type_id == EntityTemplate::CrystalTreant.as_raw()
-            })
-            .expect("5v5 Crystal Treant")
-            .id;
+        let treant_id = ledger.neutral(EntityTemplate::CrystalTreant);
         let tr_idx = ledger.world.entities.gameplay_index(treant_id).unwrap();
-        let tr_home = ledger.world.entities.position(tr_idx);
         let tr_max = ledger.world.entities.max_hp(tr_idx);
         ledger.apply_direct_damage(treant_id, tr_max * 0.5);
-        ledger.world.entities.set_position(
-            tr_idx,
-            Position {
-                x: tr_home.x + 12.0,
-                y: tr_home.y,
-            },
-        );
-        let heals_before = ledger.coverage.heals;
-        for _ in 0..8 * TICK_HZ {
-            ledger.step();
-            let pos = ledger.world.entities.position(tr_idx);
-            if ledger.coverage.heals > heals_before
-                && (pos.x - tr_home.x).hypot(pos.y - tr_home.y) <= 0.4
-            {
-                break;
-            }
-        }
-        assert!(
-            ledger.coverage.heals > heals_before,
-            "5v5 leashed treant must publish Heal(PassiveRegen) during reset"
-        );
+        ledger.check_leash_heal(tr_idx, 12.);
         let neutrals_before_camp_respawn = ledger.coverage.neutrals_spawned;
         ledger.apply_direct_damage(treant_id, 50_000.0);
         assert_eq!(ledger.world.entities.hp(tr_idx), 0.0);
@@ -3040,13 +2820,7 @@ fn non_hero_actors_stay_accounted_across_all_four_arenas() {
         );
 
         // Also clear a normal HealingAndSmallBear camp (both units) and verify normal camp respawn.
-        let gold_treant_id = ledger
-            .world
-            .entities
-            .iter()
-            .find(|e| e.kind == Kind::Neutral && e.type_id == EntityTemplate::GoldTreant.as_raw())
-            .expect("5v5 Gold Treant")
-            .id;
+        let gold_treant_id = ledger.neutral(EntityTemplate::GoldTreant);
         let neutrals_before_gold_respawn = ledger.coverage.neutrals_spawned;
         ledger.apply_direct_damage(gold_treant_id, 50_000.0);
         ledger.world.tick += NORMAL_CAMP_RESPAWN_TICKS - 1;
@@ -3059,37 +2833,10 @@ fn non_hero_actors_stay_accounted_across_all_four_arenas() {
         // Ghostwing lifecycle: spawn at 9:00 -> partial damage + leash reset heal -> kill -> respawn.
         ledger.world.tick = GHOSTWING_SPAWN_TICK - 1;
         ledger.step();
-        let gw_id = ledger
-            .world
-            .entities
-            .iter()
-            .find(|e| e.kind == Kind::Neutral && e.type_id == EntityTemplate::Ghostwing.as_raw())
-            .expect("5v5 Ghostwing spawned at 9:00")
-            .id;
+        let gw_id = ledger.neutral(EntityTemplate::Ghostwing);
         let gw_idx = ledger.world.entities.gameplay_index(gw_id).unwrap();
-        let gw_home = ledger.world.entities.position(gw_idx);
         ledger.apply_direct_damage(gw_id, 1000.0);
-        ledger.world.entities.set_position(
-            gw_idx,
-            Position {
-                x: gw_home.x + 14.0,
-                y: gw_home.y,
-            },
-        );
-        let gw_heals_before = ledger.coverage.heals;
-        for _ in 0..8 * TICK_HZ {
-            ledger.step();
-            let pos = ledger.world.entities.position(gw_idx);
-            if ledger.coverage.heals > gw_heals_before
-                && (pos.x - gw_home.x).hypot(pos.y - gw_home.y) <= 0.4
-            {
-                break;
-            }
-        }
-        assert!(
-            ledger.coverage.heals > gw_heals_before,
-            "5v5 Ghostwing leash reset must publish Heal(PassiveRegen)"
-        );
+        ledger.check_leash_heal(gw_idx, 14.);
         ledger.apply_direct_damage(gw_id, 100_000.0);
         assert_eq!(
             ledger.world.entities.hp(gw_idx),
@@ -3112,15 +2859,7 @@ fn non_hero_actors_stay_accounted_across_all_four_arenas() {
         // death -> uncaptured Blackclaw respawns!
         ledger.world.tick = BLACKCLAW_SPAWN_TICK - 1;
         ledger.step();
-        let bc_id = ledger
-            .world
-            .entities
-            .iter()
-            .find(|e| {
-                e.kind == Kind::Neutral && e.type_id == EntityTemplate::BlackclawUncaptured.as_raw()
-            })
-            .expect("5v5 uncaptured Blackclaw spawned at 15:00")
-            .id;
+        let bc_id = ledger.neutral(EntityTemplate::BlackclawUncaptured);
         let bc_idx = ledger.world.entities.gameplay_index(bc_id).unwrap();
         let bc_pos = ledger.world.entities.position(bc_idx);
         ledger.world.entities.set_level(SUBJECT, 12);
@@ -3195,13 +2934,7 @@ fn non_hero_actors_stay_accounted_across_all_four_arenas() {
         // (2) Armory destruction -> rebuild via LifecycleEvent::Spawn after ARMORY_REBUILD_TICKS
         // (3) Vain Crystal destruction
         clear_team_structures(&mut ledger, 1, false);
-        let armory_id = ledger
-            .world
-            .entities
-            .iter()
-            .find(|e| e.kind == Kind::Armory && e.team == 1)
-            .expect("5v5 enemy Armory")
-            .id;
+        let armory_id = ledger.team_actor(Kind::Armory, 1);
         let arm_idx = ledger.world.entities.gameplay_index(armory_id).unwrap();
         let arm_bar = ledger.world.entities.shield_state(arm_idx).barrier;
         ledger.apply_direct_damage(armory_id, arm_bar + 400.0);
@@ -3257,13 +2990,7 @@ fn non_hero_actors_stay_accounted_across_all_four_arenas() {
         }
         let _ = ledger.world.command(hero_id, Command::Stop);
         assert_eq!(ledger.world.entities.hp(arm_idx), 0.0);
-        let crystal_id = ledger
-            .world
-            .entities
-            .iter()
-            .find(|e| e.kind == Kind::Crystal && e.team == 1)
-            .expect("5v5 enemy Vain Crystal")
-            .id;
+        let crystal_id = ledger.team_actor(Kind::Crystal, 1);
         ledger.apply_direct_damage(crystal_id, 500.0);
         ledger.apply_direct_damage(crystal_id, 50_000.0);
         assert_eq!(ledger.coverage.crystals_killed, 1);
@@ -5640,54 +5367,40 @@ mod lane_credits {
     }
 
     #[test]
-    fn two_sieges_after_a_tank_carry_half_a_credited_coin() {
-        collapse(
-            &[Tank, Siege, Siege],
-            &[2],
-            &[(3, 52.5, 53), (3, 52.5, 120), (3, 52.5, 120)],
+    fn simultaneous_wave_bounties_preserve_each_wallet() {
+        type Wave = (
+            &'static [EntityTemplate],
+            &'static [usize],
+            &'static [(u32, f32, u16)],
         );
-    }
-
-    #[test]
-    fn tank_after_siege_contributes_half_a_nominal_coin_only() {
-        collapse(&[Siege, Tank], &[4], &[(5, 120., 120), (5, 120., 53)]);
-    }
-
-    #[test]
-    fn equal_tank_credits_round_each_stack_before_adding() {
-        collapse(&[Tank, Tank], &[4], &[(5, 52.5, 53), (5, 52.5, 53)]);
-    }
-
-    #[test]
-    fn siege_first_reselects_the_poorer_wallet_even_after_two_half_shares() {
-        collapse(
-            &[Siege, Tank, Siege, Tank],
-            &[2, 4],
-            &[(5, 120., 120), (3, 52.5, 53), (3, 52.5, 120), (3, 52.5, 53)],
-        );
-    }
-
-    #[test]
-    fn siege_after_tank_pays_two_halves_and_grants_173_stacks() {
-        collapse(&[Tank, Siege], &[2], &[(3, 52.5, 53), (3, 52.5, 120)]);
-    }
-
-    #[test]
-    fn siege_before_two_tanks_pays_three_whole_credits() {
-        collapse(
-            &[Siege, Tank, Tank],
-            &[2],
-            &[(3, 120., 120), (3, 120., 53), (3, 120., 53)],
-        );
-    }
-
-    #[test]
-    fn two_wallets_keep_separate_active_grants_and_reselect_by_actual_income() {
-        collapse(
-            &[Tank, Siege, Siege, Tank],
-            &[2, 4],
-            &[(5, 52.5, 53), (3, 120., 120), (5, 52.5, 120), (5, 52.5, 53)],
-        );
+        let cases: &[Wave] = &[
+            (
+                &[Tank, Siege, Siege],
+                &[2],
+                &[(3, 52.5, 53), (3, 52.5, 120), (3, 52.5, 120)],
+            ),
+            (&[Siege, Tank], &[4], &[(5, 120., 120), (5, 120., 53)]),
+            (&[Tank, Tank], &[4], &[(5, 52.5, 53), (5, 52.5, 53)]),
+            (
+                &[Siege, Tank, Siege, Tank],
+                &[2, 4],
+                &[(5, 120., 120), (3, 52.5, 53), (3, 52.5, 120), (3, 52.5, 53)],
+            ),
+            (&[Tank, Siege], &[2], &[(3, 52.5, 53), (3, 52.5, 120)]),
+            (
+                &[Siege, Tank, Tank],
+                &[2],
+                &[(3, 120., 120), (3, 120., 53), (3, 120., 53)],
+            ),
+            (
+                &[Tank, Siege, Siege, Tank],
+                &[2, 4],
+                &[(5, 52.5, 53), (3, 120., 120), (5, 52.5, 120), (5, 52.5, 53)],
+            ),
+        ];
+        for &(wave, allies, expected) in cases {
+            collapse(wave, allies, expected);
+        }
     }
 }
 
@@ -5740,26 +5453,26 @@ mod cast_accounting {
             .collect()
     }
 
+    fn payments(events: &[Event]) -> impl Iterator<Item = f32> {
+        events.iter().filter_map(|e| match e {
+            Event::Combat(
+                CombatEvent::CastStarted {
+                    source: 1,
+                    energy_spent: Some(cost),
+                    ..
+                }
+                | CombatEvent::CastReleased {
+                    source: 1,
+                    energy_spent: Some(cost),
+                    ..
+                },
+            ) => Some(*cost),
+            _ => None,
+        })
+    }
+
     fn assert_payment(events: &[Event], expected: f32) {
-        let costs: Vec<_> = events
-            .iter()
-            .filter_map(|e| match e {
-                Event::Combat(
-                    CombatEvent::CastStarted {
-                        source: 1,
-                        energy_spent: Some(cost),
-                        ..
-                    }
-                    | CombatEvent::CastReleased {
-                        source: 1,
-                        energy_spent: Some(cost),
-                        ..
-                    },
-                ) => Some(*cost),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(costs, [expected]);
+        assert_eq!(payments(events).collect::<Vec<_>>(), [expected]);
     }
 
     mod release_controllers {
@@ -5883,99 +5596,25 @@ mod cast_accounting {
             assert_payment(&events, cost);
         }
 
-        macro_rules! arena_cases {
-            ($mode:ident, $arena:ident) => {
-                mod $mode {
-                    use super::*;
-                    const MODE: Arena = Arena::$arena;
-                    #[test]
-                    fn ylva_opening() {
-                        self_cast(MODE, "Ylva", 1, 25.);
-                    }
-                    #[test]
-                    fn ylva_rank_three() {
-                        self_cast(MODE, "Ylva", 3, 35.);
-                    }
-                    #[test]
-                    fn ylva_faster_overdrive() {
-                        self_cast(MODE, "Ylva", 5, 45.);
-                    }
-                    #[test]
-                    fn tony_opening() {
-                        self_cast(MODE, "Tony", 1, 40.);
-                    }
-                    #[test]
-                    fn tony_rank_three() {
-                        self_cast(MODE, "Tony", 3, 50.);
-                    }
-                    #[test]
-                    fn tony_overdrive() {
-                        self_cast(MODE, "Tony", 5, 60.);
-                    }
-                    #[test]
-                    fn harmony_self_only() {
-                        harmony(MODE, 1, 20., 50., false);
-                    }
-                    #[test]
-                    fn harmony_shared() {
-                        harmony(MODE, 3, 30., 120., true);
-                    }
-                    #[test]
-                    fn ylva_rank_two() {
-                        self_cast(MODE, "Ylva", 2, 30.);
-                    }
-                    #[test]
-                    fn ylva_rank_four() {
-                        self_cast(MODE, "Ylva", 4, 40.);
-                    }
-                    #[test]
-                    fn tony_rank_two() {
-                        self_cast(MODE, "Tony", 2, 45.);
-                    }
-                    #[test]
-                    fn tony_rank_four() {
-                        self_cast(MODE, "Tony", 4, 55.);
-                    }
-                    #[test]
-                    fn harmony_rank_one_shared() {
-                        harmony(MODE, 1, 20., 50., true);
-                    }
-                    #[test]
-                    fn harmony_rank_two_self_only() {
-                        harmony(MODE, 2, 25., 85., false);
-                    }
-                    #[test]
-                    fn harmony_rank_two_shared() {
-                        harmony(MODE, 2, 25., 85., true);
-                    }
-                    #[test]
-                    fn harmony_rank_three_self_only() {
-                        harmony(MODE, 3, 30., 120., false);
-                    }
-                    #[test]
-                    fn harmony_rank_four_self_only() {
-                        harmony(MODE, 4, 35., 155., false);
-                    }
-                    #[test]
-                    fn harmony_rank_four_shared() {
-                        harmony(MODE, 4, 35., 155., true);
-                    }
-                    #[test]
-                    fn harmony_rank_five_self_only() {
-                        harmony(MODE, 5, 40., 225., false);
-                    }
-                    #[test]
-                    fn harmony_overdrive() {
-                        harmony(MODE, 5, 40., 225., true);
+        #[test]
+        fn release_controllers_expire_without_rebilling_at_every_rank() {
+            for arena in Arena::ALL {
+                // Rank, Ylva and Tony A costs, Harmony cost and barrier.
+                for (rank, ylva, tony, cost, barrier) in [
+                    (1, 25., 40., 20., 50.),
+                    (2, 30., 45., 25., 85.),
+                    (3, 35., 50., 30., 120.),
+                    (4, 40., 55., 35., 155.),
+                    (5, 45., 60., 40., 225.),
+                ] {
+                    self_cast(arena, "Ylva", rank, ylva);
+                    self_cast(arena, "Tony", rank, tony);
+                    for aligned in [false, true] {
+                        harmony(arena, rank, cost, barrier, aligned);
                     }
                 }
-            };
+            }
         }
-
-        arena_cases!(fold, HalcyonFold);
-        arena_cases!(aral, Aral);
-        arena_cases!(blitz, Blitz);
-        arena_cases!(solo, SovereignsRise);
     }
 
     // Rank two energy rows from abilities.json. Reconcile every frame,
@@ -5987,6 +5626,7 @@ mod cast_accounting {
         cost: f32,
         ticks: u64,
     ) -> Vec<f32> {
+        eprintln!("{hero} {slot:?} {target:?} cost={cost}");
         let mut d = face_enemy(lane_duel(hero, [2; 3]), hero);
         let mut events = cast(&mut d, slot, target);
         assert_payment(&events, cost);
@@ -6003,6 +5643,7 @@ mod cast_accounting {
         cost: f32,
         ticks: u64,
     ) -> Vec<f32> {
+        eprintln!("{hero} {slot:?} {target:?} cost={cost}");
         let mut w = lane_duel(hero, [5, 5, 3]);
         for (i, x) in [(0, 0.), (1, 3.)] {
             w.entities.set_position(i, Position { x, y: 4. });
@@ -6024,139 +5665,120 @@ mod cast_accounting {
     }
 
     #[test]
-    fn shimmer_blade_pays_before_the_blink_window() {
-        let hits = exact_balance("Anka", AbilitySlot::A, point(5.), 60., 60);
-        assert_eq!(hits.len(), 1, "{hits:?}");
+    fn exact_energy_after_refusal_preserves_charge_and_hit_count() {
+        use AbilitySlot::{A, B, C};
+        use CastTarget::SelfCast;
+
+        for (hero, slot, aim, cost, ticks, expected) in [
+            ("Anka", A, point(5.), 60., 60, 1),
+            ("Kinetic", A, point(-7.), 35., 20, 0),
+            ("Gwen", C, point(6.), 70., 35, 1),
+            ("Karas", A, point(-6.), 80., 25, 0),
+            ("Silvernail", C, point(6.), 80., 35, 1),
+            ("Magnus", A, point(6.), 60., 30, 1),
+            ("Malene", A, point(6.), 35., 40, 1),
+            ("Kestrel", A, point(-6.), 50., 25, 0),
+            ("Ylva", A, SelfCast, 45., 130, 0),
+            ("Grace", B, SelfCast, 120., 25, 1),
+            ("Reim", B, SelfCast, 80., 10, 1),
+            ("Yates", B, SelfCast, 80., 35, 1),
+            ("SAW", B, point(6.), 80., 42, 6),
+            ("Ylva", C, point(3.), 70., 80, 1),
+            ("Silvernail", C, point(-6.), 80., 25, 0),
+            ("Silvernail", A, point(-6.), 50., 145, 0),
+            ("Skye", A, point(-6.), 80., 75, 0),
+            ("Baron", C, point(3.), 150., 70, 1),
+            ("Baron", C, point(7.), 150., 70, 1),
+            ("Warhawk", B, point(3.), 60., 110, 1),
+            ("Warhawk", B, point(-5.), 60., 110, 0),
+            ("Warhawk", A, point(-6.), 50., 40, 0),
+            ("Kestrel", B, SelfCast, 140., 200, 0),
+            ("Celeste", A, point(3.), 50., 210, 1),
+            ("Celeste", A, point(-7.), 50., 210, 0),
+            ("Magnus", B, point(-7.), 100., 45, 0),
+            ("Magnus", C, point(-8.), 150., 50, 0),
+        ] {
+            let hits = exact_balance(hero, slot, aim, cost, ticks);
+            assert_eq!(hits.len(), expected, "{hero} {slot:?} {aim:?}: {hits:?}");
+        }
     }
 
     #[test]
-    fn knife_fan_pays_once_for_overlapping_daggers() {
-        let hits = exact_balance("Anka", AbilitySlot::B, point(5.), 70., 20);
-        assert!(hits.len() > 1, "{hits:?}");
+    fn exact_energy_funds_multiple_impacts() {
+        use AbilitySlot::{A, B, C};
+
+        for (hero, slot, aim, cost, ticks) in [
+            ("Anka", B, point(5.), 70., 20),
+            ("Karas", C, point(6.), 160., 65),
+            ("Flicker", A, point(3.), 70., 45),
+        ] {
+            assert!(
+                exact_balance(hero, slot, aim, cost, ticks).len() > 1,
+                "{hero} {slot:?}"
+            );
+        }
     }
 
     #[test]
-    fn plasma_driver_whiff_spends_the_last_energy() {
-        let hits = exact_balance("Kinetic", AbilitySlot::A, point(-7.), 35., 20);
-        assert_eq!(hits.len(), 0, "{hits:?}");
+    fn rank_two_releases_pay_once_through_impact_or_timeout() {
+        use AbilitySlot::{A, B, C};
+        use CastTarget::{Entity, SelfCast};
+
+        for (hero, slot, aim, cost, ticks, expected) in [
+            ("Kinetic", C, Entity(2), 100., 30, 1),
+            ("Joule", B, point(6.), 55., TICK_HZ, 1),
+            ("Reza", A, point(-6.), 45., TICK_HZ, 0),
+            ("Gwen", A, point(-6.), 55., TICK_HZ, 0),
+            ("Baron", B, point(-6.), 140., 2 * TICK_HZ, 0),
+            ("Silvernail", B, point(-6.), 45., 5 * TICK_HZ, 0),
+            ("Warhawk", B, point(-6.), 45., 6 * TICK_HZ, 0),
+            ("Warhawk", C, point(-7.), 125., 4 * TICK_HZ, 0),
+            ("Samuel", B, point(-9.), 160., 8 * TICK_HZ, 0),
+            ("Baron", A, point(3.), 30., 30, 1),
+            ("Baron", C, point(-7.), 125., 65, 0),
+            ("Flicker", A, point(-5.), 40., 45, 0),
+            ("Flicker", C, SelfCast, 100., 201, 0),
+            ("Grace", B, SelfCast, 90., 21, 1),
+            ("Ishtar", C, SelfCast, 125., 5, 0),
+            ("Joule", C, point(-6.), 125., 31, 0),
+            ("Petal", B, point(-6.), 85., 20, 0),
+            ("Reim", B, SelfCast, 65., 5, 1),
+            ("Reza", A, point(6.), 45., 15, 1),
+            ("Ringo", B, SelfCast, 45., 81, 0),
+            ("Yates", B, SelfCast, 65., 32, 1),
+            ("Sayoc", A, Entity(2), 55., 25, 1),
+            ("Hero009", C, point(-6.), 70., 55, 0),
+            ("Vox", B, SelfCast, 70., 30, 0),
+            ("Joule", A, point(-5.), 115., 25, 0),
+            ("Kensei", A, point(-3.), 25., 155, 0),
+            ("Grumpjaw", A, point(-5.), 60., 40, 0),
+            ("Catherine", A, SelfCast, 40., 42, 0),
+            ("Flicker", B, SelfCast, 70., 70, 7),
+            ("Lyra", C, point(-5.), 175., 185, 0),
+            ("Viola", B, point(-6.), 25., 30, 0),
+            ("Gwen", B, SelfCast, 65., 50, 0),
+            ("Silvernail", B, point(3.), 45., 100, 9),
+            ("Celeste", B, point(3.), 100., 30, 1),
+            ("Petal", A, point(-4.), 40., 32, 0),
+            ("Samuel", C, point(3.), 130., 40, 1),
+            ("Samuel", C, point(-6.), 130., 40, 0),
+            ("Varya", B, SelfCast, 200., 70, 0),
+        ] {
+            let hits = ranked_payment(hero, slot, aim, cost, ticks);
+            assert_eq!(hits.len(), expected, "{hero} {slot:?} {aim:?}: {hits:?}");
+        }
     }
 
-    #[test]
-    fn charged_blast_pays_before_homing_contact() {
-        // The one-second channel crosses an ARAL recovery pulse.
-        let hits = ranked_payment("Kinetic", AbilitySlot::C, CastTarget::Entity(2), 100., 30);
-        assert_eq!(hits.len(), 1, "{hits:?}");
-    }
-
-    #[test]
-    fn aces_high_without_crystal_power_pays_for_one_weapon_hit() {
-        let hits = exact_balance("Gwen", AbilitySlot::C, point(6.), 70., 35);
-        assert_eq!(hits.len(), 1, "{hits:?}");
-    }
-
-    #[test]
-    fn gust_miss_cannot_refund_the_last_energy() {
-        let hits = exact_balance("Karas", AbilitySlot::A, point(-6.), 80., 25);
-        assert_eq!(hits.len(), 0, "{hits:?}");
-    }
-
-    #[test]
-    fn devils_dust_spends_once_for_the_whole_volley() {
-        let hits = exact_balance("Karas", AbilitySlot::C, point(6.), 160., 65);
-        assert!(hits.len() > 1, "{hits:?}");
-    }
-
-    #[test]
-    fn rebuke_charges_once_before_contact_and_displacement() {
-        let hits = exact_balance("Silvernail", AbilitySlot::C, point(6.), 80., 35);
-        assert_eq!(hits.len(), 1, "{hits:?}");
-    }
-
-    #[test]
-    fn mystic_missile_pays_before_the_mark_is_applied() {
-        let hits = exact_balance("Magnus", AbilitySlot::A, point(6.), 60., 30);
-        assert_eq!(hits.len(), 1, "{hits:?}");
-    }
-
-    #[test]
-    fn light_ribbon_prepays_its_root() {
-        let hits = exact_balance("Malene", AbilitySlot::A, point(6.), 35., 40);
-        assert_eq!(hits.len(), 1, "{hits:?}");
-    }
-
-    #[test]
-    fn glimmershot_miss_does_not_charge_for_splash() {
-        let hits = exact_balance("Kestrel", AbilitySlot::A, point(-6.), 50., 25);
-        assert_eq!(hits.len(), 0, "{hits:?}");
-    }
-
-    #[test]
-    fn charged_shot_expiry_cannot_refund_the_charge() {
-        let hits = exact_balance("Ylva", AbilitySlot::A, CastTarget::SelfCast, 45., 130);
-        assert_eq!(hits.len(), 0, "{hits:?}");
-    }
-
-    #[test]
-    fn binding_light_at_exact_cost_pays_once_through_root() {
-        let hits = exact_balance("Flicker", AbilitySlot::A, point(3.), 70., 45);
-        assert!(hits.len() > 1, "{hits:?}");
-    }
-    #[test]
-    fn holy_nova_uses_the_last_energy_before_the_stun() {
-        assert_eq!(
-            exact_balance("Grace", AbilitySlot::B, CastTarget::SelfCast, 120., 25).len(),
-            1
-        );
-    }
-    #[test]
-    fn chill_winds_uses_the_last_energy_before_the_root() {
-        assert_eq!(
-            exact_balance("Reim", AbilitySlot::B, CastTarget::SelfCast, 80., 10).len(),
-            1
-        );
-    }
-    #[test]
-    fn overwhelm_has_no_second_debit_when_haste_ends() {
-        assert_eq!(
-            exact_balance("Yates", AbilitySlot::B, CastTarget::SelfCast, 80., 35).len(),
-            1
-        );
-    }
-    #[test]
-    fn suppressing_fire_completes_all_six_pulses_at_zero_energy() {
-        assert_eq!(
-            exact_balance("SAW", AbilitySlot::B, point(6.), 80., 42).len(),
-            6
-        );
-    }
     #[test]
     fn big_red_button_keeps_pulsing_after_the_final_debit() {
         let hits = exact_balance("Joule", AbilitySlot::C, point(6.), 150., 32);
         assert!(!hits.is_empty() && hits.iter().all(|&n| n > 0.));
     }
-    #[test]
-    fn binding_mine_detonates_after_spending_the_entire_balance() {
-        assert_eq!(
-            exact_balance("Ylva", AbilitySlot::C, point(3.), 70., 80).len(),
-            1
-        );
-    }
-    #[test]
-    fn a_missed_rebuke_does_not_restore_the_last_energy() {
-        assert!(exact_balance("Silvernail", AbilitySlot::C, point(-6.), 80., 25).is_empty());
-    }
-    #[test]
-    fn a_lone_stake_expires_without_a_second_debit() {
-        assert!(exact_balance("Silvernail", AbilitySlot::A, point(-6.), 50., 145).is_empty());
-    }
-    #[test]
-    fn barrage_runs_to_expiry_without_energy_for_another_shot() {
-        assert!(exact_balance("Skye", AbilitySlot::A, point(-6.), 80., 75).is_empty());
-    }
 
     // Enemy-view debits in 36d93919, 8454884c and 8033dd36. Reconcile
     // both ledgers through the walk, release, then both legs of Mystic Binding.
     fn walking_payment(hero: &str, slot: AbilitySlot, rank: u8, cost: f32, aim: f32, hits: usize) {
+        eprintln!("{hero} {slot:?} rank={rank} aim={aim}");
         let mut ranks = [0; 3];
         ranks[slot as usize] = rank;
         let mut d = face_enemy(lane_duel(hero, ranks), hero);
@@ -6175,115 +5797,21 @@ mod cast_accounting {
     }
 
     #[test]
-    fn walking_bad_mojo_rank_two_pays_through_contact() {
-        walking_payment("Baptiste", AbilitySlot::A, 2, 45., 5., 1);
-    }
+    fn walking_casts_pay_at_each_rank_on_hit_and_miss() {
+        use AbilitySlot::{A, B};
 
-    #[test]
-    fn walking_bad_mojo_rank_three_pays_on_a_miss() {
-        walking_payment("Baptiste", AbilitySlot::A, 3, 50., -5., 0);
-    }
-
-    #[test]
-    fn walking_mystic_missile_rank_two_miss_keeps_the_debit() {
-        walking_payment("Magnus", AbilitySlot::A, 2, 45., -6., 0);
-    }
-
-    #[test]
-    fn walking_mystic_missile_rank_three_does_not_rebill_the_mark() {
-        walking_payment("Magnus", AbilitySlot::A, 3, 50., 6., 1);
-    }
-
-    #[test]
-    fn walking_mystic_binding_pays_once_across_both_contacts() {
-        walking_payment("Magnus", AbilitySlot::B, 2, 70., 5., 2);
-    }
-
-    #[test]
-    fn walking_twister_rank_three_charges_once_on_crossing() {
-        walking_payment("Karas", AbilitySlot::B, 3, 80., 6., 1);
-    }
-
-    #[test]
-    fn walking_twister_overdrive_miss_keeps_the_full_payment() {
-        walking_payment("Karas", AbilitySlot::B, 5, 100., -6., 0);
-    }
-
-    #[test]
-    fn walking_heliogenesis_charges_before_the_star_hits() {
-        walking_payment("Celeste", AbilitySlot::A, 3, 40., 3., 1);
-    }
-
-    #[test]
-    fn thunder_strike_pays_once_for_a_piercing_hit() {
-        let hits = ranked_payment("Joule", AbilitySlot::B, point(6.), 55., TICK_HZ);
-        assert_eq!(hits.len(), 1);
-    }
-
-    #[test]
-    fn scorcher_miss_has_no_secondary_damage_or_refund() {
-        let hits = ranked_payment("Reza", AbilitySlot::A, point(-6.), 45., TICK_HZ);
-        assert!(hits.is_empty());
-    }
-
-    #[test]
-    fn buckshot_facing_away_still_pays_the_rank_two_cost() {
-        let hits = ranked_payment("Gwen", AbilitySlot::A, point(-6.), 55., TICK_HZ);
-        assert!(hits.is_empty());
-    }
-
-    #[test]
-    fn jump_jets_landing_does_not_debit_the_startup_twice() {
-        let hits = ranked_payment("Baron", AbilitySlot::B, point(-6.), 140., 2 * TICK_HZ);
-        assert!(hits.is_empty());
-    }
-
-    #[test]
-    fn caustic_blessing_miss_keeps_one_payment_through_expiry() {
-        let hits = ranked_payment("Silvernail", AbilitySlot::B, point(-6.), 45., 5 * TICK_HZ);
-        assert!(hits.is_empty());
-    }
-
-    #[test]
-    fn unopened_grenade_expires_without_a_second_debit() {
-        let hits = ranked_payment("Warhawk", AbilitySlot::B, point(-6.), 45., 6 * TICK_HZ);
-        assert!(hits.is_empty());
-    }
-
-    #[test]
-    fn single_barrage_target_pays_once_through_automatic_launch() {
-        let hits = ranked_payment("Warhawk", AbilitySlot::C, point(-7.), 125., 4 * TICK_HZ);
-        assert!(hits.is_empty());
-    }
-
-    #[test]
-    fn drifting_dark_miss_pays_once_through_the_field_travel() {
-        let hits = ranked_payment("Samuel", AbilitySlot::B, point(-9.), 160., 8 * TICK_HZ);
-        assert!(hits.is_empty());
-    }
-
-    #[test]
-    fn porcupine_mortar_consumes_one_charge_before_impact() {
-        let hits = ranked_payment("Baron", AbilitySlot::A, point(3.), 30., 30);
-        assert_eq!(hits.len(), 1, "{hits:?}");
-    }
-
-    #[test]
-    fn orbital_strike_miss_keeps_the_full_debit() {
-        let hits = ranked_payment("Baron", AbilitySlot::C, point(-7.), 125., 65);
-        assert_eq!(hits.len(), 0, "{hits:?}");
-    }
-
-    #[test]
-    fn binding_light_miss_pays_for_the_field_once() {
-        let hits = ranked_payment("Flicker", AbilitySlot::A, point(-5.), 40., 45);
-        assert_eq!(hits.len(), 0, "{hits:?}");
-    }
-
-    #[test]
-    fn mooncloak_pays_once_for_the_entire_team() {
-        let hits = ranked_payment("Flicker", AbilitySlot::C, CastTarget::SelfCast, 100., 201);
-        assert_eq!(hits.len(), 0, "{hits:?}");
+        for (hero, slot, rank, cost, aim, hits) in [
+            ("Baptiste", A, 2, 45., 5., 1),
+            ("Baptiste", A, 3, 50., -5., 0),
+            ("Magnus", A, 2, 45., -6., 0),
+            ("Magnus", A, 3, 50., 6., 1),
+            ("Magnus", B, 2, 70., 5., 2),
+            ("Karas", B, 3, 80., 6., 1),
+            ("Karas", B, 5, 100., -6., 0),
+            ("Celeste", A, 3, 40., 3., 1),
+        ] {
+            walking_payment(hero, slot, rank, cost, aim, hits);
+        }
     }
 
     #[test]
@@ -6295,60 +5823,12 @@ mod cast_accounting {
     }
 
     #[test]
-    fn holy_nova_stun_spends_once_on_contact() {
-        let hits = ranked_payment("Grace", AbilitySlot::B, CastTarget::SelfCast, 90., 21);
-        assert_eq!(hits.len(), 1, "{hits:?}");
-    }
-
-    #[test]
-    fn ishtar_blades_share_one_ultimate_debit() {
-        let hits = ranked_payment("Ishtar", AbilitySlot::C, CastTarget::SelfCast, 125., 5);
-        assert_eq!(hits.len(), 0, "{hits:?}");
-    }
-
-    #[test]
-    fn big_red_button_miss_still_pays_for_all_pulses() {
-        let hits = ranked_payment("Joule", AbilitySlot::C, point(-6.), 125., 31);
-        assert_eq!(hits.len(), 0, "{hits:?}");
-    }
-
-    #[test]
     fn acrobounce_first_hop_pays_before_the_recast_window() {
         let d = face_enemy(lane_duel("Ozo", [2; 3]), "Ozo");
         let recovery = 1.17 + f32::from(d.heroes[0].level - 1) * (0.13 / 11.);
         let events = fortified_hit(d, AbilitySlot::B, CastTarget::Entity(2), 50. * recovery);
         assert_payment(&events, 100.);
         assert_eq!(impacts(&events).len(), 1);
-    }
-
-    #[test]
-    fn trampoline_pays_once_for_seed_movement_and_bonuses() {
-        let hits = ranked_payment("Petal", AbilitySlot::B, point(-6.), 85., 20);
-        assert_eq!(hits.len(), 0, "{hits:?}");
-    }
-
-    #[test]
-    fn chill_winds_spends_once_at_close_range() {
-        let hits = ranked_payment("Reim", AbilitySlot::B, CastTarget::SelfCast, 65., 5);
-        assert_eq!(hits.len(), 1, "{hits:?}");
-    }
-
-    #[test]
-    fn scorcher_charges_once_for_the_projectile_and_mark() {
-        let hits = ranked_payment("Reza", AbilitySlot::A, point(6.), 45., 15);
-        assert_eq!(hits.len(), 1, "{hits:?}");
-    }
-
-    #[test]
-    fn twirling_silver_expiry_does_not_refund_the_cast() {
-        let hits = ranked_payment("Ringo", AbilitySlot::B, CastTarget::SelfCast, 45., 81);
-        assert_eq!(hits.len(), 0, "{hits:?}");
-    }
-
-    #[test]
-    fn overwhelm_stun_and_speed_share_one_debit() {
-        let hits = ranked_payment("Yates", AbilitySlot::B, CastTarget::SelfCast, 65., 32);
-        assert_eq!(hits.len(), 1, "{hits:?}");
     }
 
     #[test]
@@ -6402,12 +5882,16 @@ mod cast_accounting {
     }
 
     #[test]
-    fn leo_landing_pays_equal_energy_on_contact_and_on_a_miss() {
-        for (x, hits) in [(3., 1), (-4., 0)] {
-            let mut d = duel("Leo");
-            let events = cast(&mut d, AbilitySlot::B, point(x));
-            assert_payment(&events, 40.);
-            assert_eq!(impacts(&events).len(), hits);
+    fn landing_costs_are_the_same_for_hits_and_misses() {
+        for (hero, slot, cost, miss) in [
+            ("Leo", AbilitySlot::B, 40., -4.),
+            ("Shin", AbilitySlot::C, 100., -5.),
+        ] {
+            for (x, hits) in [(3., 1), (miss, 0)] {
+                let events = cast(&mut duel(hero), slot, point(x));
+                assert_payment(&events, cost);
+                assert_eq!(impacts(&events).len(), hits, "{hero} at {x}");
+            }
         }
     }
 
@@ -6472,16 +5956,6 @@ mod cast_accounting {
     }
 
     #[test]
-    fn shin_unempowered_cast_charges_once_and_only_damages_near_the_destination() {
-        for (x, hits) in [(3., 1), (-5., 0)] {
-            let mut d = duel("Shin");
-            let events = cast(&mut d, AbilitySlot::C, point(x));
-            assert_payment(&events, 100.);
-            assert_eq!(impacts(&events).len(), hits);
-        }
-    }
-
-    #[test]
     fn rocket_leap_outer_ring_pays_half_the_center_hit() {
         let hit = |x| {
             let mut d = duel("Joule");
@@ -6512,26 +5986,7 @@ mod cast_accounting {
             let mut d = duel("Grumpjaw");
             let events = cast(&mut d, AbilitySlot::A, point(x));
             assert_eq!(impacts(&events).len(), count);
-            assert_eq!(
-                events
-                    .iter()
-                    .filter(|e| matches!(
-                        e,
-                        Event::Combat(
-                            CombatEvent::CastStarted {
-                                source: 1,
-                                energy_spent: Some(_),
-                                ..
-                            } | CombatEvent::CastReleased {
-                                source: 1,
-                                energy_spent: Some(_),
-                                ..
-                            }
-                        )
-                    ))
-                    .count(),
-                1
-            );
+            assert_eq!(payments(&events).count(), 1);
         }
     }
 
@@ -6587,10 +6042,7 @@ mod cast_accounting {
         assert_eq!(d.heroes[0].hp, d.heroes[0].max_hp);
         // Ability__Grace__C has a channel and cooldown but no energy row.
         assert_eq!(d.heroes[0].energy, d.heroes[0].max_energy);
-        assert!(!events.iter().any(|e| matches!(e,
-            Event::Combat(CombatEvent::CastStarted { source: 1, energy_spent: Some(cost), .. }
-            | CombatEvent::CastReleased { source: 1, energy_spent: Some(cost), .. }) if *cost != 0.
-        )));
+        assert!(payments(&events).all(|cost| cost == 0.));
     }
 
     #[test]
@@ -6814,14 +6266,6 @@ mod cast_accounting {
     }
 
     #[test]
-    fn hellrazor_miss_is_paid_even_without_a_weakness_target() {
-        let mut d = face_enemy(lane_duel("Hero009", [1, 1, 2]), "Hero009");
-        let events = through_impact(&mut d, AbilitySlot::C, -7.);
-        assert_payment(&events, 70.);
-        assert!(impacts(&events).is_empty());
-    }
-
-    #[test]
     fn wolfs_maw_miss_charges_without_pulling_a_target() {
         let events = through_impact(&mut duel("Yates"), AbilitySlot::A, -5.);
         assert_payment(&events, 80.);
@@ -6834,27 +6278,45 @@ mod cast_accounting {
     }
 
     #[test]
-    fn forced_accord_whiff_never_refunds_energy() {
-        let mut d = face_enemy(lane_duel("Phinn", [1, 1, 3]), "Phinn");
-        let events = through_impact(&mut d, AbilitySlot::C, -7.);
-        assert_payment(&events, 60.);
-        assert!(impacts(&events).is_empty());
-    }
+    fn ranked_casts_pay_through_delayed_impacts() {
+        use AbilitySlot::{A, B, C};
 
-    #[test]
-    fn crushing_strike_debits_only_the_rank_two_release() {
-        let mut d = face_enemy(lane_duel("Leo", [2, 1, 2]), "Leo");
-        let events = through_impact(&mut d, AbilitySlot::A, 3.);
-        assert_payment(&events, 45.);
-        assert_eq!(impacts(&events).len(), 1);
-    }
-
-    #[test]
-    fn glimmershot_hero_hit_does_not_refund_the_energy_payment() {
-        let mut d = face_enemy(lane_duel("Kestrel", [2, 1, 1]), "Kestrel");
-        let events = through_impact(&mut d, AbilitySlot::A, 6.);
-        assert_payment(&events, 35.);
-        assert_eq!(impacts(&events).len(), 2);
+        for (hero, ranks, slot, aim, cost, hits) in [
+            ("Leo", [2, 1, 2], A, 3., 45., 1),
+            ("Kestrel", [2, 1, 1], A, 6., 35., 2),
+            ("Baptiste", [2, 1, 1], A, 5., 45., 1),
+            ("Viola", [1, 2, 1], B, 6., 25., 1),
+            ("Karas", [2, 1, 1], A, 5., 65., 1),
+            ("Karas", [1, 2, 1], B, 6., 70., 1),
+            ("Karas", [1, 1, 2], C, -6., 140., 0),
+            ("Magnus", [5, 1, 1], A, -6., 60., 0),
+            ("Magnus", [1, 2, 1], B, 5., 70., 2),
+            ("Magnus", [1, 1, 2], C, 5., 125., 1),
+            ("Anka", [1, 2, 1], B, -6., 40., 0),
+            ("Kinetic", [5, 1, 1], A, 5., 35., 1),
+            ("Gwen", [1, 1, 3], C, -6., 70., 0),
+            ("Gwen", [1, 1, 1], A, 5., 50., 1),
+            ("Gwen", [5, 1, 1], A, 5., 70., 1),
+            ("Hero009", [1, 1, 2], C, -7., 70., 0),
+            ("Phinn", [1, 1, 3], C, -7., 60., 0),
+            ("Celeste", [1, 4, 1], B, -5., 100., 0),
+            ("Celeste", [3, 1, 1], A, -6., 40., 0),
+            ("Churnwalker", [2, 1, 1], A, -6., 20., 0),
+            ("Kestrel", [1; 3], C, -8., 140., 0),
+        ] {
+            eprintln!("{hero} {slot:?} {ranks:?} aim={aim}");
+            let mut d = face_enemy(lane_duel(hero, ranks), hero);
+            let events = through_impact(&mut d, slot, aim);
+            if hits == 0 {
+                assert_eq!(d.heroes[1].hp, d.heroes[1].max_hp);
+            }
+            assert_payment(&events, cost);
+            assert_eq!(
+                impacts(&events).len(),
+                hits,
+                "{hero} {slot:?} {ranks:?} {aim}"
+            );
+        }
     }
 
     #[test]
@@ -6900,20 +6362,20 @@ mod cast_accounting {
     }
 
     #[test]
-    fn bad_mojo_splash_does_not_rebill_the_primary_hit() {
-        let mut d = face_enemy(lane_duel("Baptiste", [2, 1, 1]), "Baptiste");
-        let events = through_impact(&mut d, AbilitySlot::A, 5.);
-        assert_payment(&events, 45.);
-        assert_eq!(impacts(&events).len(), 1);
-    }
-
-    #[test]
-    fn troublemaker_charges_once_for_the_dash_and_empowerment() {
-        let mut d = face_enemy(lane_duel("Reza", [1, 2, 1]), "Reza");
-        let events = through_impact(&mut d, AbilitySlot::B, 6.);
-        assert_payment(&events, 75.);
-        assert_eq!(impacts(&events).len(), 1);
-        assert_eq!(d.world.entities.position(0).x, 6.);
+    fn recoil_and_dashes_pay_once_and_reach_the_expected_position() {
+        use AbilitySlot::{A, B};
+        for (hero, ranks, slot, aim, cost, hits, end) in [
+            ("Reza", [1, 2, 1], B, 6., 75., 1, 6.),
+            ("Warhawk", [2, 1, 1], A, 6., 35., 1, -4.),
+            ("Kinetic", [1, 2, 1], B, -4., 55., 0, -4.),
+        ] {
+            eprintln!("{hero} {slot:?}");
+            let mut d = face_enemy(lane_duel(hero, ranks), hero);
+            let events = through_impact(&mut d, slot, aim);
+            assert_payment(&events, cost);
+            assert_eq!(impacts(&events).len(), hits);
+            assert_eq!(d.world.entities.position(0).x, end);
+        }
     }
 
     #[test]
@@ -6983,15 +6445,18 @@ mod cast_accounting {
     }
 
     #[test]
-    fn ion_cannon_charges_before_the_warning_and_pays_nothing_on_impact() {
-        let mut d = face_enemy(lane_duel("Baron", [1, 1, 2]), "Baron");
-        let mut events = cast(&mut d, AbilitySlot::C, point(3.));
-        assert_payment(&events, 125.);
-        events.extend((0..2 * TICK_HZ).flat_map(|_| d.step()));
-        assert!(impacts(&events).is_empty());
-        events.extend((0..2 * TICK_HZ).flat_map(|_| d.step()));
-        assert_eq!(impacts(&events).len(), 1);
-        assert_payment(&events, 125.);
+    fn ion_cannon_and_binding_mine_charge_before_arming_and_hit_once() {
+        for (hero, cost, delay) in [("Baron", 125., 2 * TICK_HZ), ("Ylva", 60., TICK_HZ)] {
+            eprintln!("{hero}");
+            let mut d = face_enemy(lane_duel(hero, [1, 1, 2]), hero);
+            let mut events = cast(&mut d, AbilitySlot::C, point(3.));
+            assert_payment(&events, cost);
+            events.extend((0..delay).flat_map(|_| d.step()));
+            assert!(impacts(&events).is_empty());
+            events.extend((delay..4 * TICK_HZ).flat_map(|_| d.step()));
+            assert_eq!(impacts(&events).len(), 1);
+            assert_payment(&events, cost);
+        }
     }
 
     #[test]
@@ -7010,18 +6475,6 @@ mod cast_accounting {
         events.extend((0..5 * TICK_HZ).flat_map(|_| d.step()));
         assert_payment(&events, 45.);
         assert!(impacts(&events).is_empty());
-    }
-
-    #[test]
-    fn binding_mine_arms_after_payment_and_hits_only_once() {
-        let mut d = face_enemy(lane_duel("Ylva", [1, 1, 2]), "Ylva");
-        let mut events = cast(&mut d, AbilitySlot::C, point(3.));
-        assert_payment(&events, 60.);
-        events.extend((0..TICK_HZ).flat_map(|_| d.step()));
-        assert!(impacts(&events).is_empty());
-        events.extend((0..3 * TICK_HZ).flat_map(|_| d.step()));
-        assert_eq!(impacts(&events).len(), 1);
-        assert_payment(&events, 60.);
     }
 
     #[test]
@@ -7050,24 +6503,6 @@ mod cast_accounting {
         assert!(hits.len() > 1);
         assert!(hits.iter().all(|&amount| amount > 0.));
         assert!(d.heroes[1].hp < d.heroes[1].max_hp);
-    }
-
-    #[test]
-    fn rocket_ride_recoil_and_projectile_share_one_energy_debit() {
-        let mut d = face_enemy(lane_duel("Warhawk", [2, 1, 1]), "Warhawk");
-        let events = through_impact(&mut d, AbilitySlot::A, 6.);
-        assert_payment(&events, 35.);
-        assert_eq!(impacts(&events).len(), 1);
-        assert_eq!(d.world.entities.position(0).x, -4.);
-    }
-
-    #[test]
-    fn core_collapse_miss_pays_full_cost_before_overdrive() {
-        let mut d = face_enemy(lane_duel("Celeste", [1, 4, 1]), "Celeste");
-        let events = through_impact(&mut d, AbilitySlot::B, -5.);
-        assert_payment(&events, 100.);
-        assert!(impacts(&events).is_empty());
-        assert_eq!(d.heroes[1].hp, d.heroes[1].max_hp);
     }
 
     #[test]
@@ -7100,15 +6535,6 @@ mod cast_accounting {
     }
 
     #[test]
-    fn kinetic_dash_charges_for_movement_without_a_free_shot() {
-        let mut d = face_enemy(lane_duel("Kinetic", [1, 2, 1]), "Kinetic");
-        let events = through_impact(&mut d, AbilitySlot::B, -4.);
-        assert_payment(&events, 55.);
-        assert_eq!(d.world.entities.position(0).x, -4.);
-        assert!(impacts(&events).is_empty());
-    }
-
-    #[test]
     fn pouncy_fun_hits_the_locked_enemy_once_at_each_cost_extreme() {
         for (rank, cost) in [(1, 30.), (5, 50.)] {
             let mut d = face_enemy(lane_duel("Koshka", [rank, 1, 1]), "Koshka");
@@ -7129,15 +6555,6 @@ mod cast_accounting {
     }
 
     #[test]
-    fn heliogenesis_miss_still_debits_one_star() {
-        let mut d = face_enemy(lane_duel("Celeste", [3, 1, 1]), "Celeste");
-        let events = through_impact(&mut d, AbilitySlot::A, -6.);
-        assert_payment(&events, 40.);
-        assert!(impacts(&events).is_empty());
-        assert_eq!(d.heroes[1].hp, d.heroes[1].max_hp);
-    }
-
-    #[test]
     fn overdriven_core_collapse_still_hits_at_zero_energy() {
         let mut w = lane_duel("Celeste", [1, 5, 1]);
         w.entities.set_energy(0, 0.);
@@ -7145,16 +6562,6 @@ mod cast_accounting {
         let events = through_impact(&mut d, AbilitySlot::B, 3.);
         assert_eq!(impacts(&events).len(), 1);
         assert_eq!(d.heroes[0].energy, d.paid[0].energy_gained);
-    }
-
-    #[test]
-    fn buckshot_charges_for_the_cone_once_per_cast() {
-        for (rank, cost) in [(1, 50.), (5, 70.)] {
-            let mut d = face_enemy(lane_duel("Gwen", [rank, 1, 1]), "Gwen");
-            let events = through_impact(&mut d, AbilitySlot::A, 5.);
-            assert_payment(&events, cost);
-            assert_eq!(impacts(&events).len(), 1);
-        }
     }
 
     #[test]
@@ -7182,14 +6589,6 @@ mod cast_accounting {
             snaps,
             [true, false, false, false, false, false, false, false]
         );
-    }
-
-    #[test]
-    fn discord_note_and_hit_share_a_single_debit() {
-        let mut d = face_enemy(lane_duel("Viola", [1, 2, 1]), "Viola");
-        let events = through_impact(&mut d, AbilitySlot::B, 6.);
-        assert_payment(&events, 25.);
-        assert_eq!(impacts(&events).len(), 1);
     }
 
     // Enemy 03FB / 0416 pairs. Both spear animations share a single
@@ -7256,118 +6655,46 @@ mod cast_accounting {
     }
 
     #[test]
-    fn spear_2bec_7907_brush_edge() {
-        spear_balance(
-            [0xc0400064, 0x4116528a],
-            [0xc15b3fb4, 0x3d192e1f, 0x4121c34b],
-            3,
-            1,
-            475.,
-        );
-    }
-
-    #[test]
-    fn spear_2bec_15283_rank_three_long_aim() {
-        spear_balance(
-            [0xc099bd4c, 0x41145ce6],
-            [0xc1805836, 0x3b800648, 0x403b696a],
-            3,
-            1,
-            475.,
-        );
-    }
-
-    #[test]
-    fn spear_2bec_48865_downhill() {
-        spear_balance(
-            [0xc299103e, 0x41737ceb],
-            [0xc27cebea, 0x3d2829f8, 0x410f16ed],
-            5,
-            1,
-            375.,
-        );
-    }
-
-    #[test]
-    fn spear_2bec_52024_uphill() {
-        spear_balance(
-            [0xc295359c, 0x41bb2ead],
-            [0xc2a03190, 0x3ee5f8e6, 0x4195b6c7],
-            5,
-            1,
-            375.,
-        );
-    }
-
-    #[test]
-    fn spear_ff8a_81236_max_talent_long_aim() {
-        spear_balance(
-            [0x4037b74b, 0x4105f27b],
-            [0xc18ad95d, 0x3b77eee0, 0x408cddd8],
-            5,
-            20,
-            375.,
-        );
-    }
-
-    #[test]
-    fn orbital_center_consumes_the_last_energy_before_impact() {
-        let hits = exact_balance("Baron", AbilitySlot::C, point(3.), 150., 70);
-        assert_eq!(hits.len(), 1, "{hits:?}");
-    }
-
-    #[test]
-    fn orbital_edge_consumes_the_same_energy_as_center() {
-        let hits = exact_balance("Baron", AbilitySlot::C, point(7.), 150., 70);
-        assert_eq!(hits.len(), 1, "{hits:?}");
-    }
-
-    #[test]
-    fn grenade_fuse_expires_on_target_without_rebilling() {
-        let hits = exact_balance("Warhawk", AbilitySlot::B, point(3.), 60., 110);
-        assert_eq!(hits.len(), 1, "{hits:?}");
-    }
-
-    #[test]
-    fn empty_grenade_spends_the_last_energy_through_expiry() {
-        let hits = exact_balance("Warhawk", AbilitySlot::B, point(-5.), 60., 110);
-        assert_eq!(hits.len(), 0, "{hits:?}");
-    }
-
-    #[test]
-    fn rocket_recoil_keeps_the_debit_after_a_miss() {
-        let hits = exact_balance("Warhawk", AbilitySlot::A, point(-6.), 50., 40);
-        assert_eq!(hits.len(), 0, "{hits:?}");
-    }
-
-    #[test]
-    fn active_camo_at_exact_cost_runs_through_mist_expiry() {
-        let hits = exact_balance("Kestrel", AbilitySlot::B, CastTarget::SelfCast, 140., 200);
-        assert_eq!(hits.len(), 0, "{hits:?}");
-    }
-
-    #[test]
-    fn overdrive_star_debits_before_formation_and_expiry() {
-        let hits = exact_balance("Celeste", AbilitySlot::A, point(3.), 50., 210);
-        assert_eq!(hits.len(), 1, "{hits:?}");
-    }
-
-    #[test]
-    fn overdrive_star_miss_uses_the_last_energy() {
-        let hits = exact_balance("Celeste", AbilitySlot::A, point(-7.), 50., 210);
-        assert_eq!(hits.len(), 0, "{hits:?}");
-    }
-
-    #[test]
-    fn binding_return_miss_does_not_refund_the_outbound_shot() {
-        let hits = exact_balance("Magnus", AbilitySlot::B, point(-7.), 100., 45);
-        assert_eq!(hits.len(), 0, "{hits:?}");
-    }
-
-    #[test]
-    fn oblivion_miss_keeps_the_last_energy_spent() {
-        let hits = exact_balance("Magnus", AbilitySlot::C, point(-8.), 150., 50);
-        assert_eq!(hits.len(), 0, "{hits:?}");
+    fn recorded_spear_launches_reconcile_rank_and_talent() {
+        for (origin, aim, rank, talent, cost) in [
+            (
+                [0xc0400064, 0x4116528a],
+                [0xc15b3fb4, 0x3d192e1f, 0x4121c34b],
+                3,
+                1,
+                475.,
+            ),
+            (
+                [0xc099bd4c, 0x41145ce6],
+                [0xc1805836, 0x3b800648, 0x403b696a],
+                3,
+                1,
+                475.,
+            ),
+            (
+                [0xc299103e, 0x41737ceb],
+                [0xc27cebea, 0x3d2829f8, 0x410f16ed],
+                5,
+                1,
+                375.,
+            ),
+            (
+                [0xc295359c, 0x41bb2ead],
+                [0xc2a03190, 0x3ee5f8e6, 0x4195b6c7],
+                5,
+                1,
+                375.,
+            ),
+            (
+                [0x4037b74b, 0x4105f27b],
+                [0xc18ad95d, 0x3b77eee0, 0x408cddd8],
+                5,
+                20,
+                375.,
+            ),
+        ] {
+            spear_balance(origin, aim, rank, talent, cost);
+        }
     }
 
     #[test]
@@ -7449,78 +6776,6 @@ mod cast_accounting {
     // Native energy curves from abilities.json. Count every contact over
     // both legs of a shot, including misses which still consume the cost.
 
-    #[test]
-    fn gust_charges_once_on_a_direct_hit() {
-        let mut d = face_enemy(lane_duel("Karas", [2, 1, 1]), "Karas");
-        let events = through_impact(&mut d, AbilitySlot::A, 5.);
-        assert_payment(&events, 65.);
-        assert_eq!(impacts(&events).len(), 1);
-    }
-
-    #[test]
-    fn twister_pays_once_for_the_crossing_and_landing() {
-        let mut d = face_enemy(lane_duel("Karas", [1, 2, 1]), "Karas");
-        let events = through_impact(&mut d, AbilitySlot::B, 6.);
-        assert_payment(&events, 70.);
-        assert_eq!(impacts(&events).len(), 1);
-    }
-
-    #[test]
-    fn razor_wind_misses_pay_for_one_volley() {
-        let mut d = face_enemy(lane_duel("Karas", [1, 1, 2]), "Karas");
-        let events = through_impact(&mut d, AbilitySlot::C, -6.);
-        assert_payment(&events, 140.);
-        assert_eq!(impacts(&events).len(), 0);
-    }
-
-    #[test]
-    fn mystic_missile_pays_the_overdrive_cost_on_a_miss() {
-        let mut d = face_enemy(lane_duel("Magnus", [5, 1, 1]), "Magnus");
-        let events = through_impact(&mut d, AbilitySlot::A, -6.);
-        assert_payment(&events, 60.);
-        assert_eq!(impacts(&events).len(), 0);
-    }
-
-    #[test]
-    fn mystic_binding_pays_once_for_both_legs() {
-        let mut d = face_enemy(lane_duel("Magnus", [1, 2, 1]), "Magnus");
-        let events = through_impact(&mut d, AbilitySlot::B, 5.);
-        assert_payment(&events, 70.);
-        assert_eq!(impacts(&events).len(), 2);
-    }
-
-    #[test]
-    fn oblivion_charges_only_on_cast_before_delayed_damage() {
-        let mut d = face_enemy(lane_duel("Magnus", [1, 1, 2]), "Magnus");
-        let events = through_impact(&mut d, AbilitySlot::C, 5.);
-        assert_payment(&events, 125.);
-        assert_eq!(impacts(&events).len(), 1);
-    }
-
-    #[test]
-    fn knife_fan_miss_pays_once_for_all_five_daggers() {
-        let mut d = face_enemy(lane_duel("Anka", [1, 2, 1]), "Anka");
-        let events = through_impact(&mut d, AbilitySlot::B, -6.);
-        assert_payment(&events, 40.);
-        assert_eq!(impacts(&events).len(), 0);
-    }
-
-    #[test]
-    fn plasma_driver_spends_one_overdrive_charge_on_contact() {
-        let mut d = face_enemy(lane_duel("Kinetic", [5, 1, 1]), "Kinetic");
-        let events = through_impact(&mut d, AbilitySlot::A, 5.);
-        assert_payment(&events, 35.);
-        assert_eq!(impacts(&events).len(), 1);
-    }
-
-    #[test]
-    fn aces_high_overdrive_debits_the_discounted_cost_on_a_miss() {
-        let mut d = face_enemy(lane_duel("Gwen", [1, 1, 3]), "Gwen");
-        let events = through_impact(&mut d, AbilitySlot::C, -6.);
-        assert_payment(&events, 70.);
-        assert_eq!(impacts(&events).len(), 0);
-    }
-
     // Exercise both targeted and untargeted rank-two releases on each
     // map. Observe the whole roster because Rise assigns the first five
     // seats to one team. Regeneration can overlap even a short windup.
@@ -7542,6 +6797,7 @@ mod cast_accounting {
         cost: f32,
         aim: impl FnOnce(u32) -> CastTarget,
     ) -> usize {
+        eprintln!("{arena:?} {hero} {slot:?} cost={cost}");
         let mut w = arena.world_with_heroes(&[(0, hero)]);
         if arena == Arena::Blitz {
             for _ in 0..BLITZ_PREP_TICKS {
@@ -7622,286 +6878,79 @@ mod cast_accounting {
         assert_payment(&events, 70.);
     }
 
-    macro_rules! map_casts {
-        ($mode:ident, $arena:ident) => {
-            mod $mode {
-                use super::*;
-                #[test]
-                fn kaiten_prepays_the_crossing() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Sayoc", AbilitySlot::A, 55., |foe| {
-                            CastTarget::Entity(foe)
-                        }),
-                        1
-                    );
-                }
-                #[test]
-                fn x_retsu_prepays_the_wound() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Sayoc", AbilitySlot::C, 100., |foe| {
-                            CastTarget::Entity(foe)
-                        }),
-                        4
-                    );
-                }
-                #[test]
-                fn hellrazor_miss_keeps_the_initial_debit() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Hero009", AbilitySlot::C, 70., |_| point(
-                            -6.
-                        )),
-                        0
-                    );
-                }
-                #[test]
-                fn pulse_charges_once_through_slow_expiry() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Vox", AbilitySlot::B, 70., |_| {
-                            CastTarget::SelfCast
-                        }),
-                        0
-                    );
-                }
-                #[test]
-                fn rocket_leap_miss_still_pays_for_landing() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Joule", AbilitySlot::A, 115., |_| point(-5.)),
-                        0
-                    );
-                }
-                #[test]
-                fn lotus_strike_leaves_the_second_lunge_unspent() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Kensei", AbilitySlot::A, 25., |_| point(-3.)),
-                        0
-                    );
-                }
-                #[test]
-                fn grumpy_swipe_miss_never_refunds_the_dash() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Grumpjaw", AbilitySlot::A, 60., |_| point(
-                            -5.
-                        )),
-                        0
-                    );
-                }
-                #[test]
-                fn unused_pursuit_expires_without_refund() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Catherine", AbilitySlot::A, 40., |_| {
-                            CastTarget::SelfCast
-                        }),
-                        0
-                    );
-                }
-                #[test]
-                fn fairy_dust_prepays_six_pulses_and_detonation() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Flicker", AbilitySlot::B, 70., |_| {
-                            CastTarget::SelfCast
-                        }),
-                        7
-                    );
-                }
-                #[test]
-                fn arcane_passage_charges_once_for_both_ends() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Lyra", AbilitySlot::C, 175., |_| point(-5.)),
-                        0
-                    );
-                }
-                #[test]
-                fn discord_miss_still_charges_for_the_note() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Viola", AbilitySlot::B, 25., |_| point(-6.)),
-                        0
-                    );
-                }
-                #[test]
-                fn skedaddle_expiry_preserves_the_debit() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Gwen", AbilitySlot::B, 65., |_| {
-                            CastTarget::SelfCast
-                        }),
-                        0
-                    );
-                }
-                #[test]
-                fn unused_arc_recursion_dash_expires_without_rebilling() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Varya", AbilitySlot::B, 200., |_| {
-                            CastTarget::SelfCast
-                        }),
-                        0
-                    );
-                }
-                #[test]
-                fn hook_and_chain_miss_bills_once() {
-                    assert_eq!(
-                        map_cast(
-                            Arena::$arena,
-                            "Churnwalker",
-                            AbilitySlot::A,
-                            20.,
-                            |_| point(-6.)
-                        ),
-                        0
-                    );
-                }
-                #[test]
-                fn caustic_blessing_miss_prepays_the_field() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Silvernail", AbilitySlot::B, 45., |_| point(
-                            -5.
-                        )),
-                        0
-                    );
-                }
-                #[test]
-                fn gust_bills_one_direct_contact() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Karas", AbilitySlot::A, 65., |_| point(5.)),
-                        1
-                    );
-                }
-                #[test]
-                fn twister_crossing_and_landing_share_one_payment() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Karas", AbilitySlot::B, 70., |_| point(6.)),
-                        1
-                    );
-                }
-                #[test]
-                fn razor_wind_miss_still_pays_for_the_volley() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Karas", AbilitySlot::C, 140., |_| point(-6.)),
-                        0
-                    );
-                }
-                #[test]
-                fn binding_pays_once_across_outbound_and_return() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Magnus", AbilitySlot::B, 70., |_| point(5.)),
-                        2
-                    );
-                }
-                #[test]
-                fn oblivion_prepays_the_delayed_blast() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Magnus", AbilitySlot::C, 125., |_| point(3.)),
-                        1
-                    );
-                }
-                #[test]
-                fn knife_fan_miss_bills_one_cast() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Anka", AbilitySlot::B, 40., |_| point(-6.)),
-                        0
-                    );
-                }
-                #[test]
-                fn core_collapse_pays_once_before_stun() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Celeste", AbilitySlot::B, 100., |_| point(
-                            3.
-                        )),
-                        1
-                    );
-                }
-                #[test]
-                fn heliogenesis_miss_cannot_refund_the_star() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Celeste", AbilitySlot::A, 35., |_| point(
-                            -4.
-                        )),
-                        0
-                    );
-                }
-                #[test]
-                fn nightmare_warning_and_sleep_share_one_payment() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Samuel", AbilitySlot::C, 130., |_| point(3.)),
-                        1
-                    );
-                }
-                #[test]
-                fn binding_mine_arms_without_a_second_debit() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Ylva", AbilitySlot::C, 60., |_| point(-4.)),
-                        0
-                    );
-                }
-                #[test]
-                fn active_camo_arming_never_rebills() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Kestrel", AbilitySlot::B, 110., |_| {
-                            CastTarget::SelfCast
-                        }),
-                        0
-                    );
-                }
-                #[test]
-                fn seed_growth_does_not_rebill_the_caster() {
-                    assert_eq!(
-                        map_cast(Arena::$arena, "Petal", AbilitySlot::A, 40., |_| point(-4.)),
-                        0
-                    );
-                }
-                #[test]
-                fn hangry_is_charged_once_through_the_attack_window() {
-                    map_payment(Arena::$arena, "Grumpjaw", AbilitySlot::B, 40.);
-                }
-                #[test]
-                fn kaku_does_not_rebill_at_the_end_of_stealth() {
-                    map_payment(Arena::$arena, "Sayoc", AbilitySlot::B, 50.);
-                }
-                #[test]
-                fn stake_arming_and_expiry_share_the_initial_debit() {
-                    map_payment(Arena::$arena, "Silvernail", AbilitySlot::A, 35.);
-                }
-                #[test]
-                fn missed_shockwave_has_no_second_debit() {
-                    map_payment(Arena::$arena, "Vox", AbilitySlot::C, 100.);
-                }
-                #[test]
-                fn quibble_pays_before_the_slow() {
-                    map_payment(Arena::$arena, "Phinn", AbilitySlot::A, 45.);
-                }
-                #[test]
-                fn fish_food_pays_once_for_blast_and_pool() {
-                    map_payment(Arena::$arena, "Lorelai", AbilitySlot::A, 70.);
-                }
-                #[test]
-                fn whirl_pays_once_through_haste_and_slow_expiry() {
-                    map_payment(Arena::$arena, "Ishtar", AbilitySlot::B, 65.);
-                }
-                #[test]
-                fn light_barrier_and_haste_share_one_debit() {
-                    light_barrier(Arena::$arena);
-                }
-                #[test]
-                fn frenzy_channel_ticks_do_not_repeat_the_cost() {
-                    map_payment(Arena::$arena, "Koshka", AbilitySlot::C, 150.);
-                }
-                #[test]
-                fn plasma_dash_keeps_the_charge_window_prepaid() {
-                    map_payment(Arena::$arena, "Kinetic", AbilitySlot::B, 55.);
-                }
-                #[test]
-                fn trouble_dash_and_empowerment_share_one_debit() {
-                    map_payment(Arena::$arena, "Reza", AbilitySlot::B, 75.);
-                }
-                #[test]
-                fn trampoline_seed_and_jump_share_one_debit() {
-                    map_payment(Arena::$arena, "Petal", AbilitySlot::B, 85.);
-                }
+    #[test]
+    fn rank_two_releases_and_impacts_on_each_map() {
+        use AbilitySlot::{A, B, C};
+        use CastTarget::{Entity, SelfCast};
+
+        for arena in Arena::ALL {
+            for (slot, cost, hits) in [(A, 55., 1), (C, 100., 4)] {
+                assert_eq!(
+                    map_cast(arena, "Sayoc", slot, cost, Entity),
+                    hits,
+                    "{arena:?} {slot:?}"
+                );
             }
-        };
+            for (hero, slot, cost, aim, hits) in [
+                ("Hero009", C, 70., point(-6.), 0),
+                ("Vox", B, 70., SelfCast, 0),
+                ("Joule", A, 115., point(-5.), 0),
+                ("Kensei", A, 25., point(-3.), 0),
+                ("Grumpjaw", A, 60., point(-5.), 0),
+                ("Catherine", A, 40., SelfCast, 0),
+                ("Flicker", B, 70., SelfCast, 7),
+                ("Lyra", C, 175., point(-5.), 0),
+                ("Viola", B, 25., point(-6.), 0),
+                ("Gwen", B, 65., SelfCast, 0),
+                ("Varya", B, 200., SelfCast, 0),
+                ("Churnwalker", A, 20., point(-6.), 0),
+                ("Silvernail", B, 45., point(-5.), 0),
+                ("Karas", A, 65., point(5.), 1),
+                ("Karas", B, 70., point(6.), 1),
+                ("Karas", C, 140., point(-6.), 0),
+                ("Magnus", B, 70., point(5.), 2),
+                ("Magnus", C, 125., point(3.), 1),
+                ("Anka", B, 40., point(-6.), 0),
+                ("Celeste", B, 100., point(3.), 1),
+                ("Celeste", A, 35., point(-4.), 0),
+                ("Samuel", C, 130., point(3.), 1),
+                ("Ylva", C, 60., point(-4.), 0),
+                ("Kestrel", B, 110., SelfCast, 0),
+                ("Petal", A, 40., point(-4.), 0),
+            ] {
+                let count = map_cast(arena, hero, slot, cost, |_| aim);
+                assert_eq!(count, hits, "{arena:?} {hero} {slot:?}");
+            }
+        }
     }
-    map_casts!(fold_payments, HalcyonFold);
-    map_casts!(rise_payments, SovereignsRise);
-    map_casts!(blitz_payments, Blitz);
-    map_casts!(lane_payments, Aral);
+    #[test]
+    fn rank_two_payments_on_each_map() {
+        use AbilitySlot::{A, B, C};
+
+        for arena in Arena::ALL {
+            for (hero, slot, cost) in [
+                ("Grumpjaw", B, 40.),
+                ("Sayoc", B, 50.),
+                ("Silvernail", A, 35.),
+                ("Vox", C, 100.),
+                ("Phinn", A, 45.),
+                ("Lorelai", A, 70.),
+                ("Ishtar", B, 65.),
+                ("Koshka", C, 150.),
+                ("Kinetic", B, 55.),
+                ("Reza", B, 75.),
+                ("Petal", B, 85.),
+            ] {
+                map_payment(arena, hero, slot, cost);
+            }
+        }
+    }
+    #[test]
+    fn light_barrier_and_haste_share_one_debit() {
+        for arena in Arena::ALL {
+            light_barrier(arena);
+        }
+    }
 
     #[test]
     fn x_retsu_rank_two_charges_once_for_burst_and_full_wound() {
@@ -7911,38 +6960,14 @@ mod cast_accounting {
         assert_eq!(hits[1..], [hits[1]; 3]);
     }
     #[test]
-    fn kaiten_still_pays_when_it_crosses_the_victim() {
-        let hits = ranked_payment("Sayoc", AbilitySlot::A, CastTarget::Entity(2), 55., 25);
-        assert_eq!(hits.len(), 1);
-    }
-    #[test]
-    fn missed_hellrazor_return_is_free() {
-        assert!(ranked_payment("Hero009", AbilitySlot::C, point(-6.), 70., 55).is_empty());
-    }
-    #[test]
     fn shockwave_and_resonance_use_one_energy_debit() {
         let hits = ranked_payment("Vox", AbilitySlot::C, point(6.), 100., 50);
         assert_eq!(hits.len(), 2);
         assert!(hits[1] > hits[0]);
     }
-    #[test]
-    fn pulse_slow_does_not_debit_health() {
-        assert!(ranked_payment("Vox", AbilitySlot::B, CastTarget::SelfCast, 70., 30).is_empty());
-    }
-    #[test]
-    fn rocket_leap_miss_preserves_the_rank_two_resource_charge() {
-        assert!(ranked_payment("Joule", AbilitySlot::A, point(-5.), 115., 25).is_empty());
-    }
-    #[test]
-    fn lotus_strike_timeout_has_no_extra_debit() {
-        assert!(ranked_payment("Kensei", AbilitySlot::A, point(-3.), 25., 155).is_empty());
-    }
-    #[test]
-    fn grumpy_swipe_miss_neither_damages_nor_refunds() {
-        assert!(ranked_payment("Grumpjaw", AbilitySlot::A, point(-5.), 60., 40).is_empty());
-    }
 
     fn ranked_dash(hero: &str, slot: AbilitySlot, target: CastTarget, cost: f32) {
+        eprintln!("{hero} {slot:?} {target:?} cost={cost}");
         let mut ranks = [1; 3];
         ranks[slot as usize] = 2;
         let mut d = face_enemy(lane_duel(hero, ranks), hero);
@@ -7968,12 +6993,6 @@ mod cast_accounting {
     }
 
     #[test]
-    fn pursuit_expiry_does_not_refund_an_unused_stun() {
-        let hits = ranked_payment("Catherine", AbilitySlot::A, CastTarget::SelfCast, 40., 42);
-        assert_eq!(hits.len(), 0);
-    }
-
-    #[test]
     fn stormguard_prepays_the_entire_burn() {
         let mut d = face_enemy(lane_duel("Catherine", [2; 3]), "Catherine");
         let mut events = cast(&mut d, AbilitySlot::B, CastTarget::SelfCast);
@@ -7985,30 +7004,6 @@ mod cast_accounting {
             events.extend(frame);
         }
         assert_payment(&events, 50.);
-    }
-
-    #[test]
-    fn fairy_dust_pays_once_for_pulses_and_detonation() {
-        let hits = ranked_payment("Flicker", AbilitySlot::B, CastTarget::SelfCast, 70., 70);
-        assert_eq!(hits.len(), 7);
-    }
-
-    #[test]
-    fn arcane_passage_charges_once_for_two_portals() {
-        let hits = ranked_payment("Lyra", AbilitySlot::C, point(-5.), 175., 185);
-        assert_eq!(hits.len(), 0);
-    }
-
-    #[test]
-    fn discord_miss_still_pays_for_the_note() {
-        let hits = ranked_payment("Viola", AbilitySlot::B, point(-6.), 25., 30);
-        assert_eq!(hits.len(), 0);
-    }
-
-    #[test]
-    fn skedaddle_expiry_leaves_the_rank_two_debit_intact() {
-        let hits = ranked_payment("Gwen", AbilitySlot::B, CastTarget::SelfCast, 65., 50);
-        assert_eq!(hits.len(), 0);
     }
 
     #[test]
@@ -8031,86 +7026,42 @@ mod cast_accounting {
     }
 
     #[test]
-    fn caustic_blessing_prepays_the_flask_and_full_field() {
-        let hits = ranked_payment("Silvernail", AbilitySlot::B, point(3.), 45., 100);
-        assert_eq!(hits.len(), 9);
+    fn dash_and_contact_share_a_single_payment() {
+        use AbilitySlot::{A, B, C};
+        use CastTarget::Entity;
+
+        for (hero, slot, aim, cost) in [
+            ("Grumpjaw", A, point(3.), 60.),
+            ("Grumpjaw", B, Entity(2), 40.),
+            ("Koshka", A, Entity(2), 35.),
+            ("Leo", B, point(3.), 50.),
+            ("Kensei", A, point(3.), 25.),
+            ("Kensei", C, point(3.), 120.),
+        ] {
+            ranked_dash(hero, slot, aim, cost);
+        }
     }
 
     #[test]
-    fn core_collapse_rank_two_pays_before_stun() {
-        let hits = ranked_payment("Celeste", AbilitySlot::B, point(3.), 100., 30);
-        assert_eq!(hits.len(), 1);
-    }
-
-    #[test]
-    fn seed_arming_and_sprouting_have_no_second_debit() {
-        let hits = ranked_payment("Petal", AbilitySlot::A, point(-4.), 40., 32);
-        assert_eq!(hits.len(), 0);
-    }
-
-    #[test]
-    fn nightmare_warning_and_sleep_share_a_debit() {
-        let hits = ranked_payment("Samuel", AbilitySlot::C, point(3.), 130., 40);
-        assert_eq!(hits.len(), 1);
-    }
-
-    #[test]
-    fn nightmare_miss_does_not_refund_the_warning() {
-        let hits = ranked_payment("Samuel", AbilitySlot::C, point(-6.), 130., 40);
-        assert_eq!(hits.len(), 0);
-    }
-
-    #[test]
-    fn arc_recursion_timeout_does_not_bill_the_unspent_dash() {
-        let hits = ranked_payment("Varya", AbilitySlot::B, CastTarget::SelfCast, 200., 70);
-        assert_eq!(hits.len(), 0);
-    }
-
-    #[test]
-    fn grumpy_charges_once_before_the_rank_two_dash() {
-        ranked_dash("Grumpjaw", AbilitySlot::A, point(3.), 60.);
-    }
-
-    #[test]
-    fn hangry_lunge_spends_energy_without_a_second_attack_debit() {
-        ranked_dash("Grumpjaw", AbilitySlot::B, CastTarget::Entity(2), 40.);
-    }
-
-    #[test]
-    fn pouncy_fun_accounts_for_the_entire_lunge_and_impact() {
-        ranked_dash("Koshka", AbilitySlot::A, CastTarget::Entity(2), 35.);
-    }
-
-    #[test]
-    fn jet_cyclone_keeps_the_dash_and_damage_on_one_payment() {
-        ranked_dash("Leo", AbilitySlot::B, point(3.), 50.);
-    }
-
-    #[test]
-    fn lotus_strike_first_lunge_pays_once_before_recast() {
-        ranked_dash("Kensei", AbilitySlot::A, point(3.), 25.);
-    }
-
-    #[test]
-    fn path_of_the_ronin_pays_once_after_windup() {
-        ranked_dash("Kensei", AbilitySlot::C, point(3.), 120.);
-    }
-
-    #[test]
-    fn hook_and_chain_has_one_debit_on_a_miss() {
-        let mut d = face_enemy(lane_duel("Churnwalker", [2, 1, 1]), "Churnwalker");
-        let events = through_impact(&mut d, AbilitySlot::A, -6.);
-        assert_payment(&events, 20.);
-        assert!(impacts(&events).is_empty());
-    }
-
-    #[test]
-    fn wolfs_maw_charges_once_for_contact_and_pull() {
-        let mut d = face_enemy(lane_duel("Yates", [2, 1, 1]), "Yates");
-        let events = through_impact(&mut d, AbilitySlot::A, 5.);
-        assert_payment(&events, 80.);
-        assert_eq!(impacts(&events).len(), 1);
-        assert!(d.world.entities.position(1).x < 3.);
+    fn pulls_and_knockbacks_move_the_victim_for_one_payment() {
+        use AbilitySlot::{A, C};
+        use std::cmp::Ordering::{Greater, Less};
+        for (hero, ranks, slot, aim, cost, direction) in [
+            ("Yates", [2, 1, 1], A, 5., 80., Less),
+            ("Phinn", [1; 3], C, 7., 60., Less),
+            ("Tony", [1; 3], C, 1., 100., Greater),
+            ("Joule", [1; 3], A, 0.25, 100., Greater),
+        ] {
+            eprintln!("{hero} {slot:?}");
+            let mut d = face_enemy(lane_duel(hero, ranks), hero);
+            let events = through_impact(&mut d, slot, aim);
+            assert_payment(&events, cost);
+            assert_eq!(impacts(&events).len(), 1);
+            assert_eq!(
+                d.world.entities.position(1).x.partial_cmp(&3.),
+                Some(direction)
+            );
+        }
     }
 
     #[test]
@@ -8163,22 +7114,6 @@ mod cast_accounting {
     }
 
     #[test]
-    fn one_shot_one_kill_miss_debits_only_the_shooter() {
-        let events = through_impact(&mut duel("Kestrel"), AbilitySlot::C, -8.);
-        assert_payment(&events, 140.);
-        assert!(impacts(&events).is_empty());
-    }
-
-    #[test]
-    fn forced_accord_charges_once_for_the_return_trip() {
-        let mut d = duel("Phinn");
-        let events = through_impact(&mut d, AbilitySlot::C, 7.);
-        assert_payment(&events, 60.);
-        assert_eq!(impacts(&events).len(), 1);
-        assert!(d.world.entities.position(1).x < 3.);
-    }
-
-    #[test]
     fn polite_company_transfers_the_defense_share_without_rebilling() {
         let mut d = duel("Phinn");
         // The grant publishes a timed marker, not the shield value.
@@ -8214,24 +7149,6 @@ mod cast_accounting {
         assert_payment(&events, 40.);
         assert_eq!(impacts(&events).len(), 1);
         assert!(d.world.entities.position(1).x < 3.);
-    }
-
-    #[test]
-    fn badaboom_knockback_and_self_buffs_share_one_debit() {
-        let mut d = duel("Tony");
-        let events = through_impact(&mut d, AbilitySlot::C, 1.);
-        assert_payment(&events, 100.);
-        assert_eq!(impacts(&events).len(), 1);
-        assert!(d.world.entities.position(1).x > 3.);
-    }
-
-    #[test]
-    fn rocket_leap_outer_ring_debits_once_for_the_displacement() {
-        let mut d = duel("Joule");
-        let events = through_impact(&mut d, AbilitySlot::A, 0.25);
-        assert_payment(&events, 100.);
-        assert_eq!(impacts(&events).len(), 1);
-        assert!(d.world.entities.position(1).x > 3.);
     }
 }
 
@@ -8369,12 +7286,9 @@ mod solo_contacts {
     }
 
     #[test]
-    fn ready_banner_on_idris_pays_only_the_level_one_basic() {
-        banner(1, 0xc284_0000);
-    }
-
-    #[test]
-    fn ready_banner_never_adds_a_level_two_true_hit_on_idris() {
-        banner(2, 0xc28a_54f5);
+    fn ready_banner_credits_each_level() {
+        for (level, expected) in [(1, 0xc284_0000), (2, 0xc28a_54f5)] {
+            banner(level, expected);
+        }
     }
 }

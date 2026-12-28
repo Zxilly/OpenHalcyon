@@ -347,10 +347,14 @@ fn progression_violations(source: &str) -> Vec<Violation> {
 }
 
 fn call_violations(source: &str, calls: &[&str]) -> Vec<Violation> {
+    matching_lines(source, |line| calls.iter().any(|call| line.contains(call)))
+}
+
+fn matching_lines(source: &str, predicate: impl Fn(&str) -> bool) -> Vec<Violation> {
     let (code, _) = strip_test_items(&blank_non_code(source));
     code.lines()
         .enumerate()
-        .filter(|(_, line)| calls.iter().any(|call| line.contains(call)))
+        .filter(|(_, line)| predicate(line))
         .map(|(index, line)| Violation {
             line: index + 1,
             text: line.trim().to_owned(),
@@ -382,15 +386,7 @@ fn writes_shield_source(line: &str) -> bool {
 }
 
 fn shield_source_writes(source: &str) -> Vec<Violation> {
-    let (code, _) = strip_test_items(&blank_non_code(source));
-    code.lines()
-        .enumerate()
-        .filter(|(_, line)| writes_shield_source(line))
-        .map(|(index, line)| Violation {
-            line: index + 1,
-            text: line.trim().to_owned(),
-        })
-        .collect()
+    matching_lines(source, writes_shield_source)
 }
 
 /// Whether `rest` begins with an assignment operator (`=`, `+=`, `-=`, `*=`, `/=`),
@@ -424,15 +420,7 @@ fn writes_secondary_resource(line: &str) -> bool {
 }
 
 fn secondary_resource_writes(source: &str) -> Vec<Violation> {
-    let (code, _) = strip_test_items(&blank_non_code(source));
-    code.lines()
-        .enumerate()
-        .filter(|(_, line)| writes_secondary_resource(line))
-        .map(|(index, line)| Violation {
-            line: index + 1,
-            text: line.trim().to_owned(),
-        })
-        .collect()
+    matching_lines(source, writes_secondary_resource)
 }
 
 /// Skip zero or more `.ident` field segments following a root field access.
@@ -483,15 +471,7 @@ fn writes_actor_stat(line: &str) -> bool {
 }
 
 fn actor_stat_writes(source: &str) -> Vec<Violation> {
-    let (code, _) = strip_test_items(&blank_non_code(source));
-    code.lines()
-        .enumerate()
-        .filter(|(_, line)| writes_actor_stat(line))
-        .map(|(index, line)| Violation {
-            line: index + 1,
-            text: line.trim().to_owned(),
-        })
-        .collect()
+    matching_lines(source, writes_actor_stat)
 }
 
 /// Whether a line mutates `pending_hp_regen` or `pending_energy_regen` directly
@@ -509,15 +489,7 @@ fn writes_pending_regen(line: &str) -> bool {
 }
 
 fn pending_regen_writes(source: &str) -> Vec<Violation> {
-    let (code, _) = strip_test_items(&blank_non_code(source));
-    code.lines()
-        .enumerate()
-        .filter(|(_, line)| writes_pending_regen(line))
-        .map(|(index, line)| Violation {
-            line: index + 1,
-            text: line.trim().to_owned(),
-        })
-        .collect()
+    matching_lines(source, writes_pending_regen)
 }
 
 /// Whether a line mutates ability cooldown deadlines via `.cooldown_mut(` or `.cooldown[...] =`.
@@ -535,15 +507,7 @@ fn writes_cooldown(line: &str) -> bool {
 }
 
 fn cooldown_writes(source: &str) -> Vec<Violation> {
-    let (code, _) = strip_test_items(&blank_non_code(source));
-    code.lines()
-        .enumerate()
-        .filter(|(_, line)| writes_cooldown(line))
-        .map(|(index, line)| Violation {
-            line: index + 1,
-            text: line.trim().to_owned(),
-        })
-        .collect()
+    matching_lines(source, writes_cooldown)
 }
 
 fn assert_known_owners(
@@ -554,7 +518,9 @@ fn assert_known_owners(
 ) {
     let mut report = Vec::new();
     let mut idle_owners = owners.to_vec();
-    idle_owners.retain(|owner| *owner != VITALS_OWNER);
+    if skip_vitals_owner {
+        idle_owners.retain(|owner| *owner != VITALS_OWNER);
+    }
     for (relative, source) in production_sources() {
         if skip_vitals_owner && relative == VITALS_OWNER {
             continue;
@@ -657,32 +623,11 @@ fn production_sources() -> Vec<(String, String)> {
 
 #[test]
 fn production_shield_sources_have_known_owners() {
-    let mut report = Vec::new();
-    let mut idle_owners = SHIELD_SOURCE_OWNERS.to_vec();
-    idle_owners.retain(|owner| *owner != VITALS_OWNER);
-    for (relative, source) in production_sources() {
-        let writes = shield_source_writes(&source);
-        if SHIELD_SOURCE_OWNERS.contains(&relative.as_str()) {
-            if !writes.is_empty() {
-                idle_owners.retain(|owner| *owner != relative);
-            }
-            continue;
-        }
-        for write in writes {
-            report.push(format!(
-                "crates/sim/src/{relative}:{}: {}",
-                write.line, write.text
-            ));
-        }
-    }
-    assert!(
-        report.is_empty(),
-        "shield sources written outside their owners; sync the shield there and list the file:\n{}",
-        report.join("\n")
-    );
-    assert!(
-        idle_owners.is_empty(),
-        "owners that no longer write: {idle_owners:?}"
+    assert_known_owners(
+        &SHIELD_SOURCE_OWNERS,
+        true,
+        shield_source_writes,
+        "shield source outside its owner, synchronize the shield and register the owner",
     );
 }
 
@@ -706,33 +651,11 @@ fn the_shield_scan_reports_writes_and_ignores_reads() {
 
 #[test]
 fn production_secondary_resource_writes_have_known_owners() {
-    let mut report = Vec::new();
-    let mut idle_owners = SECONDARY_RESOURCE_OWNERS.to_vec();
-    for (relative, source) in production_sources() {
-        let writes = secondary_resource_writes(&source);
-        if SECONDARY_RESOURCE_OWNERS.contains(&relative.as_str()) {
-            if !writes.is_empty() {
-                idle_owners.retain(|owner| *owner != relative);
-            }
-            continue;
-        }
-        for write in writes {
-            report.push(format!(
-                "crates/sim/src/{relative}:{}: {}",
-                write.line, write.text
-            ));
-        }
-    }
-    assert!(
-        report.is_empty(),
-        "secondary hero resource written outside audited owners; route through \
-         Room::set_kit_resource / HeroKitContext::{{add,spend}}_resource so \
-         ProgressionEvent::SecondaryResource or Bloodrage is emitted:\n{}",
-        report.join("\n")
-    );
-    assert!(
-        idle_owners.is_empty(),
-        "secondary resource owners that no longer write: {idle_owners:?}"
+    assert_known_owners(
+        &SECONDARY_RESOURCE_OWNERS,
+        false,
+        secondary_resource_writes,
+        "secondary resource outside audited owners, emit SecondaryResource or Bloodrage",
     );
 }
 
@@ -759,32 +682,11 @@ fn the_secondary_resource_scan_reports_writes_and_ignores_reads() {
 
 #[test]
 fn production_actor_stat_writes_have_known_owners() {
-    let mut report = Vec::new();
-    let mut idle_owners = ACTOR_STAT_OWNERS.to_vec();
-    for (relative, source) in production_sources() {
-        let writes = actor_stat_writes(&source);
-        if ACTOR_STAT_OWNERS.contains(&relative.as_str()) {
-            if !writes.is_empty() {
-                idle_owners.retain(|owner| *owner != relative);
-            }
-            continue;
-        }
-        for write in writes {
-            report.push(format!(
-                "crates/sim/src/{relative}:{}: {}",
-                write.line, write.text
-            ));
-        }
-    }
-    assert!(
-        report.is_empty(),
-        "actor combat stats written outside audited owners; emit CombatEvent::DynamicStatDelta \
-         (or the matching item/setup event) and register the owner:\n{}",
-        report.join("\n")
-    );
-    assert!(
-        idle_owners.is_empty(),
-        "actor stat owners that no longer write: {idle_owners:?}"
+    assert_known_owners(
+        &ACTOR_STAT_OWNERS,
+        false,
+        actor_stat_writes,
+        "combat stat outside audited owners, publish the stat delta or item event",
     );
 }
 
@@ -815,45 +717,21 @@ fn the_actor_stat_scan_reports_writes_and_ignores_reads_and_cooldowns() {
 
 #[test]
 fn production_vitals_writes_are_accounted() {
-    let mut report = Vec::new();
-    for (relative, source) in production_sources() {
-        if relative == VITALS_OWNER {
-            continue;
-        }
-        for violation in violations(&source) {
-            report.push(format!(
-                "crates/sim/src/{relative}:{}: {}",
-                violation.line, violation.text
-            ));
-        }
-    }
-    assert!(
-        report.is_empty(),
-        "raw vitals writes in production code; use a set_*_accounted helper with a \
-         SilentVitalsReason, or a helper that emits its event:\n{}",
-        report.join("\n")
+    assert_known_owners(
+        &[],
+        true,
+        violations,
+        "raw vitals write, use an accounted helper or emit the event",
     );
 }
 
 #[test]
 fn production_progression_writes_are_accounted() {
-    let mut report = Vec::new();
-    for (relative, source) in production_sources() {
-        if relative == VITALS_OWNER {
-            continue;
-        }
-        for violation in progression_violations(&source) {
-            report.push(format!(
-                "crates/sim/src/{relative}:{}: {}",
-                violation.line, violation.text
-            ));
-        }
-    }
-    assert!(
-        report.is_empty(),
-        "raw progression writes in production code; use a set_*_accounted helper with a \
-         SilentProgressionReason, or a helper that emits its event:\n{}",
-        report.join("\n")
+    assert_known_owners(
+        &[],
+        true,
+        progression_violations,
+        "raw progression write, use an accounted helper or emit the event",
     );
 }
 
@@ -1029,89 +907,59 @@ struct ShieldTrial {
 impl ShieldTrial {
     fn start(hero: &str, grant: ShieldGrant) -> Self {
         let data = GameData::builtin();
-        let world = match grant {
-            ShieldGrant::HealingFlask | ShieldGrant::AralBasicAttack => {
-                let mut w = World::from_data(51, 6, data).unwrap();
-                w.use_six_human_roster().unwrap();
-                w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
-                w.enable_builtin_hero_kits();
-                for (seat, name) in [(SUBJECT, hero), (ENEMY, "Ringo"), (ALLY, "Catherine")] {
-                    w.select_hero(seat, name, data).unwrap();
-                }
-                w.use_aral_lane().unwrap();
-                for seat in 0..6 {
-                    w.entities[seat].bot = false;
-                    w.entities.set_level(seat, 12);
-                    w.entities.set_ability_ranks(seat, [3, 3, 2]);
-                    w.entities.set_max_energy(seat, 2000.);
-                    w.entities.set_energy(seat, 2000.);
-                    w.entities.set_max_hp(seat, 5000.);
-                    w.entities.set_hp(seat, 4000.);
-                    w.entities.set_gold(seat, 20_000);
-                }
-                w
-            }
-            ShieldGrant::BlitzHealingFlask => {
-                let mut w = World::from_data(51, 6, data).unwrap();
-                w.use_six_human_roster().unwrap();
-                w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
-                w.enable_builtin_hero_kits();
-                for (seat, name) in [(SUBJECT, hero), (ENEMY, "Ringo"), (ALLY, "Catherine")] {
-                    w.select_hero(seat, name, data).unwrap();
-                }
-                w.use_blitz().unwrap();
-                for seat in 0..6 {
-                    w.entities[seat].bot = false;
-                    w.entities.set_level(seat, 12);
-                    w.entities.set_ability_ranks(seat, [3, 3, 2]);
-                    w.entities.set_max_energy(seat, 2000.);
-                    w.entities.set_energy(seat, 2000.);
-                    w.entities.set_max_hp(seat, 5000.);
-                    w.entities.set_hp(seat, 4000.);
-                    w.entities.set_gold(seat, 20_000);
-                }
-                w
-            }
+        let teams: &[u8] = match grant {
+            ShieldGrant::HealingFlask
+            | ShieldGrant::AralBasicAttack
+            | ShieldGrant::BlitzHealingFlask => &[0, 1, 0, 1, 0, 1],
             ShieldGrant::SoloRiseBackdoor
             | ShieldGrant::SoloRiseArmoryBackdoor
-            | ShieldGrant::HealingTreant => {
-                let mut w = World::from_data(51, 10, data).unwrap();
-                w.assign_teams(&[0, 0, 0, 0, 0, 1, 1, 1, 1, 1]).unwrap();
-                w.enable_builtin_hero_kits();
-                w.select_hero(SUBJECT, hero, data).unwrap();
-                w.use_sovereigns_rise_5v5(Some(data)).unwrap();
-                w.configure_solo_rise_owner(SUBJECT);
-                for seat in 0..10 {
-                    w.entities[seat].bot = false;
-                    w.entities.set_level(seat, 12);
-                    w.entities.set_max_energy(seat, 2000.);
-                    w.entities.set_energy(seat, 2000.);
-                    w.entities.set_max_hp(seat, 5000.);
-                    w.entities.set_hp(seat, 4000.);
-                }
-                w
-            }
-            _ => {
-                let mut w = World::from_data(51, 3, data).unwrap();
-                w.assign_teams(&[0, 1, 0]).unwrap();
-                w.enable_builtin_hero_kits();
-                if matches!(grant, ShieldGrant::Item(BasicItem::Aegis)) {
-                    w.use_catalog_store(StoreSettings::Five);
-                }
-                for (seat, name) in [(SUBJECT, hero), (ENEMY, "Ringo"), (ALLY, "Catherine")] {
-                    w.select_hero(seat, name, data).unwrap();
-                    w.entities[seat].bot = false;
-                    w.entities.set_level(seat, 12);
-                    w.entities.set_ability_ranks(seat, [3, 3, 2]);
-                    w.entities.set_max_energy(seat, 2000.);
-                    w.entities.set_energy(seat, 2000.);
-                    w.entities.set_max_hp(seat, 5000.);
-                    w.entities.set_hp(seat, 4000.);
-                    w.entities.set_gold(seat, 20_000);
-                }
-                w
-            }
+            | ShieldGrant::HealingTreant => &[0, 0, 0, 0, 0, 1, 1, 1, 1, 1],
+            _ => &[0, 1, 0],
         };
+        let seats = teams.len();
+        let mut world = World::from_data(51, seats as u8, data).unwrap();
+        if seats == 6 {
+            world.use_six_human_roster().unwrap();
+        }
+        world.assign_teams(teams).unwrap();
+        world.enable_builtin_hero_kits();
+        if matches!(grant, ShieldGrant::Item(BasicItem::Aegis)) {
+            world.use_catalog_store(StoreSettings::Five);
+        }
+        let roster = [(SUBJECT, hero), (ENEMY, "Ringo"), (ALLY, "Catherine")];
+        if seats == 10 {
+            world.select_hero(SUBJECT, hero, data).unwrap();
+            world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+            world.configure_solo_rise_owner(SUBJECT);
+        } else if seats == 6 {
+            for (seat, name) in roster {
+                world.select_hero(seat, name, data).unwrap();
+            }
+            match grant {
+                ShieldGrant::BlitzHealingFlask => world.use_blitz().unwrap(),
+                ShieldGrant::HealingFlask | ShieldGrant::AralBasicAttack => {
+                    world.use_aral_lane().unwrap()
+                }
+                _ => (),
+            }
+        }
+        for (seat, _) in teams.iter().enumerate() {
+            if seats == 3 {
+                world.select_hero(seat, roster[seat].1, data).unwrap();
+            }
+            world.entities[seat].bot = false;
+            world.entities.set_level(seat, 12);
+            if seats != 10 {
+                world.entities.set_ability_ranks(seat, [3, 3, 2]);
+            }
+            world.entities.set_max_energy(seat, 2000.);
+            world.entities.set_energy(seat, 2000.);
+            world.entities.set_max_hp(seat, 5000.);
+            world.entities.set_hp(seat, 4000.);
+            if seats != 10 {
+                world.entities.set_gold(seat, 20_000);
+            }
+        }
         let mut trial = Self {
             world,
             name: format!("{hero} {grant:?}"),
@@ -2000,140 +1848,44 @@ mod sequences {
         Duel::new(w, arena, hero)
     }
 
-    fn capped_pulse(arena: Arena, hero: &str, due: u64) {
-        check_capped_pulse(near_cap(arena, hero, &[]), due);
-    }
-
     #[test]
-    fn rise_banner_does_not_overcredit_inara_at_full_health() {
-        check_capped_pulse(
-            near_cap(
-                Arena::SovereignsRise,
-                "Inara",
-                &[BasicItem::StormguardBanner],
+    fn regeneration_clips_each_bar_at_the_due_tick() {
+        use Arena::{Blitz, HalcyonFold, SovereignsRise};
+        use BasicItem::{CrystalBit, EnergyBattery, Oakheart, StormguardBanner};
+
+        let cases: &[(Arena, &str, &[BasicItem], u64)] = &[
+            (SovereignsRise, "Inara", &[StormguardBanner], TICK_HZ),
+            (HalcyonFold, "Inara", &[StormguardBanner], TICK_HZ),
+            (SovereignsRise, "Varya", &[CrystalBit; 2], 2),
+            (Blitz, "Varya", &[CrystalBit; 2], TICK_HZ),
+            (HalcyonFold, "Reim", &[EnergyBattery], TICK_HZ),
+            (SovereignsRise, "Gwen", &[Oakheart], TICK_HZ),
+            (Blitz, "Phinn", &[Oakheart, EnergyBattery], TICK_HZ),
+            (HalcyonFold, "Joule", &[Oakheart, EnergyBattery], TICK_HZ),
+            (SovereignsRise, "Ringo", &[EnergyBattery], TICK_HZ),
+            (Blitz, "Grace", &[Oakheart], TICK_HZ),
+            (HalcyonFold, "Baptiste", &[EnergyBattery, Oakheart], TICK_HZ),
+            (SovereignsRise, "Magnus", &[EnergyBattery; 2], TICK_HZ),
+            (Blitz, "Karas", &[Oakheart; 2], TICK_HZ),
+            (HalcyonFold, "Celeste", &[EnergyBattery], TICK_HZ),
+            (SovereignsRise, "Vox", &[EnergyBattery, CrystalBit], TICK_HZ),
+            (Blitz, "Ylva", &[Oakheart, EnergyBattery], TICK_HZ),
+            (HalcyonFold, "Silvernail", &[Oakheart, Oakheart], TICK_HZ),
+            (
+                SovereignsRise,
+                "Flicker",
+                &[EnergyBattery, EnergyBattery],
+                TICK_HZ,
             ),
-            TICK_HZ,
-        );
-    }
-
-    #[test]
-    fn fold_banner_keeps_the_normal_whole_second_caps() {
-        check_capped_pulse(
-            near_cap(Arena::HalcyonFold, "Inara", &[BasicItem::StormguardBanner]),
-            TICK_HZ,
-        );
-    }
-
-    #[test]
-    fn rise_two_crystal_bits_keep_varyas_split_cap() {
-        check_capped_pulse(
-            near_cap(Arena::SovereignsRise, "Varya", &[BasicItem::CrystalBit; 2]),
-            2,
-        );
-    }
-
-    #[test]
-    fn blitz_two_crystal_bits_keep_varyas_whole_second_cap() {
-        check_capped_pulse(
-            near_cap(Arena::Blitz, "Varya", &[BasicItem::CrystalBit; 2]),
-            TICK_HZ,
-        );
-    }
-
-    #[test]
-    fn fold_reim_battery_caps_energy_without_overhealing() {
-        check_capped_pulse(
-            near_cap(Arena::HalcyonFold, "Reim", &[BasicItem::EnergyBattery]),
-            TICK_HZ,
-        );
-    }
-
-    #[test]
-    fn rise_gwen_health_component_does_not_split_energy_regen() {
-        check_capped_pulse(
-            near_cap(Arena::SovereignsRise, "Gwen", &[BasicItem::Oakheart]),
-            TICK_HZ,
-        );
-    }
-
-    #[test]
-    fn blitz_phinn_caps_both_item_expanded_pools_on_one_pulse() {
-        check_capped_pulse(
-            near_cap(
-                Arena::Blitz,
-                "Phinn",
-                &[BasicItem::Oakheart, BasicItem::EnergyBattery],
-            ),
-            TICK_HZ,
-        );
-    }
-
-    #[test]
-    fn fold_joule_caps_both_pools_after_a_mixed_purchase() {
-        check_capped_pulse(
-            near_cap(
-                Arena::HalcyonFold,
-                "Joule",
-                &[BasicItem::Oakheart, BasicItem::EnergyBattery],
-            ),
-            TICK_HZ,
-        );
-    }
-
-    #[test]
-    fn rise_ringo_caps_the_new_energy_pool_without_a_second_credit() {
-        check_capped_pulse(
-            near_cap(Arena::SovereignsRise, "Ringo", &[BasicItem::EnergyBattery]),
-            TICK_HZ,
-        );
-    }
-
-    #[test]
-    fn blitz_grace_caps_the_health_upgrade_and_base_energy_together() {
-        check_capped_pulse(
-            near_cap(Arena::Blitz, "Grace", &[BasicItem::Oakheart]),
-            TICK_HZ,
-        );
-    }
-
-    #[test]
-    fn fold_baptiste_caps_both_upgraded_pools_on_one_pulse() {
-        check_capped_pulse(
-            near_cap(
-                Arena::HalcyonFold,
-                "Baptiste",
-                &[BasicItem::EnergyBattery, BasicItem::Oakheart],
-            ),
-            TICK_HZ,
-        );
-    }
-
-    #[test]
-    fn rise_magnus_clamps_regen_after_stacking_two_batteries() {
-        check_capped_pulse(
-            near_cap(
-                Arena::SovereignsRise,
-                "Magnus",
-                &[BasicItem::EnergyBattery; 2],
-            ),
-            TICK_HZ,
-        );
-    }
-
-    #[test]
-    fn blitz_karas_stops_at_the_upgraded_health_cap() {
-        check_capped_pulse(
-            near_cap(Arena::Blitz, "Karas", &[BasicItem::Oakheart; 2]),
-            TICK_HZ,
-        );
-    }
-
-    #[test]
-    fn fold_celeste_caps_the_energy_upgrade_and_base_health_together() {
-        check_capped_pulse(
-            near_cap(Arena::HalcyonFold, "Celeste", &[BasicItem::EnergyBattery]),
-            TICK_HZ,
-        );
+            (SovereignsRise, "Varya", &[], 2),
+            (SovereignsRise, "Baron", &[], TICK_HZ),
+            (HalcyonFold, "Varya", &[], TICK_HZ),
+            (Blitz, "Varya", &[], TICK_HZ),
+        ];
+        for &(arena, hero, items, due) in cases {
+            eprintln!("{arena:?} {hero} {items:?} due={due}");
+            check_capped_pulse(near_cap(arena, hero, items), due);
+        }
     }
 
     #[test]
@@ -2147,54 +1899,6 @@ mod sequences {
         assert_eq!(d.heroes[0].hp, d.heroes[0].max_hp);
         assert_eq!(d.heroes[0].energy, d.heroes[0].max_energy);
         assert_eq!(d.paid[0].energy_gained, 0.25);
-    }
-
-    #[test]
-    fn rise_vox_clamps_both_pools_after_battery_and_crystal_bit() {
-        check_capped_pulse(
-            near_cap(
-                Arena::SovereignsRise,
-                "Vox",
-                &[BasicItem::EnergyBattery, BasicItem::CrystalBit],
-            ),
-            TICK_HZ,
-        );
-    }
-
-    #[test]
-    fn blitz_ylva_clamps_health_and_energy_after_a_mixed_purchase() {
-        check_capped_pulse(
-            near_cap(
-                Arena::Blitz,
-                "Ylva",
-                &[BasicItem::Oakheart, BasicItem::EnergyBattery],
-            ),
-            TICK_HZ,
-        );
-    }
-
-    #[test]
-    fn fold_silvernail_stops_credits_after_two_health_components() {
-        check_capped_pulse(
-            near_cap(
-                Arena::HalcyonFold,
-                "Silvernail",
-                &[BasicItem::Oakheart, BasicItem::Oakheart],
-            ),
-            TICK_HZ,
-        );
-    }
-
-    #[test]
-    fn rise_flicker_stops_credits_after_two_energy_components() {
-        check_capped_pulse(
-            near_cap(
-                Arena::SovereignsRise,
-                "Flicker",
-                &[BasicItem::EnergyBattery, BasicItem::EnergyBattery],
-            ),
-            TICK_HZ,
-        );
     }
 
     fn check_capped_pulse(mut d: Duel, due: u64) {
@@ -2269,313 +1973,54 @@ mod sequences {
     }
 
     #[test]
-    fn rise_warhawk_staggered_mixed_pools() {
-        staggered_caps(
-            Arena::SovereignsRise,
-            "Warhawk",
-            &[BasicItem::Oakheart, BasicItem::EnergyBattery],
-        );
-    }
+    fn staggered_regeneration_caps_each_bar_independently() {
+        use Arena::{Blitz, HalcyonFold, SovereignsRise};
+        use BasicItem::{CrystalBit, EnergyBattery, Oakheart};
 
-    #[test]
-    fn rise_skye_staggered_stacked_energy() {
-        staggered_caps(
-            Arena::SovereignsRise,
-            "Skye",
-            &[BasicItem::EnergyBattery, BasicItem::EnergyBattery],
-        );
-    }
-
-    #[test]
-    fn rise_baron_staggered_stacked_health() {
-        staggered_caps(
-            Arena::SovereignsRise,
-            "Baron",
-            &[BasicItem::Oakheart, BasicItem::Oakheart],
-        );
-    }
-
-    #[test]
-    fn rise_kestrel_staggered_crystal_and_energy() {
-        staggered_caps(
-            Arena::SovereignsRise,
-            "Kestrel",
-            &[BasicItem::CrystalBit, BasicItem::EnergyBattery],
-        );
-    }
-
-    #[test]
-    fn fold_varya_staggered_stacked_energy() {
-        staggered_caps(
-            Arena::HalcyonFold,
-            "Varya",
-            &[BasicItem::EnergyBattery, BasicItem::EnergyBattery],
-        );
-    }
-
-    #[test]
-    fn fold_magnus_staggered_health_and_crystal() {
-        staggered_caps(
-            Arena::HalcyonFold,
-            "Magnus",
-            &[BasicItem::Oakheart, BasicItem::CrystalBit],
-        );
-    }
-
-    #[test]
-    fn fold_warhawk_staggered_stacked_health() {
-        staggered_caps(
-            Arena::HalcyonFold,
-            "Warhawk",
-            &[BasicItem::Oakheart, BasicItem::Oakheart],
-        );
-    }
-
-    #[test]
-    fn fold_skye_staggered_crystal_and_energy() {
-        staggered_caps(
-            Arena::HalcyonFold,
-            "Skye",
-            &[BasicItem::CrystalBit, BasicItem::EnergyBattery],
-        );
-    }
-
-    #[test]
-    fn blitz_varya_staggered_mixed_pools() {
-        staggered_caps(
-            Arena::Blitz,
-            "Varya",
-            &[BasicItem::Oakheart, BasicItem::EnergyBattery],
-        );
-    }
-
-    #[test]
-    fn blitz_celeste_staggered_stacked_energy() {
-        staggered_caps(
-            Arena::Blitz,
-            "Celeste",
-            &[BasicItem::EnergyBattery, BasicItem::EnergyBattery],
-        );
-    }
-
-    #[test]
-    fn blitz_baron_staggered_crystal_and_energy() {
-        staggered_caps(
-            Arena::Blitz,
-            "Baron",
-            &[BasicItem::CrystalBit, BasicItem::EnergyBattery],
-        );
-    }
-
-    #[test]
-    fn blitz_kestrel_staggered_stacked_health() {
-        staggered_caps(
-            Arena::Blitz,
-            "Kestrel",
-            &[BasicItem::Oakheart, BasicItem::Oakheart],
-        );
-    }
-
-    #[test]
-    fn blitz_skye_staggered_health_and_crystal() {
-        staggered_caps(
-            Arena::Blitz,
-            "Skye",
-            &[BasicItem::Oakheart, BasicItem::CrystalBit],
-        );
-    }
-
-    #[test]
-    fn rise_ylva_keeps_battery_full_after_health_loss() {
-        staggered_caps(Arena::SovereignsRise, "Ylva", &[BasicItem::EnergyBattery]);
-    }
-
-    #[test]
-    fn rise_kinetic_repays_only_damage_to_expanded_health() {
-        staggered_caps(Arena::SovereignsRise, "Kinetic", &[BasicItem::Oakheart]);
-    }
-
-    #[test]
-    fn rise_gwen_settles_mixed_items_before_second_recovery() {
-        staggered_caps(
-            Arena::SovereignsRise,
-            "Gwen",
-            &[BasicItem::CrystalBit, BasicItem::EnergyBattery],
-        );
-    }
-
-    #[test]
-    fn fold_kestrel_keeps_both_item_bonuses_through_recovery() {
-        staggered_caps(
-            Arena::HalcyonFold,
-            "Kestrel",
-            &[BasicItem::Oakheart, BasicItem::EnergyBattery],
-        );
-    }
-
-    #[test]
-    fn fold_anka_recovers_health_without_repaying_energy() {
-        staggered_caps(Arena::HalcyonFold, "Anka", &[BasicItem::CrystalBit]);
-    }
-
-    #[test]
-    fn fold_skaarf_does_not_double_credit_stacked_batteries() {
-        staggered_caps(
-            Arena::HalcyonFold,
-            "Hero010",
-            &[BasicItem::EnergyBattery, BasicItem::EnergyBattery],
-        );
-    }
-
-    #[test]
-    fn blitz_karas_caps_stacked_health_after_delayed_damage() {
-        staggered_caps(
-            Arena::Blitz,
-            "Karas",
-            &[BasicItem::Oakheart, BasicItem::Oakheart],
-        );
-    }
-
-    #[test]
-    fn blitz_magnus_keeps_the_expanded_energy_pool_full() {
-        staggered_caps(Arena::Blitz, "Magnus", &[BasicItem::EnergyBattery]);
-    }
-
-    #[test]
-    fn blitz_silvernail_heals_only_the_second_deficit() {
-        staggered_caps(
-            Arena::Blitz,
-            "Silvernail",
-            &[BasicItem::CrystalBit, BasicItem::Oakheart],
-        );
-    }
-
-    #[test]
-    fn fold_gwen_recovers_only_the_second_health_debit() {
-        staggered_caps(
-            Arena::HalcyonFold,
-            "Gwen",
-            &[BasicItem::EnergyBattery, BasicItem::Oakheart],
-        );
-    }
-
-    #[test]
-    fn fold_samuel_recovers_only_the_second_health_debit() {
-        staggered_caps(
-            Arena::HalcyonFold,
-            "Samuel",
-            &[BasicItem::EnergyBattery, BasicItem::CrystalBit],
-        );
-    }
-
-    #[test]
-    fn fold_flicker_recovers_only_the_second_health_debit() {
-        staggered_caps(
-            Arena::HalcyonFold,
-            "Flicker",
-            &[BasicItem::Oakheart, BasicItem::Oakheart],
-        );
-    }
-
-    #[test]
-    fn fold_lyra_recovers_only_the_second_health_debit() {
-        staggered_caps(
-            Arena::HalcyonFold,
-            "Lyra",
-            &[BasicItem::EnergyBattery, BasicItem::EnergyBattery],
-        );
-    }
-
-    #[test]
-    fn rise_celeste_recovers_only_the_second_health_debit() {
-        staggered_caps(
-            Arena::SovereignsRise,
-            "Celeste",
-            &[BasicItem::Oakheart, BasicItem::CrystalBit],
-        );
-    }
-
-    #[test]
-    fn rise_silvernail_recovers_only_the_second_health_debit() {
-        staggered_caps(
-            Arena::SovereignsRise,
-            "Silvernail",
-            &[BasicItem::EnergyBattery, BasicItem::EnergyBattery],
-        );
-    }
-
-    #[test]
-    fn rise_petal_recovers_only_the_second_health_debit() {
-        staggered_caps(
-            Arena::SovereignsRise,
-            "Petal",
-            &[BasicItem::EnergyBattery, BasicItem::Oakheart],
-        );
-    }
-
-    #[test]
-    fn rise_adagio_recovers_only_the_second_health_debit() {
-        staggered_caps(
-            Arena::SovereignsRise,
-            "Adagio",
-            &[BasicItem::Oakheart, BasicItem::Oakheart],
-        );
-    }
-
-    #[test]
-    fn blitz_koshka_recovers_only_the_second_health_debit() {
-        staggered_caps(
-            Arena::Blitz,
-            "Koshka",
-            &[BasicItem::EnergyBattery, BasicItem::Oakheart],
-        );
-    }
-
-    #[test]
-    fn blitz_viola_recovers_only_the_second_health_debit() {
-        staggered_caps(
-            Arena::Blitz,
-            "Viola",
-            &[BasicItem::EnergyBattery, BasicItem::EnergyBattery],
-        );
-    }
-
-    #[test]
-    fn blitz_catherine_recovers_only_the_second_health_debit() {
-        staggered_caps(
-            Arena::Blitz,
-            "Catherine",
-            &[BasicItem::Oakheart, BasicItem::CrystalBit],
-        );
-    }
-
-    #[test]
-    fn blitz_samuel_recovers_only_the_second_health_debit() {
-        staggered_caps(
-            Arena::Blitz,
-            "Samuel",
-            &[BasicItem::Oakheart, BasicItem::Oakheart],
-        );
-    }
-
-    #[test]
-    fn rise_varya_stops_split_credits_after_both_caps() {
-        capped_pulse(Arena::SovereignsRise, "Varya", 2);
-    }
-
-    #[test]
-    fn rise_baron_clamps_both_pools_without_a_residual_credit() {
-        capped_pulse(Arena::SovereignsRise, "Baron", TICK_HZ);
-    }
-
-    #[test]
-    fn fold_varya_clamps_both_pools_only_on_the_whole_second() {
-        capped_pulse(Arena::HalcyonFold, "Varya", TICK_HZ);
-    }
-
-    #[test]
-    fn blitz_varya_clamps_the_bonus_and_base_in_one_payment() {
-        capped_pulse(Arena::Blitz, "Varya", TICK_HZ);
+        let cases: &[(Arena, &str, &[BasicItem])] = &[
+            (SovereignsRise, "Warhawk", &[Oakheart, EnergyBattery]),
+            (SovereignsRise, "Skye", &[EnergyBattery, EnergyBattery]),
+            (SovereignsRise, "Baron", &[Oakheart, Oakheart]),
+            (SovereignsRise, "Kestrel", &[CrystalBit, EnergyBattery]),
+            (HalcyonFold, "Varya", &[EnergyBattery, EnergyBattery]),
+            (HalcyonFold, "Magnus", &[Oakheart, CrystalBit]),
+            (HalcyonFold, "Warhawk", &[Oakheart, Oakheart]),
+            (HalcyonFold, "Skye", &[CrystalBit, EnergyBattery]),
+            (Blitz, "Varya", &[Oakheart, EnergyBattery]),
+            (Blitz, "Celeste", &[EnergyBattery, EnergyBattery]),
+            (Blitz, "Baron", &[CrystalBit, EnergyBattery]),
+            (Blitz, "Kestrel", &[Oakheart, Oakheart]),
+            (Blitz, "Skye", &[Oakheart, CrystalBit]),
+            (SovereignsRise, "Ylva", &[EnergyBattery]),
+            (SovereignsRise, "Kinetic", &[Oakheart]),
+            (SovereignsRise, "Gwen", &[CrystalBit, EnergyBattery]),
+            (HalcyonFold, "Kestrel", &[Oakheart, EnergyBattery]),
+            (HalcyonFold, "Anka", &[CrystalBit]),
+            (HalcyonFold, "Hero010", &[EnergyBattery, EnergyBattery]),
+            (Blitz, "Karas", &[Oakheart, Oakheart]),
+            (Blitz, "Magnus", &[EnergyBattery]),
+            (Blitz, "Silvernail", &[CrystalBit, Oakheart]),
+            (HalcyonFold, "Gwen", &[EnergyBattery, Oakheart]),
+            (HalcyonFold, "Samuel", &[EnergyBattery, CrystalBit]),
+            (HalcyonFold, "Flicker", &[Oakheart, Oakheart]),
+            (HalcyonFold, "Lyra", &[EnergyBattery, EnergyBattery]),
+            (SovereignsRise, "Celeste", &[Oakheart, CrystalBit]),
+            (
+                SovereignsRise,
+                "Silvernail",
+                &[EnergyBattery, EnergyBattery],
+            ),
+            (SovereignsRise, "Petal", &[EnergyBattery, Oakheart]),
+            (SovereignsRise, "Adagio", &[Oakheart, Oakheart]),
+            (Blitz, "Koshka", &[EnergyBattery, Oakheart]),
+            (Blitz, "Viola", &[EnergyBattery, EnergyBattery]),
+            (Blitz, "Catherine", &[Oakheart, CrystalBit]),
+            (Blitz, "Samuel", &[Oakheart, Oakheart]),
+        ];
+        for &(arena, hero, items) in cases {
+            eprintln!("{arena:?} {hero} {items:?}");
+            staggered_caps(arena, hero, items);
+        }
     }
 
     #[test]
@@ -3634,59 +3079,216 @@ mod dead_inventory {
     }
 
     #[test]
-    fn dead_eve_upgrade_adds_only_the_energy_above_void_battery() {
-        let mut d = fallen("Celeste", &[BasicItem::VoidBattery, BasicItem::HeavyPrism]);
-        let energy = d.heroes[0].max_energy;
-        upgrade(&mut d, BasicItem::EveOfHarvest, BasicItem::VoidBattery);
-        assert_eq!(d.heroes[0].max_energy, energy + 50.);
-        assert_eq!(d.paid[0].hp_gained, 0.);
-        respawn(&mut d);
-    }
+    fn dead_inventory_receipts_change_only_the_next_refill() {
+        use BasicItem::*;
+        use Step::*;
+        // Deltas are relative to the initial inventory, even after several transactions.
+        #[derive(Debug, Clone, Copy)]
+        enum Step {
+            Upgrade(BasicItem, BasicItem),
+            Sell(BasicItem),
+            Hp(f32),
+            Energy(f32),
+        }
 
-    #[test]
-    fn dead_journey_boots_replace_travel_health_before_sale() {
-        let mut d = fallen("Warhawk", &[BasicItem::TravelBoots]);
-        let hp = d.heroes[0].max_hp;
-        upgrade(&mut d, BasicItem::JourneyBoots, BasicItem::TravelBoots);
-        assert_eq!(d.heroes[0].max_hp, hp + 50.);
-        sell(&mut d, BasicItem::JourneyBoots);
-        assert_eq!(d.heroes[0].max_hp, hp - 100.);
-        respawn(&mut d);
-    }
-
-    #[test]
-    fn war_treads_reduce_combined_component_health_on_a_fallen_hero() {
-        let mut d = fallen("Lance", &[BasicItem::TravelBoots, BasicItem::Dragonheart]);
-        let hp = d.heroes[0].max_hp;
-        upgrade(&mut d, BasicItem::WarTreads, BasicItem::Dragonheart);
-        assert_eq!(d.heroes[0].max_hp, hp - 50.);
-        respawn(&mut d);
-    }
-
-    #[test]
-    fn dead_seraphic_shell_replaces_reflex_health_without_a_barrier() {
-        let mut d = fallen(
-            "Adagio",
-            &[BasicItem::KineticShield, BasicItem::ReflexBlock],
-        );
-        let hp = d.heroes[0].max_hp;
-        upgrade(&mut d, BasicItem::SeraphicShell, BasicItem::ReflexBlock);
-        assert_eq!(d.heroes[0].max_hp, hp + 150.);
-        assert_eq!(d.heroes[0].barrier, 0.);
-        respawn(&mut d);
-    }
-
-    #[test]
-    fn dead_oakheart_to_crucible_chain_counts_each_upgrade_once() {
-        let mut d = fallen("Catherine", &[BasicItem::Oakheart, BasicItem::Oakheart]);
-        let hp = d.heroes[0].max_hp;
-        upgrade(&mut d, BasicItem::ReflexBlock, BasicItem::Oakheart);
-        assert_eq!(d.heroes[0].max_hp, hp);
-        upgrade(&mut d, BasicItem::Dragonheart, BasicItem::Oakheart);
-        assert_eq!(d.heroes[0].max_hp, hp + 200.);
-        upgrade(&mut d, BasicItem::Crucible, BasicItem::ReflexBlock);
-        assert_eq!(d.heroes[0].max_hp, hp + 250.);
-        respawn(&mut d);
+        let cases: &[(&str, &[BasicItem], &[Step])] = &[
+            (
+                "Celeste",
+                &[VoidBattery, HeavyPrism],
+                &[Upgrade(EveOfHarvest, VoidBattery), Energy(50.)],
+            ),
+            (
+                "Warhawk",
+                &[TravelBoots],
+                &[
+                    Upgrade(JourneyBoots, TravelBoots),
+                    Hp(50.),
+                    Sell(JourneyBoots),
+                    Hp(-100.),
+                ],
+            ),
+            (
+                "Lance",
+                &[TravelBoots, Dragonheart],
+                &[Upgrade(WarTreads, Dragonheart), Hp(-50.)],
+            ),
+            (
+                "Adagio",
+                &[KineticShield, ReflexBlock],
+                &[Upgrade(SeraphicShell, ReflexBlock), Hp(150.)],
+            ),
+            (
+                "Catherine",
+                &[Oakheart, Oakheart],
+                &[
+                    Upgrade(ReflexBlock, Oakheart),
+                    Hp(0.),
+                    Upgrade(Dragonheart, Oakheart),
+                    Hp(200.),
+                    Upgrade(Crucible, ReflexBlock),
+                    Hp(250.),
+                ],
+            ),
+            (
+                "Celeste",
+                &[EnergyBattery],
+                &[
+                    Upgrade(VoidBattery, EnergyBattery),
+                    Energy(150.),
+                    Upgrade(Clockwork, VoidBattery),
+                    Energy(300.),
+                ],
+            ),
+            (
+                "Phinn",
+                &[Dragonheart, Lifespring],
+                &[Upgrade(Pulseweave, Lifespring), Hp(50.)],
+            ),
+            (
+                "Grace",
+                &[Dragonheart, Warmail],
+                &[Upgrade(CapacitorPlate, Dragonheart), Hp(100.)],
+            ),
+            (
+                "Amael",
+                &[BookOfEulogies],
+                &[Upgrade(BarbedNeedle, BookOfEulogies), Hp(0.)],
+            ),
+            (
+                "Gwen",
+                &[HalcyonChargers],
+                &[Sell(HalcyonChargers), Hp(-150.), Energy(-250.)],
+            ),
+            (
+                "Phinn",
+                &[ReflexBlock, Dragonheart],
+                &[Upgrade(Crucible, ReflexBlock), Sell(Crucible), Hp(-500.)],
+            ),
+            (
+                "Gwen",
+                &[Oakheart],
+                &[Upgrade(ReflexBlock, Oakheart), Hp(0.)],
+            ),
+            (
+                "Lance",
+                &[Oakheart, Oakheart],
+                &[
+                    Sell(Oakheart),
+                    Hp(-150.),
+                    Upgrade(Dragonheart, Oakheart),
+                    Hp(50.),
+                ],
+            ),
+            (
+                "Celeste",
+                &[EnergyBattery, EnergyBattery],
+                &[
+                    Sell(EnergyBattery),
+                    Energy(-100.),
+                    Upgrade(VoidBattery, EnergyBattery),
+                    Energy(50.),
+                ],
+            ),
+            (
+                "Lyra",
+                &[FountainOfRenewal],
+                &[Sell(FountainOfRenewal), Hp(-400.)],
+            ),
+            (
+                "Varya",
+                &[EveOfHarvest, VoidBattery],
+                &[
+                    Sell(EveOfHarvest),
+                    Energy(-300.),
+                    Upgrade(Clockwork, VoidBattery),
+                    Energy(-150.),
+                ],
+            ),
+            (
+                "Grace",
+                &[Dragonheart, Lifespring],
+                &[
+                    Upgrade(Pulseweave, Dragonheart),
+                    Sell(Pulseweave),
+                    Hp(-550.),
+                ],
+            ),
+            (
+                "Skye",
+                &[EnergyBattery],
+                &[
+                    Upgrade(VoidBattery, EnergyBattery),
+                    Upgrade(Clockwork, VoidBattery),
+                    Sell(Clockwork),
+                    Energy(-100.),
+                ],
+            ),
+            (
+                "Baptiste",
+                &[EnergyBattery, Oakheart],
+                &[
+                    Upgrade(VoidBattery, EnergyBattery),
+                    Upgrade(Dragonheart, Oakheart),
+                    Energy(150.),
+                    Hp(200.),
+                ],
+            ),
+            (
+                "Phinn",
+                &[Oakheart, Oakheart],
+                &[
+                    Upgrade(Dragonheart, Oakheart),
+                    Sell(Dragonheart),
+                    Hp(-150.),
+                    Upgrade(ReflexBlock, Oakheart),
+                    Hp(-150.),
+                ],
+            ),
+            (
+                "Celeste",
+                &[VoidBattery, VoidBattery],
+                &[
+                    Upgrade(Clockwork, VoidBattery),
+                    Sell(VoidBattery),
+                    Energy(-100.),
+                ],
+            ),
+            (
+                "Gwen",
+                &[HalcyonChargers, Oakheart],
+                &[
+                    Upgrade(Dragonheart, Oakheart),
+                    Sell(HalcyonChargers),
+                    Hp(50.),
+                    Energy(-250.),
+                ],
+            ),
+        ];
+        for &(hero, equipped, sequence) in cases {
+            eprintln!("{hero} {equipped:?} {sequence:?}");
+            let mut d = fallen(hero, equipped);
+            let h = d.heroes[0];
+            for &step in sequence {
+                match step {
+                    Upgrade(item, component) => upgrade(&mut d, item, component),
+                    Sell(item) => sell(&mut d, item),
+                    Hp(delta) => {
+                        assert_eq!(d.heroes[0].max_hp, h.max_hp + delta, "{hero} {sequence:?}")
+                    }
+                    Energy(delta) => assert_eq!(
+                        d.heroes[0].max_energy,
+                        h.max_energy + delta,
+                        "{hero} {sequence:?}"
+                    ),
+                }
+                assert_eq!(
+                    (d.heroes[0].barrier, d.paid[0].hp_gained),
+                    (0., 0.),
+                    "{hero} {step:?}"
+                );
+            }
+            respawn(&mut d);
+        }
     }
 
     #[test]
@@ -3731,27 +3333,6 @@ mod dead_inventory {
     }
 
     #[test]
-    fn two_battery_upgrades_contribute_only_the_net_energy_per_tier() {
-        let mut d = fallen("Celeste", &[BasicItem::EnergyBattery]);
-        let max = d.heroes[0].max_energy;
-        upgrade(&mut d, BasicItem::VoidBattery, BasicItem::EnergyBattery);
-        assert_eq!(d.heroes[0].max_energy, max + 150.);
-        upgrade(&mut d, BasicItem::Clockwork, BasicItem::VoidBattery);
-        assert_eq!(d.heroes[0].max_energy, max + 300.);
-        respawn(&mut d);
-    }
-
-    #[test]
-    fn pulseweave_replaces_lifespring_without_a_dead_heal() {
-        let mut d = fallen("Phinn", &[BasicItem::Dragonheart, BasicItem::Lifespring]);
-        let hp = d.heroes[0].max_hp;
-        upgrade(&mut d, BasicItem::Pulseweave, BasicItem::Lifespring);
-        assert_eq!(d.heroes[0].max_hp, hp + 50.);
-        assert_eq!(d.paid[0].hp_gained, 0.);
-        respawn(&mut d);
-    }
-
-    #[test]
     fn unavailable_aegis_preserves_both_components_and_respawn_deadline() {
         let mut d = fallen("Gwen", &[BasicItem::Warmail, BasicItem::ReflexBlock]);
         let hp = d.heroes[0].max_hp;
@@ -3787,15 +3368,6 @@ mod dead_inventory {
     }
 
     #[test]
-    fn capacitor_plate_does_not_scale_the_respawn_heal() {
-        let mut d = fallen("Grace", &[BasicItem::Dragonheart, BasicItem::Warmail]);
-        let hp = d.heroes[0].max_hp;
-        upgrade(&mut d, BasicItem::CapacitorPlate, BasicItem::Dragonheart);
-        assert_eq!(d.heroes[0].max_hp, hp + 100.);
-        respawn(&mut d);
-    }
-
-    #[test]
     fn war_treads_replace_travel_health_before_respawn() {
         let mut d = fallen("Ardan", &[BasicItem::TravelBoots]);
         let max = d.heroes[0].max_hp;
@@ -3818,16 +3390,6 @@ mod dead_inventory {
     fn lifespring_upgrade_does_not_revive_a_fallen_captain() {
         let mut d = fallen("Ardan", &[BasicItem::Lifespring]);
         upgrade(&mut d, BasicItem::FountainOfRenewal, BasicItem::Lifespring);
-        assert_eq!(d.paid[0].hp_gained, 0.);
-        respawn(&mut d);
-    }
-
-    #[test]
-    fn dead_amael_vamp_upgrade_grants_no_instant_healing() {
-        let mut d = fallen("Amael", &[BasicItem::BookOfEulogies]);
-        let max = d.heroes[0].max_hp;
-        upgrade(&mut d, BasicItem::BarbedNeedle, BasicItem::BookOfEulogies);
-        assert_eq!(d.heroes[0].max_hp, max);
         assert_eq!(d.paid[0].hp_gained, 0.);
         respawn(&mut d);
     }
@@ -3887,50 +3449,6 @@ mod dead_inventory {
     }
 
     #[test]
-    fn dead_chargers_sale_removes_both_pools_in_one_receipt() {
-        let mut d = fallen("Gwen", &[BasicItem::HalcyonChargers]);
-        let h = d.heroes[0];
-        sell(&mut d, BasicItem::HalcyonChargers);
-        assert_eq!(
-            (d.heroes[0].max_hp, d.heroes[0].max_energy),
-            (h.max_hp - 150., h.max_energy - 250.)
-        );
-        respawn(&mut d);
-    }
-
-    #[test]
-    fn dead_crucible_upgrade_then_sale_removes_only_the_original_components() {
-        let mut d = fallen("Phinn", &[BasicItem::ReflexBlock, BasicItem::Dragonheart]);
-        let hp = d.heroes[0].max_hp;
-        upgrade(&mut d, BasicItem::Crucible, BasicItem::ReflexBlock);
-        sell(&mut d, BasicItem::Crucible);
-        assert_eq!(d.heroes[0].max_hp, hp - 500.);
-        assert_eq!(d.heroes[0].barrier, 0.);
-        respawn(&mut d);
-    }
-
-    #[test]
-    fn dead_reflex_block_conversion_preserves_health_without_activating_a_shield() {
-        let mut d = fallen("Gwen", &[BasicItem::Oakheart]);
-        let hp = d.heroes[0].max_hp;
-        upgrade(&mut d, BasicItem::ReflexBlock, BasicItem::Oakheart);
-        assert_eq!(d.heroes[0].max_hp, hp);
-        assert_eq!(d.heroes[0].barrier, 0.);
-        respawn(&mut d);
-    }
-
-    #[test]
-    fn selling_one_of_two_health_components_keeps_one_copy_through_respawn() {
-        let mut d = fallen("Lance", &[BasicItem::Oakheart, BasicItem::Oakheart]);
-        let hp = d.heroes[0].max_hp;
-        sell(&mut d, BasicItem::Oakheart);
-        assert_eq!(d.heroes[0].max_hp, hp - 150.);
-        upgrade(&mut d, BasicItem::Dragonheart, BasicItem::Oakheart);
-        assert_eq!(d.heroes[0].max_hp, hp + 50.);
-        respawn(&mut d);
-    }
-
-    #[test]
     fn clockwork_sale_on_last_dead_tick_precedes_the_energy_refill() {
         let mut d = fallen("Celeste", &[BasicItem::Clockwork]);
         let max = d.heroes[0].max_energy;
@@ -3939,51 +3457,6 @@ mod dead_inventory {
         }
         sell(&mut d, BasicItem::Clockwork);
         assert_eq!(d.heroes[0].max_energy, max - 400.);
-        respawn(&mut d);
-    }
-
-    #[test]
-    fn dead_battery_pair_retains_one_energy_bonus_after_a_sale_and_upgrade() {
-        let mut d = fallen(
-            "Celeste",
-            &[BasicItem::EnergyBattery, BasicItem::EnergyBattery],
-        );
-        let max = d.heroes[0].max_energy;
-        sell(&mut d, BasicItem::EnergyBattery);
-        assert_eq!(d.heroes[0].max_energy, max - 100.);
-        upgrade(&mut d, BasicItem::VoidBattery, BasicItem::EnergyBattery);
-        assert_eq!(d.heroes[0].max_energy, max + 50.);
-        respawn(&mut d);
-    }
-
-    #[test]
-    fn dead_fountain_sale_drops_health_without_spending_its_heal() {
-        let mut d = fallen("Lyra", &[BasicItem::FountainOfRenewal]);
-        let hp = d.heroes[0].max_hp;
-        sell(&mut d, BasicItem::FountainOfRenewal);
-        assert_eq!(d.heroes[0].max_hp, hp - 400.);
-        assert_eq!(d.paid[0].hp_gained, 0.);
-        respawn(&mut d);
-    }
-
-    #[test]
-    fn dead_eve_sale_leaves_an_independent_void_battery() {
-        let mut d = fallen("Varya", &[BasicItem::EveOfHarvest, BasicItem::VoidBattery]);
-        let energy = d.heroes[0].max_energy;
-        sell(&mut d, BasicItem::EveOfHarvest);
-        assert_eq!(d.heroes[0].max_energy, energy - 300.);
-        upgrade(&mut d, BasicItem::Clockwork, BasicItem::VoidBattery);
-        assert_eq!(d.heroes[0].max_energy, energy - 150.);
-        respawn(&mut d);
-    }
-
-    #[test]
-    fn dead_pulseweave_sale_removes_the_completed_item_and_both_components() {
-        let mut d = fallen("Grace", &[BasicItem::Dragonheart, BasicItem::Lifespring]);
-        let hp = d.heroes[0].max_hp;
-        upgrade(&mut d, BasicItem::Pulseweave, BasicItem::Dragonheart);
-        sell(&mut d, BasicItem::Pulseweave);
-        assert_eq!(d.heroes[0].max_hp, hp - 550.);
         respawn(&mut d);
     }
 
@@ -4118,28 +3591,6 @@ mod dead_inventory {
     }
 
     #[test]
-    fn dead_upgrade_then_sale_removes_both_battery_tiers_before_refill() {
-        let mut d = fallen("Skye", &[BasicItem::EnergyBattery]);
-        let energy = d.heroes[0].max_energy;
-        upgrade(&mut d, BasicItem::VoidBattery, BasicItem::EnergyBattery);
-        upgrade(&mut d, BasicItem::Clockwork, BasicItem::VoidBattery);
-        sell(&mut d, BasicItem::Clockwork);
-        assert_eq!(d.heroes[0].max_energy, energy - 100.);
-        respawn(&mut d);
-    }
-
-    #[test]
-    fn dead_split_upgrades_preserve_both_refill_pools_on_the_same_tick() {
-        let mut d = fallen("Baptiste", &[BasicItem::EnergyBattery, BasicItem::Oakheart]);
-        let before = d.heroes[0];
-        upgrade(&mut d, BasicItem::VoidBattery, BasicItem::EnergyBattery);
-        upgrade(&mut d, BasicItem::Dragonheart, BasicItem::Oakheart);
-        assert_eq!(d.heroes[0].max_energy, before.max_energy + 150.);
-        assert_eq!(d.heroes[0].max_hp, before.max_hp + 200.);
-        respawn(&mut d);
-    }
-
-    #[test]
     fn lethal_overkill_on_a_corpse_does_not_restart_the_respawn_clock() {
         let mut d = fallen("Glaive", &[BasicItem::Oakheart]);
         let deadline = d.world.entities.respawn_tick(0);
@@ -4180,42 +3631,6 @@ mod dead_inventory {
         assert!(d.world.sell_item(1, sold).is_err());
         assert_eq!(d.world.entities.max_energy(0), energy - 100.);
         d.check(&[]);
-        respawn(&mut d);
-    }
-
-    #[test]
-    fn dead_twin_oakhearts_keep_the_second_copy_after_dragonheart_sale() {
-        let mut d = fallen("Phinn", &[BasicItem::Oakheart, BasicItem::Oakheart]);
-        let hp = d.heroes[0].max_hp;
-        upgrade(&mut d, BasicItem::Dragonheart, BasicItem::Oakheart);
-        sell(&mut d, BasicItem::Dragonheart);
-        assert_eq!(d.heroes[0].max_hp, hp - 150.);
-        upgrade(&mut d, BasicItem::ReflexBlock, BasicItem::Oakheart);
-        assert_eq!(d.heroes[0].max_hp, hp - 150.);
-        assert_eq!(d.heroes[0].barrier, 0.);
-        respawn(&mut d);
-    }
-
-    #[test]
-    fn dead_double_void_battery_conversion_and_sale_leave_only_clockwork() {
-        let mut d = fallen("Celeste", &[BasicItem::VoidBattery, BasicItem::VoidBattery]);
-        let energy = d.heroes[0].max_energy;
-        upgrade(&mut d, BasicItem::Clockwork, BasicItem::VoidBattery);
-        sell(&mut d, BasicItem::VoidBattery);
-        assert_eq!(d.heroes[0].max_energy, energy - 100.);
-        respawn(&mut d);
-    }
-
-    #[test]
-    fn dead_chargers_sale_keeps_the_completed_health_upgrade() {
-        let mut d = fallen("Gwen", &[BasicItem::HalcyonChargers, BasicItem::Oakheart]);
-        let h = d.heroes[0];
-        upgrade(&mut d, BasicItem::Dragonheart, BasicItem::Oakheart);
-        sell(&mut d, BasicItem::HalcyonChargers);
-        assert_eq!(
-            (d.heroes[0].max_hp, d.heroes[0].max_energy),
-            (h.max_hp + 50., h.max_energy - 250.)
-        );
         respawn(&mut d);
     }
 
@@ -4367,20 +3782,10 @@ mod amael_lane_contact {
         panic!("no tank hit {releases:?}");
     }
     #[test]
-    fn tank_impact_preserves_release_sight_and_credits_vamp() {
-        strike(80., false);
-    }
-    #[test]
-    fn capped_vamp_does_not_overfill_amael() {
-        strike(6., false);
-    }
-    #[test]
-    fn full_health_shows_vamp_without_credited_healing() {
-        strike(0., false);
-    }
-    #[test]
-    fn impact_reestablishes_cleared_release_sight() {
-        strike(80., true);
+    fn lane_contact_restores_only_missing_health() {
+        for (deficit, clear) in [(80., false), (6., false), (0., false), (80., true)] {
+            strike(deficit, clear);
+        }
     }
 }
 
@@ -4481,125 +3886,119 @@ mod lane_contacts {
         panic!("missing {hero} contact");
     }
 
-    macro_rules! attack {
-        ($name:ident, $hero:literal, $victim:literal, $level:literal, $items:expr, $expected:expr) => {
-            attack!($name, $hero, $victim, $level, $items, $expected, None);
-        };
-        ($name:ident, $hero:literal, $victim:literal, $level:literal, $items:expr, $expected:expr, $opponent:expr) => {
-            mod $name {
-                use super::*;
-                #[test]
-                fn release_sight() {
-                    hero_contact(
-                        $hero, $victim, $level, &$items, $opponent, &$expected, false,
-                    );
-                }
-                #[test]
-                fn lost_sight() {
-                    hero_contact($hero, $victim, $level, &$items, $opponent, &$expected, true);
-                }
+    #[test]
+    fn recorded_hero_contacts_with_and_without_release_sight() {
+        type Contact = (
+            &'static str,
+            &'static str,
+            u8,
+            &'static [u32],
+            &'static [u32],
+            Option<(u8, &'static [u32])>,
+        );
+        let cases: &[Contact] = &[
+            // 5180
+            (
+                "Ylva",
+                "Amael",
+                4,
+                &[505, 500],
+                &[0xc2c11a7c, 0x411a7b97],
+                None,
+            ),
+            // 10306
+            ("Lance", "Alpha", 4, &[534], &[0xc29869ee], None),
+            // 6580
+            (
+                "Amael",
+                "Inara",
+                4,
+                &[458, 499, 460, 477, 467, 504],
+                &[0xc2a4234f, 0x40834f73],
+                None,
+            ),
+            // 6261
+            ("Ringo", "Karas", 4, &[490, 459, 459], &[0xc284b841], None),
+            // 10260
+            (
+                "Vox",
+                "Hero009",
+                5,
+                &[490, 499, 459],
+                &[0xc259ee58, 0x402e5847, 0xc1cfc656, 0x3fa63845],
+                None,
+            ),
+            // 8376
+            (
+                "Ylva",
+                "Skye",
+                4,
+                &[461, 458, 518, 469],
+                &[0xc2ad1cdb],
+                None,
+            ),
+            // 12400
+            (
+                "Inara",
+                "Glaive",
+                5,
+                &[490, 459, 459],
+                &[0xc28b3333],
+                Some((5, &[505, 500])),
+            ),
+            // 3453
+            (
+                "Hero016",
+                "Ardan",
+                4,
+                &[513, 477, 475],
+                &[0xc247b7fb],
+                Some((4, &[458, 458, 504, 501, 469])),
+            ),
+            // 6323
+            (
+                "Karas",
+                "Hero016",
+                4,
+                &[459, 460, 477, 463],
+                &[0xc294313a],
+                Some((4, &[513, 477, 475])),
+            ),
+            // 10262
+            (
+                "Ardan",
+                "Hero016",
+                5,
+                &[458, 458, 504, 501, 469],
+                &[0xc2a2aaab],
+                Some((5, &[513, 477, 475])),
+            ),
+            // 10547
+            (
+                "Magnus",
+                "Hero009",
+                5,
+                &[462, 512, 472],
+                &[0xc2908889],
+                Some((5, &[513, 477, 475])),
+            ),
+            // 9994
+            (
+                "Hero010",
+                "Caine",
+                5,
+                &[512, 472, 462],
+                &[0xc295ee19],
+                Some((5, &[505, 461, 481, 481, 481, 481])),
+            ),
+        ];
+        for &(hero, victim, level, items, expected, opponent) in cases {
+            for clear in [false, true] {
+                eprintln!("{hero} vs {victim} level={level} {items:?} clear={clear}");
+                hero_contact(hero, victim, level, items, opponent, expected, clear);
             }
-        };
+        }
     }
-
-    attack!(
-        ylva_amael_5180,
-        "Ylva",
-        "Amael",
-        4,
-        [505, 500],
-        [0xc2c11a7c, 0x411a7b97]
-    );
-    attack!(lance_alpha_10306, "Lance", "Alpha", 4, [534], [0xc29869ee]);
-    attack!(
-        amael_inara_6580,
-        "Amael",
-        "Inara",
-        4,
-        [458, 499, 460, 477, 467, 504],
-        [0xc2a4234f, 0x40834f73]
-    );
-    attack!(
-        ringo_karas_6261,
-        "Ringo",
-        "Karas",
-        4,
-        [490, 459, 459],
-        [0xc284b841]
-    );
-    attack!(
-        vox_krul_10260,
-        "Vox",
-        "Hero009",
-        5,
-        [490, 499, 459],
-        [0xc259ee58, 0x402e5847, 0xc1cfc656, 0x3fa63845]
-    );
-    attack!(
-        ylva_skye_8376,
-        "Ylva",
-        "Skye",
-        4,
-        [461, 458, 518, 469],
-        [0xc2ad1cdb]
-    );
-
-    // Ranked duels in b98d3255, 8454884c, 36d93919 and 2becf48d.
-    // Each 041E includes the victim's actual equipment and level.
-    attack!(
-        inara_glaive_12400,
-        "Inara",
-        "Glaive",
-        5,
-        [490, 459, 459],
-        [0xc28b3333],
-        Some((5, &[505, 500]))
-    );
-    attack!(
-        rona_ardan_3453,
-        "Hero016",
-        "Ardan",
-        4,
-        [513, 477, 475],
-        [0xc247b7fb],
-        Some((4, &[458, 458, 504, 501, 469]))
-    );
-    attack!(
-        karas_rona_6323,
-        "Karas",
-        "Hero016",
-        4,
-        [459, 460, 477, 463],
-        [0xc294313a],
-        Some((4, &[513, 477, 475]))
-    );
-    attack!(
-        ardan_rona_10262,
-        "Ardan",
-        "Hero016",
-        5,
-        [458, 458, 504, 501, 469],
-        [0xc2a2aaab],
-        Some((5, &[513, 477, 475]))
-    );
-    attack!(
-        magnus_krul_10547,
-        "Magnus",
-        "Hero009",
-        5,
-        [462, 512, 472],
-        [0xc2908889],
-        Some((5, &[513, 477, 475]))
-    );
-    attack!(
-        skaarf_caine_9994,
-        "Hero010",
-        "Caine",
-        5,
-        [512, 472, 462],
-        [0xc295ee19],
-        Some((5, &[505, 461, 481, 481, 481, 481]))
-    );
 
     // c65272bb #14107, #19387 and #16999. Sight starts at the play.
     // A late tower impact can re-establish a lost grant but an ordinary
@@ -4722,69 +4121,35 @@ mod lane_contacts {
     // c65272bb outer turret contacts. Each payment uses the original
     // loadout and impact value, independently of the release sight clock.
     #[test]
-    fn inara_level_two_outer_26170() {
-        rise_contact(
-            EntityTemplate::OuterTurret5v5,
-            false,
-            "Inara",
-            2,
-            &[513],
-            46.53,
-        );
-    }
-    #[test]
-    fn alpha_outer_28416() {
-        rise_contact(EntityTemplate::OuterTurret5v5, false, "Alpha", 1, &[], 41.5);
-    }
-    #[test]
-    fn skye_level_two_outer_27394() {
-        rise_contact(
-            EntityTemplate::OuterTurret5v5,
-            false,
-            "Skye",
-            2,
-            &[],
-            37.815,
-        );
-    }
-    #[test]
-    fn varya_two_items_outer_19254() {
-        rise_contact(
-            EntityTemplate::OuterTurret5v5,
-            false,
-            "Varya",
-            1,
-            &[459, 459],
-            58.125,
-        );
-    }
-    #[test]
-    fn varya_level_two_outer_29205() {
-        rise_contact(
-            EntityTemplate::OuterTurret5v5,
-            false,
-            "Varya",
-            2,
-            &[459, 459],
-            61.125,
-        );
+    fn rise_turret_damage_tracks_level_and_equipment() {
+        use EntityTemplate::OuterTurret5v5;
+
+        type TurretCase = (&'static str, u8, &'static [u32], f32);
+        let cases: &[TurretCase] = &[
+            ("Inara", 2, &[513], 46.53),
+            ("Alpha", 1, &[], 41.5),
+            ("Skye", 2, &[], 37.815),
+            ("Varya", 1, &[459, 459], 58.125),
+            ("Varya", 2, &[459, 459], 61.125),
+        ];
+        for &(hero, level, items, damage) in cases {
+            eprintln!("{hero} level={level} {items:?}");
+            rise_contact(OuterTurret5v5, false, hero, level, items, damage);
+        }
     }
 
     #[test]
-    fn bear_contact_keeps_tonys_release_sight() {
-        rise_attack(EntityTemplate::BigBear, false);
-    }
-    #[test]
-    fn crystal_treant_contact_keeps_tonys_release_sight() {
-        rise_attack(EntityTemplate::CrystalTreant, false);
-    }
-    #[test]
-    fn outer_turret_hit_does_not_renew_skyes_sight() {
-        rise_attack(EntityTemplate::OuterTurret5v5, false);
-    }
-    #[test]
-    fn outer_turret_hit_reestablishes_cleared_sight() {
-        rise_attack(EntityTemplate::OuterTurret5v5, true);
+    fn rise_attack_sight_from_release_through_impact() {
+        use EntityTemplate::{BigBear, CrystalTreant, OuterTurret5v5};
+
+        for (template, clear) in [
+            (BigBear, false),
+            (CrystalTreant, false),
+            (OuterTurret5v5, false),
+            (OuterTurret5v5, true),
+        ] {
+            rise_attack(template, clear);
+        }
     }
 
     fn contact(
@@ -4926,98 +4291,39 @@ mod lane_contacts {
     }
 
     #[test]
-    fn vox_pays_both_vamp_components_in_order() {
-        contact(
-            "Vox",
-            EntityTemplate::TankMinion,
-            &[490, 499, 459],
-            100.,
-            &[-79., 3.95, -34., 1.7],
-        );
-    }
-    #[test]
-    fn vox_second_vamp_clamps_after_the_first() {
-        contact(
-            "Vox",
-            EntityTemplate::TankMinion,
-            &[490, 499, 459],
-            5.,
-            &[-79., 3.95, -34., 1.7],
-        );
-    }
-    // The weapon and crystal components pay 3.95 and 1.70 separately.
-    // Check both sides of each cap with the same independent damage rows.
-    fn vox_vamp(missing: f32) {
-        contact(
-            "Vox",
-            EntityTemplate::TankMinion,
-            &[490, 499, 459],
-            missing,
-            &[-79., 3.95, -34., 1.7],
-        );
-    }
-    #[test]
-    fn vox_full_health_displays_both_heals_without_credit() {
-        vox_vamp(0.);
-    }
-    #[test]
-    fn vox_weapon_vamp_consumes_fractional_headroom() {
-        vox_vamp(0.25);
-    }
-    #[test]
-    fn vox_weapon_vamp_exactly_fills_the_bar() {
-        vox_vamp(3.95);
-    }
-    #[test]
-    fn vox_crystal_vamp_receives_only_the_remainder() {
-        vox_vamp(4.);
-    }
-    #[test]
-    fn vox_both_vamps_exactly_fill_the_bar() {
-        vox_vamp(5.65);
-    }
-
-    #[test]
-    fn blackfeather_marks_a_tank_without_crystal_damage() {
-        contact(
-            "Blackfeather",
-            EntityTemplate::TankMinion,
-            &[459, 459, 477, 462, 512],
-            100.,
-            &[-117.],
-        );
-    }
-    #[test]
-    fn blackfeather_marks_a_lead_without_crystal_damage() {
-        contact(
-            "Blackfeather",
-            EntityTemplate::LeadMinion,
-            &[459, 459, 477, 462, 512],
-            100.,
-            &[-117.],
-        );
+    fn vox_vamp_clamps_on_either_side_of_each_component() {
+        for missing in [0., 0.25, 3.95, 4., 5., 5.65, 100.] {
+            contact(
+                "Vox",
+                EntityTemplate::TankMinion,
+                &[490, 499, 459],
+                missing,
+                &[-79., 3.95, -34., 1.7],
+            );
+        }
     }
     #[test]
     fn blackfeather_first_mark_only_credits_weapon_vamp() {
-        contact(
-            "Blackfeather",
-            EntityTemplate::LeadMinion,
-            &[505, 500, 460, 463, 458],
-            100.,
-            &[-182., 18.2],
-        );
+        use EntityTemplate::{LeadMinion, TankMinion};
+        for template in [TankMinion, LeadMinion] {
+            contact(
+                "Blackfeather",
+                template,
+                &[459, 459, 477, 462, 512],
+                100.,
+                &[-117.],
+            );
+        }
+        for missing in [0., 100.] {
+            contact(
+                "Blackfeather",
+                LeadMinion,
+                &[505, 500, 460, 463, 458],
+                missing,
+                &[-182., 18.2],
+            );
+        }
     }
-    #[test]
-    fn blackfeather_first_mark_at_full_health_only_displays_vamp() {
-        contact(
-            "Blackfeather",
-            EntityTemplate::LeadMinion,
-            &[505, 500, 460, 463, 458],
-            0.,
-            &[-182., 18.2],
-        );
-    }
-    // 8454884c #17253, #17591..92, #17724..25. Isolate the perk with
     // ordinary attacks and reconcile nominal and credited vamp separately.
     fn repeated_heartthrob(missing: f32) {
         contacts(
@@ -5044,28 +4350,10 @@ mod lane_contacts {
     }
 
     #[test]
-    fn heartthrob_each_prior_stack_credits_vamp_before_weapon() {
-        repeated_heartthrob(150.);
-    }
-
-    #[test]
-    fn heartthrob_full_health_still_displays_both_components() {
-        repeated_heartthrob(0.);
-    }
-
-    #[test]
-    fn heartthrob_one_stack_exhausts_the_last_fraction_of_headroom() {
-        repeated_heartthrob(18.5);
-    }
-
-    #[test]
-    fn heartthrob_weapon_clamps_after_one_stack() {
-        repeated_heartthrob(25.);
-    }
-
-    #[test]
-    fn heartthrob_two_stacks_finish_the_recovery() {
-        repeated_heartthrob(38.);
+    fn heartthrob_vamp_clamps_between_individual_stacks_and_weapon() {
+        for missing in [150., 0., 18.5, 25., 38.] {
+            repeated_heartthrob(missing);
+        }
     }
 
     // 8454884c #17402..04, #17591..99, #17723..28. The game crate
@@ -5210,57 +4498,25 @@ mod lane_contacts {
         }
     }
     #[test]
-    fn rose_unmarked_lead_pays_two_components_and_gets_its_first_mark() {
-        rose_chain(false, 100., false);
-    }
-    #[test]
-    fn rose_first_contact_with_full_health_still_publishes_both_vamps() {
-        rose_chain(false, 0., false);
-    }
-    #[test]
-    fn rose_first_contact_exhausts_headroom_during_the_second_component() {
-        rose_chain(false, 12., false);
-    }
-    #[test]
-    fn rose_marked_contact_caps_the_first_vamp_before_weapon_damage() {
-        rose_chain(true, 0.25, false);
-    }
-    #[test]
-    fn rose_survivor_gets_no_book_heal() {
-        rose_chain(true, 200., false);
-    }
-    #[test]
-    fn rose_last_hit_displays_book_before_both_vamps() {
-        rose_chain(true, 200., true);
-    }
-    #[test]
-    fn rose_last_hit_with_no_headroom_still_displays_three_heals() {
-        rose_chain(true, 0., true);
-    }
-    #[test]
-    fn rose_last_hit_with_fractional_headroom_clamps_the_credit() {
-        rose_chain(true, 0.5, true);
-    }
-    #[test]
-    fn rose_last_hit_clamps_during_the_last_component() {
-        rose_chain(true, 35., true);
-    }
-
-    #[test]
-    fn rose_unmarked_weapon_vamp_fills_the_bar_exactly() {
-        rose_chain(false, 11.375, false);
-    }
-    #[test]
-    fn rose_unmarked_both_heals_fill_the_bar_exactly() {
-        rose_chain(false, 17.375, false);
-    }
-    #[test]
-    fn rose_marked_weapon_vamp_clamps_after_crystal_vamp() {
-        rose_chain(true, 8., false);
-    }
-    #[test]
-    fn rose_marked_last_component_clamps_after_two_credits() {
-        rose_chain(true, 16., false);
+    fn rose_mark_lethality_and_recovery_headroom() {
+        for (marked, missing, lethal) in [
+            (false, 100., false),
+            (false, 0., false),
+            (false, 12., false),
+            (true, 0.25, false),
+            (true, 200., false),
+            (true, 200., true),
+            (true, 0., true),
+            (true, 0.5, true),
+            (true, 35., true),
+            (false, 11.375, false),
+            (false, 17.375, false),
+            (true, 8., false),
+            (true, 16., false),
+        ] {
+            eprintln!("marked={marked} missing={missing} lethal={lethal}");
+            rose_chain(marked, missing, lethal);
+        }
     }
 
     #[test]
