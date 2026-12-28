@@ -7525,6 +7525,23 @@ mod cast_accounting {
     // map. Observe the whole roster because Rise assigns the first five
     // seats to one team. Regeneration can overlap even a short windup.
     fn map_payment(arena: Arena, hero: &str, slot: AbilitySlot, cost: f32) {
+        map_cast(arena, hero, slot, cost, |foe| match hero {
+            "Grumpjaw" | "Koshka" => CastTarget::Entity(foe),
+            "Sayoc" | "Ishtar" => CastTarget::SelfCast,
+            "Phinn" | "Lorelai" => point(3.),
+            _ => point(-4.),
+        });
+    }
+
+    // Count damage to the selected opponent only. The opposing seat varies
+    // by arena and projectiles may also hit a lane wave during the five seconds.
+    fn map_cast(
+        arena: Arena,
+        hero: &str,
+        slot: AbilitySlot,
+        cost: f32,
+        aim: impl FnOnce(u32) -> CastTarget,
+    ) -> usize {
         let mut w = arena.world_with_heroes(&[(0, hero)]);
         if arena == Arena::Blitz {
             for _ in 0..BLITZ_PREP_TICKS {
@@ -7539,12 +7556,8 @@ mod cast_accounting {
         let origin = Position { x: 0., y: 4. };
         w.entities.set_position(0, origin);
         w.entities.set_position(foe, Position { x: 3., ..origin });
-        let target = match hero {
-            "Grumpjaw" | "Koshka" => CastTarget::Entity(w.entities[foe].id),
-            "Sayoc" | "Ishtar" => CastTarget::SelfCast,
-            "Phinn" | "Lorelai" => point(3.),
-            _ => point(-4.),
-        };
+        let victim = w.entities[foe].id;
+        let target = aim(victim);
         let mut roster = ledger::Roster::observe(&w, arena, hero);
         w.command(actor, Command::Cast { slot, target }).unwrap();
         let mut events = vec![];
@@ -7559,6 +7572,15 @@ mod cast_accounting {
         });
         assert_eq!(releases.count(), 1);
         assert_payment(&events, cost);
+        events
+            .iter()
+            .filter(|e| {
+                matches!(e,
+                    Event::Combat(CombatEvent::Damage {source, target, ..})
+                        if *source == actor && *target == victim
+                )
+            })
+            .count()
     }
 
     // The barrier marker carries duration, not size. Malene B1 at rank
@@ -7604,6 +7626,96 @@ mod cast_accounting {
         ($mode:ident, $arena:ident) => {
             mod $mode {
                 use super::*;
+                #[test]
+                fn gust_bills_one_direct_contact() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Karas", AbilitySlot::A, 65., |_| point(5.)),
+                        1
+                    );
+                }
+                #[test]
+                fn twister_crossing_and_landing_share_one_payment() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Karas", AbilitySlot::B, 70., |_| point(6.)),
+                        1
+                    );
+                }
+                #[test]
+                fn razor_wind_miss_still_pays_for_the_volley() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Karas", AbilitySlot::C, 140., |_| point(-6.)),
+                        0
+                    );
+                }
+                #[test]
+                fn binding_pays_once_across_outbound_and_return() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Magnus", AbilitySlot::B, 70., |_| point(5.)),
+                        2
+                    );
+                }
+                #[test]
+                fn oblivion_prepays_the_delayed_blast() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Magnus", AbilitySlot::C, 125., |_| point(3.)),
+                        1
+                    );
+                }
+                #[test]
+                fn knife_fan_miss_bills_one_cast() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Anka", AbilitySlot::B, 40., |_| point(-6.)),
+                        0
+                    );
+                }
+                #[test]
+                fn core_collapse_pays_once_before_stun() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Celeste", AbilitySlot::B, 100., |_| point(
+                            3.
+                        )),
+                        1
+                    );
+                }
+                #[test]
+                fn heliogenesis_miss_cannot_refund_the_star() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Celeste", AbilitySlot::A, 35., |_| point(
+                            -4.
+                        )),
+                        0
+                    );
+                }
+                #[test]
+                fn nightmare_warning_and_sleep_share_one_payment() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Samuel", AbilitySlot::C, 130., |_| point(3.)),
+                        1
+                    );
+                }
+                #[test]
+                fn binding_mine_arms_without_a_second_debit() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Ylva", AbilitySlot::C, 60., |_| point(-4.)),
+                        0
+                    );
+                }
+                #[test]
+                fn active_camo_arming_never_rebills() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Kestrel", AbilitySlot::B, 110., |_| {
+                            CastTarget::SelfCast
+                        }),
+                        0
+                    );
+                }
+                #[test]
+                fn seed_growth_does_not_rebill_the_caster() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Petal", AbilitySlot::A, 40., |_| point(-4.)),
+                        0
+                    );
+                }
                 #[test]
                 fn hangry_is_charged_once_through_the_attack_window() {
                     map_payment(Arena::$arena, "Grumpjaw", AbilitySlot::B, 40.);

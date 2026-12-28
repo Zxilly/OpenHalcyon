@@ -4398,10 +4398,21 @@ mod lane_contacts {
         victim: &str,
         level: u8,
         items: &[u32],
+        opponent: Option<(u8, &[u32])>,
         expected: &[u32],
         clear: bool,
     ) {
         let mut world = Arena::Aral.world_with_heroes(&[(0, hero), (1, victim)]);
+        if let Some((level, equipment)) = opponent {
+            let start = world.entities.level(1);
+            world.practice_add_levels(2, level - start).unwrap();
+            world.entities.set_gold(1, 20_000);
+            for &item in equipment {
+                world
+                    .purchase(2, BasicItem::from_template(item).unwrap())
+                    .unwrap();
+            }
+        }
         world.entities.set_gold(0, 20_000);
         for &item in items {
             world
@@ -4472,15 +4483,20 @@ mod lane_contacts {
 
     macro_rules! attack {
         ($name:ident, $hero:literal, $victim:literal, $level:literal, $items:expr, $expected:expr) => {
+            attack!($name, $hero, $victim, $level, $items, $expected, None);
+        };
+        ($name:ident, $hero:literal, $victim:literal, $level:literal, $items:expr, $expected:expr, $opponent:expr) => {
             mod $name {
                 use super::*;
                 #[test]
                 fn release_sight() {
-                    hero_contact($hero, $victim, $level, &$items, &$expected, false);
+                    hero_contact(
+                        $hero, $victim, $level, &$items, $opponent, &$expected, false,
+                    );
                 }
                 #[test]
                 fn lost_sight() {
-                    hero_contact($hero, $victim, $level, &$items, &$expected, true);
+                    hero_contact($hero, $victim, $level, &$items, $opponent, &$expected, true);
                 }
             }
         };
@@ -4526,6 +4542,63 @@ mod lane_contacts {
         4,
         [461, 458, 518, 469],
         [0xc2ad1cdb]
+    );
+
+    // Ranked duels in b98d3255, 8454884c, 36d93919 and 2becf48d.
+    // Each 041E includes the victim's actual equipment and level.
+    attack!(
+        inara_glaive_12400,
+        "Inara",
+        "Glaive",
+        5,
+        [490, 459, 459],
+        [0xc28b3333],
+        Some((5, &[505, 500]))
+    );
+    attack!(
+        rona_ardan_3453,
+        "Hero016",
+        "Ardan",
+        4,
+        [513, 477, 475],
+        [0xc247b7fb],
+        Some((4, &[458, 458, 504, 501, 469]))
+    );
+    attack!(
+        karas_rona_6323,
+        "Karas",
+        "Hero016",
+        4,
+        [459, 460, 477, 463],
+        [0xc294313a],
+        Some((4, &[513, 477, 475]))
+    );
+    attack!(
+        ardan_rona_10262,
+        "Ardan",
+        "Hero016",
+        5,
+        [458, 458, 504, 501, 469],
+        [0xc2a2aaab],
+        Some((5, &[513, 477, 475]))
+    );
+    attack!(
+        magnus_krul_10547,
+        "Magnus",
+        "Hero009",
+        5,
+        [462, 512, 472],
+        [0xc2908889],
+        Some((5, &[513, 477, 475]))
+    );
+    attack!(
+        skaarf_caine_9994,
+        "Hero010",
+        "Caine",
+        5,
+        [512, 472, 462],
+        [0xc295ee19],
+        Some((5, &[505, 461, 481, 481, 481, 481]))
     );
 
     // c65272bb #14107, #19387 and #16999. Sight starts at the play.
