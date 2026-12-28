@@ -93,7 +93,7 @@ pub(crate) fn place(
 ) {
     let v = ctx.vars("Ability__Skaarf__B", rank);
     let arrives = ctx.tick + if sludge { 0 } else { GOOP_TRAVEL };
-    let burn_ticks = seconds_to_ticks(v.var("DurationOnFire", [5., 5., 5., 5., 7.]));
+    let burn_ticks = seconds_to_ticks(v.ranked("DurationOnFire"));
     let scale = if sludge {
         ctx.talent_mod("GOOP_DAMAGE_MODIFIER").unwrap_or(0.6)
     } else {
@@ -117,14 +117,14 @@ pub(crate) fn place(
             + if sludge {
                 burn_ticks
             } else {
-                seconds_to_ticks(v.var("Duration", [8., 8., 8., 8., 10.]))
+                seconds_to_ticks(v.ranked("Duration"))
             },
         burn_ticks,
         burst: v.var_cp("Damage", [60., 105., 150., 195., 240.], 0.7) * scale,
         dps: v.var_cp("DamageOverTime", [40., 70., 100., 130., 160.], 0.5) * scale,
-        slow: v.var("Slow", [0.4; 5]) * slow_scale,
-        burn_slow: v.var("SlowOnFire", [0.2; 5]) * slow_scale,
-        minion_mult: v.var("MinionDmgReduce", [0.5; 5]),
+        slow: v.ranked("Slow") * slow_scale,
+        burn_slow: v.ranked("SlowOnFire") * slow_scale,
+        minion_mult: v.ranked("MinionDmgReduce"),
         burning: sludge,
         last_flame: sludge.then_some(ctx.tick),
     };

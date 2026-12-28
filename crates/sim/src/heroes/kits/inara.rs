@@ -104,10 +104,10 @@ fn inara_c_rally(
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
     let vars = ctx.vars("Ability__Inara__C", rank);
-    let range = vars.var3("RANGE", [14.0; 3]);
-    let speed = vars.var3("DECAYING_MSPD_STRENGTH", [2.5; 3]);
-    let duration = vars.var3("MSPD_DURATION", [7.0, 8.0, 9.0]);
-    let recast = vars.var3("DASH_AVAILABLE_DURATION", [10.0; 3]);
+    let range = vars.ranked("RANGE");
+    let speed = vars.ranked("DECAYING_MSPD_STRENGTH");
+    let duration = vars.ranked("MSPD_DURATION");
+    let recast = vars.ranked("DASH_AVAILABLE_DURATION");
     if ctx.room.is_aral_lane() {
         use crate::TICK_HZ;
         use crate::heroes::engine::over_time::Repeating;

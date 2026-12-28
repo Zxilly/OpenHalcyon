@@ -10408,6 +10408,8 @@ mod hydrated_casts {
             .remove(key)
             .unwrap();
         read(&mut world, ranks);
+        std::sync::Arc::make_mut(&mut world.abilities).hero_kits = None;
+        read(&mut world, ranks);
     }
 
     macro_rules! curves {
@@ -10421,6 +10423,7 @@ mod hydrated_casts {
     };
 }
 
+    mod combat;
     mod supports;
     mod warriors;
 

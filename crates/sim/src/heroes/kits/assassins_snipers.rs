@@ -82,10 +82,10 @@ fn anka_a_recast(
     let v = ctx.vars("Ability__Anka__A", rank);
     let spd = ctx
         .talent_mod("BONUS_MOVESPEED_STRENGTH")
-        .unwrap_or_else(|| v.var("Speed Amount", [3.; 5]));
+        .unwrap_or_else(|| v.ranked("Speed Amount"));
     let dur = ctx
         .talent_mod("BONUS_MOVESPEED_DURATION")
-        .unwrap_or_else(|| v.var("Speed Duration", [2.; 5]));
+        .unwrap_or_else(|| v.ranked("Speed Duration"));
     ctx.add_decaying_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, spd, dur);
     Ok(true)
 }
@@ -126,8 +126,8 @@ pub(crate) fn anka_dagger_impact(ctx: &mut HeroKitContext<'_, '_>, victim: usize
         return;
     }
     let vars = ctx.vars("Ability__Anka__A", rank);
-    let mark_duration = vars.var("TARGET_MARK_DUR", [2.8; 5]);
-    let blink_duration = vars.var("BLINK_AVAIL_DUR", [2.5; 5]);
+    let mark_duration = vars.ranked("TARGET_MARK_DUR");
+    let blink_duration = vars.ranked("BLINK_AVAIL_DUR");
     let id = ctx.room.entities[victim].id;
     if ctx.add_mark(victim, marks::ANKA_MARKED, 1, 1, mark_duration) > 0 {
         ctx.open_recast(AbilitySlot::A, 1, id, blink_duration);
@@ -411,8 +411,7 @@ fn caine_a_cast(
     }
     let tick = ctx.tick;
     let v = ctx.vars("Ability__Caine__A", rank);
-    let range =
-        v.var("RANGE", [8.0, 8.0, 8.0, 8.0, 9.5]) + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
+    let range = v.ranked("RANGE") + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
     let damage = v.dmg(0, [35.0, 70.0, 105.0, 140.0, 175.0], 0.6, 1.15, 0.0);
     let slow = v.ranked("SLOW_STRENGTH");
     let duration = v.ranked("SLOW_DURATION");
@@ -581,10 +580,10 @@ fn gwen_on_tick(ctx: &mut HeroKitContext<'_, '_>) {
     let rank = ctx.room.entities.ability_ranks(ctx.caster)[1];
     if !ctx.room.is_aral_lane() && rank > 0 {
         let v = ctx.vars("Ability__Gwen__B", rank);
-        let recovery = seconds_to_ticks(v.var("No Travel Duration", [5.; 5]));
+        let recovery = seconds_to_ticks(v.ranked("No Travel Duration"));
         let last_dmg = ctx.kit().map_or(0, |k| k.last_damaged_tick);
         if last_dmg == 0 || ctx.tick >= last_dmg + recovery {
-            let speed = v.var("Passive Speed Boost", [0.6; 5]);
+            let speed = v.ranked("Passive Speed Boost");
             // In these scenes the permanent controller (812) owns the
             // travel bonus. Its refresh must not create a flat boost (21).
             let controller = ctx.room.is_5v5_enabled()
@@ -875,7 +874,7 @@ fn idris_a_cast(
         let v = ctx.vars("Ability__Idris__A", rank);
         let bar = v.var_wp("Barrier Strength", [90.0, 130.0, 170.0, 210.0, 250.0], 1.2)
             * ctx.talent_barrier_mult(AbilitySlot::A);
-        let duration = v.var("Barrier Duration", [2.; 5]);
+        let duration = v.ranked("Barrier Duration");
         ctx.grant_barrier(ctx.caster, bar, duration, None);
     }
     let emp_amp = ctx.var(
@@ -1459,7 +1458,7 @@ fn kinetic_a_cast(
         slow = b.ranked("EMP_SLOW_STRENGTH");
         slow_duration = seconds_to_ticks(b.ranked("EMP_SLOW_DURATION"));
         if b_rank >= 5 {
-            stun = seconds_to_ticks(b.var("EMP_STUN_DURATION", [0.2; 5]));
+            stun = seconds_to_ticks(b.ranked("EMP_STUN_DURATION"));
         }
         ctx.clear_recast(AbilitySlot::A);
         ProjectileDefinition::KineticChargedPlasma
@@ -1537,7 +1536,7 @@ fn kinetic_c_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let vars = ctx.vars("Ability__Kinetic__C", rank);
-    let range = vars.var3("RANGE", [20.0; 3]);
+    let range = vars.ranked("RANGE");
     let Some(j) = ctx.resolve_target_idx(target).or_else(|| {
         let aim = ctx.resolve_target_pos(target, range);
         ctx.enemies_in_radius(aim, 2.0, false)
@@ -1650,7 +1649,7 @@ fn koshka_b_cast(
             v.dmg_cp(0, [60.0, 100.0, 140.0, 180.0, 260.0], 0.8) * ctx.talent_dmg_mult(slot),
             v.var_cp("BARRIER_PER_HIT", [25.0, 45.0, 65.0, 85.0, 125.0], 0.3),
             v.dmg(1, [40.0, 70.0, 100.0, 130.0, 190.0], 1.5, 0.3, 0.0) * ctx.talent_dmg_mult(slot),
-            v.var("BARRIER_DURATION", [2.0; 5]),
+            v.ranked("BARRIER_DURATION"),
             v.ranked("Empowered_Attack_Stacks").round().max(1.0) as u8,
             v.ranked("Stack_Duration"),
             v.ranked("DamageRadius"),
@@ -1785,7 +1784,7 @@ fn miho_a_cast(
     let (range, dmg) = {
         let v = ctx.vars("Ability__Miho__A", rank);
         (
-            v.var("Range", [9.0; 5]),
+            v.ranked("Range"),
             v.dmg(0, [30.0, 50.0, 70.0, 90.0, 130.0], 0.0, 0.0, 1.0) * ctx.talent_dmg_mult(slot),
         )
     };
@@ -1808,8 +1807,8 @@ fn miho_b_cast(
     let (dur, range, dmg) = {
         let v = ctx.vars("Ability__Miho__B", rank);
         (
-            v.var("TIMEOUT_WINDOW", [1.5; 5]),
-            v.var("RANGE", [9.0; 5]),
+            v.ranked("TIMEOUT_WINDOW"),
+            v.ranked("RANGE"),
             v.dmg(0, [35.0, 70.0, 105.0, 140.0, 210.0], 0.9, 0.45, 0.0) * ctx.talent_dmg_mult(slot),
         )
     };
@@ -1850,7 +1849,7 @@ fn miho_c_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Miho__C", rank);
-    let range = v.var3("RANGE", [25.0; 3]);
+    let range = v.ranked("RANGE");
     let spd = v.ranked("PROJECTILE_SPEED");
     let dmg = v.dmg3_cp(0, [300.0, 450.0, 600.0], 1.1);
     let (origin, _, end) = ctx.aim_ray(target, range);
@@ -2091,9 +2090,9 @@ fn twirling_silver(
         return Ok(false);
     }
     let vars = ctx.vars("Ability__Ringo__B", rank);
-    let duration = vars.var("SpeedBuffDuration", [4.; 5]);
-    let speed = vars.var("BonusASPDStrength", [0.3, 0.4, 0.5, 0.6, 0.8]);
-    let movement = vars.var("BonusMSPDStrength", [0.5, 0.5, 0.5, 0.5, 0.8]);
+    let duration = vars.ranked("SpeedBuffDuration");
+    let speed = vars.ranked("BonusASPDStrength");
+    let movement = vars.ranked("BonusMSPDStrength");
     ctx.reset_attack_cd();
     ctx.add_mark(ctx.caster, marks::TWIRLING_SILVER, 1, 1, duration);
     ctx.bind_mark_stats(
@@ -2171,8 +2170,8 @@ fn ringo_c_cast(
     let v = ctx.vars("Ability__Ringo__C", rank);
     let impact = v.dmg3_cp(0, [250.0, 400.0, 550.0], 0.75) * mult;
     let burn_tick = v.dmg3_cp(1, [55.0, 90.0, 125.0], 0.4) * mult;
-    let splash_r = v.var3("ImpactSplashRadius", [3.5; 3]);
-    let burn_dur = v.var3("Burn_Duration", [4.0; 3]);
+    let splash_r = v.ranked("ImpactSplashRadius");
+    let burn_dur = v.ranked("Burn_Duration");
     ctx.launch_homing(
         tj,
         None,
@@ -2339,8 +2338,8 @@ fn saw_perk_attack(
         let vars = ctx.vars("Ability__SAW__A", rank);
         let damage = vars.dmg_cp(0, [80.0, 135.0, 190.0, 245.0, 300.0], 2.8);
         let missing_ratio = vars.dmg_cp(1, [0.2, 0.2, 0.2, 0.2, 0.4], 0.0);
-        let leap_speed = vars.var("LeapbackSpeed", [18.0; 5]);
-        let leap_distance = vars.var("LeapbackDistance", [6.8; 5]);
+        let leap_speed = vars.ranked("LeapbackSpeed");
+        let leap_distance = vars.ranked("LeapbackDistance");
         let origin = ctx.caster_pos();
         let vitals = ctx.room.entities.vitals(target_idx);
         let (dx, dy) = unit_dir(ctx.room.entities.position(target_idx), origin);
@@ -2394,7 +2393,7 @@ fn saw_perk_attack(
         let vars = ctx.vars("Ability__SAW__C", rank);
         let damage = vars.dmg3(0, [250.0, 275.0, 300.0], 1.5, 1.0, 0.0)
             * ctx.talent_dmg_mult(AbilitySlot::C);
-        let radius = vars.var3("SPLASH_RADIUS", [3.0; 3]);
+        let radius = vars.ranked("SPLASH_RADIUS");
         ctx.launch_homing(
             target_idx,
             None,
@@ -2414,10 +2413,10 @@ fn saw_a_cast(
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
     let vars = ctx.vars("Ability__SAW__A", rank);
-    let duration = vars.var("AttackOverrideDuration", [2.2; 5]);
+    let duration = vars.ranked("AttackOverrideDuration");
     let speed = vars
         .var_cp("SpeedBoostStrength", [2.0; 5], 0.0025)
-        .min(vars.var("Speed_Boost_Cap", [3.0; 5]));
+        .min(vars.ranked("Speed_Boost_Cap"));
     ctx.kit_or_insert().values[1] = speed;
     ctx.add_mark(ctx.caster, marks::SAW_ROADIE, 1, 1, duration);
     if ctx.talent_special() == TalentSpecial::SawRoadieGrantsSpinUpAndCdr {
@@ -2599,8 +2598,7 @@ fn silvernail_a_cast(
     let max_barriers = if triangle {
         4
     } else {
-        v.var("TRIPWIRE_MAX_ALLOWED", [3.; 5])
-            .clamp(1., u8::MAX as f32) as usize
+        v.ranked("TRIPWIRE_MAX_ALLOWED").clamp(1., u8::MAX as f32) as usize
     };
 
     let existing_handles = ctx.owned_effect_handles(|eff| {
@@ -2776,12 +2774,12 @@ fn silvernail_c_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Silvernail__C", rank);
-    let range = v.var3("RANGE", [9.0; 3]) + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
+    let range = v.ranked("RANGE") + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
     let (origin, _, end) = ctx.aim_ray(target, range);
     let damage = v.dmg3(0, [120.0, 180.0, 240.0], 1.2, 0.75, 0.0);
     let wall_damage = v.dmg3_cp(1, [60.0, 90.0, 120.0], 1.2) * ctx.talent_dmg_mult(slot);
     let stun = v.ranked("STUN_DURATION");
-    let distance = v.var3("MINIMUM_KNOCKBACK", [2.2; 3]);
+    let distance = v.ranked("MINIMUM_KNOCKBACK");
     let speed = v.ranked("SHOT_SPEED");
     ctx.spawn_effect_with_projectile(
         KitEffectKind::projectile(
@@ -3072,8 +3070,8 @@ pub(crate) fn vox_resonance_bounce(ctx: &mut HeroKitContext<'_, '_>, target_idx:
     let (bonus, bonus_range) = if b_rank > 0 {
         let vars = ctx.vars("Ability__Vox__B", b_rank);
         (
-            vars.var("BounceBonusDamage", [15.0, 30.0, 45.0, 60.0, 90.0]),
-            vars.var("BONUS_RESONANCE_RANGE", [0.0, 0.0, 0.0, 0.0, 2.0]),
+            vars.ranked("BounceBonusDamage"),
+            vars.ranked("BONUS_RESONANCE_RANGE"),
         )
     } else {
         (0.0, 0.0)
@@ -3220,8 +3218,8 @@ fn vox_sonic_zoom_target(
     origin: Position,
 ) -> Option<usize> {
     let vars = ctx.vars("Ability__Vox__A", rank);
-    let range = ctx.room.entities[ctx.caster].stats.range
-        + vars.var("Dash Shot Additional Range", [2.0; 5]);
+    let range =
+        ctx.room.entities[ctx.caster].stats.range + vars.ranked("Dash Shot Additional Range");
     ctx.enemies_in_radius(origin, range, false)
         .into_iter()
         .filter(|&j| ctx.mark_stacks(j, marks::RESONANCE) > 0 && !ctx.room.is_untargetable(j))
@@ -3498,7 +3496,7 @@ fn ylva_b_cast(
     let (range, dmg, bdur, aspd, ms) = {
         let v = ctx.vars("Ability__Ylva__B", rank);
         (
-            v.var("Range", [5.5, 5.5, 5.5, 5.5, 7.5]),
+            v.ranked("Range"),
             v.dmg(0, [140.0, 190.0, 240.0, 290.0, 390.0], 1.75, 1.4, 0.0)
                 * 0.75
                 * ctx.talent_dmg_mult(slot),

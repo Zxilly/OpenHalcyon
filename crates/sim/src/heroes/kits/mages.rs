@@ -284,7 +284,7 @@ fn ishtar_b_cast(
     let slow = v.ranked("SLOW_STRENGTH");
     let slow_duration = v.ranked("SLOW_DURATION");
     let radius = v.ranked("DAMAGE_RADIUS");
-    let repeat_multiplier = 1.0 - v.var("DAMAGE_REDUCTION", [0.25; 5]);
+    let repeat_multiplier = 1.0 - v.ranked("DAMAGE_REDUCTION");
     let speed = v.ranked("SPEEDBOOST");
     let speed_duration = v.ranked("SPEEDBOOST_DURATION");
     let root = if ctx.talent_special() == TalentSpecial::IshtarWhirlRoot {
@@ -499,10 +499,11 @@ fn karas_b_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let (range, dmg) = {
+    let (range, duration, dmg) = {
         let v = ctx.vars("Ability__Karas__B", rank);
         (
-            v.var("FORWARD_DASH_DISTANCE", [7.0; 5]),
+            v.ranked("FORWARD_DASH_DISTANCE"),
+            v.ranked("FORWARD_DASH_TIME"),
             v.dmg_cp(0, [100.0, 120.0, 140.0, 160.0, 200.0], 0.85) * ctx.talent_dmg_mult(slot),
         )
     };
@@ -510,9 +511,6 @@ fn karas_b_cast(
         target,
         super::eval_native_range(ctx, "Ability__Karas__B", rank),
     );
-    let duration = ctx
-        .vars("Ability__Karas__B", rank)
-        .var("FORWARD_DASH_TIME", [0.32; 5]);
     let heal = if ctx.talent_special() == TalentSpecial::KarasTwisterHeal {
         ctx.talent_mod("HEAL_ON_ATTACK").unwrap_or(125.) * ctx.talent_heal_mult(slot)
     } else {
@@ -669,7 +667,7 @@ pub(crate) fn magnus_split(
 ) {
     let v = ctx.vars("Ability__Magnus__A", rank.max(1));
     let damage = v.dmg_cp(1, [60., 110., 160., 210., 260.], 0.8) * ctx.talent_dmg_mult(slot);
-    let speed = v.var("SPREAD_SHOTSPEED", [12.; 5]);
+    let speed = v.ranked("SPREAD_SHOTSPEED");
     let center = ctx.room.entities.position(primary);
     for target in ctx.enemies_in_radius(center, 3.5, false) {
         if target != primary {
@@ -726,7 +724,7 @@ pub(crate) fn magnus_oblivion(
     let v = ctx.vars("Ability__Magnus__C", rank);
     let damage = v.var_cp("DAMAGE", [250., 375., 500., 500., 500.], 1.2)
         * ctx.talent_dmg_mult(AbilitySlot::C);
-    let marked_mult = 1.0 + v.var3("MARKED_MULTIPLIER", [0.5; 3]);
+    let marked_mult = 1.0 + v.ranked("MARKED_MULTIPLIER");
     let a_rank = ctx.room.entities.ability_ranks(ctx.caster)[0];
     for target in ctx.enemies_in_radius(origin, origin.dist(end) + 2.0, false) {
         let pos = ctx.room.entities.position(target);
@@ -1121,8 +1119,8 @@ fn petal_c_cast(
         v.var_cp("Damage", [180.0, 240.0, 300.0, 300.0, 300.0], 0.7) * ctx.talent_dmg_mult(slot);
     let heal =
         v.var_cp("Heal", [75.0, 125.0, 175.0, 175.0, 175.0], 0.75) * ctx.talent_heal_mult(slot);
-    let rad = v.var3("Explode Radius", [5.0; 3]);
-    let slow = v.var3("Slow", [0.3; 3]);
+    let rad = v.ranked("Explode Radius");
+    let slow = v.ranked("Slow");
     let (kb, kb_height, kb_time) = if ctx.talent_special() == TalentSpecial::PetalUltKnockback {
         (
             ctx.talent_mod("KNOCKBACK_DISTANCE").unwrap_or(4.0),
@@ -1212,7 +1210,7 @@ pub(crate) fn petal_seed_tick(
     armed_tick: u64,
 ) -> bool {
     let v = ctx.vars("Ability__Petal__A", rank);
-    let trigger_radius = v.var("LandMine Radius", [1.9; 5]);
+    let trigger_radius = v.ranked("LandMine Radius");
     if ctx.tick >= armed_tick
         && !ctx
             .enemies_in_radius(position, trigger_radius, true)
@@ -1220,8 +1218,8 @@ pub(crate) fn petal_seed_tick(
     {
         let damage = v.var_cp("Explosion Damage", [75., 125., 175., 225., 275.], 1.0)
             * ctx.talent_dmg_mult(AbilitySlot::A);
-        let radius = v.var("Explosion Radius", [1.9; 5]);
-        let knockback = v.var("KnockBackRange", [1.0; 5]);
+        let radius = v.ranked("Explosion Radius");
+        let knockback = v.ranked("KnockBackRange");
         let heavy = ctx.talent_special() == TalentSpecial::PetalSeedHeavyNoKnockback;
         for target in ctx.enemies_in_radius(position, radius, false) {
             let mult = if ctx.room.entities[target].kind == Kind::Hero {
@@ -1372,10 +1370,10 @@ fn samuel_a_cast(
     let range = if empowered {
         ctx.var("Ability__Samuel__A_Empowered", rank, "Range", [12.; 5])
     } else {
-        v.var("Range", [10.; 5])
+        v.ranked("Range")
     };
-    let delay = v.var("Delay Before Second Shot", [1.; 5]);
-    let speed_boost = v.var("Speed Boost While Firing", [1.2; 5]);
+    let delay = v.ranked("Delay Before Second Shot");
+    let speed_boost = v.ranked("Speed Boost While Firing");
     let (damage, splash, splash_radius, width, heal, definition) = if empowered {
         let heal = ctx
             .vars(
@@ -1386,7 +1384,7 @@ fn samuel_a_cast(
         (
             v.dmg_cp(1, [75., 105., 135., 165., 225.], 1.0),
             v.dmg_cp(2, [75., 105., 135., 165., 225.], 1.0),
-            v.var("Empowered Splash Radius", [3.; 5]),
+            v.ranked("Empowered Splash Radius"),
             1.25,
             heal,
             ProjectileDefinition::SamuelEmpoweredBolt,
@@ -1450,7 +1448,7 @@ fn samuel_b_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Samuel__B", rank);
-    let range = v.var("Range", [14.0, 18.0, 22.0, 26.0, 30.0]);
+    let range = v.ranked("Range");
     let (origin, (dx, dy), _) = ctx.aim_ray(target, range);
     let rad = v.ranked("Dark Field Radius");
     let dps = v.var_cp("Dark Field DPS", [20.0, 30.0, 40.0, 50.0, 60.0], 0.1);
@@ -1673,13 +1671,13 @@ fn skaarf_c_cast(
     let (ms, rate, minion_mult) = {
         let v = ctx.vars("Ability__Skaarf__C", rank);
         (
-            v.var3("SPEED_BOOST", [1.0; 3]),
+            v.ranked("SPEED_BOOST"),
             if flash {
                 10.
             } else {
-                v.var3("TICKS_PER_SECOND", [6.; 3])
+                v.ranked("TICKS_PER_SECOND")
             },
-            1. - v.var3("Nonhero_Damage_Reduction", [0.5; 3]),
+            1. - v.ranked("Nonhero_Damage_Reduction"),
         )
     };
     ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, ms, dur + 1.0);
@@ -1851,13 +1849,11 @@ fn skye_a_cast(
 ) -> Result<bool, &'static str> {
     let range = 9.0 + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
     let v = ctx.vars("Ability__Skye__A", rank);
-    let dur = v
-        .var("Duration", [3.0; 5])
-        .min(v.var("MAX_DURATION", [3.; 5]));
+    let dur = v.var("Duration", [3.0; 5]).min(v.ranked("MAX_DURATION"));
     let shots_per_second = v.frequency("ShotsPerSecond", 10.);
     let slow = v
         .var_scaled("Slow Amount", [0.; 5], 0., 0., 0.003, 0.)
-        .min(v.var("Maximum_Slow_Strength", [0.6; 5]));
+        .min(v.ranked("Maximum_Slow_Strength"));
     let interval = ((TICK_HZ as f32 / shots_per_second).round() as u64).max(1);
     let shots = ((shots_per_second * dur).round() as u32).max(1);
     let (origin, dir, end) = ctx.aim_ray(target, range);
@@ -2541,8 +2537,8 @@ fn varya_b_dash(
         .into(),
     );
     let v = ctx.vars("Ability__Varya__B", rank);
-    let redash = v.var("REDASH_WINDOW", [1.8; 5]);
-    let quick_window = v.var("QUICK_SPEAR_WINDOW", [2.5; 5]);
+    let redash = v.ranked("REDASH_WINDOW");
+    let quick_window = v.ranked("QUICK_SPEAR_WINDOW");
     if !ctx.room.is_aral_lane() {
         let landed = ctx.caster_pos();
         varya::arc_contacts(ctx, landed, rank, phase);

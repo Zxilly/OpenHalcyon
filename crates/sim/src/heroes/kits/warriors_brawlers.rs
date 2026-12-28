@@ -33,8 +33,8 @@ fn alpha_start_core_charge(ctx: &mut HeroKitContext<'_, '_>, cast: crate::CastPr
     let rank = cast.rank;
     let stacks = ctx.mark_stacks(ctx.caster, marks::CORE_OVERLOAD_COST);
     let v = ctx.vars("Ability__Alpha__B", rank);
-    let pct = v.var("Health Cost", [0.02; 5])
-        + v.var("Health Cost Pct Inc Per Stack", [0.02; 5]) * f32::from(stacks);
+    let pct =
+        v.ranked("Health Cost") + v.ranked("Health Cost Pct Inc Per Stack") * f32::from(stacks);
     let hp = ctx.room.entities.hp(ctx.caster);
     let health_cost = (hp * pct).min((hp - 1.).max(0.));
     ctx.room.entities.set_hp_accounted(
@@ -89,8 +89,8 @@ pub(crate) fn aral_alpha_overload(
 /// deadline without adding a stack. Reboot and expiry revoke the grant.
 fn alpha_overload_mark(ctx: &mut HeroKitContext<'_, '_>, mark: u8, add: u8, rank: u8) {
     let vars = ctx.vars("Ability__Alpha__B", rank);
-    let duration = vars.var("Stacks Duration", [8.; 5]);
-    let limit = vars.var("Max Stacks", [4.; 5]) as u8;
+    let duration = vars.ranked("Stacks Duration");
+    let limit = vars.ranked("Max Stacks") as u8;
     let aral = ctx.room.is_aral_lane();
     let previous = ctx.mark_stacks(ctx.caster, mark);
     let stacks = if aral && add > 0 {
@@ -966,7 +966,7 @@ fn grumpjaw_a_cast(
             v.ranked("Victim Slow Duration"),
             v.ranked("Victim Slow Amount"),
             v.ranked("Damage Radius"),
-            v.var("Minion Damage Multiplier", [0.5; 5]),
+            v.ranked("Minion Damage Multiplier"),
         )
     };
     let damage_for = |kind| {
@@ -1552,7 +1552,7 @@ fn krul_on_basic_attack(
     let (stacks, duration) = apply_weakness(ctx, target_idx, 1);
     let rank = ctx.room.entities.ability_ranks(ctx.caster)[AbilitySlot::B.idx()].max(1);
     let vars = ctx.vars("Ability__Krul__B", rank);
-    let ls_per = vars.var("LIFESTEAL_PER_STACK", [0.05, 0.05, 0.05, 0.05, 0.075]);
+    let ls_per = vars.ranked("LIFESTEAL_PER_STACK");
     ctx.add_represented_buff(
         ctx.caster,
         BuffStatKind::Lifesteal,
@@ -2447,9 +2447,9 @@ fn rona_a_cast(
     let v = ctx.vars("Ability__Rona__A", rank);
     let aim = ctx.resolve_target_pos(
         target,
-        v.var("Range", [8.; 5]) + halcyon_data::ability_profiles::POINT_AIM_TOLERANCE,
+        v.ranked("Range") + halcyon_data::ability_profiles::POINT_AIM_TOLERANCE,
     );
-    let travel = v.var("DashDuration", [0.5; 5]);
+    let travel = v.ranked("DashDuration");
     // 29/29 ARAL 04 0403 speeds use the actual planar distance
     // divided by one half second. A short leap stays short.
     super::fixed_dash(
@@ -2465,11 +2465,11 @@ fn rona_a_cast(
 pub(crate) fn land_into_the_fray(ctx: &mut HeroKitContext<'_, '_>, origin: Position, rank: u8) {
     let center = ctx.caster_pos();
     let v = ctx.vars("Ability__Rona__A", rank);
-    let radius = v.var("FirstImpactRadius", [1.9; 5]);
+    let radius = v.ranked("FirstImpactRadius");
     let raw = v.dmg_cp(0, [60., 85., 110., 135., 185.], 1.) * ctx.talent_dmg_mult(AbilitySlot::A);
-    let rage = v.var("RagePerHeroHit", [25., 25., 25., 25., 35.]);
-    let rupture = ctx.tick + seconds_to_ticks(v.var("RupturedGroundDelay", [0.8; 5]));
-    let end_tick = rupture + seconds_to_ticks(v.var("Ground_Rupture_Duration", [3.; 5]));
+    let rage = v.ranked("RagePerHeroHit");
+    let rupture = ctx.tick + seconds_to_ticks(v.ranked("RupturedGroundDelay"));
+    let end_tick = rupture + seconds_to_ticks(v.ranked("Ground_Rupture_Duration"));
     let aral = ctx.room.is_aral_lane();
     let effect = crate::ImpactEffect::RonaIntoTheFray;
     for j in fray_targets(ctx, center, radius, effect) {
@@ -2559,9 +2559,9 @@ pub(crate) fn rupture_ground(
     let v = ctx.vars("Ability__Rona__A", rank);
     let damage =
         v.dmg_cp(1, [100., 140., 180., 220., 300.], 2.) * ctx.talent_dmg_mult(AbilitySlot::A);
-    let fort = v.var("Fortified_Health_Strength", [50., 70., 90., 110., 150.]);
-    let duration = v.var("Fortified_Health_Duration", [4.; 5]);
-    let slow = v.var("Ground_Rupture_Slow_Strength", [0.4; 5]);
+    let fort = v.ranked("Fortified_Health_Strength");
+    let duration = v.ranked("Fortified_Health_Duration");
+    let slow = v.ranked("Ground_Rupture_Slow_Strength");
     let mut heroes = 0;
     let source = ctx.caster_id();
     // #3352..3381: the second hit grants fortification, then the
@@ -2787,9 +2787,9 @@ fn rona_c_cast(
             } else {
                 v.dmg3(0, [250.0, 350.0, 450.0], 1.2, 1.7, 0.0) * ctx.talent_dmg_mult(slot)
             },
-            v.var3("FortifiedHealthStrength", [50.0, 100.0, 150.0]),
-            v.var3("FortifiedHealthDuration", [1.0; 3]),
-            v.var3("DamageRadius", [1.9; 3]),
+            v.ranked("FortifiedHealthStrength"),
+            v.ranked("FortifiedHealthDuration"),
+            v.ranked("DamageRadius"),
         )
     };
     ctx.start_rona_fortification(rank, fort, fort_duration);
@@ -2908,8 +2908,8 @@ fn sanfeng_perk_damaged(
             (
                 v.dmg(0, [35.0, 80.0, 125.0, 170.0, 260.0], 0.8, 0.0, 1.0)
                     * d_mult
-                    * v.var("COUNTER_BONUS", [1.5; 5]),
-                v.var("STUN_DURATION", [0.6, 0.7, 0.8, 0.9, 1.0]),
+                    * v.ranked("COUNTER_BONUS"),
+                v.ranked("STUN_DURATION"),
             )
         };
         ctx.add_mark(ctx.caster, marks::SANFENG_COUNTER_SUCCESS, 1, 1, 2.0);
@@ -2942,9 +2942,9 @@ fn sanfeng_a_cast(
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Sanfeng__A", rank);
-    let stance = v.var("STANCE_DURATION", [0.9; 5]);
+    let stance = v.ranked("STANCE_DURATION");
     if rank >= 5 {
-        ctx.set_unstoppable(ctx.caster, v.var("OVERDRIVE_DURATION", [2.; 5]));
+        ctx.set_unstoppable(ctx.caster, v.ranked("OVERDRIVE_DURATION"));
     }
     let until = ctx.tick + seconds_to_ticks(stance);
     ctx.kit_or_insert().timers[0] = until;
@@ -2962,7 +2962,7 @@ fn sanfeng_b_cast(
         let v = ctx.vars("Ability__Sanfeng__B", rank);
         (
             v.dmg(0, [200.0, 350.0, 500.0, 650.0, 800.0], 0.6, 0.4, 0.0) * d_mult,
-            v.var("RANGE", [9.0; 5]),
+            v.ranked("RANGE"),
         )
     };
     let aim = ctx.resolve_target_pos(target, range);
@@ -3008,9 +3008,9 @@ fn sanfeng_c_cast(
     let (range, dmg, stun) = {
         let v = ctx.vars("Ability__Sanfeng__C", rank);
         (
-            v.var3("DAMAGE_RADIUS", [6.5; 3]),
+            v.ranked("DAMAGE_RADIUS"),
             v.dmg3(0, [400.0, 600.0, 800.0], 0.6, 0.4, 0.0) * d_mult,
-            v.var3("STUN_DURATION", [1.6; 3]),
+            v.ranked("STUN_DURATION"),
         )
     };
     let fling = ctx.talent_mod("DISTANCE_THROWN").unwrap_or(10.0);

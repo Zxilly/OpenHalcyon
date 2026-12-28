@@ -61,10 +61,10 @@ pub(crate) fn place_prison(ctx: &mut HeroKitContext<'_, '_>, target: u32, rank: 
     let multiplier = ctx.talent_dmg_mult(AbilitySlot::B);
     let initial = vars.var_cp("Damage", [45., 75., 105., 135., 195.], 0.45) * multiplier;
     let exit = vars.var_cp("TetherBreakDamage", [60., 100., 140., 180., 260.], 0.6) * multiplier;
-    let duration = vars.var("TETHER_DURATION", [2.5; 5]);
+    let duration = vars.ranked("TETHER_DURATION");
     let ticks = seconds_to_ticks(duration);
-    let radius = vars.var("TETHER_RADIUS", [4.; 5]);
-    let stun = seconds_to_ticks(vars.var("StunDuration", [1.2, 1.2, 1.2, 1.2, 1.5]));
+    let radius = vars.ranked("TETHER_RADIUS");
+    let stun = seconds_to_ticks(vars.ranked("StunDuration"));
     let center = ctx.room.entities.position(index);
     let source = ctx.caster_id();
     let reveal = ctx.room.state.next_id;
@@ -234,7 +234,7 @@ pub(super) fn shade(
         + ctx.talent_mod("RANGE").unwrap_or_default();
     let speed = vars.var3("PROJECTILE_SPEED", [SHADE_SPEED; 3]);
     let damage = vars.var3_cp("DAMAGE_PER_SECOND", [120., 160., 200.], 0.65);
-    let fear = vars.var3("DEBUFF_DURATION", [1., 1.3, 1.6]);
+    let fear = vars.ranked("DEBUFF_DURATION");
     let recovery = seconds_to_ticks(super::eval_native_startup(
         ctx,
         "Ability__Baptiste__C",

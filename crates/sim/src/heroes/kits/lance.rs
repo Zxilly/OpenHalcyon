@@ -273,19 +273,19 @@ impl Room<'_> {
         let v = ctx.vars("Ability__Lance__B", rank);
         // The guard includes both edges of the arc. Evaluate the cosine
         // in f64 so the native 120 degree arc keeps its exact 0.5 threshold.
-        let arc = v.var("Guard Arc Degrees", [120.; 5]);
+        let arc = v.ranked("Guard Arc Degrees");
         if dx * facing.0 + dy * facing.1 < (f64::from(arc).to_radians() * 0.5).cos() as f32 {
             return 1.;
         }
         let reduction = if active {
             v.var_cp("Active Damage Reduction", [0.6; 5], 0.0015)
-                .min(v.var("Active Damage Reduction Cap", [0.9; 5]))
+                .min(v.ranked("Active Damage Reduction Cap"))
         } else {
             v.var_cp("Passive Damage Reduction", [0.2; 5], 0.0012)
-                .min(v.var("Passive Damage Reduction Cap", [0.5; 5]))
+                .min(v.ranked("Passive Damage Reduction Cap"))
         };
         let factor = if turret {
-            v.var("Turret Mitigation", [0.5; 5])
+            v.ranked("Turret Mitigation")
         } else {
             1.
         };

@@ -1779,7 +1779,7 @@ fn lyra_a_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Lyra__A", rank);
-    let range = v.var("Range", [10.0, 10.0, 10.0, 10.0, 12.0]);
+    let range = v.ranked("Range");
     let center = ctx.resolve_target_pos(target, range);
     ctx.room
         .start_sigil(ctx.caster, usize::from(rank - 1), center);
