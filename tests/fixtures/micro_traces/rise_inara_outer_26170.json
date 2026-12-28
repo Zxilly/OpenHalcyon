@@ -3,12 +3,12 @@
   "wire_instances": true,
   "source_capture": "vgr_decoded.jsonl",
   "source_lines": [
-    26170,
+    26169,
     26219
   ],
   "mode": "rise5v5_solo",
   "subject_hero": "Inara",
-  "viewer": "subject",
+  "viewer": "teammate",
   "level": 2,
   "pre_state": {
     "hp": 500.0,
@@ -31,13 +31,21 @@
     "world_template": 340,
     "alternate_swing": true,
     "very_easy": true,
-    "stationary_ticks": 25
+    "stationary_ticks": 25,
+    "subject_seat": 2
   },
   "action": {
     "kind": "attack_from_rest"
   },
   "step_ticks": 14,
   "expected_sequence": [
+    {
+      "opcode": "ActionStopActor",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
     {
       "opcode": "ActionPlayAbility_Target",
       "actor": "subject",

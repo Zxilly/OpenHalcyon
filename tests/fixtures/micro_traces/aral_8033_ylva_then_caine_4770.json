@@ -1,0 +1,144 @@
+{
+  "id": "aral_8033_ylva_then_caine_4770",
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    4770,
+    4781
+  ],
+  "mode": "aral",
+  "subject_hero": "Caine",
+  "viewer": "enemy",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": 1000,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      477,
+      505,
+      499,
+      473
+    ],
+    "active_buffs": [],
+    "target_hero": "Ylva",
+    "target_position": [
+      2.0,
+      0.0
+    ],
+    "target_hp": 500.0,
+    "xp": 0.0,
+    "target_level": 4,
+    "target_items": [
+      505,
+      500
+    ],
+    "target_energy": 50.0
+  },
+  "action": {
+    "kind": "income_tick"
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "target",
+      "matcher": {
+        "kind": "resource",
+        "resource": 0,
+        "sign": 1,
+        "exact_delta": 6.1
+      },
+      "delta_bits": 1086534451,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "target",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 15.0
+      },
+      "delta_bits": 1097859072,
+      "resource_mode": 0,
+      "resource_flags": [
+        0,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "target",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 1.8
+      },
+      "delta_bits": 1072064102,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "target",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": 1,
+        "exact_delta": 4.239
+      },
+      "delta_bits": 1082631651,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 15.0
+      },
+      "delta_bits": 1097859072,
+      "resource_mode": 0,
+      "resource_flags": [
+        0,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 1.8
+      },
+      "delta_bits": 1072064102,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    }
+  ],
+  "forbidden_opcodes": []
+}

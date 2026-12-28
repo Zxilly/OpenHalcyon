@@ -8,7 +8,7 @@
   ],
   "mode": "rise5v5_solo",
   "subject_hero": "Skye",
-  "viewer": "subject",
+  "viewer": "enemy",
   "level": 1,
   "pre_state": {
     "hp": 500.0,
@@ -29,7 +29,8 @@
     "world_template": 340,
     "alternate_swing": true,
     "very_easy": true,
-    "stationary_ticks": 1
+    "stationary_ticks": 1,
+    "subject_seat": 5
   },
   "action": {
     "kind": "attack_from_rest"

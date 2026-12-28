@@ -309,6 +309,7 @@ struct MicroPreState {
     target_hero: Option<String>,
     target_position: Option<[f32; 2]>,
     target_hp: Option<f32>,
+    target_energy: Option<f32>,
     #[serde(default)]
     target2_hero: Option<String>,
     #[serde(default)]
@@ -1362,6 +1363,9 @@ impl Replay {
                 index
             }
         };
+        let rise_bot = matches!(fixture.mode, MicroMode::Rise5v5Solo)
+            && matches!(fixture.action, MicroAction::AttackFromRest)
+            && subject_seat != SUBJECT_SEAT;
         let client = match fixture.mode {
             MicroMode::Aral => {
                 let mut heroes = ["Ardan", "Gwen", "Ardan", "Alpha", "Lyra", "Malene"];
@@ -1383,7 +1387,11 @@ impl Replay {
             }
             MicroMode::Rise5v5Solo => {
                 let contact = matches!(fixture.action, MicroAction::SoloContact { .. });
-                let picks: Vec<&str> = if contact {
+                let picks: Vec<&str> = if rise_bot {
+                    let picks = vec!["Tony", "Ringo", "Inara", "Alpha", "Varya", "Skye"];
+                    assert_eq!(picks[subject_seat], subject);
+                    picks
+                } else if contact {
                     vec![
                         subject,
                         "Tony",
@@ -1416,6 +1424,17 @@ impl Replay {
                         .then_some(halcyon_data::BotDifficulty::VeryEasy),
                     None,
                 );
+                if rise_bot {
+                    let mut r = room.lock().unwrap();
+                    let actor = r.world.entities[subject_seat].id;
+                    assert!(r.world.entities[subject_seat].bot);
+                    assert!(!r.world.entities[SUBJECT_SEAT].bot);
+                    assert_eq!(
+                        r.world.entities[subject_seat].team == r.world.entities[0].team,
+                        matches!(fixture.viewer, Viewer::Teammate)
+                    );
+                    r.world.defer_bot_auto_shop(actor, u64::MAX).unwrap();
+                }
                 Client::from_room(KnownQueue::SoloBots, rooms, room)
             }
         };
@@ -1470,6 +1489,7 @@ impl Replay {
             Observer::join
         };
         let observer = match fixture.viewer {
+            Viewer::Teammate | Viewer::Enemy if rise_bot => None,
             Viewer::Subject if seated_respawn && subject_seat != SUBJECT_SEAT => {
                 Some(join(&client, subject_seat))
             }
@@ -2597,6 +2617,7 @@ impl Replay {
             .expected_sequence
             .iter()
             .any(|packet| packet.opcode == Opcode::StopActor)
+            && !matches!(fixture.action, MicroAction::AttackFromRest)
         {
             let from = self.subject_position();
             self.command(Command::MoveTo(Position {
@@ -3158,6 +3179,11 @@ impl Replay {
         for _ in 0..state.stationary_ticks {
             self.client.step(&[]);
         }
+        if matches!(fixture.action, MicroAction::AttackFromRest)
+            && fixture.expected_sequence[0].opcode == Opcode::StopActor
+        {
+            self.walk_back();
+        }
         if matches!(
             fixture.action,
             MicroAction::ActivatePointItem {
@@ -3181,6 +3207,14 @@ impl Replay {
             {
                 let mut room = self.client.room.lock().unwrap();
                 room.world.tick = 40 * TICK_HZ - 2;
+                if state.target_level.is_some() {
+                    let e = &mut room.world.entities;
+                    e.set_gold(TARGET_SEAT, 1000);
+                    e.set_xp(TARGET_SEAT, 0.);
+                    if let Some(energy) = state.target_energy {
+                        e.set_energy(TARGET_SEAT, energy);
+                    }
+                }
                 if let Some(deficit) = state.missing_hp {
                     let e = &mut room.world.entities;
                     e.set_hp(self.subject_seat, e.max_hp(self.subject_seat) - deficit);
@@ -3269,7 +3303,7 @@ impl Replay {
 
     fn subject_position(&self) -> Position {
         let room = self.client.room.lock().unwrap();
-        room.world.entities.position(SUBJECT_SEAT)
+        room.world.entities.position(self.subject_seat)
     }
 
     /// Send the request a player's client sends. The room compares it with
@@ -4910,7 +4944,7 @@ impl Replay {
             };
             let actor = if message.is(Opcode::MoveTo) {
                 let route = halcyon_protocol::MoveToBody::read_body(&message.body).unwrap();
-                let seat = self.observer.as_ref().map_or(self.subject_seat, |o| o.seat);
+                let seat = self.observer.as_ref().map_or(SUBJECT_SEAT, |o| o.seat);
                 let room = self.client.room.lock().unwrap();
                 room.scene_views[seat]
                     .registered(self.target, route.selector)
@@ -17033,10 +17067,35 @@ mod solo_contacts {
         let (mut replay, start) = run_action(&fixture);
         let source = u32::from(wire_id(replay.subject));
         let target = u32::from(wire_id(replay.target));
-        let packets: Vec<_> = replay
-            .packets_since(start)
+        let received = replay.packets_since(start);
+        if fixture.pre_state.world_template.is_some() {
+            let first = fixture.expected_sequence[0].opcode;
+            let at = received
+                .iter()
+                .position(|p| p.actor == ActorRoleOnWire::Subject && p.opcode == first)
+                .unwrap_or_else(|| panic!("{id}: {received:?}"));
+            let count = 3 + usize::from(first == Opcode::StopActor);
+            for (expected, actual) in fixture
+                .expected_sequence
+                .iter()
+                .zip(&received[at..at + count])
+            {
+                assert!(
+                    expected.accepts(*actual),
+                    "{id}: {:?}",
+                    &received[at..at + count]
+                );
+            }
+        }
+        let packets: Vec<_> = received
             .into_iter()
             .filter(|p| match (p.actor, p.detail) {
+                (ActorRoleOnWire::Subject, _)
+                    if p.opcode == Opcode::StopActor
+                        && fixture.pre_state.world_template.is_some() =>
+                {
+                    true
+                }
                 (ActorRoleOnWire::Subject, PacketDetail::TargetPlay { target: victim, .. }) => {
                     assert_eq!(victim, target);
                     true
@@ -20478,6 +20537,33 @@ async fn aral_8454_ardan_treads_81941() {
     }
 }
 
+fn assert_opposing_income(id: &str) {
+    let fixture = load(id);
+    let (mut replay, start) = run_action(&fixture);
+    let packets = replay.packets_since(start);
+    assert_eq!(replay.client.history[start..].len(), 1);
+    assert_eq!(replay.client.history[start].0, 40 * TICK_HZ);
+    let receipts: Vec<_> = packets
+        .into_iter()
+        .filter(|p| {
+            matches!(p.actor, ActorRoleOnWire::Subject | ActorRoleOnWire::Target)
+                && matches!(
+                    p.opcode,
+                    Opcode::ModifyActorResource | Opcode::ModifyActorAttribute | Opcode::LevelUp
+                )
+        })
+        .collect();
+    check(&fixture, &receipts).unwrap();
+    assert_eq!(
+        receipts.len(),
+        fixture.expected_sequence.len(),
+        "{id}: {receipts:?}"
+    );
+    for (actual, expected) in receipts.into_iter().zip(&fixture.expected_sequence) {
+        assert!(expected.accepts(actual), "{id}: {actual:?}");
+    }
+}
+
 mod recovery_cadence {
     use super::*;
 
@@ -20985,5 +21071,585 @@ mod recovery_cadence {
         aral_2bec_varya_payouts_43102_15,
         aral_2bec_varya_payouts_49300_15,
         aral_2bec_varya_payouts_53481_15,
+    );
+    payments!(
+        2,
+        rise_ardan_cadence_19776,
+        rise_tony_cadence_40381,
+        rise_tony_cadence_11080,
+        rise_tony_cadence_20046,
+        rise_varya_cadence_38677,
+    );
+    payments!(
+        3,
+        rise_ardan_cadence_18471,
+        rise_baron_cadence_19755,
+        rise_skye_cadence_18201,
+        rise_baron_cadence_36040,
+        rise_varya_cadence_38579,
+    );
+    payments!(4, rise_ardan_cadence_17445, rise_baron_cadence_18191,);
+    payments!(
+        5,
+        rise_ardan_cadence_15980,
+        rise_baron_cadence_16843,
+        rise_tony_cadence_35289,
+    );
+    payments!(
+        6,
+        rise_ardan_cadence_13695,
+        rise_varya_cadence_42936,
+        rise_baron_cadence_14614,
+        rise_tony_cadence_10585,
+        rise_inara_cadence_21155,
+    );
+    payments!(
+        7,
+        rise_ardan_cadence_11082,
+        rise_varya_cadence_42668,
+        rise_skye_cadence_16257,
+    );
+    payments!(8, rise_varya_cadence_42387,);
+    payments!(9, rise_varya_cadence_42065,);
+    payments!(10, rise_varya_cadence_41703,);
+    payments!(11, rise_varya_cadence_40743,);
+    payments!(12, rise_varya_cadence_40330,);
+}
+
+mod opposing_income {
+    use super::*;
+    traces!(
+        assert_opposing_income,
+        aral_ff8a_lyra_then_alpha_6074,
+        aral_ff8a_lyra_then_alpha_6390,
+        aral_ff8a_lyra_then_alpha_7767,
+        aral_ff8a_lyra_then_alpha_12128,
+        aral_ff8a_lyra_then_alpha_12975,
+        aral_ff8a_lyra_then_alpha_15769,
+        aral_ff8a_lyra_then_alpha_17358,
+        aral_ff8a_lyra_then_alpha_18361,
+        aral_ff8a_lyra_then_alpha_22415,
+        aral_ff8a_lyra_then_alpha_24340,
+        aral_ff8a_lyra_then_alpha_25139,
+        aral_ff8a_lyra_then_alpha_30459,
+        aral_ff8a_lyra_then_alpha_31596,
+        aral_ff8a_lyra_then_alpha_32294,
+        aral_ff8a_lyra_then_alpha_36504,
+        aral_ff8a_lyra_then_alpha_37711,
+        aral_ff8a_lyra_then_alpha_39590,
+        aral_ff8a_lyra_then_alpha_43091,
+        aral_ff8a_lyra_then_alpha_43460,
+        aral_ff8a_lyra_then_alpha_44059,
+        aral_ff8a_lyra_then_alpha_44399,
+        aral_ff8a_lyra_then_alpha_45595,
+        aral_ff8a_lyra_then_alpha_49448,
+        aral_ff8a_lyra_then_alpha_53252,
+        aral_ff8a_lyra_then_alpha_56476,
+        aral_ff8a_lyra_then_alpha_61792,
+        aral_ff8a_lyra_then_alpha_62399,
+        aral_ff8a_lyra_then_alpha_63567,
+        aral_ff8a_lyra_then_alpha_63792,
+        aral_ff8a_lyra_then_alpha_66012,
+        aral_ff8a_lyra_then_alpha_67406,
+        aral_ff8a_lyra_then_alpha_68929,
+        aral_ff8a_lyra_then_alpha_69531,
+        aral_ff8a_lyra_then_alpha_69695,
+        aral_ff8a_lyra_then_alpha_70107,
+        aral_ff8a_lyra_then_alpha_71059,
+        aral_2bec_ylva_then_yates_3503,
+        aral_2bec_ylva_then_caine_3771,
+        aral_2bec_ylva_then_caine_5838,
+        aral_2bec_ylva_then_caine_6479,
+        aral_2bec_ylva_then_caine_7520,
+        aral_2bec_ylva_then_yates_8978,
+        aral_2bec_ylva_then_caine_9127,
+        aral_2bec_ylva_then_yates_10110,
+        aral_2bec_ylva_then_caine_10633,
+        aral_2bec_ylva_then_yates_10434,
+        aral_2bec_ylva_then_yates_10982,
+        aral_2bec_ylva_then_caine_13817,
+        aral_2bec_ylva_then_yates_16142,
+        aral_2bec_ylva_then_caine_16362,
+        aral_2bec_ylva_then_yates_19143,
+        aral_2bec_ylva_then_caine_19431,
+        aral_2bec_ylva_then_caine_20597,
+        aral_2bec_ylva_then_yates_20990,
+        aral_2bec_ylva_then_caine_21200,
+        aral_2bec_ylva_then_yates_22102,
+        aral_2bec_ylva_then_caine_22275,
+        aral_2bec_ylva_then_yates_23296,
+        aral_2bec_ylva_then_caine_23440,
+        aral_2bec_ylva_then_caine_24127,
+        aral_2bec_ylva_then_yates_24602,
+        aral_2bec_ylva_then_caine_25244,
+        aral_2bec_ylva_then_yates_24822,
+        aral_2bec_ylva_then_caine_25037,
+        aral_2bec_ylva_then_caine_27157,
+        aral_2bec_ylva_then_yates_35286,
+        aral_2bec_ylva_then_yates_36947,
+        aral_2bec_ylva_then_yates_37274,
+        aral_2bec_ylva_then_yates_39317,
+        aral_2bec_ylva_then_yates_39784,
+        aral_2bec_ylva_then_yates_46234,
+        aral_2bec_ylva_then_yates_48707,
+        aral_2bec_ylva_then_yates_49312,
+        aral_2bec_ylva_then_yates_50406,
+        aral_2bec_ylva_then_yates_51861,
+        aral_2f70_gwen_then_skye_6071,
+        aral_2f70_gwen_then_shin_6331,
+        aral_2f70_ylva_then_skye_6767,
+        aral_2f70_ylva_then_shin_6914,
+        aral_2f70_ylva_then_skye_7364,
+        aral_2f70_gwen_then_skye_7787,
+        aral_2f70_gwen_then_shin_8499,
+        aral_2f70_ylva_then_skye_8031,
+        aral_2f70_gwen_then_skye_8311,
+        aral_2f70_ylva_then_skye_8684,
+        aral_2f70_ylva_then_shin_9110,
+        aral_2f70_ylva_then_skye_8974,
+        aral_2f70_ylva_then_skye_9492,
+        aral_2f70_gwen_then_skye_9644,
+        aral_2f70_ylva_then_shin_9826,
+        aral_2f70_ylva_then_shin_10019,
+        aral_2f70_gwen_then_shin_10186,
+        aral_2f70_ylva_then_skye_10725,
+        aral_2f70_gwen_then_skye_11095,
+        aral_2f70_ylva_then_shin_10911,
+        aral_2f70_gwen_then_shin_11782,
+        aral_2f70_ylva_then_skye_11275,
+        aral_2f70_ylva_then_skye_11444,
+        aral_2f70_gwen_then_skye_11632,
+        aral_2f70_ylva_then_skye_12018,
+        aral_2f70_ylva_then_shin_12110,
+        aral_2f70_ylva_then_skye_12635,
+        aral_2f70_ylva_then_skye_12775,
+        aral_2f70_ylva_then_skye_13055,
+        aral_2f70_gwen_then_skye_13299,
+        aral_2f70_ylva_then_shin_13810,
+        aral_2f70_gwen_then_shin_13955,
+        aral_2f70_ylva_then_skye_15181,
+        aral_2f70_ylva_then_shin_15499,
+        aral_2f70_gwen_then_skye_15310,
+        aral_2f70_ylva_then_skye_17326,
+        aral_2f70_gwen_then_skye_17865,
+        aral_2f70_ylva_then_skye_17496,
+        aral_2f70_gwen_then_skye_17720,
+        aral_2f70_ylva_then_skye_18365,
+        aral_2f70_ylva_then_shin_20008,
+        aral_2f70_ylva_then_skye_18865,
+        aral_2f70_ylva_then_skye_19457,
+        aral_2f70_gwen_then_skye_19614,
+        aral_2f70_gwen_then_shin_20098,
+        aral_2f70_ylva_then_skye_19882,
+        aral_2f70_ylva_then_skye_20819,
+        aral_2f70_gwen_then_skye_20999,
+        aral_2f70_ylva_then_skye_22071,
+        aral_2f70_ylva_then_skye_22340,
+        aral_2f70_gwen_then_skye_22472,
+        aral_2f70_gwen_then_skye_22816,
+        aral_2f70_ylva_then_skye_23771,
+        aral_2f70_gwen_then_skye_23984,
+        aral_2f70_ylva_then_skye_25845,
+        aral_2f70_ylva_then_skye_26451,
+        aral_2f70_gwen_then_skye_26657,
+        aral_2f70_ylva_then_skye_27099,
+        aral_2f70_ylva_then_shin_27380,
+        aral_2f70_gwen_then_skye_27229,
+        aral_2f70_gwen_then_shin_27547,
+        aral_2f70_ylva_then_shin_27753,
+        aral_2f70_gwen_then_shin_28002,
+        aral_2f70_gwen_then_skye_30055,
+        aral_2f70_gwen_then_shin_30218,
+        aral_2f70_ylva_then_skye_30965,
+        aral_2f70_gwen_then_skye_31175,
+        aral_2f70_ylva_then_skye_31067,
+        aral_2f70_ylva_then_skye_31539,
+        aral_2f70_ylva_then_skye_31784,
+        aral_2f70_ylva_then_skye_32733,
+        aral_2f70_ylva_then_skye_32955,
+        aral_2f70_gwen_then_skye_33082,
+        aral_2f70_gwen_then_skye_33224,
+        aral_2f70_gwen_then_skye_33572,
+        aral_2f70_ylva_then_skye_35106,
+        aral_2f70_ylva_then_shin_35907,
+        aral_2f70_gwen_then_skye_35318,
+        aral_2f70_ylva_then_skye_35611,
+        aral_2f70_gwen_then_skye_35764,
+        aral_2f70_ylva_then_skye_37251,
+        aral_2f70_ylva_then_shin_37449,
+        aral_2f70_ylva_then_skye_38408,
+        aral_2f70_gwen_then_skye_38538,
+        aral_2f70_gwen_then_shin_38664,
+        aral_2f70_ylva_then_skye_38958,
+        aral_2f70_ylva_then_skye_39133,
+        aral_2f70_ylva_then_skye_39386,
+        aral_2f70_ylva_then_shin_39946,
+        aral_2f70_ylva_then_skye_40565,
+        aral_2f70_gwen_then_skye_40945,
+        aral_2f70_gwen_then_skye_41298,
+        aral_2f70_gwen_then_shin_41452,
+        aral_2f70_ylva_then_shin_41606,
+        aral_2f70_gwen_then_shin_41772,
+        aral_2f70_ylva_then_skye_42146,
+        aral_2f70_ylva_then_shin_42276,
+        aral_36d9_petal_then_vox_4700,
+        aral_36d9_petal_then_magnus_4890,
+        aral_36d9_magnus_then_hero009_4705,
+        aral_36d9_saw_then_vox_5081,
+        aral_36d9_saw_then_magnus_6305,
+        aral_36d9_saw_then_baptiste_5310,
+        aral_36d9_saw_then_baptiste_5547,
+        aral_36d9_petal_then_baptiste_6440,
+        aral_36d9_saw_then_vox_5711,
+        aral_36d9_petal_then_vox_6163,
+        aral_36d9_vox_then_hero009_5840,
+        aral_36d9_vox_then_hero009_5995,
+        aral_36d9_magnus_then_hero009_6169,
+        aral_36d9_vox_then_hero009_6705,
+        aral_36d9_petal_then_vox_7231,
+        aral_36d9_petal_then_magnus_7478,
+        aral_36d9_petal_then_vox_7725,
+        aral_36d9_petal_then_baptiste_7948,
+        aral_36d9_vox_then_hero009_8397,
+        aral_36d9_petal_then_vox_8944,
+        aral_36d9_petal_then_magnus_10076,
+        aral_36d9_vox_then_hero009_10201,
+        aral_36d9_magnus_then_hero009_8950,
+        aral_36d9_saw_then_vox_9108,
+        aral_36d9_saw_then_magnus_9297,
+        aral_36d9_magnus_then_hero009_9117,
+        aral_36d9_saw_then_magnus_9695,
+        aral_36d9_saw_then_vox_9857,
+        aral_36d9_saw_then_magnus_9973,
+        aral_36d9_saw_then_baptiste_11211,
+        aral_36d9_vox_then_hero009_10525,
+        aral_36d9_magnus_then_hero009_10663,
+        aral_36d9_vox_then_hero009_10877,
+        aral_36d9_magnus_then_hero009_11039,
+        aral_36d9_petal_then_vox_11457,
+        aral_36d9_petal_then_magnus_11569,
+        aral_36d9_petal_then_baptiste_11653,
+        aral_36d9_saw_then_vox_14107,
+        aral_36d9_saw_then_baptiste_15477,
+        aral_36d9_petal_then_vox_14240,
+        aral_36d9_petal_then_baptiste_17874,
+        aral_36d9_vox_then_hero009_14428,
+        aral_36d9_saw_then_magnus_14690,
+        aral_36d9_petal_then_magnus_14912,
+        aral_36d9_magnus_then_hero009_16123,
+        aral_36d9_saw_then_baptiste_14811,
+        aral_36d9_petal_then_baptiste_15293,
+        aral_36d9_vox_then_hero009_15041,
+        aral_36d9_magnus_then_hero009_15166,
+        aral_36d9_saw_then_vox_15821,
+        aral_36d9_petal_then_vox_16118,
+        aral_36d9_vox_then_hero009_15972,
+        aral_36d9_saw_then_vox_19309,
+        aral_36d9_saw_then_magnus_19465,
+        aral_36d9_saw_then_baptiste_19631,
+        aral_36d9_saw_then_vox_20414,
+        aral_36d9_saw_then_vox_20558,
+        aral_36d9_petal_then_vox_20903,
+        aral_36d9_saw_then_vox_20667,
+        aral_36d9_saw_then_vox_20791,
+        aral_36d9_saw_then_vox_21010,
+        aral_36d9_saw_then_magnus_21268,
+        aral_36d9_vox_then_hero009_21157,
+        aral_36d9_magnus_then_hero009_21399,
+        aral_36d9_saw_then_baptiste_21533,
+        aral_36d9_saw_then_vox_21706,
+        aral_36d9_saw_then_baptiste_21879,
+        aral_36d9_saw_then_vox_22048,
+        aral_36d9_magnus_then_hero009_22301,
+        aral_36d9_petal_then_vox_22504,
+        aral_8033_ylva_then_celeste_4448,
+        aral_8033_ylva_then_caine_4770,
+        aral_8033_celeste_then_kinetic_4645,
+        aral_8033_ylva_then_celeste_5916,
+        aral_8033_ylva_then_celeste_7187,
+        aral_8033_ylva_then_caine_7325,
+        aral_8033_ylva_then_celeste_9216,
+        aral_8033_ylva_then_caine_9340,
+        aral_8033_ylva_then_celeste_10119,
+        aral_8033_celeste_then_kinetic_10408,
+        aral_8033_ylva_then_celeste_10852,
+        aral_8033_ylva_then_caine_10999,
+        aral_8033_reim_then_celeste_11155,
+        aral_8033_reim_then_caine_11300,
+        aral_8033_ylva_then_celeste_12703,
+        aral_8033_ylva_then_caine_12852,
+        aral_8033_ylva_then_celeste_13253,
+        aral_8033_ylva_then_caine_15650,
+        aral_8033_celeste_then_kinetic_13609,
+        aral_8033_celeste_then_kinetic_16901,
+        aral_8033_ylva_then_celeste_17290,
+        aral_8033_ylva_then_celeste_17407,
+        aral_8033_ylva_then_celeste_17885,
+        aral_8033_ylva_then_caine_18001,
+        aral_8033_ylva_then_celeste_20341,
+        aral_8033_ylva_then_caine_20479,
+        aral_8033_ylva_then_celeste_21467,
+        aral_8033_ylva_then_caine_21628,
+        aral_8033_celeste_then_kinetic_24083,
+        aral_8033_celeste_then_kinetic_25134,
+        aral_8033_ylva_then_celeste_26857,
+        aral_8033_ylva_then_caine_26978,
+        aral_8033_ylva_then_celeste_29713,
+        aral_8033_ylva_then_caine_29878,
+        aral_8033_ylva_then_celeste_30617,
+        aral_8033_celeste_then_kinetic_30826,
+        aral_8033_ylva_then_celeste_33643,
+        aral_8033_ylva_then_caine_33786,
+        aral_8033_ylva_then_celeste_36784,
+        aral_8033_ylva_then_caine_36914,
+        aral_8033_celeste_then_kinetic_37315,
+        aral_8033_celeste_then_kinetic_38299,
+        aral_8033_ylva_then_celeste_38461,
+        aral_8033_ylva_then_caine_38643,
+        aral_8033_ylva_then_caine_40295,
+        aral_8033_ylva_then_celeste_41992,
+        aral_8033_ylva_then_caine_42131,
+        aral_8033_celeste_then_kinetic_42703,
+        aral_8033_ylva_then_celeste_43311,
+        aral_8033_ylva_then_caine_43558,
+        aral_8033_celeste_then_kinetic_44059,
+        aral_8033_celeste_then_kinetic_44272,
+        aral_8033_celeste_then_kinetic_44431,
+        aral_8033_ylva_then_celeste_44581,
+        aral_8033_ylva_then_caine_44724,
+        aral_8033_ylva_then_caine_44868,
+        aral_8454_karas_then_ringo_3738,
+        aral_8454_ringo_then_ardan_4114,
+        aral_8454_hero016_then_ardan_3745,
+        aral_8454_karas_then_ringo_3866,
+        aral_8454_karas_then_hero016_3992,
+        aral_8454_karas_then_ringo_4211,
+        aral_8454_ringo_then_ardan_4334,
+        aral_8454_karas_then_ringo_5580,
+        aral_8454_karas_then_ringo_5942,
+        aral_8454_karas_then_lorelai_6068,
+        aral_8454_karas_then_hero016_6181,
+        aral_8454_ringo_then_ardan_8613,
+        aral_8454_karas_then_ringo_8827,
+        aral_8454_karas_then_lorelai_9091,
+        aral_8454_karas_then_hero016_9358,
+        aral_8454_ringo_then_ardan_9649,
+        aral_8454_hero016_then_ardan_8837,
+        aral_8454_karas_then_lorelai_10779,
+        aral_8454_karas_then_lorelai_11191,
+        aral_8454_karas_then_ringo_11331,
+        aral_8454_karas_then_ringo_11456,
+        aral_8454_karas_then_lorelai_11610,
+        aral_8454_karas_then_hero016_11713,
+        aral_8454_karas_then_lorelai_11856,
+        aral_8454_karas_then_ringo_13644,
+        aral_8454_ringo_then_ardan_14414,
+        aral_8454_karas_then_ringo_13804,
+        aral_8454_karas_then_lorelai_13988,
+        aral_8454_karas_then_hero016_14258,
+        aral_8454_karas_then_ringo_15254,
+        aral_8454_karas_then_ringo_15619,
+        aral_8454_karas_then_lorelai_15776,
+        aral_8454_karas_then_hero016_15956,
+        aral_8454_hero016_then_ardan_15628,
+        aral_8454_ringo_then_ardan_17265,
+        aral_8454_hero016_then_ardan_17419,
+        aral_8454_karas_then_ringo_17606,
+        aral_8454_ringo_then_ardan_17768,
+        aral_8454_karas_then_ringo_17889,
+        aral_8454_karas_then_hero016_18000,
+        aral_8454_karas_then_ringo_18159,
+        aral_8454_karas_then_ringo_18431,
+        aral_8454_karas_then_ringo_18633,
+        aral_8454_karas_then_lorelai_18776,
+        aral_8454_karas_then_hero016_18961,
+        aral_8454_karas_then_lorelai_20967,
+        aral_8454_karas_then_ringo_21534,
+        aral_8454_ringo_then_ardan_23269,
+        aral_8454_karas_then_ringo_21656,
+        aral_8454_ringo_then_ardan_22063,
+        aral_8454_karas_then_hero016_21917,
+        aral_8454_hero016_then_ardan_22214,
+        aral_8454_karas_then_lorelai_22203,
+        aral_8454_ringo_then_ardan_24914,
+        aral_8454_hero016_then_ardan_25149,
+        aral_8454_karas_then_ringo_25399,
+        aral_8454_karas_then_lorelai_25597,
+        aral_8454_karas_then_hero016_25834,
+        aral_8454_karas_then_ringo_26966,
+        aral_8454_ringo_then_ardan_27141,
+        aral_8454_karas_then_lorelai_29360,
+        aral_8454_hero016_then_ardan_30177,
+        aral_8454_karas_then_lorelai_30295,
+        aral_8454_karas_then_hero016_30451,
+        aral_8454_karas_then_ringo_30586,
+        aral_8454_karas_then_lorelai_30709,
+        aral_8454_karas_then_hero016_31425,
+        aral_8454_karas_then_ringo_31167,
+        aral_8454_karas_then_lorelai_31305,
+        aral_8454_ringo_then_ardan_32086,
+        aral_8454_karas_then_ringo_31655,
+        aral_8454_karas_then_hero016_31849,
+        aral_8454_ringo_then_ardan_32568,
+        aral_8454_hero016_then_ardan_32720,
+        aral_8454_karas_then_ringo_33421,
+        aral_8454_karas_then_lorelai_33520,
+        aral_8454_karas_then_hero016_33681,
+        aral_8454_karas_then_ringo_34393,
+        aral_8454_karas_then_lorelai_34542,
+        aral_8454_karas_then_hero016_34665,
+        aral_8454_karas_then_ringo_35726,
+        aral_8454_karas_then_lorelai_37021,
+        aral_8454_karas_then_ringo_39590,
+        aral_8454_karas_then_hero016_39758,
+        aral_8454_hero016_then_ardan_39602,
+        aral_8454_karas_then_ringo_39883,
+        aral_8454_ringo_then_ardan_40065,
+        aral_8454_ringo_then_ardan_41210,
+        aral_8454_hero016_then_ardan_41536,
+        aral_8454_karas_then_lorelai_41526,
+        aral_8454_karas_then_ringo_41961,
+        aral_8454_karas_then_lorelai_42058,
+        aral_8454_karas_then_hero016_42150,
+        aral_8454_karas_then_lorelai_43484,
+        aral_8454_karas_then_ringo_43995,
+        aral_8454_ringo_then_ardan_44192,
+        aral_8454_karas_then_ringo_44997,
+        aral_8454_ringo_then_ardan_45090,
+        aral_8454_karas_then_ringo_45295,
+        aral_8454_ringo_then_ardan_45570,
+        aral_8454_ringo_then_ardan_45714,
+        aral_8454_karas_then_ringo_45955,
+        aral_8454_karas_then_hero016_46252,
+        aral_8454_hero016_then_ardan_45964,
+        aral_8454_karas_then_ringo_46076,
+        aral_8454_ringo_then_ardan_46463,
+        aral_8454_karas_then_ringo_46876,
+        aral_8454_ringo_then_ardan_47111,
+        aral_8454_karas_then_ringo_47195,
+        aral_8454_ringo_then_ardan_47563,
+        aral_8454_hero016_then_ardan_47678,
+        aral_8454_karas_then_ringo_47774,
+        aral_8454_karas_then_lorelai_47915,
+        aral_8454_karas_then_hero016_48139,
+        aral_8454_hero016_then_ardan_48042,
+        aral_8454_hero016_then_ardan_48312,
+        aral_8454_karas_then_ringo_49022,
+        aral_8454_ringo_then_ardan_49363,
+        aral_8454_karas_then_ringo_49534,
+        aral_8454_ringo_then_ardan_49868,
+        aral_8454_karas_then_ringo_50787,
+        aral_8454_karas_then_lorelai_50987,
+        aral_8454_karas_then_hero016_51255,
+        aral_8454_ringo_then_ardan_51641,
+        aral_8454_hero016_then_ardan_51819,
+        aral_8454_karas_then_ringo_52032,
+        aral_8454_karas_then_lorelai_52414,
+        aral_8454_karas_then_ringo_52603,
+        aral_8454_karas_then_hero016_53074,
+        aral_8454_hero016_then_ardan_53265,
+        aral_8454_karas_then_ringo_53254,
+        aral_8454_karas_then_lorelai_53378,
+        aral_8454_karas_then_hero016_53583,
+        aral_8454_hero016_then_ardan_56263,
+        aral_8454_karas_then_ringo_56467,
+        aral_8454_karas_then_ringo_56617,
+        aral_8454_karas_then_hero016_56985,
+        aral_8454_ringo_then_ardan_56804,
+        aral_8454_karas_then_ringo_57573,
+        aral_8454_ringo_then_ardan_57750,
+        aral_8454_hero016_then_ardan_57903,
+        aral_8454_karas_then_ringo_57894,
+        aral_8454_karas_then_lorelai_58134,
+        aral_8454_karas_then_hero016_58272,
+        aral_8454_ringo_then_ardan_58028,
+        aral_8454_hero016_then_ardan_58143,
+        aral_8454_karas_then_ringo_58962,
+        aral_b98d_ringo_then_glaive_4644,
+        aral_b98d_ringo_then_hero016_5010,
+        aral_b98d_ringo_then_amael_4832,
+        aral_b98d_inara_then_hero016_5648,
+        aral_b98d_ringo_then_hero016_5737,
+        aral_b98d_ringo_then_glaive_5917,
+        aral_b98d_glaive_then_inara_6216,
+        aral_b98d_inara_then_hero016_6078,
+        aral_b98d_inara_then_amael_6339,
+        aral_b98d_ringo_then_amael_6479,
+        aral_b98d_ringo_then_glaive_6793,
+        aral_b98d_glaive_then_inara_6999,
+        aral_b98d_ringo_then_hero016_7192,
+        aral_b98d_ringo_then_amael_7480,
+        aral_b98d_inara_then_hero016_7316,
+        aral_b98d_ringo_then_glaive_7806,
+        aral_b98d_glaive_then_inara_8096,
+        aral_b98d_ringo_then_glaive_8415,
+        aral_b98d_ringo_then_hero016_8581,
+        aral_b98d_ringo_then_amael_8735,
+        aral_b98d_ringo_then_glaive_8939,
+        aral_b98d_glaive_then_inara_9210,
+        aral_b98d_inara_then_hero016_9399,
+        aral_b98d_glaive_then_inara_9620,
+        aral_b98d_inara_then_hero016_9803,
+        aral_b98d_glaive_then_inara_9980,
+        aral_b98d_ringo_then_amael_10142,
+        aral_b98d_ringo_then_amael_10275,
+        aral_b98d_inara_then_amael_11611,
+        aral_b98d_inara_then_amael_10446,
+        aral_b98d_ringo_then_glaive_10555,
+        aral_b98d_glaive_then_inara_10658,
+        aral_b98d_ringo_then_hero016_10759,
+        aral_b98d_glaive_then_inara_11243,
+        aral_b98d_inara_then_hero016_11392,
+        aral_b98d_ringo_then_glaive_11943,
+        aral_b98d_ringo_then_hero016_12199,
+        aral_b98d_inara_then_hero016_11950,
+        aral_b98d_ringo_then_amael_13033,
+        aral_b98d_glaive_then_inara_12038,
+        aral_b98d_inara_then_hero016_12779,
+        aral_b98d_inara_then_amael_12902,
+        aral_b98d_ringo_then_glaive_12361,
+        aral_b98d_glaive_then_inara_12521,
+        aral_b98d_glaive_then_inara_13886,
+        aral_b98d_inara_then_amael_14155,
+        aral_b98d_ringo_then_glaive_14033,
+        aral_b98d_ringo_then_glaive_14452,
+        aral_b98d_glaive_then_inara_15139,
+        aral_b98d_glaive_then_inara_14651,
+        aral_b98d_ringo_then_glaive_14874,
+        aral_b98d_glaive_then_inara_15319,
+        aral_b98d_ringo_then_glaive_15414,
+        aral_b98d_ringo_then_hero016_16054,
+        aral_b98d_ringo_then_amael_16228,
+        aral_b98d_inara_then_amael_15422,
+        aral_b98d_glaive_then_inara_15908,
+        aral_b98d_inara_then_hero016_16152,
+        aral_b98d_inara_then_amael_16334,
+        aral_b98d_glaive_then_inara_16733,
+        aral_b98d_inara_then_hero016_16924,
+        aral_b98d_ringo_then_glaive_19519,
+        aral_b98d_glaive_then_inara_19636,
+        aral_b98d_glaive_then_inara_19862,
+        aral_b98d_ringo_then_hero016_21330,
+        aral_b98d_inara_then_hero016_21524,
+        aral_b98d_ringo_then_glaive_22027,
+        aral_b98d_ringo_then_glaive_22216,
+        aral_b98d_glaive_then_inara_22391,
+        aral_b98d_ringo_then_glaive_22603,
+        aral_b98d_ringo_then_glaive_22908,
+        aral_b98d_ringo_then_hero016_23066,
+        aral_b98d_ringo_then_glaive_24274,
+        aral_b98d_ringo_then_hero016_24397,
+        aral_b98d_ringo_then_glaive_24776,
+        aral_b98d_ringo_then_hero016_25008,
+        aral_b98d_ringo_then_glaive_24886,
+        aral_b98d_ringo_then_glaive_25106,
+        aral_b98d_ringo_then_hero016_25201,
+        aral_b98d_glaive_then_inara_27180,
+        aral_b98d_glaive_then_inara_27516,
+        aral_b98d_glaive_then_inara_27767,
+        aral_b98d_inara_then_hero016_28083,
+        aral_b98d_glaive_then_inara_28545,
+        aral_b98d_glaive_then_inara_29127,
+        aral_b98d_inara_then_hero016_29391,
     );
 }

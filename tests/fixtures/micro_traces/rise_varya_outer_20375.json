@@ -8,7 +8,7 @@
   ],
   "mode": "rise5v5_solo",
   "subject_hero": "Varya",
-  "viewer": "subject",
+  "viewer": "teammate",
   "level": 1,
   "pre_state": {
     "hp": 500.0,
@@ -32,7 +32,8 @@
     "world_template": 340,
     "alternate_swing": false,
     "very_easy": true,
-    "stationary_ticks": 25
+    "stationary_ticks": 25,
+    "subject_seat": 4
   },
   "action": {
     "kind": "attack_from_rest"

@@ -564,6 +564,44 @@ class ExtractMicroTracesTests(unittest.TestCase):
         with self.assertRaisesRegex(traces.CaptureError, "missing final impact"):
             traces.build(self.capture, spec, self.names)
 
+    def test_turret_stop_must_belong_to_the_releasing_bot(self):
+        spec = traces.outer_contact("outer", (2, 5), ACTOR, "Inara", 2, OTHER, stopped=True)
+        self.assertEqual((spec.viewer, spec.pre_state["subject_seat"]), ("teammate", 2))
+        self.assertEqual(spec.rows, (1, 5))
+        self.write({"payload": packet(traces.STOP_ACTOR, OTHER, bytes(16)).hex()} for _ in range(6))
+        with self.assertRaisesRegex(traces.CaptureError, "missing attacker stop"):
+            traces.build(self.capture, spec, self.names)
+
+    def test_opposing_income_requires_two_complete_ordered_payments(self):
+        spec = traces.opposing_income("income", traces.ARAL, (0, 5), "teammate",
+                                      traces.IncomeSeat(OTHER, "Lyra", 4, []),
+                                      traces.IncomeSeat(ACTOR, "Alpha", 4, []))
+
+        def receipts(order):
+            self.write({"payload": packet(traces.MODIFY_RESOURCE, actor,
+                                          struct.pack(">fBBBB", 1.5, resource, 0, 1, 0)).hex()}
+                       for actor, resource in order)
+            setup = spec.pre_state.copy()
+            traces.prepare_opposing_income(self.capture, spec._replace(rows=(0, len(order) - 1)), setup)
+            return setup
+
+        first = [(OTHER, r) for r in (traces.HEALTH, traces.GOLD, traces.XP)]
+        second = [(ACTOR, r) for r in (traces.GOLD, traces.XP, traces.ENERGY)]
+        setup = receipts(first + second)
+        self.assertEqual((setup["target_hp"], setup["energy"]), (500., 50.))
+        self.assertIsNone(setup["hp"])
+        self.assertNotIn("target_energy", setup)
+        for invalid in (second + first, first[:-1] + second, first + second + second, first + second[1:]):
+            with self.subTest(order=invalid), self.assertRaisesRegex(traces.CaptureError, "settlement order"):
+                receipts(invalid)
+
+    def test_opposing_income_windows_use_distinct_settlements(self):
+        previous = {}
+        for spec in sorted(traces.SLICES, key=lambda s: s.rows):
+            if spec.action["kind"] == "income_tick" and spec.target is not None:
+                self.assertGreater(spec.rows[0], previous.get(spec.capture, -1), spec.id)
+                previous[spec.capture] = spec.rows[1]
+
     def test_checked_in_fixtures_cover_every_slice(self):
         self.assertEqual(len(traces.SLICES), len({spec.id for spec in traces.SLICES}))
         fixtures = {path.stem for path in (traces.ROOT / traces.FIXTURES).glob("*.json")}

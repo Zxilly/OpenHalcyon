@@ -8,7 +8,7 @@
   ],
   "mode": "rise5v5_solo",
   "subject_hero": "Alpha",
-  "viewer": "subject",
+  "viewer": "enemy",
   "level": 1,
   "pre_state": {
     "hp": null,
@@ -27,7 +27,9 @@
     ],
     "target_hp": null,
     "world_template": 340,
-    "alternate_swing": true
+    "alternate_swing": true,
+    "subject_seat": 3,
+    "very_easy": true
   },
   "action": {
     "kind": "attack_from_rest"
