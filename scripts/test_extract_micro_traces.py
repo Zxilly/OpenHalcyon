@@ -69,6 +69,10 @@ class ExtractMicroTracesTests(unittest.TestCase):
         values.update(changes)
         return traces.SLICES[0]._replace(**values)
 
+    def canonical(self, name, **changes):
+        spec = next(s for s in traces.SLICES if s.id == name)
+        return spec._replace(actor=ACTOR, **changes)
+
     def run_main(self, spec, *arguments):
         output, errors = io.StringIO(), io.StringIO()
         with mock.patch.object(traces, "SLICES", (spec,)):
@@ -77,8 +81,7 @@ class ExtractMicroTracesTests(unittest.TestCase):
         return code, output.getvalue(), errors.getvalue()
 
     def test_upgrade_requires_live_handles_and_exact_cancel_regrant_pairs(self):
-        spec = traces.shop_pair("upgrade", self.capture.name, (2, 5), ACTOR, "Ardan", 12, "enemy",
-                                [], (539, 497), (275, 273), upgrade=True, reused=(275, 273))
+        spec = self.canonical("aral_8454_ardan_treads_81941", rows=(2, 5))
         self.assertIn(traces.CANCEL_BUFF, spec.opcodes)
         first, second = buff(ACTOR, 275, 8475), buff(ACTOR, 273, 2089)
         cancel = removal(traces.CANCEL_BUFF, ACTOR, 8475)
@@ -536,7 +539,10 @@ class ExtractMicroTracesTests(unittest.TestCase):
         def extract(template, *grants):
             spawn = packet(traces.ENTITY_SPAWN, template, struct.pack(">II", 0, OTHER))
             self.write({"payload": p.hex()} for p in (spawn, play, *grants))
-            spec = traces.world_attack("sight", traces.RISE, 1, ACTOR, "Tony", 1, "subject", OTHER, template)
+            structure = template == 340
+            spec = self.canonical("rise_alpha_outer_28778" if structure else "rise_tony_big_bear_14107",
+                                  rows=(1, 3 if structure else 2), target=OTHER,
+                                  pre_state=traces.state(world_template=template))
             return traces.build(self.capture, spec, self.names)
 
         for template in (326, 327):
@@ -559,13 +565,13 @@ class ExtractMicroTracesTests(unittest.TestCase):
         play = packet(traces.PLAY_TARGET_ABILITY, ACTOR, struct.pack(">IB", OTHER, 10))
         grants = [packet(traces.APPLY_BUFF_COMPACT, ACTOR, struct.pack(">IHIH", ACTOR, 0x4066, handle, definition))
                   for handle, definition in [(100, traces.REVEALED), (101, traces.GLOBALLY_VISIBLE)]]
-        spec = traces.outer_contact("outer", (1, 4), ACTOR, "Alpha", 1, OTHER)
+        spec = self.canonical("rise_alpha_outer_28416", rows=(1, 4), target=OTHER)
         self.write({"payload": p.hex()} for p in [spawn, play, *grants, impact(OTHER, ACTOR + 1)])
         with self.assertRaisesRegex(traces.CaptureError, "missing final impact"):
             traces.build(self.capture, spec, self.names)
 
     def test_turret_stop_must_belong_to_the_releasing_bot(self):
-        spec = traces.outer_contact("outer", (2, 5), ACTOR, "Inara", 2, OTHER, stopped=True)
+        spec = self.canonical("rise_inara_outer_26170", rows=(1, 5), target=OTHER)
         self.assertEqual((spec.viewer, spec.pre_state["subject_seat"]), ("teammate", 2))
         self.assertEqual(spec.rows, (1, 5))
         self.write({"payload": packet(traces.STOP_ACTOR, OTHER, bytes(16)).hex()} for _ in range(6))
@@ -573,9 +579,7 @@ class ExtractMicroTracesTests(unittest.TestCase):
             traces.build(self.capture, spec, self.names)
 
     def test_opposing_income_requires_two_complete_ordered_payments(self):
-        spec = traces.opposing_income("income", traces.ARAL, (0, 5), "teammate",
-                                      traces.IncomeSeat(OTHER, "Lyra", 4, []),
-                                      traces.IncomeSeat(ACTOR, "Alpha", 4, []))
+        spec = self.canonical("aral_ff8a_lyra_then_alpha_6074", target=OTHER, pre_state=traces.state())
 
         def receipts(order):
             self.write({"payload": packet(traces.MODIFY_RESOURCE, actor,
@@ -603,9 +607,7 @@ class ExtractMicroTracesTests(unittest.TestCase):
                 previous[spec.capture] = spec.rows[1]
 
     def test_series_requires_two_matching_receipts_on_each_side(self):
-        spec = traces.opposing_series("series", traces.ARAL, (0, 0), "teammate",
-                                      traces.IncomeSeat(OTHER, "Lyra", 4, []),
-                                      traces.IncomeSeat(ACTOR, "Alpha", 4, []))
+        spec = self.canonical("aral_b98d_inara_amael_series_4034", target=OTHER, pre_state=traces.state())
 
         def payment(actor, resource, delta=1., mode=0):
             return packet(traces.MODIFY_RESOURCE, actor, struct.pack(">fBBBB", delta, resource, mode, 1, 0))
@@ -638,7 +640,7 @@ class ExtractMicroTracesTests(unittest.TestCase):
                 previous[key] = spec.rows[1]
 
     def test_distinct_capture_ranges(self):
-        # Two older ranges have separate scenarios in the crate fixtures.
+        # Two scenarios can inspect different aspects of the same captured rows.
         ranges = {}
         for spec in traces.SLICES:
             ranges.setdefault((spec.capture, spec.rows), set()).add(spec.id)
@@ -653,11 +655,15 @@ class ExtractMicroTracesTests(unittest.TestCase):
     def test_checked_in_fixtures_cover_every_slice(self):
         self.assertEqual(len(traces.SLICES), len({spec.id for spec in traces.SLICES}))
         fixtures = {path.stem for path in (traces.ROOT / traces.FIXTURES).glob("*.json")}
-        releases = {path.stem for path in (traces.ROOT / traces.WORKSPACE_FIXTURES).glob("*.json")}
-        self.assertEqual(releases, traces.WORKSPACE_RELEASE_IDS)
-        self.assertTrue(fixtures.isdisjoint(releases))
-        fixtures.update(releases)
+        self.assertGreaterEqual(len(fixtures), 150)
         self.assertEqual(fixtures, {spec.id for spec in traces.SLICES})
+
+    def test_catalogue_covers_regression_families(self):
+        self.assertEqual(len({s.capture for s in traces.SLICES}), 8)
+        regen = {s.subject_hero for s in traces.SLICES if "_regen_" in s.id and s.check_delta_bits}
+        self.assertTrue({"Baron", "Varya", "Inara"} <= regen)
+        self.assertTrue(any(s.reused_controllers for s in traces.SLICES))
+        self.assertTrue(any(s.pre_state.get("rose_chain") for s in traces.SLICES))
 
 
 if __name__ == "__main__":
