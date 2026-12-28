@@ -5733,7 +5733,7 @@ mod cast_accounting {
             ("Silvernail", B, point(-6.), 45., 5 * TICK_HZ, 0),
             ("Warhawk", B, point(-6.), 45., 6 * TICK_HZ, 0),
             ("Warhawk", C, point(-7.), 125., 4 * TICK_HZ, 0),
-            ("Samuel", B, point(-9.), 160., 8 * TICK_HZ, 0),
+            ("Samuel", B, point(-9.), 160., 8 * TICK_HZ, 3),
             ("Baron", A, point(3.), 30., 30, 1),
             ("Baron", C, point(-7.), 125., 65, 0),
             ("Flicker", A, point(-5.), 40., 45, 0),
