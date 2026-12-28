@@ -210,7 +210,7 @@ fn recording_a_delayed_timeout_does_not_expire_the_next_live_application() {
     for next in 1..=17_000 {
         table.reserve(&[grant(id + next)]);
     }
-    let mut current = [grant(id)];
+    let mut current = vec![grant(id)];
     table.rewrite(&mut current).unwrap();
     assert_eq!(instance(&current[0]), Some(FIRST_DYNAMIC_INSTANCE + 1));
 }

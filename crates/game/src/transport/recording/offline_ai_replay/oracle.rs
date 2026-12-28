@@ -77,9 +77,7 @@ struct WireBuffTracker {
     wire_buffs: crate::replication::wire_buffs::SharedWireBuffInstances,
 }
 
-fn wire_seconds(tick: u64) -> f64 {
-    f64::from(tick as f32 / TICK_HZ as f32)
-}
+use crate::replication::wire_buffs::wire_seconds;
 
 fn buff_client_expires_on_timeout(definition: u16) -> bool {
     if definition == BuffDefinition::Withdraw.as_raw() {

@@ -16,7 +16,7 @@ use crate::modes::{
     scene::{self, spawn_common},
 };
 use crate::replication::slots::point_move;
-use crate::replication::wire_buffs::effect_deadline;
+use crate::replication::wire_buffs::{effect_deadline, refresh_deadline};
 use crate::replication::{self, Batch, compact, messages, slots::actor_slots::ActorSlots};
 use halcyon_protocol::{
     AttributeChange, BuffApplication, BuffChange, BuffDefinition, BuffExtras, BuffPrefix,
@@ -858,15 +858,11 @@ impl Snapshot {
                 visible.insert(source);
             }
             let declared = |id| visible.contains(&id) || masked.contains(&id);
-            // Fold unlocks protected towers in fog. Only their witnessed
-            // declaration can supply a slot for the world-sourced 205.
-            if definition == BuffDefinition::MinionAce.as_raw()
-                || (definition == BuffDefinition::TurretInvulnerable.as_raw() && source == u32::MAX)
-            {
-                required.insert(target);
-            } else if b.masked_counter()
+            // Reuse only witnessed slots. A grant cannot introduce an
+            // unknown actor or borrow the current occupant of a reused slot.
+            if !b.requires_sight()
                 && (declared(target) || known_unit(target).is_some())
-                && (declared(source) || known_unit(source).is_some())
+                && (source == u32::MAX || declared(source) || known_unit(source).is_some())
             {
                 required.extend([target, source]);
             }
@@ -1061,6 +1057,35 @@ pub(super) struct Effects {
     standalone_timers: BTreeMap<(u32, u32), f64>,
 }
 
+// Never replay one-shot credits or a controller already rebuilt by the
+// scene. In particular the magazine snapshot owns clip count and its
+// attack overrides together, and a seat can miss an equipment sale.
+fn snapshot_owned(prefix: BuffPrefix) -> bool {
+    use BuffDefinition::*;
+    scene::hero_passives::transient_launcher(prefix)
+        || aral::inventory::equipment::restored_by_inventory(prefix)
+        || matches!(
+            BuffDefinition::from_raw(prefix.definition),
+            Some(
+                HealPercentUsingBuffVar
+                    | AmbientGoldPayout
+                    | AmbientGoldStacks
+                    | TreantRecovery
+                    | HealingTreantBarrier
+                    | MinionCaptain
+                    | MinionCaptainBuff
+                    | BaptistePerkEmpowered
+                    | CaineCKillMarkerController
+                    | CaineAmmoPerk
+                    | CaineAmmoPerkTalent
+                    | CaineAmmoControl
+                    | CaineOutOfAmmo
+                    | CaineSpeedBoost
+                    | CaineBFastCast
+            )
+        )
+}
+
 struct ActiveBuff {
     prefix: BuffPrefix,
     extras: Option<BuffExtras>,
@@ -1072,7 +1097,7 @@ struct ActiveBuff {
 impl ActiveBuff {
     /// Public map rules and equipped talents survive death and fog.
     /// Other controllers can use the same extra words as a talent.
-    fn roster_rule(&self) -> bool {
+    fn public_controller(&self) -> bool {
         static TALENTS: std::sync::LazyLock<BTreeSet<u16>> = std::sync::LazyLock::new(|| {
             halcyon_data::GameData::builtin()
                 .talents()
@@ -1082,19 +1107,11 @@ impl ActiveBuff {
         self.prefix.target == self.prefix.source
             && self.prefix.duration_bits == BuffApplication::INFINITE_DURATION_BITS
             && self.end.is_none()
-            && (matches!(
-                BuffDefinition::from_raw(self.prefix.definition),
-                Some(
-                    BuffDefinition::Standard3v3ScoutCamAdjust
-                        | BuffDefinition::AralHeroStats
-                        | BuffDefinition::AralHeroRegen
-                        | BuffDefinition::BlitzRegeneration
-                        | BuffDefinition::ItemTravel
-                )
-            ) || (matches!(self.extras, Some(BuffExtras {
+            && (self.prefix.definition == BuffDefinition::Standard3v3ScoutCamAdjust.as_raw()
+                || (matches!(self.extras, Some(BuffExtras {
                 stacks: 1, words: [0, 0, level, 0]
             }) if level != 0 && u8::try_from(level).is_ok())
-                && TALENTS.contains(&self.prefix.definition)))
+                    && TALENTS.contains(&self.prefix.definition)))
     }
 
     fn persistent_controller(&self) -> bool {
@@ -1108,99 +1125,28 @@ impl ActiveBuff {
         {
             return false;
         }
-        self.roster_rule() || scene::hero_passives::persists_through_death(self.prefix)
+        self.public_controller() || scene::hero_passives::persists_through_death(self.prefix)
     }
 
-    // A witnessed counter can still be refreshed before sight returns.
-    // Keep only that instance and its last published deadline, never a
-    // fresh copy of the simulation's private status list.
-    fn masked_counter(&self) -> bool {
-        let Some(def) = BuffDefinition::from_raw(self.prefix.definition) else {
-            return false;
-        };
-        // Ordinary finite combat effects expire on the client and are
-        // retired on death. Visibility and movement belong to the seat's
-        // mirror, not to the masked declaration. Keep the separately
-        // witnessed counters below even when their native flags differ.
-        let flags = def.native_flags();
-        if self.end.is_some()
-            && flags.client_expires_on_timeout()
-            && flags.cleared_by_death()
-            && !matches!(
-                def,
-                BuffDefinition::FlatSpeedBoost
-                    | BuffDefinition::GloballyVisible
-                    | BuffDefinition::GloballyVisibleTrueSight
-                    | BuffDefinition::GloballyVisibleTrueSight5v5Boss
-                    | BuffDefinition::ShowGloballyVisible
-                    | BuffDefinition::BlitzGloballyVisible
-                    | BuffDefinition::Revealed
-                    | BuffDefinition::RevealToBestowersTeam
-                    | BuffDefinition::RevealToBestowersTeamTrueSight
-                    | BuffDefinition::RevealedThroughBrushAndWalls
-            )
-        {
-            return true;
-        }
-        matches!(
-            def,
-            BuffDefinition::TalentBonusDamageAttackSpeed
-                | BuffDefinition::KoshkaHeroicPerkBloodRush
-                | BuffDefinition::TakaHeroicPerkKi
-                | BuffDefinition::AlphaCoreOverloadStacksBuff
-                | BuffDefinition::AlphaCoreOverloadStacksDebuff
-                | BuffDefinition::AdagioArcaneFire
-                | BuffDefinition::AdagioAgentOfWrath
-                | BuffDefinition::BlackfeatherHeartThrob
-                | BuffDefinition::KrulSpectralSmiteDebuff
-                | BuffDefinition::ReimFrostSlow
-        )
-    }
-
-    // Roster membership alone does not establish sight. Carry a timed
-    // self-counter only when the seat saw stack evidence. Adrenaline
-    // also uses a compact first grant followed only by duration updates
-    // (1103a103 +1093, 502.95..513.85), before any stack packet.
-    fn roster_counter(&self) -> bool {
-        self.prefix.target == self.prefix.source
-            && self.end.is_some()
-            && (self.stacks.is_some()
-                || self.max_stacks.is_some()
-                || self.extras.is_some_and(|extra| extra.stacks > 1)
-                || self.prefix.definition == BuffDefinition::KestrelAdrenaline.as_raw())
-            && self.masked_counter()
-    }
-
-    // A roster declaration is sufficient for a self grant witnessed
-    // before sight was lost. These slots can be spent without a reveal.
-    fn roster_self_grant(&self) -> bool {
-        if self.prefix.target != self.prefix.source {
-            return false;
-        }
+    // Visibility, route overrides and transient contact visuals belong to
+    // the current sight sample. A masked spawn must not restart them.
+    fn requires_sight(&self) -> bool {
         use BuffDefinition::*;
         match BuffDefinition::from_raw(self.prefix.definition) {
+            Some(FlatSpeedBoost | Rooted | VaryaSpearWatchForStun | AdagioArcaneFire) => {
+                self.end.is_some()
+            }
             Some(
-                SpawnStageMatchStartShoppingDelay
-                | SpawnStageMidMatchSpeedBoost
-                | TalentBonusDefense
-                | TalentBonusAttackSpeed
-                | SkyeJumpJetsPending
-                | IshtarPassiveBAttackSpeed
-                | TakaHeroicPerkKi
-                | FlickerCStealth
-                | RezaCNetherform
-                | TakaSmokeBombInvisibility,
-            ) => self.end.is_some(),
-            Some(
-                ShopCanShopIcon
-                | SkyeLockedOnSkye
-                | GwenPerkReady
-                | RingoDoubleDownCritNext
-                | MaleneDarkForm
-                | AmaelPowerReady
-                | ViolaGrantBallata
-                | YlvaACharged,
-            ) => self.end.is_none(),
+                GloballyVisible
+                | GloballyVisibleTrueSight
+                | GloballyVisibleTrueSight5v5Boss
+                | ShowGloballyVisible
+                | BlitzGloballyVisible
+                | Revealed
+                | RevealToBestowersTeam
+                | RevealToBestowersTeamTrueSight
+                | RevealedThroughBrushAndWalls,
+            ) => true,
             _ => false,
         }
     }
@@ -1342,30 +1288,7 @@ impl Effects {
                 continue;
             }
             if let Ok(Fields::BuffApplication(app)) = message.fields() {
-                // Ordinary snapshots restore ambient payouts directly. Keep
-                // both Ace grants for declarations built from seat history.
-                if matches!(
-                    BuffDefinition::from_raw(app.prefix.definition),
-                    Some(
-                        // ARAL 00 #25331 accompanies a one-shot heal. The
-                        // checkpoint already contains its resulting health.
-                        BuffDefinition::HealPercentUsingBuffVar
-                            | BuffDefinition::AmbientGoldPayout
-                            | BuffDefinition::AmbientGoldStacks
-                            | BuffDefinition::TreantRecovery
-                            | BuffDefinition::HealingTreantBarrier
-                            | BuffDefinition::MinionCaptain
-                            | BuffDefinition::MinionCaptainBuff
-                            | BuffDefinition::BaptistePerkEmpowered
-                            | BuffDefinition::CaineCKillMarkerController
-                            | BuffDefinition::CaineAmmoPerk
-                            | BuffDefinition::CaineAmmoPerkTalent
-                            | BuffDefinition::CaineAmmoControl
-                            | BuffDefinition::CaineOutOfAmmo
-                            | BuffDefinition::CaineSpeedBoost
-                            | BuffDefinition::CaineBFastCast
-                    )
-                ) {
+                if snapshot_owned(app.prefix) {
                     continue;
                 }
                 // c65272bb #17183, #39049 and #41458. 203 first declares
@@ -1409,14 +1332,6 @@ impl Effects {
                     }
                     continue;
                 }
-                // A disconnected seat may miss the sale or upgrade. Replaying
-                // the former controller here would also apply a retained one
-                // twice alongside the current inventory in the actor snapshot.
-                if scene::hero_passives::transient_launcher(app.prefix)
-                    || aral::inventory::equipment::restored_by_inventory(app.prefix)
-                {
-                    continue;
-                }
                 let duration = app.prefix.duration();
                 let is_shopping_delay = app.prefix.definition
                     == halcyon_protocol::BuffDefinition::SpawnStageMatchStartShoppingDelay.as_raw();
@@ -1436,7 +1351,7 @@ impl Effects {
                         .flatten()
                         .map(seconds)
                 } else if duration.is_finite() && duration > 0. {
-                    let end = effect_deadline(tick, app.prefix, None);
+                    let end = effect_deadline(tick, app.prefix);
                     Some(
                         replication::structure_effects::controller_deadline(app.prefix)
                             .map_or(end, |tick| end.min(seconds(tick))),
@@ -1561,7 +1476,8 @@ impl Effects {
                 match mutation.change {
                     BuffChange::Duration(duration) if duration.is_finite() && duration > 0. => {
                         if let Some(buff) = self.buffs.get_mut(&key) {
-                            buff.end = Some(effect_deadline(tick, buff.prefix, Some(duration)));
+                            buff.end =
+                                Some(refresh_deadline(tick, buff.prefix.definition, duration).1);
                             if BuffDefinition::from_raw(buff.prefix.definition)
                                 .is_some_and(alpha::is_overload)
                             {
@@ -1816,6 +1732,20 @@ impl Effects {
                     .map(|body| body.actor)
             })
             .collect();
+        // PlayerInfo identifies a bestower even when the prefix has no
+        // spawn for that hero. It never suffices to declare a recipient.
+        let roster: BTreeSet<_> = out
+            .iter()
+            .filter(|m| m.is(Opcode::PlayerInfo))
+            .filter_map(|m| PlayerInfoBody::read_body(&m.body).ok())
+            .map(|info| info.prefix().actor_id)
+            .collect();
+        let declared = |id| {
+            visible.contains(&id)
+                || masked_blitz.contains(&id)
+                || roster_hp.contains_key(&id)
+                || declared_units.contains(&id)
+        };
         let mut ordered: Vec<_> = self
             .river_checkers
             .iter()
@@ -1837,72 +1767,41 @@ impl Effects {
             let meter = buff.bloodsong()
                 || NativeBuffFlags::from_raw(buff.prefix.definition)
                     .is_some_and(|flags| !flags.ends_on_zero_stacks());
-            // A hidden living hero still has its public map rules. A corpse
-            // declaration omits scene passives until the hero returns.
-            let roster_rule = roster_hp.get(&buff.prefix.target).is_some_and(|&hp| {
-                buff.roster_rule()
-                    && (hp > 0. || !scene::hero_passives::persists_through_death(buff.prefix))
-            });
-            // ff8a37e1 #28068..32118: a dead Idris keeps his path until
-            // the component debit, then gains the replacement before revival.
-            // Only replay a witnessed permanent path on a declared corpse.
-            let dead_path = !solo_rise
-                && !masked_blitz.contains(&buff.prefix.target)
-                && roster_hp
-                    .get(&buff.prefix.target)
-                    .is_some_and(|&hp| hp <= 0.)
-                && idris::permanent_paths(buff.prefix).is_some();
-            // ARAL 01 #640..39768 and 02 #14390..27951: public
-            // counters keep their original instance through fog and death.
-            // A tower's 0447 likewise consumes its opening protection.
-            // ARAL can refresh a witnessed timer while
-            // either hero is masked. Both roster slots must already exist.
-            let roster_timer = matches!(
-                BuffDefinition::from_raw(buff.prefix.definition),
-                Some(
-                    BuffDefinition::ViolaAShield
-                        | BuffDefinition::BlackfeatherHeartThrob
-                        | BuffDefinition::KrulSpectralSmiteDebuff
-                        | BuffDefinition::FlickerBSlow
-                )
-            ) && buff.end.is_some_and(|end| end > now)
-                && roster_hp
-                    .get(&buff.prefix.target)
-                    .is_some_and(|&hp| hp > 0.)
-                && roster_hp.contains_key(&buff.prefix.source);
-            // Last Rites defers indicator changes until the target returns
-            // to sight. Keep the last delivered indicator on its original
-            // pair of declared heroes, without consulting current health in fog.
-            let last_rites = buff.prefix.definition == BuffDefinition::CaineCKillMarkerPfx.as_raw()
-                && buff.end.is_none()
-                && roster_hp
-                    .get(&buff.prefix.target)
-                    .is_some_and(|&hp| hp > 0.)
-                && roster_hp.contains_key(&buff.prefix.source);
-            let masked = roster_rule
-                || last_rites
-                || roster_timer
-                || dead_path
-                || (buff.roster_self_grant()
-                    && roster_hp
-                        .get(&buff.prefix.target)
-                        .map_or_else(|| masked_blitz.contains(&buff.prefix.target), |&hp| hp > 0.))
-                || (buff.roster_counter()
-                    && roster_hp
-                        .get(&buff.prefix.target)
-                        .is_some_and(|&hp| hp > 0.))
-                || (buff.masked_counter()
-                    && (visible.contains(&buff.prefix.target)
-                        || masked_blitz.contains(&buff.prefix.target)
-                        || declared_units.contains(&buff.prefix.target))
-                    && (visible.contains(&buff.prefix.source)
-                        || masked_blitz.contains(&buff.prefix.source)
-                        || declared_units.contains(&buff.prefix.source)))
-                || (roster_hp.contains_key(&buff.prefix.target)
-                    && (blitz::observed_controller(buff) || buff.infusion()))
-                || ((buff.prefix.target == buff.prefix.source || buff.prefix.source == u32::MAX)
-                    && declared_units.contains(&buff.prefix.target)
-                    && buff.prefix.definition == BuffDefinition::TurretInvulnerable.as_raw());
+            let BuffPrefix { target, source, .. } = buff.prefix;
+            // A declaration is not sight. Use only this viewer's applications,
+            // including those on a masked roster member or a witnessed unit.
+            if !declared(target)
+                || (source != u32::MAX
+                    && !declared(source)
+                    && !roster.contains(&source)
+                    && !self.children.field_controller(buff.prefix))
+                || (!visible.contains(&target) && buff.requires_sight())
+                // A path also writes an ability override or attack range.
+                // A masked inventory does not establish either attribute.
+                || (masked_blitz.contains(&target) && idris::permanent_paths(buff.prefix).is_some())
+                || (devices.contains(&target) && scouts::controller(buff.prefix))
+                || (solo_rise && scene::rise_shop::keeper_self_effect(buff.prefix))
+                || (!meter && buff.stacks == Some(0))
+            {
+                continue;
+            }
+            // Corpse declarations do not reinstate ordinary combat effects
+            // or scene passives. Some controllers explicitly span death.
+            if !visible.contains(&target)
+                && roster_hp.get(&target).is_some_and(|&hp| hp <= 0.)
+                && !(buff.public_controller()
+                    || buff.infusion()
+                    || buff.bloodsong()
+                    // Compact increments update an intrinsic meter even on
+                    // a masked declaration. Static passives have no such delta.
+                    || scene::hero_passives::increment_capacity(&BuffApplication {
+                        prefix: buff.prefix, extras: None, suffix: &[],
+                    }).is_some()
+                    || idris::permanent_paths(buff.prefix).is_some()
+                    || buff.prefix.definition == BuffDefinition::LyraBulwarkImmunity.as_raw())
+            {
+                continue;
+            }
             // Ordinary snapshots already carry authoritative Ace. A masked
             // Fold hero (like a hidden lane unit) can receive a refresh
             // without reappearing. Only replay this seat's observed timer.
@@ -1939,30 +1838,6 @@ impl Effects {
                         halcyon_sim::AceChange::Apply { level_up: false },
                     );
                 }
-                continue;
-            }
-            // ARAL retains hidden roster slots. A witnessed Bright Bulwark
-            // immunity survives both loss of sight and death. Restore its
-            // remaining time only on an actually declared recipient.
-            let immunity = buff.prefix.definition == BuffDefinition::LyraBulwarkImmunity.as_raw()
-                && !visible.contains(&buff.prefix.target)
-                && !masked_blitz.contains(&buff.prefix.target)
-                && roster_hp.contains_key(&buff.prefix.target);
-            let posthumous = visible.contains(&buff.prefix.target)
-                && roster_hp
-                    .get(&buff.prefix.source)
-                    .is_some_and(|&hp| hp <= 0.);
-            if !(visible.contains(&buff.prefix.target) || masked || immunity)
-                || (devices.contains(&buff.prefix.target) && scouts::controller(buff.prefix))
-                || (solo_rise && scene::rise_shop::keeper_self_effect(buff.prefix))
-                || (!masked
-                    && buff.prefix.source != u32::MAX
-                    && !visible.contains(&buff.prefix.source)
-                    && !masked_blitz.contains(&buff.prefix.source)
-                    && !posthumous
-                    && !self.children.field_controller(buff.prefix))
-                || (!meter && buff.stacks == Some(0))
-            {
                 continue;
             }
             let mut prefix = buff.prefix;
@@ -2200,6 +2075,73 @@ mod tests {
                 HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap()
             })
             .collect()
+    }
+
+    #[test]
+    fn refreshed_handles_cross_the_wire_clock_boundary_until_cancel_or_expiry() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use crate::replication::wire_buffs::SharedWireBuffInstances;
+        use halcyon_protocol::{BuffDefinition::*, BuffMutation};
+        for (def, actor, instance, start, duration, end, cancelled) in [
+            (
+                KoshkaHeroicPerkBloodRush,
+                1501,
+                39233,
+                14954,
+                2.3,
+                15000,
+                true,
+            ),
+            (BlackfeatherHeartThrob, 1504, 13655, 8349, 2.55, 8400, false),
+            (FlatSpeedBoost, 1504, 20334, 12773, 1.35, 12800, false),
+            (FlatSpeedBoost, 1501, 72140, 26773, 1.35, 26800, false),
+        ] {
+            let change = |change| {
+                BuffMutation {
+                    target: actor,
+                    instance,
+                    change,
+                    padding: &[],
+                }
+                .to_message()
+                .unwrap()
+            };
+            let table = SharedWireBuffInstances::default();
+            table.set_tick(start);
+            let mut batch = vec![
+                apply_buff(actor, actor, instance, def, 3.).unwrap(),
+                change(BuffChange::Duration(duration)),
+            ];
+            let mut effects = Effects::default();
+            effects.observe(start, &batch);
+            let ids = table.reserve(&batch);
+            let live = ids.rewritten(&batch).unwrap().into_owned();
+            ids.rewrite(&mut batch).unwrap();
+            assert_eq!(batch, live);
+            let seek = |effects: &Effects, tick| {
+                let mut prefix = Vec::new();
+                effects.append(tick, &BTreeSet::from([actor]), &mut prefix);
+                prefix
+            };
+            table.set_tick(end);
+            let mut prefix = seek(&effects, end);
+            table
+                .reserve_checkpoint(&prefix, table.boundary())
+                .rewrite(&mut prefix)
+                .unwrap();
+            assert!(
+                matches!(prefix[0].fields(), Ok(Fields::BuffApplication(app))
+                if app.prefix.duration() > 0. && app.prefix.duration() < 1. / TICK_HZ as f32)
+            );
+            if cancelled {
+                let mut cancel = vec![change(BuffChange::Cancel)];
+                effects.observe(end, &cancel);
+                table.reserve(&cancel).rewrite(&mut cancel).unwrap();
+                assert_eq!(cancel.len(), 1);
+                assert!(seek(&effects, end).is_empty());
+            }
+            assert!(seek(&effects, end + 1).is_empty());
+        }
     }
 
     #[test]
@@ -3186,6 +3128,8 @@ mod tests {
             (MaleneDarkForm, -1.),
             (AmaelPowerReady, -1.),
             (ViolaGrantBallata, -1.),
+            (ViolaGrantTempesta, -1.),
+            (TalentBonusDamageAttackSpeed, 5.),
             (YlvaACharged, -1.),
             (IshtarPassiveBAttackSpeed, 8.),
             (TakaSmokeBombInvisibility, 3.5),
@@ -3553,7 +3497,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn aral_seek_only_restores_active_grants_to_visible_living_victims() {
+    async fn aral_seek_requires_witnessed_grants_and_declared_living_victims() {
         use crate::abilities::hero_wire::packets::apply_buff;
         let (rooms, id) = aral_seek_room();
         let shared = rooms.room(id).unwrap();
@@ -3599,7 +3543,10 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        assert_eq!(grants(snapshot.render(&effects)), [(9187, 3.)]);
+        assert_eq!(
+            grants(snapshot.render(&effects)),
+            [(9187, 3.), (9190, 3.), (9188, 3.)]
+        );
         room.world.tick += 3 * TICK_HZ;
         assert!(grants(Snapshot::capture(&room, 0, room.world.tick).render(&effects)).is_empty());
     }
@@ -3855,7 +3802,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn blitz_seek_requires_a_declaration_for_a_masked_buff_source() {
+    async fn blitz_roster_identifies_a_masked_source_but_cannot_declare_a_recipient() {
         use crate::abilities::hero_wire::packets::apply_buff;
         use crate::protocol_invariants_tests::confirm_seeded_solo_room;
 
@@ -3890,9 +3837,9 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let mut recording = blitz::Recording::default();
-        assert!(seek(&recording).is_empty());
-        recording.begin_scene(&opening);
         assert_eq!(seek(&recording), [(ally, enemy)]);
+        recording.begin_scene(&opening);
+        assert_eq!(seek(&recording), [(ally, enemy), (enemy, ally)]);
     }
 
     #[tokio::test]

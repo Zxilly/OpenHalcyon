@@ -37,10 +37,39 @@ fn seconds(tick: u64) -> f64 {
     tick as f64 / TICK_HZ as f64
 }
 
-fn control_grant(prefix: BuffPrefix) -> bool {
+pub(crate) fn wire_seconds(tick: u64) -> f64 {
+    f64::from(tick as f32 / TICK_HZ as f32)
+}
+
+fn control_grant(definition: u16) -> bool {
     matches!(
-        BuffDefinition::from_raw(prefix.definition),
+        BuffDefinition::from_raw(definition),
         Some(BuffDefinition::Stunned | BuffDefinition::Slow | BuffDefinition::Taunt)
+    )
+}
+
+// 0441 starts on the recorded binary32 clock. Keep both its exact remaining
+// time for a seek and the first tick where the client no longer owns it.
+// A positive residue permits a cancel on the nominal tick without adding
+// a whole tick to the timer at earlier checkpoints.
+pub(crate) fn refresh_deadline(tick: u64, definition: u16, duration: f32) -> (u64, f64) {
+    let steps = (duration * TICK_HZ as f32).round() as u64;
+    if duration != seconds(steps) as f32 {
+        let ticks = (duration * TICK_HZ as f32).ceil() as u64;
+        return (
+            tick.saturating_add(ticks),
+            seconds(tick) + f64::from(duration),
+        );
+    }
+    let nominal = tick.saturating_add(steps);
+    let residue = if control_grant(definition) {
+        0.
+    } else {
+        (wire_seconds(tick) + f64::from(duration) - wire_seconds(nominal)).max(0.)
+    };
+    (
+        nominal.saturating_add(u64::from(residue > 0.)),
+        seconds(nominal) + residue,
     )
 }
 
@@ -48,19 +77,15 @@ fn control_grant(prefix: BuffPrefix) -> bool {
 /// simulation clock. Subtracting elapsed time from their rounded binary16
 /// grant can leave a positive duration at expiry (0.3 s is 0x34cd).
 /// Retain the original clock for non-tick grants and ambiguous encodings.
-pub(crate) fn effect_deadline(tick: u64, prefix: BuffPrefix, update: Option<f32>) -> f64 {
-    let duration = update.unwrap_or_else(|| prefix.duration());
+pub(crate) fn effect_deadline(tick: u64, prefix: BuffPrefix) -> f64 {
+    let duration = prefix.duration();
     let observed = seconds(tick) + f64::from(duration);
-    if !control_grant(prefix) {
+    if !control_grant(prefix.definition) {
         return observed;
     }
     let steps = (duration * TICK_HZ as f32).round() as u64;
     let matches = |candidate| {
         let value = seconds(candidate) as f32;
-        if update.is_some() {
-            // 0441 carries an uncompressed float.
-            return duration == value;
-        }
         let mut grant = prefix;
         grant.set_duration(value);
         // ARAL's live 22 truncates. Reconnect and Solo grants round.
@@ -109,9 +134,10 @@ impl Subject {
             }
             Opcode::ModifyBuffDuration => (REFERENCED_INSTANCE_OFFSET, Role::Duration),
             Opcode::CancelBuff | Opcode::TimeoutBuff => (REFERENCED_INSTANCE_OFFSET, Role::End),
-            Opcode::ModifyBuffStack | Opcode::DecrementBuffStack | Opcode::ModifyActorAttribute => {
-                (REFERENCED_INSTANCE_OFFSET, Role::Reference)
-            }
+            Opcode::ModifyBuffMaxStacks
+            | Opcode::ModifyBuffStack
+            | Opcode::DecrementBuffStack
+            | Opcode::ModifyActorAttribute => (REFERENCED_INSTANCE_OFFSET, Role::Reference),
             _ => return None,
         };
         let word = |range: Range<usize>| {
@@ -140,8 +166,6 @@ struct Grant {
     sequence: u64,
     /// Local expiry on the client. None is an indefinite effect.
     expires: Option<u64>,
-    // Unlike slot expiry this is never shortened by another generation.
-    checkpoint_end: Option<f64>,
     released: Option<u64>,
 }
 
@@ -152,30 +176,6 @@ impl Grant {
         let def = self.definition?;
         let flags = halcyon_protocol::NativeBuffFlags::from_raw(def)?;
         Some(def != BuffDefinition::Withdraw.as_raw() && flags.client_expires_on_timeout())
-    }
-
-    fn expired_at_seek(&self, tick: u64) -> bool {
-        use crate::transport::recording::CHUNK_TICKS;
-        let start = tick - tick % CHUNK_TICKS;
-        // A seed expires on its advertised timer. Its owner can leave
-        // sight between chunks, so the next prefix need not declare the
-        // child. Early detonations and continuous delivery still need 0445.
-        let cutoff = if self.definition == Some(BuffDefinition::PetalSeedLandMine.as_raw()) {
-            tick
-        } else {
-            start
-        };
-        self.created < start
-            && self
-                .checkpoint_end
-                .is_some_and(|end| end <= seconds(cutoff))
-            && !self
-                .definition
-                .and_then(BuffDefinition::from_raw)
-                .is_some_and(|def| {
-                    def == BuffDefinition::SpawnStageMatchStartShoppingDelay
-                        || crate::abilities::hero_wire::alpha::is_overload(def)
-                })
     }
 
     fn controller_slot(message: &Message) -> bool {
@@ -226,14 +226,8 @@ struct Binding {
 #[derive(Clone, Copy)]
 enum BoundInstance {
     Known(u32),
-    /// A seek can omit the continuous end at the next chunk boundary.
-    BoundaryRefresh {
-        wire: u32,
-        remaining: f32,
-    },
-    /// A continuous stream closes an expired field pulse before replacing
-    /// it. A standalone scene cannot name a pulse that ended before seek.
-    ContinuousEnd(u32),
+    /// The live inventory can retain an additional debit through death.
+    ContinuousOnly(u32),
     /// Consume the reservation position without mutating an unseen grant.
     Unseen,
     /// The debit in this receipt needs the corresponding path and range.
@@ -310,12 +304,48 @@ impl RoseContact {
 /// Filters may drop records and add unrelated ones before encoding. Keep the
 /// ordered subsequence of instance-bearing records, including repeated keys.
 #[derive(Clone, Default)]
-pub(crate) struct BuffReservation(Option<Arc<[Binding]>>);
+pub(crate) struct BuffReservation {
+    bindings: Option<Arc<[Binding]>>,
+    recording: Option<Recording>,
+}
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stream {
-    Continuous,
-    Standalone,
+// Only the recorder writes standalone batches. Peer and observer deliveries
+// use the continuous projection and never contribute declarations to a seek.
+#[derive(Clone)]
+struct Recording {
+    ledger: Arc<Mutex<Declarations>>,
+    checkpoint: bool,
+}
+
+#[derive(Default)]
+struct Declarations {
+    started: bool,
+    handles: HashSet<Key>,
+}
+
+impl Declarations {
+    // Apply this after compaction and any grant expansion. A later reference
+    // can only name a pair already written in this chunk, even if another
+    // generation, seat or the continuous stream has seen the internal ID.
+    fn retain_declared(&mut self, messages: &mut Vec<Message>) {
+        self.started |= messages.iter().any(|m| m.is(Opcode::MatchSettings));
+        if !self.started {
+            return;
+        }
+        messages.retain(|message| {
+            let Some(subject) = Subject::read(message) else {
+                return true;
+            };
+            match subject.role {
+                Role::Application { .. } => {
+                    self.handles.insert(subject.key);
+                    true
+                }
+                _ if message.is(Opcode::ModifyActorAttribute) => true,
+                _ => self.handles.contains(&subject.key),
+            }
+        });
+    }
 }
 
 impl BuffReservation {
@@ -325,27 +355,43 @@ impl BuffReservation {
         match parts.len() {
             0 => None,
             1 => parts.into_iter().next(),
-            _ => Some(Self(Some(
-                parts
-                    .iter()
-                    .filter_map(|part| part.0.as_deref())
-                    .flatten()
-                    .cloned()
-                    .collect(),
-            ))),
+            _ => Some(Self {
+                recording: parts.iter().find_map(|part| part.recording.clone()),
+                bindings: Some(
+                    parts
+                        .iter()
+                        .filter_map(|part| part.bindings.as_deref())
+                        .flatten()
+                        .cloned()
+                        .collect(),
+                ),
+            }),
         }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_none()
+        self.bindings.is_none()
     }
 
     pub(crate) fn rewrite(&self, messages: &mut Vec<Message>) -> Result<(), ErrorKind> {
-        self.project(messages, Stream::Standalone)
+        let Some(recording) = &self.recording else {
+            return self.project(messages, true);
+        };
+        let mut ledger = recording.ledger.lock().unwrap();
+        // The room's recorder follows one seat. A shared TeamBatch can
+        // carry another peer's reservation. Only the recorded prefix starts
+        // a new set of declarations, never a change of delivery producer.
+        if recording.checkpoint {
+            ledger.handles.clear();
+            ledger.started = true;
+        }
+        self.project(messages, ledger.started)?;
+        ledger.retain_declared(messages);
+        Ok(())
     }
 
-    fn project(&self, messages: &mut Vec<Message>, stream: Stream) -> Result<(), ErrorKind> {
-        let mut bindings = self.0.as_deref().unwrap_or_default().iter();
+    fn project(&self, messages: &mut Vec<Message>, continuous: bool) -> Result<(), ErrorKind> {
+        let mut bindings = self.bindings.as_deref().unwrap_or_default().iter();
         let mut restores = Vec::new();
         let mut roses = Vec::new();
         rewrite_visible(messages, |message, subject| {
@@ -358,17 +404,7 @@ impl BuffReservation {
                 .ok_or(ErrorKind::InvalidData)?;
             match binding.instance {
                 BoundInstance::Known(wire) => Ok(Some(wire)),
-                BoundInstance::BoundaryRefresh { wire, remaining } => {
-                    if stream == Stream::Standalone {
-                        let mut update = message.buff_mutation().ok_or(ErrorKind::InvalidData)?;
-                        update.change = BuffChange::Duration(remaining);
-                        *message = update.to_message().map_err(|e| e.kind())?;
-                    }
-                    Ok(Some(wire))
-                }
-                BoundInstance::ContinuousEnd(wire) => {
-                    Ok((stream == Stream::Continuous).then_some(wire))
-                }
+                BoundInstance::ContinuousOnly(wire) => Ok(continuous.then_some(wire)),
                 BoundInstance::Unseen => Ok(None),
                 BoundInstance::Rose(contact) => {
                     roses.push(contact);
@@ -413,7 +449,7 @@ impl BuffReservation {
             return Ok(Cow::Borrowed(messages));
         }
         let mut copy = messages.to_vec();
-        self.project(&mut copy, Stream::Continuous)?;
+        self.project(&mut copy, true)?;
         Ok(Cow::Owned(copy))
     }
 }
@@ -449,26 +485,6 @@ fn write_instance(message: &mut Message, subject: Subject, wire: u32) -> Result<
     Ok(())
 }
 
-// The VGR timestamp and 0441 duration are independent binary32 fields.
-// A tick-aligned refresh can therefore extend beyond a seek boundary
-// even though its 0445 is continuous-only. Encode the exact interval
-// from the stored timestamp in that case. Leave fractional timers alone.
-fn boundary_refresh(tick: u64, message: &Message) -> Option<f32> {
-    use crate::transport::recording::CHUNK_TICKS;
-    let BuffChange::Duration(duration) = message.buff_mutation()?.change else {
-        return None;
-    };
-    let steps = (duration * TICK_HZ as f32).round() as u64;
-    let end = tick.checked_add(steps)?;
-    if steps == 0 || !end.is_multiple_of(CHUNK_TICKS) || duration != seconds(steps) as f32 {
-        return None;
-    }
-    let at = f64::from(tick as f32 / TICK_HZ as f32);
-    let remaining = seconds(end) - at;
-    (remaining > 0. && remaining < f64::from(duration) && f64::from(remaining as f32) == remaining)
-        .then_some(remaining as f32)
-}
-
 type Slot = (Key, usize);
 
 /// The last delivery belongs to one connection. A different seat can
@@ -482,6 +498,9 @@ struct Delivery {
 }
 
 struct WireBuffInstances {
+    // The room records exactly one seat (the owner of replay_effects).
+    // Do not key this by the live sender: a team reservation is shared.
+    recording: Arc<Mutex<Declarations>>,
     current_tick: u64,
     sequence: u64,
     /// Offline streams without Peer::send retain the connection identified
@@ -513,6 +532,7 @@ struct WireBuffInstances {
 impl Default for WireBuffInstances {
     fn default() -> Self {
         Self {
+            recording: Arc::default(),
             current_tick: 0,
             sequence: 0,
             #[cfg(test)]
@@ -759,7 +779,6 @@ impl WireBuffInstances {
             cleared_by_death: false,
             created: self.current_tick,
             expires: None,
-            checkpoint_end: None,
             released: None,
         });
         let slot = (subject.key, grants.len() - 1);
@@ -954,21 +973,16 @@ impl WireBuffInstances {
                 instance: if restore_crystal_path {
                     BoundInstance::RestoreCrystalPath(wire)
                 } else if opcode == Opcode::CancelBuff
-                    && let Some((key, index)) = slot
-                    && (self.grants[&key][index].expired_at_seek(self.current_tick)
-                        || viewer
-                            .and_then(|seat| self.delivered.get(&(seat, key)))
-                            .and_then(|d| d.travel_death)
-                            .is_some_and(|death| {
-                                death / crate::transport::recording::CHUNK_TICKS
-                                    < self.current_tick / crate::transport::recording::CHUNK_TICKS
-                            }))
+                    && let Some((key, _)) = slot
+                    && viewer
+                        .and_then(|seat| self.delivered.get(&(seat, key)))
+                        .and_then(|d| d.travel_death)
+                        .is_some_and(|death| {
+                            death / crate::transport::recording::CHUNK_TICKS
+                                < self.current_tick / crate::transport::recording::CHUNK_TICKS
+                        })
                 {
-                    BoundInstance::ContinuousEnd(wire)
-                } else if subject.role == Role::Duration
-                    && let Some(remaining) = boundary_refresh(self.current_tick, message)
-                {
-                    BoundInstance::BoundaryRefresh { wire, remaining }
+                    BoundInstance::ContinuousOnly(wire)
                 } else if let Some(rose) = viewer
                     .and(slot)
                     .and_then(|slot| self.rose(slot, message, &messages[..position]))
@@ -1020,20 +1034,18 @@ impl WireBuffInstances {
                         grant.heartthrob_source = Some(b.prefix.source);
                     }
                     grant.expires = expires;
-                    grant.checkpoint_end = match message.fields() {
-                        Ok(Fields::BuffApplication(app)) if app.prefix.duration() > 0. => {
-                            Some(effect_deadline(tick, app.prefix, None))
-                        }
-                        _ => None,
-                    };
                     grant.cleared_by_death = cleared;
                 }
                 Role::Duration => {
                     if let Some(BuffChange::Duration(seconds)) =
                         message.buff_mutation().map(|m| m.change)
                     {
-                        grant.expires = Self::deadline(tick, seconds);
-                        grant.checkpoint_end = grant.expires.map(|t| t as f64 / TICK_HZ as f64);
+                        grant.expires = match grant.definition {
+                            Some(def) if seconds.is_finite() && seconds >= 0. => {
+                                Some(refresh_deadline(tick, def, seconds).0)
+                            }
+                            _ => Self::deadline(tick, seconds),
+                        };
                     }
                 }
                 Role::End => {
@@ -1042,7 +1054,13 @@ impl WireBuffInstances {
                 Role::Reference => {}
             }
         }
-        BuffReservation((!bindings.is_empty()).then(|| bindings.into()))
+        BuffReservation {
+            bindings: (!bindings.is_empty()).then(|| bindings.into()),
+            recording: (!matches!(viewer, Some(Viewer::Observer(_)))).then(|| Recording {
+                ledger: self.recording.clone(),
+                checkpoint: viewer.is_none(),
+            }),
+        }
     }
 }
 
@@ -1077,9 +1095,6 @@ impl SharedWireBuffInstances {
             && let Some(expires) = &mut grant.expires
         {
             *expires = (*expires).max(end);
-            if let Some(deadline) = &mut grant.checkpoint_end {
-                *deadline = deadline.max(seconds(end));
-            }
         }
     }
 
@@ -1152,15 +1167,20 @@ impl SharedWireBuffInstances {
     }
 
     /// Read-only lookup for unqueued records without a delivery reservation.
-    pub(crate) fn rewrite(&self, messages: &mut [Message]) -> Result<(), ErrorKind> {
+    pub(crate) fn rewrite(&self, messages: &mut Vec<Message>) -> Result<(), ErrorKind> {
         let table = self.lock();
-        for message in messages {
-            let Some(subject) = Subject::read(message) else {
-                continue;
-            };
-            let wire = table.lookup(subject)?.ok_or(ErrorKind::InvalidData)?;
-            write_instance(message, subject, wire)?;
-        }
+        let mut ledger = table.recording.lock().unwrap();
+        rewrite_visible(messages, |message, subject| match table.lookup(subject) {
+            Ok(Some(wire)) => Ok(Some(wire)),
+            _ if ledger.started
+                && !matches!(subject.role, Role::Application { .. })
+                && !message.is(Opcode::ModifyActorAttribute) =>
+            {
+                Ok(None)
+            }
+            _ => Err(ErrorKind::InvalidData),
+        })?;
+        ledger.retain_declared(messages);
         Ok(())
     }
 
@@ -1383,45 +1403,39 @@ mod tests {
     }
 
     #[test]
-    fn seek_omits_only_cancels_of_pulses_already_expired_at_the_boundary() {
-        use crate::transport::recording::CHUNK_TICKS;
-        for (before, restored) in [(2, true), (3, false), (4, false)] {
+    fn standalone_mutations_require_a_prior_wire_grant_in_this_chunk() {
+        for declare in [true, false] {
             let table = SharedWireBuffInstances::default();
-            let key = periodic_instance(BuffDefinition::Slow, 5);
-            let slow = application(1504, key, BuffDefinition::Slow.as_raw(), 0x30cd);
-            table.set_tick(CHUNK_TICKS - before);
-            let original = send(&table, std::slice::from_ref(&slow));
-            table.set_tick(CHUNK_TICKS - before + 4);
-            let mut pulse = vec![reference(Opcode::CancelBuff, 1504, key), slow];
-            let reservation = table.reserve(&pulse);
-            let live = wire(&reservation.rewritten(&pulse).unwrap());
-            assert_eq!(live.len(), 2);
-            assert_eq!(live[..1], original);
-            assert_ne!(live[0], live[1]);
-            reservation.rewrite(&mut pulse).unwrap();
-            assert_eq!(wire(&pulse), live[usize::from(!restored)..]);
-        }
-    }
-
-    #[test]
-    fn seek_omits_spent_seed_end_but_keeps_early_detonation_and_live_end() {
-        use crate::transport::recording::CHUNK_TICKS;
-        for (elapsed, spent) in [(237, false), (238, true)] {
-            let table = SharedWireBuffInstances::default();
-            table.set_tick(CHUNK_TICKS);
-            let seed = application(
-                40044,
-                30000,
-                BuffDefinition::PetalSeedLandMine.as_raw(),
-                0x49f3,
+            let grant = application(
+                1500,
+                9000,
+                BuffDefinition::MagnusPerkSpellMark.as_raw(),
+                0x4400,
             );
-            let original = send(&table, &[seed]);
-            table.set_tick(CHUNK_TICKS + elapsed);
-            let mut end = vec![reference(Opcode::CancelBuff, 40044, 30000)];
-            let reservation = table.reserve(&end);
-            assert_eq!(wire(&reservation.rewritten(&end).unwrap()), original);
-            reservation.rewrite(&mut end).unwrap();
-            assert_eq!(wire(&end), original[usize::from(spent)..]);
+            let old = send(&table, std::slice::from_ref(&grant));
+            let mut prefix = if declare { vec![grant.clone()] } else { vec![] };
+            table
+                .reserve_checkpoint(&prefix, table.boundary())
+                .rewrite(&mut prefix)
+                .unwrap();
+            // Shared deliveries can use the reservation of another seat.
+            table.reserve_for(Viewer::Peer(1), std::slice::from_ref(&grant));
+            for opcode in [
+                Opcode::ModifyBuffDuration,
+                Opcode::ModifyBuffStack,
+                Opcode::DecrementBuffStack,
+                Opcode::TimeoutBuff,
+                Opcode::CancelBuff,
+            ] {
+                let mut delta = vec![reference(opcode, 1500, 9000)];
+                let reserved = table.reserve_for(
+                    Viewer::Peer(u64::from(opcode == Opcode::ModifyBuffStack)),
+                    &delta,
+                );
+                assert_eq!(wire(&reserved.rewritten(&delta).unwrap()), old);
+                reserved.rewrite(&mut delta).unwrap();
+                assert_eq!(delta.is_empty(), !declare, "{opcode:?}");
+            }
         }
     }
 
@@ -1644,12 +1658,17 @@ mod tests {
             ),
             reference(Opcode::CancelBuff, 1500, periodic_instance(ItemTravel, 1)),
         ];
-        receipt.extend(grant);
+        receipt.extend(grant.clone());
         let reservation = table.reserve(&receipt);
         assert_eq!(
             wire(&reservation.rewritten(&receipt).unwrap()),
             original.repeat(2)
         );
+        let mut prefix = vec![grant[0].clone()];
+        table
+            .reserve_checkpoint(&prefix, table.boundary())
+            .rewrite(&mut prefix)
+            .unwrap();
         reservation.rewrite(&mut receipt).unwrap();
         assert_eq!(wire(&receipt), [original[0], original[0], original[1]]);
     }
@@ -2154,61 +2173,9 @@ mod tests {
             .reserve_checkpoint(&checkpoint, boundary)
             .rewrite(&mut checkpoint)
             .unwrap();
-        assert_eq!(wire(&checkpoint[1..]), [7_000, 7_002]);
+        // A standalone checkpoint has never declared the cancelled generation.
+        assert_eq!(wire(&checkpoint[1..]), [7_002]);
         assert_eq!(apply(&table, 1500, internal, PERMANENT), 7_001);
-    }
-
-    #[test]
-    fn blood_rush_refresh_ends_exactly_at_seek_without_changing_the_live_timer() {
-        let table = SharedWireBuffInstances::default();
-        let internal = 0x50_0001;
-        table.set_tick(14850);
-        let owner = send(
-            &table,
-            &[application(
-                1501,
-                internal,
-                BuffDefinition::KoshkaHeroicPerkBloodRush.as_raw(),
-                0x4200,
-            )],
-        );
-        let refresh = |seconds| {
-            BuffMutation {
-                target: 1501,
-                instance: internal,
-                change: BuffChange::Duration(seconds),
-                padding: &[0; 2],
-            }
-            .to_message()
-            .unwrap()
-        };
-        table.set_tick(14899);
-        send(&table, &[refresh(3.)]);
-        table.set_tick(14954);
-        let mut update = vec![refresh(2.3)];
-        let reserved = table.reserve(&update);
-        table.set_tick(15000);
-        let mut end = vec![reference(Opcode::CancelBuff, 1501, internal)];
-        let close = table.reserve(&end);
-        assert_eq!(wire(&close.rewritten(&end).unwrap()), owner);
-        close.rewrite(&mut end).unwrap();
-        assert!(end.is_empty());
-        let live = reserved.rewritten(&update).unwrap();
-        assert_eq!(
-            live[0].buff_mutation().unwrap().change,
-            BuffChange::Duration(2.3)
-        );
-        assert_eq!(wire(&live), owner);
-        let length = live[0].body.len();
-        reserved.rewrite(&mut update).unwrap();
-        assert_eq!(wire(&update), owner);
-        assert_eq!(update[0].body.len(), length);
-        let BuffChange::Duration(seconds) = update[0].buff_mutation().unwrap().change else {
-            panic!()
-        };
-        assert_eq!(f64::from(747.7_f32) + f64::from(seconds), 750.);
-        assert_eq!(boundary_refresh(14954, &refresh(2.301)), None);
-        assert_eq!(boundary_refresh(14955, &refresh(2.3)), None);
     }
 
     #[test]

@@ -1,11 +1,11 @@
 //! Standard Blitz declares the six heroes once and continues to address
 //! their counters while they are in fog. A seeker needs the same handles.
-use super::{ActiveBuff, Batch, BlitzInventory, Room, messages};
+use super::{Batch, BlitzInventory, Room, messages};
 use crate::replication::hero_progress::ATTRIBUTE_MAX_ALT_HP;
 use halcyon_protocol::{
-    ActorResource, AttributeChange, BuffApplication, BuffDefinition, DestroyEntityBody,
-    GrantAbilityBody, HeroDeathState, HeroSpawnBody, ItemStacks, LevelUpBody, Message,
-    ModifyAbilityChargesBody, Opcode, ResourceChange,
+    ActorResource, AttributeChange, BuffDefinition, DestroyEntityBody, GrantAbilityBody,
+    HeroDeathState, HeroSpawnBody, ItemStacks, LevelUpBody, Message, ModifyAbilityChargesBody,
+    Opcode, ResourceChange,
 };
 use halcyon_sim::NativeItemStat;
 use std::collections::{BTreeMap, BTreeSet};
@@ -366,25 +366,6 @@ impl Masked {
     }
 }
 
-/// The declaration permits restoring self counters, never visibility,
-/// live cooldowns, paths, or effects from another actor.
-pub(super) fn observed_controller(buff: &ActiveBuff) -> bool {
-    buff.prefix.target == buff.prefix.source
-        && buff.prefix.duration_bits == BuffApplication::INFINITE_DURATION_BITS
-        && buff.end.is_none()
-        && matches!(
-            BuffDefinition::from_raw(buff.prefix.definition),
-            Some(
-                BuffDefinition::FlatSpeedBoost
-                    | BuffDefinition::BaptistePerkSoulStacks
-                    | BuffDefinition::AmaelEmpowerMeter
-                    | BuffDefinition::ViolaHarmonyNotes
-                    | BuffDefinition::ViolaDiscordNotes
-                    | BuffDefinition::GlaiveAbilityPerkBloodsong
-            )
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,6 +478,10 @@ mod tests {
             Opcode::ApplyBuffExtended,
             bytes("000005df000005dfbc00003043a703a7000100000000000000000000000000000000"),
         );
+        let shared = Message::known(
+            Opcode::ApplyBuffCompact,
+            bytes("000005e1000005dcbc00004006040015"),
+        );
         let mut effects = Effects::default();
         effects.observe(
             snapshot.tick - 10,
@@ -507,10 +492,7 @@ mod tests {
                     Opcode::ApplyBuffCompact,
                     bytes("000005e1000005e14000004006030015"),
                 ),
-                Message::known(
-                    Opcode::ApplyBuffCompact,
-                    bytes("000005e1000005dcbc00004006040015"),
-                ),
+                shared.clone(),
             ],
         );
         let seek = |recording: &Recording, deltas: &[Message]| {
@@ -532,7 +514,7 @@ mod tests {
                 if matches!(app.prefix.target, 1503 | 1505))
             })
             .collect::<Vec<_>>();
-        assert_eq!(counters, [&meter, &travel]);
+        assert_eq!(counters, [&meter, &travel, &shared]);
         let absent = |batch: Batch| {
             assert!(hero(&batch, 1505).is_none());
             assert!(!batch.contains(&travel));
