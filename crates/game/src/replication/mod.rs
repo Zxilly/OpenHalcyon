@@ -1714,7 +1714,11 @@ impl Room {
                     }
                 }
                 view.mirror.observe_flush(&cleanup, tick);
-                view.mirror.reconcile_pace(&self.world, &mut combined);
+                view.mirror.reconcile_view_pace(
+                    &self.world,
+                    (self.known_queue == Some(KnownQueue::CasualAral)).then_some(seat_idx),
+                    &mut combined,
+                );
             }
             combined.extend(cleanup);
             for msg in &combined {
@@ -3082,9 +3086,10 @@ impl Room {
             }
             for &seat in &team_seats {
                 if self.scene_views[seat].knows(e.id) {
-                    self.scene_views[seat].mirror.reconcile_move_speed(
+                    self.scene_views[seat].mirror.reconcile_view_speed(
                         &self.world,
                         idx,
+                        legacy_aral && seat != idx,
                         // Spin Up moves in 0.09 increments, below the live
                         // speed threshold. Retail reports each stack.
                         legacy_aral && e.type_id == EntityTemplate::Saw.as_raw(),

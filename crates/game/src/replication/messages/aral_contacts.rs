@@ -248,6 +248,24 @@ pub(crate) fn finish(
     {
         let actor = u32::from(wire_id(hero.id));
         match EntityTemplate::from_raw(hero.type_id) {
+            // 8033dd36 #41959: the binary16 windup truncates 1.2 to
+            // 3ccc. Use the mark deadline before half precision rounding.
+            Some(EntityTemplate::Ylva) => {
+                if let Some(msg) = batch
+                    .iter_mut()
+                    .find(|m| grant(m, actor, Def::YlvaACharging))
+                    && let Ok(Fields::BuffApplication(mut app)) = msg.fields()
+                    && let Some(windup) = room
+                        .world
+                        .active_actor_buffs(hero.id)
+                        .iter()
+                        .find(|buff| buff.kind == halcyon_sim::SimBuffKind::YlvaCharging)
+                {
+                    app.prefix.duration_bits =
+                        BuffPrefix::truncated_duration_bits(windup.remaining_seconds);
+                    *msg = app.to_message().expect("Ylva windup");
+                }
+            }
             Some(EntityTemplate::Varya) => order_arc_rewards(actor, batch),
             Some(EntityTemplate::Celeste) => order_star_hits(actor, batch),
             Some(EntityTemplate::Saw) => saw(room, seat, index, batch, grants),

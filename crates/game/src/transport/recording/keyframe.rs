@@ -223,6 +223,7 @@ impl Snapshot {
                     let Some(mut hero) = aral::spawn::roster_hero(room, actor, hidden) else {
                         continue;
                     };
+                    replication::mirror::project_aral_charge(&room.world, index, seat, &mut hero);
                     if hero.slot != slot || !view.registered(actor.id, slot) {
                         continue;
                     }

@@ -1,73 +1,6 @@
 //! CE server messages. Unidentified fields use zero defaults.
 
-#[path = "messages/aral_contacts.rs"]
-mod contacts;
-
-pub(super) mod aral_contacts {
-    use super::{contacts, wire_id};
-    use crate::replication::{
-        Batch,
-        mirror::{MOVE_SPEED_ATTRIBUTE_INDEX, MOVE_SPEED_PCT_LAYER},
-    };
-    pub(crate) use contacts::{Grants, attack_markers, automated_focus_play, remember_skye};
-    use halcyon_protocol::{AttributeChange, BuffPrefix};
-    use halcyon_sim::{SimBuffKind, sim_buff_instance};
-
-    pub(crate) fn finish(
-        room: &crate::Room,
-        seat: usize,
-        batch: &mut Batch,
-        before: &[BuffPrefix],
-        grants: &mut Grants,
-    ) {
-        contacts::finish(room, seat, batch, before, grants);
-        // 8033dd36 #13213..16. A teammate receives the charge control
-        // itself. Remove its contribution from the aggregate speed delta
-        // at both edges, retaining simultaneous equipment changes. The
-        // owner's prediction and the server's speed layers stay intact.
-        if !batch
-            .iter()
-            .any(|m| m.is(halcyon_protocol::Opcode::ModifyActorAttribute))
-        {
-            return;
-        }
-        let world = &room.world;
-        for (index, hero) in world.entities.iter().take(room.seats.len()).enumerate() {
-            if index == seat || hero.team != world.entities[seat].team {
-                continue;
-            }
-            let Some((slow, active)) = world.ylva_charge_slow(index) else {
-                continue;
-            };
-            let actor = u32::from(wire_id(hero.id));
-            let slot = sim_buff_instance(hero.id, SimBuffKind::YlvaChargeControl);
-            let previously_active = room.scene_views[seat]
-                .mirror
-                .get(hero.id)
-                .and_then(|a| a.active_buffs.get(&slot))
-                .is_some_and(|&until| until >= world.tick);
-            if active == previously_active {
-                continue;
-            }
-            if let Some((i, mut change)) = batch.iter().enumerate().find_map(|(i, m)| {
-                let a = AttributeChange::read(m)?;
-                (a.actor == actor
-                    && a.source == u32::MAX
-                    && a.set_mode == 0
-                    && a.index == MOVE_SPEED_ATTRIBUTE_INDEX
-                    && a.layer == MOVE_SPEED_PCT_LAYER)
-                    .then_some((i, a))
-            }) {
-                change.value += if active { slow } else { -slow };
-                if change.value.abs() <= f32::EPSILON {
-                    batch.remove(i);
-                } else {
-                    batch[i] = change.message();
-                }
-            }
-        }
-    }
-}
+pub(super) mod aral_contacts;
 mod idris_basic;
 #[cfg(test)]
 mod vamp_tests;
@@ -735,14 +668,14 @@ pub(crate) fn append_hero_snapshot_for(
             && entity.hp() > 0.
             && matches!(target, HeroSnapshot::Client(_))
         {
-            contacts::resume_strafe(world, entity.id, out);
+            aral_contacts::resume_strafe(world, entity.id, out);
         }
         if matches!(target, HeroSnapshot::Client(_))
             && entity.type_id == halcyon_data::EntityTemplate::Gwen.as_raw()
             && entity.hp() > 0.
             && !world.gwen_boomstick_ready(entity.id)
         {
-            out.push(contacts::resume_boomstick(world, entity.id));
+            out.push(aral_contacts::resume_boomstick(world, entity.id));
         }
         if world.tick > 0
             && matches!(

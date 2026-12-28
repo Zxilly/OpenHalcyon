@@ -976,7 +976,29 @@ impl Room {
                 fold_blitz::control_opening(self, i)
             } else {
                 scene::announce_control_entry(self, i, &m);
-                aral::opening(self, i, team)
+                let mut scene = aral::opening(self, i, team);
+                if team.is_some() {
+                    for message in scene.iter_mut().filter(|m| m.is(Opcode::HeroSpawn)) {
+                        if let Ok(mut hero) =
+                            halcyon_protocol::HeroSpawnBody::read_unpadded_or_padded(&message.body)
+                            && let Some(index) = self
+                                .world
+                                .entities
+                                .iter()
+                                .take(self.seats.len())
+                                .position(|e| u32::from(wire_id(e.id)) == hero.actor)
+                            && crate::replication::mirror::project_aral_charge(
+                                &self.world,
+                                index,
+                                i,
+                                &mut hero,
+                            )
+                        {
+                            *message = hero.encode();
+                        }
+                    }
+                }
+                scene
             };
             if self.world.tick > 0 || self.phase == RoomPhase::Running {
                 let viewer_team = self.world.entities[i].team;

@@ -754,8 +754,21 @@ fn is_slow(def: BuffDefinition) -> bool {
     )
 }
 
-fn world_move_speed_snapshot(world: &World, index: usize) -> MoveSpeedSnapshot {
-    world.actor_move_speed_snapshot(index)
+/// Both a reconnect and a standalone seek must start from the same
+/// layer as the next per-seat delta, including a charge held across death.
+pub(crate) fn project_aral_charge(
+    world: &World,
+    index: usize,
+    seat: usize,
+    hero: &mut HeroSpawnBody,
+) -> bool {
+    if index != seat && matches!(world.ylva_charge_slow(index), Some((_, true))) {
+        let speed = world.actor_move_speed_for_view(index, true);
+        hero.move_speed_pct = speed.pct_amp;
+        hero.move_speed_bonus = speed.flat_bonus + (speed.base - hero.move_speed);
+        return true;
+    }
+    false
 }
 
 /// Represent each interval of a known linear ramp by its arithmetic mean, from
@@ -2896,10 +2909,22 @@ impl ClientActorMirror {
     /// Slow and haste are excluded from `target.pct_amp` for the same reason.
     /// Non-hero units (minions/neutrals) retain their spawn/lane speed attributes and are
     /// never overwritten here.
+    #[cfg(test)]
     pub(crate) fn reconcile_move_speed(
         &mut self,
         world: &World,
         index: usize,
+        exact: bool,
+        out: &mut Batch,
+    ) {
+        self.reconcile_view_speed(world, index, false, exact, out);
+    }
+
+    pub(crate) fn reconcile_view_speed(
+        &mut self,
+        world: &World,
+        index: usize,
+        remote_aral: bool,
         exact: bool,
         out: &mut Batch,
     ) {
@@ -2914,7 +2939,7 @@ impl ClientActorMirror {
         let Some(mirrored) = self.actors.get_mut(&actor_id) else {
             return;
         };
-        let target = world_move_speed_snapshot(world, index);
+        let target = world.actor_move_speed_for_view(index, remote_aral);
         if target.effective <= 0.0 {
             return;
         }
@@ -3241,6 +3266,15 @@ impl ClientActorMirror {
     /// Run after observing the final applications and cancellations, including
     /// native replacements. Never put a hidden caster ID on the fallback.
     pub(crate) fn reconcile_pace(&mut self, world: &World, out: &mut Batch) {
+        self.reconcile_view_pace(world, None, out);
+    }
+
+    pub(crate) fn reconcile_view_pace(
+        &mut self,
+        world: &World,
+        aral_seat: Option<usize>,
+        out: &mut Batch,
+    ) {
         for (index, entity) in world.entities.iter().enumerate() {
             if entity.kind != Kind::Hero || !world.actor_has_pace(index) {
                 continue;
@@ -3288,7 +3322,8 @@ impl ClientActorMirror {
                                 .is_some_and(|&until| until > world.tick)
                     })
             });
-            let speed = world.actor_move_speed_snapshot(index);
+            let speed =
+                world.actor_move_speed_for_view(index, aral_seat.is_some_and(|seat| seat != index));
             let desired = (1. + speed.pct_amp) * pace - 1.;
             Self::sync_pct(actor, wire_id(entity.id), desired, EXACT_SPEED_EPSILON, out);
         }

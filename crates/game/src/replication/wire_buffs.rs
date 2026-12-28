@@ -2747,6 +2747,110 @@ mod lane_contacts {
         });
     }
 
+    fn assert_ylva_layers(room: &Room, viewer: usize, pct: f32) {
+        use crate::transport::recording::keyframe::Snapshot;
+        use halcyon_protocol::HeroSpawnBody;
+        let id = room.world.entities[0].id;
+        let mirror = room.scene_views[viewer].mirror.get(id).unwrap();
+        let hero = Snapshot::capture(room, viewer, room.world.tick + 1)
+            .render_observed(&[])
+            .iter()
+            .filter(|m| m.is(Opcode::HeroSpawn))
+            .map(|m| HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap())
+            .find(|hero| hero.actor == u32::from(wire_id(id)))
+            .unwrap();
+        assert_eq!(hero.move_speed_pct, pct);
+        assert_eq!(
+            (hero.move_speed, hero.move_speed_bonus, hero.move_speed_pct),
+            (
+                mirror.move_speed_base,
+                mirror.move_speed_flat,
+                mirror.move_speed_pct
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn ylva_charge_projects_enemy_and_overdrive_windups() {
+        // 2f7085e8 #7150, 2becf48d #16864 and 8033dd36 #41956.
+        for (viewer, level, rank, cost, windup) in [
+            (1, 4, 1, 25., 0x3e66),
+            (1, 6, 3, 35., 0x3e66),
+            (2, 8, 5, 45., 0x3ccc),
+        ] {
+            aral_view(Unit::Ylva, Unit::Gwen, level, &[], viewer, |room, rx| {
+                room.world.entities.set_position(0, Position::default());
+                room.world
+                    .entities
+                    .set_position(viewer, Position { x: 1., y: 0. });
+                assert_eq!(
+                    self_release(room, rx, rank, 4),
+                    [
+                        Energy(-cost),
+                        SelfPlay,
+                        Grant(1047, 0x4600),
+                        Grant(1048, windup)
+                    ]
+                );
+                assert_eq!(room.world.actor_move_speed_snapshot(0).pct_amp, -0.3);
+                assert_ylva_layers(room, viewer, 0.);
+            });
+        }
+    }
+
+    #[tokio::test]
+    async fn ylva_charge_death_and_respawn_balance_only_the_owners_debit() {
+        use halcyon_sim::{Event, LifecycleEvent};
+        for viewer in 0..=2 {
+            aral_view(Unit::Ylva, Unit::Gwen, 5, &[], viewer, |room, rx| {
+                let victim = room.world.entities[0].id;
+                let killer = room.world.entities[1].id;
+                room.world.entities.set_position(0, Position::default());
+                room.world
+                    .entities
+                    .set_position(1, Position { x: 1., y: 0. });
+                let rows = self_release(room, rx, 3, 4);
+                let changes: Vec<_> = rows
+                    .iter()
+                    .filter_map(|row| match row {
+                        Attribute(18, 2, v) => Some(*v),
+                        _ => None,
+                    })
+                    .collect();
+                let owner = viewer == 0;
+                assert_eq!(changes, if owner { vec![-0.3] } else { vec![] });
+                assert_ylva_layers(room, viewer, if owner { -0.3 } else { 0. });
+                room.world.entities.set_hp(0, 1.);
+                room.world.command(killer, Command::Attack(victim)).unwrap();
+                assert!(
+                    (0..3 * TICK_HZ).any(|_| {
+                        room.tick_capturing_events().iter().any(
+                    |e| matches!(e, Event::Lifecycle(LifecycleEvent::Death{id,..}) if *id == victim)
+                )
+                    })
+                );
+                let respawn = room.world.tick + 7 * TICK_HZ;
+                room.world.entities.set_respawn(0, respawn);
+                assert!((0..=7*TICK_HZ).any(|_| room.tick_capturing_events().iter().any(
+                    |e| matches!(e, Event::Lifecycle(LifecycleEvent::Respawn{id,..}) if *id == victim)
+                )));
+                room.tick();
+                let mut restores = Vec::new();
+                while let Ok(d) = rx.try_recv() {
+                    for m in d.messages() {
+                        if let Some(a) = halcyon_protocol::AttributeChange::read(m)
+                            && (a.actor, a.index, a.layer) == (u32::from(wire_id(victim)), 18, 2)
+                        {
+                            restores.push(a.value);
+                        }
+                    }
+                }
+                assert_eq!(restores, if owner { vec![0.3] } else { vec![] });
+                assert_ylva_layers(room, viewer, 0.);
+            });
+        }
+    }
+
     #[tokio::test]
     async fn tony_jawbreaker_opens_with_five_overrides_12464() {
         let (_rooms, _, shared, mut rx, _) = crate::protocol_invariants_tests::confirm_solo_roster(

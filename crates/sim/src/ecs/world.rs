@@ -1225,6 +1225,13 @@ impl Room<'_> {
 
     /// Authoritative movement speed breakdown for the actor at `index`.
     pub fn actor_move_speed_snapshot(&self, index: usize) -> MoveSpeedSnapshot {
+        self.actor_move_speed_for_view(index, false)
+    }
+
+    /// Remote ARAL clients account for Ylva's charge through its control
+    /// grant. Exclude only that contribution before clipping wire layers.
+    /// The authoritative walk always uses the full kit bonus.
+    pub fn actor_move_speed_for_view(&self, index: usize, remote_aral: bool) -> MoveSpeedSnapshot {
         let Some(e) = self.entities.get(index) else {
             return MoveSpeedSnapshot::default();
         };
@@ -1362,7 +1369,11 @@ impl Room<'_> {
         // `pace` stays out of the replicated layers. Folding it into `pct_amp`
         // emitted a 0x041C(attr=18, layer=2) delta on every slow edge and applied
         // the slow twice on the client.
-        let mut pct_amp = base_amp;
+        let mut pct_amp = if remote_aral && let Some((slow, true)) = self.ylva_charge_slow(index) {
+            base_amp + slow
+        } else {
+            base_amp
+        };
         let mut flat_decay = kit_bonus.flat_decay;
         // Cap the authoritative product once. The unslowed wire layers below
         // may need clipping even when the slowed movement is below the cap.
@@ -1375,7 +1386,7 @@ impl Room<'_> {
             let walk_cap = MoveSpeedSnapshot::MAX_HERO_SPEED.max(e.stats.speed);
             stat18_effective = stat18_effective.min((walk_cap - boot_bucket0 * pace).max(0.));
             let cap = (walk_cap - boot_bucket0).max(e.stats.speed);
-            let mult = 1. + base_amp;
+            let mult = 1. + pct_amp;
             // Cap `flat_bonus` using `mult.max(1.0)` so `base + flat_bonus <= cap`
             // holds even when the permanent amp is negative (`mult < 1.0`); otherwise
             // replication emitting `sub=1` before `sub=2` spikes mid-tick StatBlock[18].
