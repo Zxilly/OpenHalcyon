@@ -4903,6 +4903,11 @@ impl Room {
                 |id| stream_set.contains(&id) && self.scene_views[seat].knows(id),
                 &mut seat_frames[seat].phase3_cast_launch,
             );
+            if self.legacy_aral() && self.scene_views[seat].knows(self.world.entities[seat].id) {
+                seat_frames[seat]
+                    .phase3_cast_launch
+                    .extend(self.rona_owner_contact(seat, frame.events));
+            }
         }
 
         SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);

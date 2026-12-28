@@ -75,11 +75,11 @@ impl Room<'_> {
                             hit.contact.origin,
                             crate::DamageOrigin::BasicAttack | crate::DamageOrigin::AttackBonus
                         ) || effect == crate::ImpactEffect::VoxPerk);
-                    // Ordinary hero contacts in 8033dd36 #5180, ff8a37e1
-                    // #10306, b98d3255 #6580, 8454884c #6261, 36d93919
-                    // #10260 and 2f7085e8 #8376 share the release grant.
-                    // Keep critical hits and other kits' on-hit effects
-                    // (e.g. Reim's Frostguard) on their own sight path.
+                    // Only verified ARAL profiles share the release timer:
+                    // 8033dd36 #5180, ff8a37e1 #10306, b98d3255 #6580/12400,
+                    // 8454884c #3453/6261/6323/10262, 36d93919 #10260/10547,
+                    // 2f7085e8 #8376 and 2becf48d #9994. Other kits can renew
+                    // on contact (e.g. Reim's Frostguard and Krul's Weakness).
                     let hero_hit = post_kind == Kind::Hero
                         && self.is_aral_lane()
                         && !hit.contact.critical
@@ -93,6 +93,12 @@ impl Room<'_> {
                                     | EntityTemplate::Amael
                                     | EntityTemplate::Ringo
                                     | EntityTemplate::Vox
+                                    | EntityTemplate::Inara
+                                    | EntityTemplate::Rona
+                                    | EntityTemplate::Karas
+                                    | EntityTemplate::Ardan
+                                    | EntityTemplate::Magnus
+                                    | EntityTemplate::Skaarf
                             )
                         );
                     // c65272bb #16999..17001: 61/66 on release, no

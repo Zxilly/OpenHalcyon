@@ -2642,6 +2642,152 @@ mod lane_contacts {
         );
     }
 
+    // The victim's level and equipment matter to the exact 041E operand.
+    // Check through contact, including all intervening 61 and 66 grants.
+    macro_rules! ranked_duel {
+        ($test:ident, $source:ident, $level:literal, $items:expr, $viewer:literal,
+         $target:ident, $rank:literal, $armor:expr, $x:literal, $z:literal, $alt:literal,
+         $play:literal, $bits:literal, $byte:literal) => {
+            #[tokio::test]
+            async fn $test() {
+                aral_view(
+                    Unit::$source,
+                    Unit::$target,
+                    $level,
+                    &$items,
+                    $viewer,
+                    |room, rx| {
+                        let target = room.world.entities[1].id;
+                        let start = room.world.entities.level(1);
+                        room.world
+                            .practice_add_levels(target, $rank - start)
+                            .unwrap();
+                        room.world.entities.set_gold(1, 20_000);
+                        for item in $armor {
+                            room.world
+                                .purchase(target, BasicItem::from_template(item).unwrap())
+                                .unwrap();
+                        }
+                        strike(
+                            room,
+                            rx,
+                            Unit::$target,
+                            Position {
+                                x: f32::from_bits($x),
+                                y: f32::from_bits($z),
+                            },
+                            $alt,
+                            &[
+                                Play($play),
+                                Anchor,
+                                Reveal(0x4066),
+                                Global(0x4066),
+                                Damage($bits, 5, $byte, 0),
+                            ],
+                        );
+                    },
+                );
+            }
+        };
+    }
+
+    ranked_duel!(
+        inara_glaive_12400,
+        Inara,
+        5,
+        [490, 459, 459],
+        5,
+        Glaive,
+        5,
+        [505, 500],
+        0xc1d06a35,
+        0x40cfe6de,
+        true,
+        10,
+        0xc28b3333,
+        0
+    );
+    ranked_duel!(
+        hero016_ardan_3453,
+        Rona,
+        4,
+        [513, 477, 475],
+        2,
+        Ardan,
+        4,
+        [458, 458, 504, 501, 469],
+        0xc11b09b5,
+        0x4126d5e3,
+        false,
+        10,
+        0xc247b7fb,
+        0
+    );
+    ranked_duel!(
+        karas_hero016_6323,
+        Karas,
+        4,
+        [459, 460, 477, 463],
+        5,
+        Rona,
+        4,
+        [513, 477, 475],
+        0xc14b641c,
+        0x4045bb55,
+        false,
+        8,
+        0xc294313a,
+        1
+    );
+    ranked_duel!(
+        ardan_hero016_10262,
+        Ardan,
+        5,
+        [458, 458, 504, 501, 469],
+        5,
+        Rona,
+        5,
+        [513, 477, 475],
+        0x4047ec63,
+        0x4060259d,
+        true,
+        8,
+        0xc2a2aaab,
+        0
+    );
+    ranked_duel!(
+        magnus_krul_10547,
+        Magnus,
+        5,
+        [462, 512, 472],
+        5,
+        Hero009,
+        5,
+        [513, 477, 475],
+        0x41412cc2,
+        0x40f3c92b,
+        false,
+        8,
+        0xc2908889,
+        0
+    );
+    ranked_duel!(
+        hero010_caine_9994,
+        Skaarf,
+        5,
+        [512, 472, 462],
+        5,
+        Caine,
+        5,
+        [505, 461, 481, 481, 481, 481],
+        0xc105c3ab,
+        0x3ff1e208,
+        false,
+        10,
+        0xc295ee19,
+        0
+    );
+
     #[derive(Debug, PartialEq)]
     enum CastRow {
         Energy(f32),
@@ -2822,18 +2968,14 @@ mod lane_contacts {
                 assert_ylva_layers(room, viewer, if owner { -0.3 } else { 0. });
                 room.world.entities.set_hp(0, 1.);
                 room.world.command(killer, Command::Attack(victim)).unwrap();
-                assert!(
-                    (0..3 * TICK_HZ).any(|_| {
-                        room.tick_capturing_events().iter().any(
-                    |e| matches!(e, Event::Lifecycle(LifecycleEvent::Death{id,..}) if *id == victim)
-                )
-                    })
-                );
+                let died = |e: &Event| matches!(e, Event::Lifecycle(LifecycleEvent::Death { id, .. }) if *id == victim);
+                assert!((0..3 * TICK_HZ).any(|_| room.tick_capturing_events().iter().any(died)));
                 let respawn = room.world.tick + 7 * TICK_HZ;
                 room.world.entities.set_respawn(0, respawn);
-                assert!((0..=7*TICK_HZ).any(|_| room.tick_capturing_events().iter().any(
-                    |e| matches!(e, Event::Lifecycle(LifecycleEvent::Respawn{id,..}) if *id == victim)
-                )));
+                let returned = |e: &Event| matches!(e, Event::Lifecycle(LifecycleEvent::Respawn { id, .. }) if *id == victim);
+                assert!(
+                    (0..=7 * TICK_HZ).any(|_| room.tick_capturing_events().iter().any(returned))
+                );
                 room.tick();
                 let mut restores = Vec::new();
                 while let Ok(d) = rx.try_recv() {

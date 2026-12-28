@@ -99,6 +99,34 @@ impl AttackReveal {
 }
 
 impl Room {
+    /// Rona's owner receives a local 61 on the bloodrage hit (the Red Mist
+    /// and minimum-rage delivery chains). Teammates see only the release
+    /// pair in 8454884c #3453..3466. Do not extend team vision or duplicate
+    /// the ordinary grant if contact had to re-establish lost sight.
+    pub(in crate::replication) fn rona_owner_contact(
+        &self,
+        seat: usize,
+        events: &[Event],
+    ) -> Option<Message> {
+        let hero = self.world.entities.view(seat);
+        if hero.type_id != EntityTemplate::Rona.as_raw() || hero.hp() <= 0.
+            || self.world.attack_revealed_this_tick(seat)
+            || !events.iter().any(|event| matches!(event,
+                Event::Combat(CombatEvent::Damage { source, target, presentation: Some(hit), .. })
+                    if *source == hero.id && hit.origin == halcyon_sim::DamageOrigin::BasicAttack
+                        && !hit.critical && self.world.entities.gameplay_index(*target)
+                            .is_some_and(|i| self.world.entities[i].kind == Kind::Hero)
+            ))
+        {
+            return None;
+        }
+        attack_reveal_buff_message(
+            hero.id,
+            self.allocate_combat_buff_instance(),
+            BuffDefinition::Revealed,
+        )
+    }
+
     pub(crate) fn next_attack_reveals(&mut self, events: &[Event]) -> Vec<AttackReveal> {
         let mut reveals = Vec::new();
         let rise = self.known_queue == Some(halcyon_protocol::ce::KnownQueue::SoloBots);
