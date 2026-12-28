@@ -1,0 +1,101 @@
+{
+  "id": "aral_karas_alternate_ringo_8148_duel",
+  "wire_instances": true,
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    8148,
+    8250
+  ],
+  "mode": "aral",
+  "subject_hero": "Karas",
+  "viewer": "enemy",
+  "level": 4,
+  "pre_state": {
+    "hp": 500.0,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -3.686112403869629,
+      4.286552906036377
+    ],
+    "items": [
+      459,
+      460,
+      477,
+      463
+    ],
+    "active_buffs": [],
+    "target_hero": "Ringo",
+    "target_position": [
+      -2.686112403869629,
+      4.286552906036377
+    ],
+    "target_hp": null,
+    "alternate_swing": true,
+    "target_items": [
+      490,
+      459,
+      459
+    ],
+    "target_level": 4
+  },
+  "action": {
+    "kind": "attack_from_rest"
+  },
+  "step_ticks": 13,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 9
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          3228297540,
+          1082731377
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 4399
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 66
+      },
+      "duration_bits": 16486,
+      "capture_instance": 4400
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": -74.87687683105469,
+        "flags": [
+          1,
+          0
+        ]
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

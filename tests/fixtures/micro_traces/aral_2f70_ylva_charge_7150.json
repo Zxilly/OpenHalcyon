@@ -1,0 +1,80 @@
+{
+  "id": "aral_2f70_ylva_charge_7150",
+  "wire_instances": true,
+  "source_capture": "20260404_200352_2f7085e8/packets.bin",
+  "source_lines": [
+    7150,
+    7153
+  ],
+  "mode": "aral",
+  "subject_hero": "Ylva",
+  "viewer": "enemy",
+  "level": 4,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_self_ability",
+    "slot": 0,
+    "rank": 1
+  },
+  "step_ticks": 4,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": -25.0
+      },
+      "delta_bits": 3251109888,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 0
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1047
+      },
+      "duration_bits": 17920,
+      "capture_instance": 5114
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1048
+      },
+      "duration_bits": 15974,
+      "capture_instance": 5115
+    }
+  ],
+  "forbidden_opcodes": []
+}

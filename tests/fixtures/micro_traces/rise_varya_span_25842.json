@@ -1,0 +1,165 @@
+{
+  "id": "rise_varya_span_25842",
+  "source_capture": "vgr_decoded.jsonl",
+  "source_lines": [
+    25842,
+    25893
+  ],
+  "mode": "rise5v5_solo",
+  "subject_hero": "Varya",
+  "viewer": "subject",
+  "level": 2,
+  "pre_state": {
+    "hp": 300.0,
+    "energy": 50.0,
+    "gold": 1000,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      459,
+      459
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "xp": 0.0
+  },
+  "action": {
+    "kind": "income_tick"
+  },
+  "step_ticks": 3,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 0,
+        "sign": 1,
+        "exact_delta": 0.312
+      },
+      "delta_bits": 1050656375,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 0.3
+      },
+      "delta_bits": 1050253722,
+      "resource_mode": 0,
+      "resource_flags": [
+        0,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 0.06
+      },
+      "delta_bits": 1031127696,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": 1,
+        "exact_delta": 3.86
+      },
+      "delta_bits": 1081543229,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 0,
+        "sign": 1,
+        "exact_delta": 0.312
+      },
+      "delta_bits": 1050656375,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": 1,
+        "exact_delta": 0.3
+      },
+      "delta_bits": 1050253722,
+      "resource_mode": 0,
+      "resource_flags": [
+        0,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": 0.06
+      },
+      "delta_bits": 1031127696,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": 1,
+        "exact_delta": 3.86
+      },
+      "delta_bits": 1081543229,
+      "resource_mode": 0,
+      "resource_flags": [
+        1,
+        0
+      ]
+    }
+  ],
+  "forbidden_opcodes": []
+}

@@ -602,6 +602,54 @@ class ExtractMicroTracesTests(unittest.TestCase):
                 self.assertGreater(spec.rows[0], previous.get(spec.capture, -1), spec.id)
                 previous[spec.capture] = spec.rows[1]
 
+    def test_series_requires_two_matching_receipts_on_each_side(self):
+        spec = traces.opposing_series("series", traces.ARAL, (0, 0), "teammate",
+                                      traces.IncomeSeat(OTHER, "Lyra", 4, []),
+                                      traces.IncomeSeat(ACTOR, "Alpha", 4, []))
+
+        def payment(actor, resource, delta=1., mode=0):
+            return packet(traces.MODIFY_RESOURCE, actor, struct.pack(">fBBBB", delta, resource, mode, 1, 0))
+
+        def prepare(rows):
+            self.write({"payload": row.hex()} for row in rows)
+            setup = spec.pre_state.copy()
+            traces.prepare_opposing_series(self.capture, spec._replace(rows=(0, len(rows) - 1)), setup)
+            return setup
+
+        first = [payment(OTHER, r) for r in (traces.HEALTH, traces.GOLD, traces.XP)]
+        second = [payment(ACTOR, r) for r in (traces.GOLD, traces.XP, traces.ENERGY)]
+        pulse = first + second
+        setup = prepare(pulse + [level_up(999, 1)] + pulse)
+        self.assertEqual((setup["target_missing_hp"], setup["energy"]), (40., 50.))
+        self.assertIsNone(setup["hp"])
+        self.assertNotIn("target_energy", setup)
+        for tail in (pulse[:-1], second + first, first + pulse, [level_up(OTHER, 1)] + pulse,
+                     [payment(OTHER, traces.HEALTH, -1.)] + pulse[1:],
+                     [payment(OTHER, traces.HEALTH, mode=1)] + pulse[1:]):
+            with self.subTest(tail=tail), self.assertRaises(traces.CaptureError):
+                prepare(pulse + tail)
+
+    def test_opposing_series_never_reuses_a_payment_for_the_same_pair(self):
+        previous = {}
+        for spec in sorted(traces.SLICES, key=lambda s: s.rows):
+            if spec.action["kind"] == "opposing_series":
+                key = spec.capture, spec.actor, spec.target
+                self.assertGreater(spec.rows[0], previous.get(key, -1), spec.id)
+                previous[key] = spec.rows[1]
+
+    def test_distinct_capture_ranges(self):
+        # Two older ranges have separate scenarios in the crate fixtures.
+        ranges = {}
+        for spec in traces.SLICES:
+            ranges.setdefault((spec.capture, spec.rows), set()).add(spec.id)
+        exceptions = {
+            (traces.ARAL, (83264, 83268)): {"aral_item_sell_hourglass", "aral_lyra_sell_hourglass_quarter"},
+            (traces.RISE, (12855, 12858)): {"rise_solo_hero_respawn", "rise_solo_baron_respawn"},
+        }
+        for key, ids in ranges.items():
+            if len(ids) > 1:
+                self.assertEqual(ids, exceptions.get(key), key)
+
     def test_checked_in_fixtures_cover_every_slice(self):
         self.assertEqual(len(traces.SLICES), len({spec.id for spec in traces.SLICES}))
         fixtures = {path.stem for path in (traces.ROOT / traces.FIXTURES).glob("*.json")}

@@ -1,0 +1,101 @@
+{
+  "id": "aral_karas_reveal_hero016_7271_duel",
+  "wire_instances": true,
+  "source_capture": "20260404_192117_8454884c/packets.bin",
+  "source_lines": [
+    7271,
+    7365
+  ],
+  "mode": "aral",
+  "subject_hero": "Karas",
+  "viewer": "enemy",
+  "level": 4,
+  "pre_state": {
+    "hp": 500.0,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -12.030665397644043,
+      9.301224708557129
+    ],
+    "items": [
+      459,
+      460,
+      477,
+      463
+    ],
+    "active_buffs": [],
+    "target_hero": "Hero016",
+    "target_position": [
+      -11.030665397644043,
+      9.301224708557129
+    ],
+    "target_hp": null,
+    "alternate_swing": true,
+    "target_items": [
+      513,
+      477,
+      475
+    ],
+    "target_level": 4
+  },
+  "action": {
+    "kind": "attack_from_rest"
+  },
+  "step_ticks": 13,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "target_play",
+        "selector": 9
+      }
+    },
+    {
+      "opcode": "ActionMoveToCorrection",
+      "actor": "subject",
+      "matcher": {
+        "kind": "coordinates",
+        "bits": [
+          3242229147,
+          1091883473
+        ]
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      },
+      "duration_bits": 16486,
+      "capture_instance": 4359
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 66
+      },
+      "duration_bits": 16486,
+      "capture_instance": 4360
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "impact",
+        "presentation": 5,
+        "amount": -74.09614562988281,
+        "flags": [
+          1,
+          0
+        ]
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}
