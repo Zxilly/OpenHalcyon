@@ -5806,6 +5806,104 @@ def fold_second_bolt(rows, i, actor, target, damage, followup):
 
 
 KARAS_BLADE_SHOT = 0xEC4DE3F1
+KARAS_ALT_SHOT = 0x33A4CE95
+KARAS_FAN_SHOT = 0x34F984C2
+KARAS_DUST_COOLDOWN = 0x6EAED3AE
+KARAS_DUST_BLADE, KARAS_DUST_BURST = 227, 228
+KARAS_DUST_FOURTH_CONTACT = 13  # Three four-tick intervals plus one flight tick.
+
+
+def blitz_dust_burst(rows, i, actor, target, followup):
+    """Blitz fb7a7ff4, chunk 22. Devil's Dust +3728/+3840 shares the
+    0.5 CP ratio, not the fourth blade's base. Require the first five
+    FanShot contacts and the separate tracked basic between hits 4 and 5.
+    """
+    ci, at, _, basic = rows[i]
+    tick = simulation_tick(at)
+    caster = recent_declaration(rows, i, actor)
+    victim = recent_declaration(rows, i, target)
+    if (tick is None or simulation_tick(followup) != tick + 4 or not caster or not victim
+            or aral_actor(caster) != KARAS or caster[12:16] == victim[12:16]
+            or aral_actor(caster[HERO_RANKS_OFFSET+8:]) != 3
+            or not zero_padded(basic, 17) or not aral_actor(basic)):
+        return False
+    slot = caster[HERO_SLOT_OFFSET]
+    if struct.unpack_from(">IfHBBB", basic, 4) != (
+            KARAS_ALT_SHOT, 0., KARAS_BASICS[0], slot, slot, victim[HERO_SLOT_OFFSET]):
+        return False
+    count, *items = HERO_ITEM_TABLE.unpack_from(caster, HERO_ITEM_COUNT_OFFSET)
+    power, flat, pct = struct.unpack_from(">3f", caster, HERO_CRYSTAL_OFFSET)
+    base, bonus, amp = struct.unpack_from(">3f", victim, HERO_SHIELD_OFFSET)
+    if (count > len(items) or BROKEN_MYTH not in items[:count] or flat or pct or amp
+            or not (0 < power < math.inf and base > 0 and bonus >= 0 and math.isfinite(base+bonus))):
+        return False
+    # Item_BrokenMyth +912. Rank three deals 225 or 325 before scaling.
+    shield = base + bonus
+    scale = (100 + .45 * shield) / (100 + shield)
+    start = tick - KARAS_DUST_FOURTH_CONTACT
+    left = i
+    while left and rows[left-1][0] == ci and rows[left-1][1] >= binary32(start / REPLAY_TICK_HZ):
+        left -= 1
+    casts, debits, attacks, shots, hits = [], [], [], [], []
+    ends = defaultdict(list)
+    for j in range(left, len(rows)):
+        chunk, t, op, b = rows[j]
+        if chunk != ci or t > binary32((tick + 5) / REPLAY_TICK_HZ):
+            break
+        step = simulation_tick(t)
+        if step is None:
+            return False
+        step -= start
+        if op == OP_PLAY_PT_ABILITY and aral_actor(b) == actor:
+            casts.append((step, j, b))
+        elif op == OP_MOD_COOLDOWN and aral_actor(b) == actor:
+            debits.append((step, j, b))
+        elif op == OP_PLAY_TGT_ABILITY and aral_actor(b) == actor:
+            attacks.append((step, j, b))
+        elif op == OP_FIRE_DIR_PROJ and b[42:43] == bytes([slot]):
+            shots.append((step, j, b))
+        elif op == OP_DETONATE_PROJ:
+            ends[aral_actor(b)].append((step, j, b))
+        elif op == OP_HEALTH_IMPACT and aral_actor(b[4:]) == actor and aral_actor(b) == target:
+            if not zero_padded(b, ARAL_IMPACT.size):
+                return False
+            hits.append((step, j, ARAL_IMPACT.unpack_from(b)[2:]))
+    if (len(casts) != 1 or casts[0][0] or not zero_padded(casts[0][2], 17) or casts[0][2][16] != 2
+            or len(debits) != 1 or debits[0][:2] != (0, casts[0][1]+1) or not zero_padded(debits[0][2], 13)
+            or struct.unpack_from(">IIfB", debits[0][2]) != (actor, KARAS_DUST_COOLDOWN, 45., 1)
+            or len(attacks) != 1 or attacks[0][0] != KARAS_DUST_FOURTH_CONTACT or attacks[0][1] >= i
+            or not zero_padded(attacks[0][2], 9) or struct.unpack_from(">IIB", attacks[0][2]) != (actor, target, 9)
+            or [s for s, _, _ in shots] != [1, 4, 8, 12, 16]
+            or [s for s, _, _ in hits] != [2, 5, 9, 13, 17, 18] or hits[3][1] <= i):
+        return False
+    _, _, (amount, word, school, flags) = hits.pop(4)
+    if not (-math.inf < amount < 0 and (word, school, flags) == (BASIC_ATTACK_IMPACT_WORD, 1, 0)):
+        return False
+    aim_x, aim_z = struct.unpack_from(">f4xf", casts[0][2], 4)
+    ids = {0, aral_actor(basic)}
+    for n, ((release, _, shot), (contact, hit_index, hit)) in enumerate(zip(shots, hits)):
+        if len(shot) != LAUNCH.size or shot[4:40] != shots[0][2][4:40]:
+            return False
+        pid, muzzle, x, y, z, dx, dz, ax, az, speed, definition, owner, source = LAUNCH.unpack(shot)
+        expected = KARAS_DUST_BURST if n == 3 else KARAS_DUST_BLADE
+        distance = math.hypot(aim_x-x, aim_z-z)
+        if (pid in ids or len(ends[pid]) != 1 or not 0 < distance < math.inf
+                or (muzzle, y, ax, az, speed, definition, owner, source)
+                != (KARAS_FAN_SHOT, 0., dx, dz, 32., expected, slot, slot)
+                or not math.dist((dx, dz), ((aim_x-x)/distance, (aim_z-z)/distance)) < 1e-5):
+            return False
+        ids.add(pid)
+        end_step, end_index, end = ends[pid][0]
+        if end_step != contact or end_index <= hit_index or not zero_padded(end, END.size):
+            return False
+        _, ex, ey, ez, flag = END.unpack_from(end)
+        travel = (contact-release) * speed / REPLAY_TICK_HZ
+        raw = (325 if n == 3 else 225) + .5 * power
+        if ((ey, flag) != (.5, 1) or not math.dist((ex, ez), (x+travel*dx, z+travel*dz)) < 1e-5
+                or hit[1:] != (CRYSTAL_IMPACT_WORD, 1, 0)
+                or not math.isclose(-hit[0], raw * scale, abs_tol=.001)):
+            return False
+    return True
 
 
 def blitz_gust_crossing(rows, i, actor, target, damage, followup, templates):
@@ -10140,6 +10238,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
     summon_debuff_windows: Dict[Tuple[int, int], List[Tuple[float, float]]] = defaultdict(list)
     proj_owner_fire_t: Dict[int, Tuple[int, float]] = {}
     gust_ids = set()
+    dust_contacts = set()
     det_prior_proj_ticks: set = set()
     barrage = BarrageEvidence()
     piercing = PiercingEvidence(hero_meta, simulation_tick, REPLAY_TICK_HZ)
@@ -10816,6 +10915,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                         volleys.cast(a, t)
                 piercing.cast(a, t, sel)
                 landings.cast(a, t, sel)
+                if standard_blitz and entity_tpl.get(a) == KARAS and sel == 2:
+                    if (cast_tick := simulation_tick(t)) is not None:
+                        dust_contacts.add((ci, a, cast_tick + KARAS_DUST_FOURTH_CONTACT))
                 if fold and entity_tpl.get(a) == MAGNUS and zero_padded(body, 17):
                     x, _, z = struct.unpack_from(">3f", body, 4)
                     landings.binding_cast(a, t, sel, (x, z))
@@ -12428,7 +12530,12 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         # crystal payment on the same victim.
         single_bolt = ((source_kind == "manifest:5v5_bots_solo" or fold)
                        and entity_tpl[sh] == SAMUEL and cur_opd == SAMUEL_BASIC)
-        if len(bonuses) >= 2 and not (single_bolt or ((aral.enabled or fold) and hero_meta[sh]["template"] == KARAS)):
+        # One fourth blade cannot explain a second payment or be substituted
+        # with a repeated ordinary pulse from the same channel.
+        dust = (tg in hero_set and cur_opd in KARAS_BASICS
+                and (ci_p, sh, simulation_tick(tp)) in dust_contacts)
+        if len(bonuses) >= 2 and not (dust or single_bolt
+                                     or ((aral.enabled or fold) and hero_meta[sh]["template"] == KARAS)):
             continue
         if (
             any(0.30 <= tp - ct <= 4.0 for ct in hero_pt_ab_casts.get(sh, ()))
@@ -12436,7 +12543,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         ):
             continue
         bonus_v0 = bonuses[0][0]
-        if any(
+        if not dust and any(
             0.05 < abs(t2 - tp) <= 2.0
             and abs(v2 - bonus_v0) <= max(5.0, abs(bonus_v0) * 0.15)
             and (ci2, round(t2, 4), sh, tg) not in aa_0415_ticks
@@ -12456,6 +12563,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         if (not has_intervening_fire and not piercing.confirms(sh, tg, tp, *bonuses[0])
                 and not (len(bonuses) == 1 and landings.confirms(sh, tg, tp, cur_opd, bonuses[0][1]))):
             if len(bonuses) == 1 and bonuses[0][1] == 1:
+                if dust and blitz_dust_burst(records, fire_index, sh, tg, tf_first):
+                    continue
                 if (source_kind == "manifest:5v5_bots_solo" and entity_tpl[sh] == ARAL_KESTREL
                         and cur_opd == KESTREL_BASIC and entity_tpl.get(tg) == SAMUEL
                         and rise_glimmershot(records, fire_index, sh, tg, bonuses[0][0], tf_first, entity_tpl)):

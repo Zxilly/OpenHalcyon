@@ -6168,6 +6168,65 @@ class TurretBarrierTests(unittest.TestCase):
 
 
 class ConcurrentContactTests(unittest.TestCase):
+    def test_blitz_devils_dust_fourth_blade_overlaps_a_separate_basic(self):
+        # fb7a7ff4, chunk 22, records 1759..1909 (one-based).
+        # Karas C +3728/+3840, SpeedBlade +4224, Broken Myth +912.
+        ray = "34f984c2c00e337d00000000408dbcaebf6440fc3ee7d441bf6440fc3ee7d44142000000"
+        first = "c06980ae3f00000040a4eb8101"
+        pulse = "000005e0000005ddc366bf9a000a0100000000000000"
+        burst = "000005e0000005ddc393dfbe000a0100000000000000"
+        rows = [
+            (228.45, 0x416, "000005ddc084c6a93be7a8f840ad0ecb02"),
+            (228.45, 0x428, "000005dd6eaed3ae423400000100"),
+            (228.50, 0x40f, "00000a83" + ray + "00e31212"),
+            (228.55, 0x41e, pulse),
+            (228.55, 0x410, "00000a83" + first),
+            (228.65, 0x40f, "00000a84" + ray + "00e31212"),
+            (228.70, 0x41e, pulse),
+            (228.70, 0x410, "00000a84" + first),
+            (228.85, 0x40f, "00000a85" + ray + "00e31212"),
+            (228.90, 0x41e, pulse),
+            (228.90, 0x410, "00000a85" + first),
+            (229.05, 0x40f, "00000a87" + ray + "00e41212"),
+            (229.10, 0x415, "000005dd000005e009"),
+            (229.10, 0x40d, "00000a8833a4ce950000000000de1212150000000000"),
+            (229.10, 0x41e, burst),
+            (229.10, 0x410, "00000a87" + first),
+            (229.25, 0x40f, "00000a89" + ray + "00e31212"),
+            (229.30, 0x41e, "000005e0000005ddc33dcc7900050100000000000000"),
+            (229.35, 0x41e, pulse),
+            (229.35, 0x410, "00000a89c0a266f03f00000040bc1a5401"),
+        ]
+        mutations = {
+            "aim": (0, "c084", "4084"), "selector": (0, "cb02", "cb01"),
+            "cooldown": (1, "d3ae", "d3af"), "muzzle": (2, "34f9", "34f8"),
+            "speed": (5, "4200", "41f0"), "pulse": (6, "bf9a", "af9a"),
+            "owner": (8, "1212", "1213"), "victim": (9, "05e0", "05e1"),
+            "definition": (11, "00e4", "00e3"), "attack": (12, "e009", "e008"),
+            "reused": (13, "0a88", "0a87"), "burst": (14, "dfbe", "dcbe"),
+            "ordinary": (14, burst, pulse), "wrong_end": (15, "0a87", "0a88"),
+            "basic": (17, "000501", "000500"), "next": (18, pulse, burst),
+            "distance": (19, "c0a2", "c0a3"),
+        }
+        for change in ("", "rank", "item", "power", "shield", "early", "extra", "missing", *mutations):
+            caster = bytearray(hero(926, 1501, 2, 18))
+            victim = bytearray(hero(275, 1504, 1, 21))
+            struct.pack_into(">I", caster, 574, 2 if change == "rank" else 3)
+            struct.pack_into(">8I", caster, 350, 7, 457, 526, 465, 490, 495 if change == "item" else 496, 522, 470)
+            struct.pack_into(">f", caster, 158, 260. + (change == "power"))
+            struct.pack_into(">ff", victim, 202, 75.00599670410156, 100. + (change == "shield"))
+            data = frame(220., 0x3f3, caster) + frame(220., 0x3f3, victim)
+            for j, (t, op, body) in enumerate(rows):
+                if change == "missing" and j == 10:
+                    continue
+                if change == "early" and j == 11:
+                    t -= .05
+                if change in mutations and mutations[change][0] == j:
+                    body = body.replace(*mutations[change][1:])
+                data += frame(t, op, bytes.fromhex(body)) * (2 if change == "extra" and j == 14 else 1)
+            result = replay_chunks(data, source="manifest:blitz_bots_solo")
+            self.assertEqual(result["checks"]["no_premature_0ms_ranged_bonus"]["pass"], not change, change)
+
     @staticmethod
     def row(tick, op, body):
         return 0, wire.binary32(tick/20), op, body
