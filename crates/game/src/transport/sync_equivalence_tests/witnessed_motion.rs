@@ -347,7 +347,8 @@ async fn rally_dash_recast(path: Route) {
     .await;
 }
 
-async fn pack_cleanup(path: Route) {
+#[tokio::test]
+async fn pack_cleanup() {
     let mut d = opponents("Fortress");
     d.seat.step(&[(
         d.victim,
@@ -419,11 +420,13 @@ async fn pack_cleanup(path: Route) {
             (784, DestroyEntityBody { actor: 2084 }.encode_padded())
         ]
     );
-    let (_, m) = view(&mut d, path).await;
-    assert!(!m.actors.contains_key(&2084));
+    for (_, m) in openings(&mut d).await {
+        assert!(!m.actors.contains_key(&2084));
+    }
 }
 
-async fn rally_pursuit(path: Route) {
+#[tokio::test]
+async fn rally_pursuit() {
     let mut d = rank_two(CasualAral, "Inara");
     self_order(&mut d, C);
     walk(&mut d, 5);
@@ -453,24 +456,25 @@ async fn rally_pursuit(path: Route) {
         30010,
         0x4800,
     );
-    let (_, m) = view(&mut d, path).await;
-    timed(
-        &m,
-        path,
-        OWNER,
-        Def::InaraCSpeedBoost,
-        (30010, 7036),
-        (0x4800, 872),
-        (0x47e6, 872),
-    );
-    assert_eq!(
-        m.actors[&OWNER].position,
-        [
-            if path == Live { 1.3953125 } else { 2.4429688 },
-            f32::from_bits(ARAL_GROUND),
-            0.
-        ]
-    );
+    for (path, m) in openings(&mut d).await {
+        timed(
+            &m,
+            path,
+            OWNER,
+            Def::InaraCSpeedBoost,
+            (30010, 7036),
+            (0x4800, 872),
+            (0x47e6, 872),
+        );
+        assert_eq!(
+            m.actors[&OWNER].position,
+            [
+                if path == Live { 1.3953125 } else { 2.4429688 },
+                f32::from_bits(ARAL_GROUND),
+                0.
+            ]
+        );
+    }
 }
 async fn lane_return(path: Route) {
     let (rooms, _, room, _, _) = confirm_seeded_solo_room(
@@ -570,7 +574,5 @@ delivery_routes!(
     kick_stop,
     arc_recursion_recast,
     rally_dash_recast,
-    pack_cleanup,
-    rally_pursuit,
     lane_return
 );

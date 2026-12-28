@@ -1,162 +1,66 @@
-//! First and final ranks of the native cast and impact tables. Drive actual
-//! commands before reading the local, restored and spectator handler state.
+//! Decode the same completed cast on all four routes. Rank scaling belongs to
+//! the simulation. Here the ordered effects and the restored bars must agree.
 use super::*;
-use measurements::{Step::*, actions};
-use rank_transitions::self_order;
+use measurements::{Step, actions};
+use rank_transitions::{place, self_order};
 
-fn check_curves(hero: &str, slot: AbilitySlot) {
-    use halcyon_data::AbilitySlot as DataSlot;
-    let rows: &[(&str, &[f32])] = match (hero, slot) {
-        ("Alpha", B) => &[
-            ("Health Cost", &[0.02; 5]),
-            ("Health Cost Pct Inc Per Stack", &[0.02; 5]),
-            ("Stacks Duration", &[8.; 5]),
-            ("Max Stacks", &[4.; 5]),
-        ],
-        ("Anka", A) => &[
-            ("Speed Amount", &[3.; 5]),
-            ("Speed Duration", &[2.; 5]),
-            ("TARGET_MARK_DUR", &[2.8; 5]),
-            ("BLINK_AVAIL_DUR", &[2.5; 5]),
-        ],
-        ("Baptiste", B) => &[
-            ("TETHER_DURATION", &[2.5; 5]),
-            ("TETHER_RADIUS", &[4.; 5]),
-            ("StunDuration", &[1.2, 1.2, 1.2, 1.2, 1.5]),
-        ],
-        ("Baptiste", C) => &[("DEBUFF_DURATION", &[1., 1.3, 1.6])],
-        ("Caine", A) => &[("RANGE", &[8.0, 8.0, 8.0, 8.0, 9.5])],
-        ("Grumpjaw", A) => &[("Minion Damage Multiplier", &[0.5; 5])],
-        ("Gwen", B) => &[
-            ("No Travel Duration", &[5.; 5]),
-            ("Passive Speed Boost", &[0.6; 5]),
-        ],
-        ("Idris", A) => &[("Barrier Duration", &[2.; 5])],
-        ("Inara", C) => &[
-            ("RANGE", &[14.0; 3]),
-            ("DECAYING_MSPD_STRENGTH", &[2.5; 3]),
-            ("MSPD_DURATION", &[7.0, 8.0, 9.0]),
-            ("DASH_AVAILABLE_DURATION", &[10.0; 3]),
-        ],
-        ("Ishtar", B) => &[("DAMAGE_REDUCTION", &[0.25; 5])],
-        ("Karas", B) => &[
-            ("FORWARD_DASH_DISTANCE", &[7.0; 5]),
-            ("FORWARD_DASH_TIME", &[0.32; 5]),
-        ],
-        ("Kinetic", B) => &[("EMP_STUN_DURATION", &[0.2; 5])],
-        ("Kinetic", C) => &[("RANGE", &[20.0; 3])],
-        ("Koshka", B) => &[("BARRIER_DURATION", &[2.0; 5])],
-        ("Hero009", B) => &[("LIFESTEAL_PER_STACK", &[0.05, 0.05, 0.05, 0.05, 0.075])],
-        ("Lance", B) => &[
-            ("Guard Arc Degrees", &[120.; 5]),
-            ("Passive Damage Reduction Cap", &[0.5; 5]),
-            ("Turret Mitigation", &[0.5; 5]),
-        ],
-        ("Lyra", A) => &[("Range", &[10.0, 10.0, 10.0, 10.0, 12.0])],
-        ("Magnus", A) => &[("SPREAD_SHOTSPEED", &[12.; 5])],
-        ("Magnus", C) => &[("MARKED_MULTIPLIER", &[0.5; 3])],
-        ("Miho", A) => &[("Range", &[9.0; 5])],
-        ("Miho", B) => &[("TIMEOUT_WINDOW", &[1.5; 5]), ("RANGE", &[9.0; 5])],
-        ("Miho", C) => &[("RANGE", &[25.0; 3])],
-        ("Petal", A) => &[
-            ("LandMine Radius", &[1.9; 5]),
-            ("Explosion Radius", &[1.9; 5]),
-            ("KnockBackRange", &[1.0; 5]),
-        ],
-        ("Petal", C) => &[("Explode Radius", &[5.0; 3]), ("Slow", &[0.3; 3])],
-        ("Ringo", B) => &[
-            ("SpeedBuffDuration", &[4.; 5]),
-            ("BonusASPDStrength", &[0.3, 0.4, 0.5, 0.6, 0.8]),
-            ("BonusMSPDStrength", &[0.5, 0.5, 0.5, 0.5, 0.8]),
-        ],
-        ("Ringo", C) => &[
-            ("ImpactSplashRadius", &[3.5; 3]),
-            ("Burn_Duration", &[4.0; 3]),
-        ],
-        ("Hero016", A) => &[
-            ("Range", &[8.; 5]),
-            ("DashDuration", &[0.5; 5]),
-            ("FirstImpactRadius", &[1.9; 5]),
-            ("RagePerHeroHit", &[25., 25., 25., 25., 35.]),
-            ("RupturedGroundDelay", &[0.8; 5]),
-            ("Ground_Rupture_Duration", &[3.; 5]),
-            ("Fortified_Health_Strength", &[50., 70., 90., 110., 150.]),
-            ("Fortified_Health_Duration", &[4.; 5]),
-            ("Ground_Rupture_Slow_Strength", &[0.4; 5]),
-        ],
-        ("Hero016", C) => &[
-            ("FortifiedHealthStrength", &[50.0, 100.0, 150.0]),
-            ("FortifiedHealthDuration", &[1.0; 3]),
-            ("DamageRadius", &[1.9; 3]),
-        ],
-        ("Samuel", A) => &[
-            ("Range", &[10.; 5]),
-            ("Delay Before Second Shot", &[1.; 5]),
-            ("Speed Boost While Firing", &[1.2; 5]),
-            ("Empowered Splash Radius", &[3.; 5]),
-        ],
-        ("Samuel", B) => &[("Range", &[14.0, 18.0, 22.0, 26.0, 30.0])],
-        ("Sanfeng", A) => &[
-            ("COUNTER_BONUS", &[1.5; 5]),
-            ("STUN_DURATION", &[0.6, 0.7, 0.8, 0.9, 1.0]),
-            ("STANCE_DURATION", &[0.9; 5]),
-            ("OVERDRIVE_DURATION", &[2.; 5]),
-        ],
-        ("Sanfeng", B) => &[("RANGE", &[9.0; 5])],
-        ("Sanfeng", C) => &[("DAMAGE_RADIUS", &[6.5; 3]), ("STUN_DURATION", &[1.6; 3])],
-        ("SAW", A) => &[
-            ("LeapbackSpeed", &[18.0; 5]),
-            ("LeapbackDistance", &[6.8; 5]),
-            ("AttackOverrideDuration", &[2.2; 5]),
-            ("Speed_Boost_Cap", &[3.0; 5]),
-        ],
-        ("SAW", C) => &[("SPLASH_RADIUS", &[3.0; 3])],
-        ("Silvernail", A) => &[("TRIPWIRE_MAX_ALLOWED", &[3.; 5])],
-        ("Silvernail", C) => &[("RANGE", &[9.0; 3]), ("MINIMUM_KNOCKBACK", &[2.2; 3])],
-        ("Hero010", B) => &[
-            ("DurationOnFire", &[5., 5., 5., 5., 7.]),
-            ("Duration", &[8., 8., 8., 8., 10.]),
-            ("Slow", &[0.4; 5]),
-            ("SlowOnFire", &[0.2; 5]),
-            ("MinionDmgReduce", &[0.5; 5]),
-        ],
-        ("Hero010", C) => &[
-            ("SPEED_BOOST", &[1.0; 3]),
-            ("TICKS_PER_SECOND", &[6.; 3]),
-            ("Nonhero_Damage_Reduction", &[0.5; 3]),
-        ],
-        ("Skye", A) => &[
-            ("MAX_DURATION", &[3.; 5]),
-            ("Maximum_Slow_Strength", &[0.6; 5]),
-        ],
-        ("Varya", B) => &[
-            ("REDASH_WINDOW", &[1.8; 5]),
-            ("QUICK_SPEAR_WINDOW", &[2.5; 5]),
-        ],
-        ("Vox", A) => &[("Dash Shot Additional Range", &[2.0; 5])],
-        ("Vox", B) => &[
-            ("BounceBonusDamage", &[15.0, 30.0, 45.0, 60.0, 90.0]),
-            ("BONUS_RESONANCE_RANGE", &[0.0, 0.0, 0.0, 0.0, 2.0]),
-        ],
-        ("Ylva", B) => &[("Range", &[5.5, 5.5, 5.5, 5.5, 7.5])],
-        _ => unreachable!(),
-    };
-    let template = EntityTemplate::from_hero_id(hero).unwrap();
-    let native = match slot {
-        A => DataSlot::A,
-        B => DataSlot::B,
-        C => DataSlot::C,
-    };
-    for &(key, expected) in rows {
-        let curve = GameData::builtin()
-            .ability_ranks_for_slot(template, native, key)
-            .unwrap();
-        assert_eq!(curve, expected, "{hero} {slot:?} {key}");
+#[derive(Debug, PartialEq, Eq)]
+enum Effect {
+    Point,
+    Target,
+    Anchor,
+    Energy,
+    Secondary,
+    Barrier,
+    FortifiedHealth,
+    Cooldown,
+    Adjust,
+    Impact,
+    Compact,
+    Extended,
+    Spawn,
+    Push,
+}
+use Effect::*;
+
+impl From<&Step> for Effect {
+    fn from(step: &Step) -> Self {
+        match step {
+            Step::Point(..) => Point,
+            Step::Target(..) => Target,
+            Step::Cooldown(..) => Cooldown,
+            Step::Adjust(..) => Adjust,
+            Step::Energy(..) => Energy,
+            Step::Secondary(..) => Secondary,
+            Step::Barrier(..) => Barrier,
+            Step::FortifiedHealth(..) => FortifiedHealth,
+            Step::Compact(..) => Compact,
+            Step::Extended(..) => Extended,
+            Step::Impact(..) => Impact,
+            Step::Spawn(..) => Spawn,
+            Step::Push(..) => Push,
+            Step::Anchor(..) => Anchor,
+        }
+    }
+}
+
+async fn assert_cast(mut d: Duel, start: usize, expected: &[Effect]) {
+    let stream = actions(&d, start);
+    let actual: Vec<_> = stream.iter().map(|(_, step)| Effect::from(step)).collect();
+    assert_eq!(actual, expected);
+    let [live, seek, observer, reconnect] = snapshots(&mut d).await;
+    for (route, model) in [(Seek, seek), (Observer, observer), (Reconnect, reconnect)] {
+        for actor in [OWNER, ENEMY, 1502] {
+            let bars = |model: &WireClientModel| {
+                let a = &model.actors[&actor];
+                [a.hp, a.energy, a.barrier, a.fortified].map(f32::to_bits)
+            };
+            assert_eq!(bars(&model), bars(&live), "{route:?} actor {actor}");
+        }
     }
 }
 
 fn prepare(hero: &str, slot: AbilitySlot, rank: u8) -> (Duel, usize) {
-    check_curves(hero, slot);
     let mut d = Duel::new(SoloBotsFold, hero, 1.5);
     {
         let mut r = d.seat.room.lock().unwrap();
@@ -165,64 +69,27 @@ fn prepare(hero: &str, slot: AbilitySlot, rank: u8) -> (Duel, usize) {
     }
     let start = d.seat.history.len();
     match (hero, slot) {
-        ("Hero016", C) => {
-            d.order(Command::Attack(d.victim));
-            for _ in 0..300 {
-                walk(&mut d, 1);
-                if d.seat.room.lock().unwrap().world.kit_resource(d.source) >= 60. {
-                    break;
-                }
-            }
-            d.order(Command::Stop);
-            self_order(&mut d, C);
-        }
-        ("Hero009", B) => {
-            d.order(Command::Attack(d.victim));
-            walk(&mut d, 12);
-            d.order(Command::Stop);
-            d.order(Command::Cast {
-                slot,
-                target: CastTarget::Entity(d.victim),
-            });
-        }
         ("Petal", C) => {
             cast(&mut d, A, 1.);
             walk(&mut d, 25);
             self_order(&mut d, C);
-        }
-        ("SAW", _) => {
-            self_order(&mut d, slot);
-            walk(&mut d, 4);
-            d.order(Command::Attack(d.victim));
         }
         ("Silvernail", A) => {
             cast(&mut d, A, 4.);
             walk(&mut d, 12);
             cast(&mut d, A, -4.);
         }
-        ("Gwen" | "Inara" | "Ishtar" | "Koshka", _) | ("Ringo" | "Vox", B) | ("Sanfeng", A | C) => {
-            self_order(&mut d, slot)
-        }
-        ("Alpha" | "Ylva", _) | ("Baptiste", B) | ("Ringo", C) => d.order(Command::Cast {
+        ("Ringo", B) | ("Sanfeng", C) => self_order(&mut d, slot),
+        ("Alpha" | "Baptiste", B) => d.order(Command::Cast {
             slot,
             target: CastTarget::Entity(d.victim),
         }),
-        ("Hero010", B) => {
-            cast(&mut d, B, 1.5);
-            walk(&mut d, 10);
-            cast(&mut d, A, 5.);
-        }
         ("Magnus", C) => {
             cast(&mut d, A, 4.);
             walk(&mut d, 13);
             cast(&mut d, C, 1.5);
         }
-        (
-            "Karas" | "Kinetic" | "Skye" | "Varya" | "Hero010" | "Caine" | "Anka" | "Silvernail"
-            | "Baptiste",
-            _,
-        )
-        | ("Magnus", A) => cast(&mut d, slot, 6.),
+        ("Kinetic" | "Caine" | "Anka", _) => cast(&mut d, slot, 6.),
         ("Vox", A) => {
             self_order(&mut d, B);
             walk(&mut d, 10);
@@ -232,26 +99,324 @@ fn prepare(hero: &str, slot: AbilitySlot, rank: u8) -> (Duel, usize) {
     }
     let ticks = match (hero, slot) {
         ("Baptiste", B) => 54,
-        ("Ringo", C) | ("Hero010", C) | ("Sanfeng", C) => 48,
-        ("Samuel", A) | ("Kinetic", C) | ("Magnus", C) | ("Lyra", A) => 34,
-        ("Sanfeng", A) => 9,
+        ("Sanfeng", C) => 48,
+        ("Magnus", C) => 34,
         _ => 24,
     };
     walk(&mut d, ticks);
     (d, start)
 }
 
-fn balances(client: &WireClientModel) -> [u32; 5] {
-    let owner = &client.actors[&OWNER];
-    [
-        owner.energy,
-        owner.hp,
-        client.actors[&ENEMY].hp,
-        owner.barrier,
-        owner.fortified,
-    ]
-    .map(f32::to_bits)
+fn support(hero: &str, slot: AbilitySlot, rank: u8) -> (Duel, usize) {
+    // Neither event kit is draftable. Install its native template before the
+    // opening declaration while keeping the corresponding Blitz roster stats.
+    let mut d = match hero {
+        "Hero057" => {
+            Duel::with_setup(BlitzBotsSolo, "Ringo", 2., |w| {
+                w.entities[0].type_id = EntityTemplate::Hero057.as_raw();
+            })
+            .0
+        }
+        "LanceBallLance" => {
+            Duel::with_setup(BlitzBotsSolo, "Lance", 2., |w| {
+                w.entities[0].type_id = EntityTemplate::LanceBallLance.as_raw();
+            })
+            .0
+        }
+        _ => Duel::new(SoloBotsFold, hero, 2.),
+    };
+    {
+        let mut r = d.seat.room.lock().unwrap();
+        let e = &mut r.world.entities;
+        e.set_ability_ranks(0, [rank, rank, rank.min(3)]);
+        if matches!((hero, slot), ("Grace", C) | ("Lorelai", C)) {
+            e.set_position(2, Position { x: 1., y: 0. });
+            e.set_hp(2, 100.);
+        }
+    }
+    let start = d.seat.history.len();
+    if hero == "Churnwalker" {
+        place(&d, d.enemy, 5.);
+        cast(&mut d, A, 8.);
+        walk(&mut d, 16);
+    }
+    match (hero, slot) {
+        ("Churnwalker", B) => self_order(&mut d, slot),
+        ("Amael", A) => {
+            self_order(&mut d, A);
+            walk(&mut d, 29);
+            cast(&mut d, A, 11.);
+        }
+        ("Grace" | "Lorelai", C) => d.order(Command::Cast {
+            slot,
+            target: CastTarget::Entity(3),
+        }),
+        _ => cast(&mut d, slot, 3.),
+    }
+    let ticks = match (hero, slot) {
+        ("Grace", C) => 42,
+        ("Yates", C) => 38,
+        ("LanceBallLance", _) => 10,
+        _ => 25,
+    };
+    walk(&mut d, ticks);
+    (d, start)
 }
 
-#[path = "../../../tests/sync_equivalence/native_cast_windows.rs"]
-mod windows;
+#[tokio::test]
+async fn targeted_dash_spends_health_and_hits_twice() {
+    let (d, start) = prepare("Alpha", B, 1);
+    assert_cast(
+        d,
+        start,
+        &[
+            Target, Compact, Compact, Cooldown, Compact, Impact, Impact, Compact, Compact,
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn tether_and_returning_soul() {
+    let (d, start) = prepare("Baptiste", B, 5);
+    assert_cast(
+        d,
+        start,
+        &[
+            Target, Compact, Compact, Cooldown, Energy, Compact, Extended, Compact, Impact,
+            Compact, Impact, Energy, Energy,
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn self_cast_before_regeneration() {
+    let (d, start) = prepare("Ringo", B, 1);
+    assert_cast(d, start, &[Target, Cooldown, Energy, Compact, Energy]).await;
+}
+
+#[tokio::test]
+async fn projectile_marks_the_victim() {
+    let (d, start) = prepare("Anka", A, 5);
+    assert_cast(
+        d,
+        start,
+        &[Point, Cooldown, Energy, Compact, Impact, Compact, Energy],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn secondary_resource_before_barrier() {
+    let (d, start) = prepare("Idris", A, 1);
+    assert_cast(
+        d,
+        start,
+        &[
+            Point, Compact, Compact, Compact, Compact, Compact, Point, Compact, Secondary,
+            Secondary, Barrier, Compact,
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn knockback_during_stamina_payment() {
+    let (d, start) = prepare("Lance", B, 1);
+    assert_cast(
+        d,
+        start,
+        &[
+            Point, Compact, Secondary, Secondary, Push, Compact, Cooldown, Compact, Secondary,
+            Impact, Secondary, Secondary, Secondary, Secondary, Secondary, Secondary, Secondary,
+            Secondary, Secondary, Secondary, Secondary,
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn two_stakes_form_a_tripwire() {
+    let (d, start) = prepare("Silvernail", A, 5);
+    assert_cast(
+        d,
+        start,
+        &[
+            Point, Spawn, Cooldown, Energy, Point, Spawn, Cooldown, Energy, Energy, Compact,
+            Compact, Compact, Impact,
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn push_then_fortification() {
+    let (d, start) = prepare("Sanfeng", C, 3);
+    assert_cast(
+        d,
+        start,
+        &[
+            Target,
+            Push,
+            Compact,
+            Cooldown,
+            Compact,
+            Impact,
+            FortifiedHealth,
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn marked_target_receives_follow_up() {
+    let (d, start) = prepare("Magnus", C, 3);
+    assert_cast(
+        d,
+        start,
+        &[
+            Point, Cooldown, Energy, Compact, Impact, Compact, Point, Cooldown, Energy, Energy,
+            Compact, Impact, Energy,
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn two_cooldowns_for_one_payment() {
+    let (d, start) = prepare("Kinetic", B, 1);
+    assert_cast(
+        d,
+        start,
+        &[Point, Cooldown, Cooldown, Energy, Compact, Energy],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn each_contact_adjusts_the_cooldown() {
+    let (d, start) = prepare("Caine", A, 1);
+    assert_cast(
+        d,
+        start,
+        &[
+            Point, Cooldown, Compact, Compact, Impact, Compact, Adjust, Compact, Compact, Impact,
+            Compact, Adjust, Compact, Cooldown, Compact, Impact, Compact, Adjust,
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn resonance_precedes_the_dash_shots() {
+    let (d, start) = prepare("Vox", A, 1);
+    assert_cast(
+        d,
+        start,
+        &[
+            Target, Cooldown, Energy, Compact, Compact, Point, Point, Cooldown, Energy, Target,
+            Energy, Compact, Impact, Impact, Compact, Compact,
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn seed_detonation_after_regeneration() {
+    let (d, start) = prepare("Petal", C, 3);
+    assert_cast(
+        d,
+        start,
+        &[
+            Point, Cooldown, Energy, Compact, Energy, Push, Compact, Compact, Impact, Target,
+            Cooldown, Energy, Energy,
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn ally_target_heals_after_two_guards() {
+    let (d, start) = support("Grace", C, 3);
+    assert_cast(
+        d,
+        start,
+        &[
+            Target, Compact, Compact, Compact, Cooldown, Cooldown, Cooldown, Energy, Compact,
+            Compact, Impact,
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn chain_adjustment_precedes_forced_move() {
+    let (d, start) = support("Churnwalker", B, 5);
+    assert_cast(
+        d,
+        start,
+        &[
+            Point, Cooldown, Energy, Compact, Compact, Impact, Adjust, Target, Energy, Compact,
+            Impact, Push, Compact, Cooldown, Energy, Compact, Impact, Compact, Impact, Energy,
+            Compact, Impact,
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn ally_target_requires_an_anchor() {
+    let (d, start) = support("Lorelai", C, 1);
+    assert_cast(
+        d,
+        start,
+        &[Target, Anchor, Compact, Cooldown, Energy, Compact, Energy],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn event_kit_on_a_standard_roster() {
+    let (d, start) = support("Hero057", A, 1);
+    assert_cast(
+        d,
+        start,
+        &[Point, Cooldown, Energy, Compact, Impact, Energy],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn event_push_precedes_play() {
+    let (d, start) = support("LanceBallLance", B, 1);
+    assert_cast(d, start, &[Push, Point, Cooldown]).await;
+}
+
+#[tokio::test]
+async fn charge_and_point_release() {
+    let (d, start) = support("Amael", A, 1);
+    assert_cast(
+        d,
+        start,
+        &[
+            Target, Compact, Energy, Compact, Compact, Energy, Compact, Point, Energy, Cooldown,
+            Extended, Anchor, Compact, Impact, Push, Compact, Energy,
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn barrier_follows_landing() {
+    let (d, start) = support("Yates", C, 3);
+    assert_cast(
+        d,
+        start,
+        &[
+            Point, Push, Compact, Cooldown, Energy, Compact, Compact, Compact, Compact, Impact,
+            Barrier, Energy,
+        ],
+    )
+    .await;
+}

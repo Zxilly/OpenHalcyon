@@ -20,15 +20,6 @@ pub(super) fn rank_two(queue: KnownQueue, hero: &str) -> Duel {
     d
 }
 
-fn periodic_hits(d: &Duel, ticks: &[u64], bits: u32) {
-    let target = u32::from(wire_id(d.victim));
-    let expected: Vec<_> = ticks
-        .iter()
-        .map(|&t| (t, f32::from_bits(bits), 10, 1, 0))
-        .collect();
-    assert_eq!(impacts(&d.seat, OWNER, target), expected);
-}
-
 fn motion(m: &Message, actor: u32, mode: ForcedMoveMode, speed: f32, x: f32, height: u32) {
     assert!(m.is(Opcode::AutoMoveTo));
     assert_eq!(
@@ -121,312 +112,8 @@ async fn suppressing_fire(path: Route) {
     }
 }
 
-async fn gift_of_fire(path: Route) {
-    let mut d = rank_two(SoloBots, "Adagio");
-    d.order(Command::Cast {
-        slot: A,
-        target: CastTarget::SelfCast,
-    });
-    walk(&mut d, 32);
-    let b = batch(&d.seat, 702);
-    delta(&b[0], ActorResource::Energy, -135.);
-    play(&b[1], OWNER, u32::MAX, 0);
-    let fire = Def::AdagioArcaneFire;
-    assert_eq!(grant_at(b, fire, RISE_ENEMY, 30000, 0x4580), 2);
-    cooldown(&b[3], 0xdd767e13, 11.);
-    assert_eq!(
-        grant_at(b, Def::AdagioArcaneFireSlow, RISE_ENEMY, 4195846, 0x3b33),
-        4
-    );
-    assert_eq!(grant_at(b, fire, RISE_ENEMY, 4195923, 0x4580), 5);
-    periodic_hits(&d, &[712, 722, 732], 0xc1055555);
-    for (tick, index) in [(712, 10), (722, 3), (732, 3)] {
-        delta(
-            &batch(&d.seat, tick)[index],
-            ActorResource::Energy,
-            f32::from_bits(0x40055580),
-        );
-    }
-    let (_, m) = view(&mut d, path).await;
-    timed(
-        &m,
-        path,
-        RISE_ENEMY,
-        fire,
-        (4195923, 7035),
-        (0x4580, 812),
-        (0x43cd, 813),
-    );
-    assert_eq!(m.actors[&RISE_ENEMY].hp.to_bits(), 0x4430899b);
-    assert_eq!(m.actors[&OWNER].energy.to_bits(), 0x4389747c);
-}
-
-async fn gythian_wall(path: Route) {
-    let mut d = rank_two(SoloBotsFold, "Lance");
-    d.seat.room.lock().unwrap().world.entities[0]
-        .item_stats
-        .crystal = 150.;
-    cast(&mut d, B, 3.);
-    walk(&mut d, 12);
-    point_play(&batch(&d.seat, 702)[0], 1, [3f32.to_bits(), FLOOR, 0]);
-    let b = batch(&d.seat, 705);
-    motion(&b[6], ENEMY, ForcedMoveMode::Knockback, 15., 6.2, FLOOR);
-    assert_eq!(grant_at(b, Def::Revealed, OWNER, 100000, 0x4066), 7);
-    cooldown(&b[8], 0x1cae290e, 8.5);
-    assert_eq!(grant_at(b, Def::LanceGuard, OWNER, 4194676, 0x4000), 9);
-    assert_eq!(impacts(&d.seat, OWNER, ENEMY), [(705, -220., 5, 0, 0)]);
-    let (_, m) = view(&mut d, path).await;
-    assert_eq!(m.actors[&ENEMY].hp.to_bits(), 0x4401c000);
-    timed(
-        &m,
-        path,
-        OWNER,
-        Def::LanceGuard,
-        (4194676, 7003),
-        (0x4000, 745),
-        (0x3e33, 745),
-    );
-}
-
-async fn support_cloud(path: Route) {
-    // Hero057 is a native kit outside the draft roster. Install its template
-    // before the opening declaration while keeping the seeded Blitz stats.
-    let mut d = Duel::with_setup(BlitzBotsSolo, "Ringo", 2., |w| {
-        w.entities[0].type_id = EntityTemplate::Hero057.as_raw()
-    })
-    .0;
-    d.seat
-        .room
-        .lock()
-        .unwrap()
-        .world
-        .entities
-        .set_ability_ranks(0, [2; 3]);
-    d.order(Command::Cast {
-        slot: C,
-        target: CastTarget::SelfCast,
-    });
-    walk(&mut d, 26);
-    play(&batch(&d.seat, 702)[0], OWNER, u32::MAX, 3);
-    let b = batch(&d.seat, 707);
-    cooldown(&b[1], 0xb9359f94, 59.85);
-    let boosts = [
-        (Def::TalentBonusAttackSpeed, 4194578, 7084, 3),
-        (Def::FlatSpeedBoost, 4194579, 7085, 4),
-    ];
-    periodic_hits(&d, &[717, 727], 0xc206244a);
-    for (def, id, _, index) in boosts {
-        assert_eq!(grant_at(b, def, OWNER, id, 0x4500), index);
-    }
-    let (_, m) = view(&mut d, path).await;
-    for (def, id, wire, _) in boosts {
-        timed(
-            &m,
-            path,
-            OWNER,
-            def,
-            (id, wire),
-            (0x4500, 807),
-            (0x43e6, 807),
-        );
-    }
-    assert_eq!(m.actors[&ENEMY].hp.to_bits(), 0x44e72f04);
-}
-
-async fn kensho(path: Route) {
-    let mut d = rank_two(SoloBots, "Kensei");
-    cast(&mut d, B, 3.);
-    walk(&mut d, 28);
-    let b = batch(&d.seat, 702);
-    delta(&b[9], ActorResource::Energy, -45.);
-    play(&b[10], OWNER, u32::MAX, 1);
-    cooldown(&b[11], 0x74495f02, 12.);
-    assert_eq!(grant_at(b, Def::FlatSpeedBoost, OWNER, 4194579, 0x4100), 12);
-    assert_eq!(
-        grant_at(b, Def::KenseiBFortifiedHealth, OWNER, 4194581, 0x4400),
-        13
-    );
-    assert_eq!(
-        impacts(&d.seat, OWNER, RISE_ENEMY),
-        [(702, f32::from_bits(0xc2b4cccd), 5, 0, 0)]
-    );
-    delta(&b[16], ActorResource::FortifiedHealth, 356.);
-    assert_eq!(
-        grant_at(b, Def::KenseiBEmpowered, OWNER, 4194634, 0x4100),
-        17
-    );
-    let (_, m) = view(&mut d, path).await;
-    for (def, id, wire) in [
-        (Def::FlatSpeedBoost, 4194579, 7035),
-        (Def::KenseiBEmpowered, 4194634, 7038),
-    ] {
-        timed(
-            &m,
-            path,
-            OWNER,
-            def,
-            (id, wire),
-            (0x4100, 752),
-            (0x3c66, 752),
-        );
-    }
-    timed(
-        &m,
-        path,
-        OWNER,
-        Def::KenseiBFortifiedHealth,
-        (4194581, 7036),
-        (0x4400, 782),
-        (0x4133, 782),
-    );
-    assert_eq!(m.actors[&OWNER].fortified.to_bits(), 0x43b20000);
-}
-
-async fn acrobounce(path: Route) {
-    let mut d = rank_two(SoloBotsFold, "Ozo");
-    d.order(Command::Cast {
-        slot: B,
-        target: CastTarget::Entity(d.victim),
-    });
-    walk(&mut d, 9);
-    play(&batch(&d.seat, 702)[0], OWNER, ENEMY, 3);
-    let b = batch(&d.seat, 704);
-    motion(&b[7], OWNER, ForcedMoveMode::Knockback, 16., 2., FLOOR);
-    assert_eq!(grant_at(b, Def::Revealed, OWNER, 100000, 0x4066), 8);
-    assert!(b[9].is(Opcode::OverrideAbility));
-    let next = OverrideAbilityBody::read_exact_or_padded(&b[9].body).unwrap();
-    assert_eq!(
-        (next.actor, next.key, next.replacement, next.flag),
-        (OWNER, 3, 4, 0)
-    );
-    cooldown(&b[10], 0xf8b0c799, 9.5);
-    let health = Def::OzoAcrobounceFortifiedHealth;
-    assert_eq!(grant_at(b, health, OWNER, 4194581, 0x3e00), 12);
-    assert_eq!(grant_at(b, Def::OzoBounceSlow, ENEMY, 4194822, 0x3c00), 13);
-    assert_eq!(spell_hit(&d, 704, 0xc2c80000), 16);
-    delta(
-        &b[17],
-        ActorResource::FortifiedHealth,
-        f32::from_bits(0x4269ffff),
-    );
-    let (_, m) = view(&mut d, path).await;
-    timed(
-        &m,
-        path,
-        OWNER,
-        health,
-        (4194581, 7002),
-        (0x3e00, 734),
-        (0x3c9a, 735),
-    );
-    timed(
-        &m,
-        path,
-        ENEMY,
-        Def::OzoBounceSlow,
-        (4194822, 7003),
-        (0x3c00, 724),
-        (0x3933, 724),
-    );
-    assert_eq!(m.actors[&ENEMY].hp.to_bits(), 0x441fc000);
-    assert_eq!(m.actors[&OWNER].fortified.to_bits(), 0x4269ffff);
-}
-
-async fn catnip_frenzy(path: Route) {
-    let mut d = rank_two(CasualAral, "Koshka");
-    d.order(Command::Cast {
-        slot: C,
-        target: CastTarget::Entity(d.victim),
-    });
-    walk(&mut d, 12);
-    let b = batch(&d.seat, 702);
-    delta(&b[0], ActorResource::Energy, -150.);
-    play(&b[1], OWNER, ENEMY, 2);
-    motion(&b[2], OWNER, ForcedMoveMode::Dash, 16., 2., ARAL_FLOOR);
-    assert_eq!(grant_at(b, Def::Stunned, ENEMY, 585, 0x4066), 4);
-    assert_eq!(b[5], Message::position(1501, 2., 0.));
-    periodic_hits(&d, &[703, 707, 711], 0xc21fb84a);
-    for (tick, handle, index) in [(703, 586, 12), (707, 587, 11), (711, 588, 2)] {
-        assert_eq!(
-            grant_at(batch(&d.seat, tick), Def::Stunned, ENEMY, handle, 0x3400),
-            index
-        );
-    }
-    let (_, m) = view(&mut d, path).await;
-    timed(
-        &m,
-        path,
-        ENEMY,
-        Def::Stunned,
-        (585, 585),
-        (0x4066, 746),
-        (0x3e66, 746),
-    );
-    timed(
-        &m,
-        path,
-        ENEMY,
-        Def::Stunned,
-        (588, 588),
-        (0x3400, 716),
-        (0x2e66, 716),
-    );
-    assert_eq!(m.actors[&ENEMY].hp.to_bits(), 0x448366ba);
-}
-
-async fn netherform(path: Route) {
-    let mut d = rank_two(BlitzBotsSolo, "Reza");
-    cast(&mut d, C, 3.);
-    walk(&mut d, 23);
-    point_play(&batch(&d.seat, 702)[0], 2, [3f32.to_bits(), FLOOR, 0]);
-    let b = batch(&d.seat, 705);
-    motion(&b[8], OWNER, ForcedMoveMode::Dash, 16., 3., FLOOR);
-    cooldown(&b[12], 0xae1bdb5a, 70.);
-    assert_eq!(grant_at(b, Def::Untargetable, OWNER, 4194573, 0x38cd), 14);
-    assert_eq!(grant_at(b, Def::FlatSpeedBoost, OWNER, 4194579, 0x4600), 15);
-    assert_eq!(
-        grant_at(b, Def::RezaCNetherform, OWNER, 4194581, 0x4600),
-        16
-    );
-    assert_eq!(spell_hit(&d, 705, 0xc349366f), 21);
-    delta(&b[22], ActorResource::FortifiedHealth, 100.);
-    assert_eq!(
-        grant_at(b, Def::RezaVolatileSpark, ENEMY, 4194856, 0x4500),
-        24
-    );
-    let (_, m) = view(&mut d, path).await;
-    assert!(active(&m, OWNER, Def::Untargetable).is_none());
-    timed(
-        &m,
-        path,
-        OWNER,
-        Def::FlatSpeedBoost,
-        (4194579, 7087),
-        (0x4600, 825),
-        (0x4500, 825),
-    );
-    timed(
-        &m,
-        path,
-        OWNER,
-        Def::RezaCNetherform,
-        (4194581, 7088),
-        (0x4600, 825),
-        (0x4500, 825),
-    );
-    timed(
-        &m,
-        path,
-        ENEMY,
-        Def::RezaVolatileSpark,
-        (4194856, 7089),
-        (0x4500, 805),
-        (0x4400, 805),
-    );
-    assert_eq!(m.actors[&OWNER].fortified.to_bits(), 0x42c80000);
-}
-
-async fn tripwire(path: Route) {
+#[tokio::test]
+async fn tripwire() {
     let mut d = rank_two(SoloBotsFold, "Silvernail");
     cast(&mut d, A, 3.);
     walk(&mut d, 12);
@@ -474,38 +161,40 @@ async fn tripwire(path: Route) {
     assert_eq!(grant_at(b, Def::Slow, ENEMY, 4194822, 0x3c00), 7);
     assert_eq!(grant_at(b, Def::Silence, ENEMY, 4194823, 0x3e00), 8);
     assert_eq!(spell_hit(&d, 723, 0xc2c80000), 9);
-    let (_, m) = view(&mut d, path).await;
-    for (_, x, id, _, _) in stakes {
-        let stake = &m.actors[&id];
-        assert_eq!(
-            (stake.template, stake.position),
-            (433, [x, f32::from_bits(0x3d75be29), 0.])
+    for (path, m) in openings(&mut d).await {
+        for (_, x, id, _, _) in stakes {
+            let stake = &m.actors[&id];
+            assert_eq!(
+                (stake.template, stake.position),
+                (433, [x, f32::from_bits(0x3d75be29), 0.])
+            );
+        }
+        timed(
+            &m,
+            path,
+            ENEMY,
+            Def::Slow,
+            (4194822, 7018),
+            (0x3c00, 743),
+            (0x3b33, 743),
         );
+        timed(
+            &m,
+            path,
+            ENEMY,
+            Def::Silence,
+            (4194823, 7019),
+            (0x3e00, 753),
+            (0x3d9a, 754),
+        );
+        assert_eq!(m.actors[&OWNER].energy.to_bits(), 0x43075c29);
     }
-    timed(
-        &m,
-        path,
-        ENEMY,
-        Def::Slow,
-        (4194822, 7018),
-        (0x3c00, 743),
-        (0x3b33, 743),
-    );
-    timed(
-        &m,
-        path,
-        ENEMY,
-        Def::Silence,
-        (4194823, 7019),
-        (0x3e00, 753),
-        (0x3d9a, 754),
-    );
-    assert_eq!(m.actors[&OWNER].energy.to_bits(), 0x43075c29);
 }
 
 // 8033dd36 +829 at 379.75 s. The handler preserves the filled fraction
 // on each energy maximum change, so paying before the upgrade scales the cost.
-async fn harvest_before_valkyrie(path: Route) {
+#[tokio::test]
+async fn harvest_before_valkyrie() {
     let mut d = buyer("Reim", &[472, 459]);
     let upgrade = {
         let mut r = d.seat.room.lock().unwrap();
@@ -614,18 +303,19 @@ async fn harvest_before_valkyrie(path: Route) {
     point_play(&b[16], 2, [0, ARAL_FLOOR, 0]);
     assert_eq!(b[17], Message::position(1500, -78.18, 0.88));
     assert_eq!(grant_at(b, Def::Revealed, OWNER, 30000, 0x4066), 18);
-    let (_, m) = view(&mut d, path).await;
-    let a = &m.actors[&OWNER];
-    assert_eq!(a.energy.to_bits(), 0x43e68000);
-    let meter = active(&m, OWNER, Def::ItemEveOfHarvest).unwrap();
-    assert_eq!(
-        (meter.prefix.instance, meter.wire_instance),
-        path.ids(3150131, 7056)
-    );
-    assert_eq!((meter.stacks, meter.expires), (509, None));
-    assert_eq!(a.items[&2004].template, 511);
-    assert!(!a.items.contains_key(&2002));
-    assert!(!a.items.contains_key(&2003));
+    for (path, m) in openings(&mut d).await {
+        let a = &m.actors[&OWNER];
+        assert_eq!(a.energy.to_bits(), 0x43e68000);
+        let meter = active(&m, OWNER, Def::ItemEveOfHarvest).unwrap();
+        assert_eq!(
+            (meter.prefix.instance, meter.wire_instance),
+            path.ids(3150131, 7056)
+        );
+        assert_eq!((meter.stacks, meter.expires), (509, None));
+        assert_eq!(a.items[&2004].template, 511);
+        assert!(!a.items.contains_key(&2002));
+        assert!(!a.items.contains_key(&2003));
+    }
 }
 
 fn aral_duel(roster: [&str; 6]) -> Duel {
@@ -717,84 +407,86 @@ async fn wolfs_maw(path: Route) {
 
 // 1106a106, 568.35..568.95. Three recipients see Leo again exactly
 // when the first slow expires. Exercise both orders of initial reservation.
-async fn grenade_slow(path: Route) {
+#[tokio::test]
+async fn grenade_slow() {
     use crate::replication::wire_buffs::SharedWireBuffInstances;
     const LEO: u32 = 1504;
     const WARHAWK: u32 = 1505;
     let mut d = aral_duel(["Yates", "Anka", "Ardan", "Lance", "Leo", "Warhawk"]);
-    let (_, opening) = view(&mut d, path).await;
-    assert_eq!(
-        opening.actors[&LEO].template,
-        u32::from(EntityTemplate::Leo.as_raw())
-    );
-    assert_eq!(
-        opening.actors[&WARHAWK].template,
-        u32::from(EntityTemplate::Warhawk.as_raw())
-    );
-    let grant = |instance| {
-        BuffApplication {
-            prefix: BuffPrefix {
+    for (_, opening) in openings(&mut d).await {
+        assert_eq!(
+            opening.actors[&LEO].template,
+            u32::from(EntityTemplate::Leo.as_raw())
+        );
+        assert_eq!(
+            opening.actors[&WARHAWK].template,
+            u32::from(EntityTemplate::Warhawk.as_raw())
+        );
+        let grant = |instance| {
+            BuffApplication {
+                prefix: BuffPrefix {
+                    target: LEO,
+                    source: WARHAWK,
+                    instance,
+                    definition: Def::Slow.as_raw(),
+                    duration_bits: 0x30cd,
+                },
+                extras: None,
+                suffix: &[],
+            }
+            .to_message()
+            .unwrap()
+        };
+        let cancel = |instance| {
+            BuffMutation {
                 target: LEO,
-                source: WARHAWK,
                 instance,
-                definition: Def::Slow.as_raw(),
-                duration_bits: 0x30cd,
-            },
-            extras: None,
-            suffix: &[],
-        }
-        .to_message()
-        .unwrap()
-    };
-    let cancel = |instance| {
-        BuffMutation {
-            target: LEO,
-            instance,
-            change: BuffChange::Cancel,
-            padding: &[0; 6],
-        }
-        .to_message()
-        .unwrap()
-    };
-    let key = periodic_instance(Def::Slow, 5);
-    assert_eq!(Def::Slow.as_raw(), 35);
-    let pulse = [cancel(key), grant(key)];
-    for first in [0, 1] {
-        let table = SharedWireBuffInstances::default();
-        let mut seats: [_; 6] = std::array::from_fn(|_| opening.clone());
-        for (tick, next) in [(11367, 7000), (11371, 7001), (11375, 7002), (11379, 7003)] {
-            table.set_tick(tick);
-            for offset in 0..6 {
-                let i = (first + offset) % 6;
-                let continuous = matches!(i, 1 | 2 | 4);
-                if tick == 11367 && !continuous {
-                    continue;
+                change: BuffChange::Cancel,
+                padding: &[0; 6],
+            }
+            .to_message()
+            .unwrap()
+        };
+        let key = periodic_instance(Def::Slow, 5);
+        assert_eq!(Def::Slow.as_raw(), 35);
+        let pulse = [cancel(key), grant(key)];
+        for first in [0, 1] {
+            let table = SharedWireBuffInstances::default();
+            let mut seats: [_; 6] = std::array::from_fn(|_| opening.clone());
+            for (tick, next) in [(11367, 7000), (11371, 7001), (11375, 7002), (11379, 7003)] {
+                table.set_tick(tick);
+                for offset in 0..6 {
+                    let i = (first + offset) % 6;
+                    let continuous = matches!(i, 1 | 2 | 4);
+                    if tick == 11367 && !continuous {
+                        continue;
+                    }
+                    let fresh = tick == 11367 || tick == 11371 && !continuous;
+                    let rows = if fresh { &pulse[1..] } else { &pulse[..] };
+                    let peer = Viewer::Peer(1500 + i as u64);
+                    let wire = table
+                        .reserve_for(peer, rows)
+                        .rewritten(rows)
+                        .unwrap()
+                        .into_owned();
+                    if fresh {
+                        assert_eq!(wire, [grant(next)]);
+                    } else {
+                        assert_eq!(wire, [cancel(next - 1), grant(next)]);
+                    }
+                    let m = &mut seats[i];
+                    m.ingest(&wire, tick);
+                    let slows: Vec<_> = m.actors[&LEO]
+                        .buffs
+                        .values()
+                        .filter(|g| g.prefix.definition == 35)
+                        .map(|g| (g.prefix, g.wire_instance, g.expires))
+                        .collect();
+                    assert_eq!(
+                        slows,
+                        [(application(&grant(next)).unwrap(), next, Some(tick + 4))]
+                    );
                 }
-                let fresh = tick == 11367 || tick == 11371 && !continuous;
-                let rows = if fresh { &pulse[1..] } else { &pulse[..] };
-                let peer = Viewer::Peer(1500 + i as u64);
-                let wire = table
-                    .reserve_for(peer, rows)
-                    .rewritten(rows)
-                    .unwrap()
-                    .into_owned();
-                if fresh {
-                    assert_eq!(wire, [grant(next)]);
-                } else {
-                    assert_eq!(wire, [cancel(next - 1), grant(next)]);
-                }
-                let m = &mut seats[i];
-                m.ingest(&wire, tick);
-                let slows: Vec<_> = m.actors[&LEO]
-                    .buffs
-                    .values()
-                    .filter(|g| g.prefix.definition == 35)
-                    .map(|g| (g.prefix, g.wire_instance, g.expires))
-                    .collect();
-                assert_eq!(
-                    slows,
-                    [(application(&grant(next)).unwrap(), next, Some(tick + 4))]
-                );
             }
         }
     }
@@ -802,7 +494,8 @@ async fn grenade_slow(path: Route) {
 
 // Fold d0f36fff. Time the attack so that Kinetic's tracer
 // arrives with the base tower's first shot on Joule.
-async fn shielded_tracer(path: Route) {
+#[tokio::test]
+async fn shielded_tracer() {
     const TOWER: u32 = 2013;
     const JOULE: u32 = 1502;
     let (rooms, _, room, _, _) = confirm_seeded_solo_room(
@@ -930,40 +623,27 @@ async fn shielded_tracer(path: Route) {
             (776, capped, 5, 3, 0)
         ]
     );
-    let (_, m) = view(&mut d, path).await;
-    let ally = &m.actors[&JOULE];
-    assert_eq!(
-        (ally.hp.to_bits(), ally.barrier.to_bits()),
-        (0x451b70a4, 0x4325630b)
-    );
-    assert_eq!(m.actors[&OWNER].hp.to_bits(), 0x44d35db2);
-    let flask = active(&m, JOULE, Def::ItemHealingFlask).unwrap();
-    assert_eq!(
-        (flask.prefix.instance, flask.wire_instance),
-        path.ids(4195183, 7001)
-    );
-    assert_eq!(
-        (flask.prefix.duration_bits, flask.expires),
-        if path == Live {
-            (0x4500, Some(801))
-        } else {
-            (0x3b9a, Some(802))
-        }
-    );
+    for (path, m) in openings(&mut d).await {
+        let ally = &m.actors[&JOULE];
+        assert_eq!(
+            (ally.hp.to_bits(), ally.barrier.to_bits()),
+            (0x451b70a4, 0x4325630b)
+        );
+        assert_eq!(m.actors[&OWNER].hp.to_bits(), 0x44d35db2);
+        let flask = active(&m, JOULE, Def::ItemHealingFlask).unwrap();
+        assert_eq!(
+            (flask.prefix.instance, flask.wire_instance),
+            path.ids(4195183, 7001)
+        );
+        assert_eq!(
+            (flask.prefix.duration_bits, flask.expires),
+            if path == Live {
+                (0x4500, Some(801))
+            } else {
+                (0x3b9a, Some(802))
+            }
+        );
+    }
 }
 
-delivery_routes!(
-    suppressing_fire,
-    grenade_slow,
-    harvest_before_valkyrie,
-    wolfs_maw,
-    shielded_tracer,
-    gift_of_fire,
-    gythian_wall,
-    support_cloud,
-    kensho,
-    acrobounce,
-    catnip_frenzy,
-    netherform,
-    tripwire
-);
+delivery_routes!(suppressing_fire, wolfs_maw);

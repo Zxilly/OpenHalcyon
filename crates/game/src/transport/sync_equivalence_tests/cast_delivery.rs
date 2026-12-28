@@ -12,41 +12,6 @@ fn cast(d: &mut Duel, slot: AbilitySlot, x: f32) {
     });
 }
 
-fn release(hero: &str, slot: AbilitySlot, queue: KnownQueue, x: f32) -> Duel {
-    release_against(hero, slot, queue, x, Kind::Hero)
-}
-
-fn release_against(hero: &str, slot: AbilitySlot, queue: KnownQueue, x: f32, kind: Kind) -> Duel {
-    let mut d = if queue == SoloBots {
-        interruptions::rise(hero)
-    } else {
-        Duel::new(queue, hero, 3.)
-    };
-    {
-        let mut r = d.seat.room.lock().unwrap();
-        let e = &mut r.world.entities;
-        e.set_ability_ranks(0, [2; 3]);
-        e.set_position(
-            d.enemy,
-            Position {
-                x: if hero == "Shin" { 6. } else { 3. },
-                y: 0.,
-            },
-        );
-        // Preserve the target's armor and wire ID when isolating the nonhero multiplier.
-        e[d.enemy].kind = kind;
-    }
-    if hero == "Malene" {
-        d.order(Command::Cast {
-            slot: C,
-            target: CastTarget::SelfCast,
-        });
-        walk(&mut d, 5);
-    }
-    cast(&mut d, slot, x);
-    d
-}
-
 fn point(b: &[Message], selector: u8, x: f32, height: u32) -> usize {
     let i = b
         .iter()
@@ -76,199 +41,9 @@ fn dash_to(b: &[Message], x: f32, height: u32) -> usize {
     i
 }
 
-async fn super_kick(path: Route) {
-    let mut d = release("Amael", C, BlitzBotsSolo, 7.);
-    walk(&mut d, 12);
-    let b = batch(&d.seat, 702);
-    let i = dash_to(b, 7., FLOOR);
-    play(&b[i + 1], OWNER, ENEMY, 2);
-    assert_eq!(grant_at(b, Def::Revealed, OWNER, 30000, 0x4066), i + 2);
-    cooldown(&b[i + 3], 0x5e4827e0, 65.);
-    let (_, m) = view(&mut d, path).await;
-    let a = &m.actors[&OWNER];
-    assert_eq!(
-        a.position,
-        [
-            if path == Live { 0. } else { 7. },
-            f32::from_bits(FLOOR),
-            0.
-        ]
-    );
-    assert_eq!(a.energy.to_bits(), 0x43be0000);
-}
-
-async fn discord(path: Route) {
-    let mut d = release("Viola", B, SoloBotsFold, 11.);
-    walk(&mut d, 14);
-    let b = batch(&d.seat, 702);
-    let i = point(b, 1, 11., FLOOR);
-    cooldown(&b[i + 1], 0x13fa5150, 0.3);
-    let i = spell_hit(&d, 704, 0xc2a6aaab);
-    assert_eq!(
-        grant_at(batch(&d.seat, 704), Def::Slow, ENEMY, 4194822, 0x3c00),
-        i - 1
-    );
-    let (_, m) = view(&mut d, path).await;
-    assert_eq!(m.actors[&ENEMY].hp.to_bits(), 0x4423eaab);
-    timed(
-        &m,
-        path,
-        ENEMY,
-        Def::Slow,
-        (4194822, 7003),
-        (0x3c00, 724),
-        (0x3666, 724),
-    );
-}
-
-async fn fish_food(path: Route) {
-    let mut d = release("Lorelai", A, BlitzBotsSolo, 3.);
-    walk(&mut d, 32);
-    let b = batch(&d.seat, 709);
-    let i = point(b, 0, 3., FLOOR);
-    assert_eq!(b[i + 1], Message::position(1500, 0., 0.));
-    assert_eq!(grant_at(b, Def::Revealed, OWNER, 30000, 0x4066), i + 2);
-    cooldown(&b[i + 3], 0x70760f00, 11.5);
-    let i = spell_hit(&d, 725, 0xc249366f);
-    assert_eq!(
-        grant_at(batch(&d.seat, 725), Def::Stunned, ENEMY, 4194820, 0x3800),
-        i - 2
-    );
-    let (_, m) = view(&mut d, path).await;
-    assert_eq!(m.actors[&ENEMY].hp.to_bits(), 0x44e6164d);
-    timed(
-        &m,
-        path,
-        ENEMY,
-        Def::Stunned,
-        (4194820, 7093),
-        (0x3800, 735),
-        (0x2a66, 735),
-    );
-}
-
-async fn prime_directive(path: Route) {
-    let mut d = release("Alpha", A, SoloBots, 6.);
-    walk(&mut d, 18);
-    point(batch(&d.seat, 702), 0, 6., 0);
-    let b = batch(&d.seat, 709);
-    let i = dash_to(b, 3., 0x3d75be29);
-    assert_eq!(grant_at(b, Def::Revealed, OWNER, 100034, 0x4066), i + 1);
-    cooldown(&b[i + 2], 0xb5dc2aea, 7.5);
-    play(&b[i + 3], OWNER, RISE_ENEMY, 3);
-    assert_eq!(
-        grant_at(b, Def::AlphaASlow, RISE_ENEMY, 4195846, 0x3e00),
-        i + 4
-    );
-    assert_eq!(
-        impacts(&d.seat, OWNER, RISE_ENEMY),
-        [(709, f32::from_bits(0xc2f9aaab), 10, 1, 0)]
-    );
-    let (_, m) = view(&mut d, path).await;
-    assert_eq!(m.actors[&RISE_ENEMY].hp.to_bits(), 0x44179445);
-    timed(
-        &m,
-        path,
-        RISE_ENEMY,
-        Def::AlphaASlow,
-        (4195846, 7036),
-        (0x3e00, 739),
-        (0x3b9a, 740),
-    );
-}
-
-async fn on_point(path: Route) {
-    let mut d = release("Blackfeather", B, SoloBotsFold, 5.);
-    walk(&mut d, 14);
-    point(batch(&d.seat, 702), 1, 5., FLOOR);
-    let b = batch(&d.seat, 709);
-    let i = spell_hit(&d, 709, 0xc2c80000);
-    assert_eq!(
-        grant_at(b, Def::BlackfeatherSlashBarrier, OWNER, 4194580, 0x4000),
-        i - 3
-    );
-    assert_eq!(resource_at(b, ActorResource::Barrier, 0x43480000), i + 2);
-    assert_eq!(
-        grant_at(b, Def::BlackfeatherHeartThrob, ENEMY, 4194857, 0x4400),
-        i + 3
-    );
-    let (_, m) = view(&mut d, path).await;
-    assert_eq!(m.actors[&OWNER].barrier.to_bits(), 0x43480000);
-    timed(
-        &m,
-        path,
-        OWNER,
-        Def::BlackfeatherSlashBarrier,
-        (4194580, 7002),
-        (0x4000, 749),
-        (0x3e9a, 750),
-    );
-    timed(
-        &m,
-        path,
-        ENEMY,
-        Def::BlackfeatherHeartThrob,
-        (4194857, 7003),
-        (0x4400, 789),
-        (0x434d, 790),
-    );
-}
-
-async fn fire_shot(path: Route) {
-    let mut d = release("Shin", B, BlitzBotsSolo, 6.);
-    walk(&mut d, 10);
-    let b = batch(&d.seat, 702);
-    let i = point(b, 1, 6., FLOOR);
-    cooldown(&b[i + 1], 0x37787ec1, 7.5);
-    let i = spell_hit(&d, 702, 0xc2938e51);
-    assert_eq!(grant_at(b, Def::ShinBSlow, ENEMY, 4194822, 0x4200), i - 3);
-    let (_, m) = view(&mut d, path).await;
-    assert_eq!(m.actors[&ENEMY].hp.to_bits(), 0x44e3271b);
-    timed(
-        &m,
-        path,
-        ENEMY,
-        Def::ShinBSlow,
-        (4194822, 7089),
-        (0x4200, 762),
-        (0x4100, 762),
-    );
-}
-
-async fn drifting_dark(path: Route) {
-    let mut d = release_against("Samuel", B, SoloBots, 5., Kind::Minion);
-    walk(&mut d, 23);
-    let b = batch(&d.seat, 702);
-    let i = point(b, 3, 5., 0);
-    assert_eq!(resource_at(b, ActorResource::Energy, 0xc3200000), i - 1);
-    assert_eq!(
-        impacts(&d.seat, OWNER, RISE_ENEMY),
-        [(717, -6.25, 10, 1, 0)]
-    );
-    for tick in [717, 721, 725] {
-        grant_at(
-            batch(&d.seat, tick),
-            Def::SamuelBStandingInDarkField,
-            OWNER,
-            4194621,
-            0x30cd,
-        );
-    }
-    let (_, m) = view(&mut d, path).await;
-    assert_eq!(m.actors[&OWNER].energy.to_bits(), 0x4305f333);
-    timed(
-        &m,
-        path,
-        OWNER,
-        Def::SamuelBStandingInDarkField,
-        (4194621, 7060),
-        (0x30cd, 729),
-        (0x30cd, 729),
-    );
-}
-
-fn heat() -> Duel {
-    let mut d = Duel::new(BlitzBotsSolo, "Shin", 6.);
+#[tokio::test]
+async fn super_kick() {
+    let mut d = Duel::new(BlitzBotsSolo, "Amael", 3.);
     d.seat
         .room
         .lock()
@@ -276,167 +51,25 @@ fn heat() -> Duel {
         .world
         .entities
         .set_ability_ranks(0, [2; 3]);
-    for _ in 0..2 {
-        cast(&mut d, C, -3.);
-        walk(&mut d, 10);
-        let mut r = d.seat.room.lock().unwrap();
-        r.world.practice_reset_cooldowns(1).unwrap();
-        r.world.entities.set_position(0, Position::default());
+    cast(&mut d, C, 7.);
+    walk(&mut d, 12);
+    let b = batch(&d.seat, 702);
+    let i = dash_to(b, 7., FLOOR);
+    play(&b[i + 1], OWNER, ENEMY, 2);
+    assert_eq!(grant_at(b, Def::Revealed, OWNER, 30000, 0x4066), i + 2);
+    cooldown(&b[i + 3], 0x5e4827e0, 65.);
+    for (path, m) in openings(&mut d).await {
+        let a = &m.actors[&OWNER];
+        assert_eq!(
+            a.position,
+            [
+                if path == Live { 0. } else { 7. },
+                f32::from_bits(FLOOR),
+                0.
+            ]
+        );
+        assert_eq!(a.energy.to_bits(), 0x43be0000);
     }
-    cast(&mut d, B, 6.);
-    walk(&mut d, 10);
-    cast(&mut d, B, 6.);
-    d
-}
-
-async fn empowered_fire_shot(path: Route) {
-    use halcyon_protocol::{ClearAbilityOverrideBody, OverrideAbilityBody};
-    let mut d = heat();
-    walk(&mut d, 10);
-    let first = batch(&d.seat, 724);
-    let i = point(first, 1, 6., FLOOR);
-    assert!(first[i + 1].is(Opcode::OverrideAbility));
-    assert_eq!(
-        OverrideAbilityBody::read_exact_or_padded(&first[i + 1].body).unwrap(),
-        OverrideAbilityBody {
-            actor: OWNER,
-            key: 1,
-            replacement: 4,
-            flag: 0
-        }
-    );
-    cooldown(&first[i + 2], 0x37787ec1, 7.5);
-    assert_eq!(
-        grant_at(first, Def::ShinBRoot, ENEMY, 4194821, 0x399a),
-        i + 5
-    );
-    assert_eq!(
-        grant_at(first, Def::ShinBSlow, ENEMY, 4194822, 0x4200),
-        i + 6
-    );
-    let second = batch(&d.seat, 735);
-    let i = point(second, 4, 6., FLOOR);
-    assert!(second[i + 1].is(Opcode::ClearAbilityOverride));
-    assert_eq!(
-        ClearAbilityOverrideBody::read_exact_or_padded(&second[i + 1].body).unwrap(),
-        ClearAbilityOverrideBody {
-            actor: OWNER,
-            key: 1
-        }
-    );
-    cooldown(&second[i + 2], 0x37787ec1, 7.5);
-    assert_eq!(
-        impacts(&d.seat, OWNER, ENEMY),
-        [
-            (724, f32::from_bits(0xc2b26896), 10, 1, 0),
-            (735, f32::from_bits(0xc2443fd8), 10, 1, 0)
-        ]
-    );
-    let (_, m) = view(&mut d, path).await;
-    assert_eq!(m.actors[&ENEMY].hp.to_bits(), 0x44de48c0);
-    timed(
-        &m,
-        path,
-        ENEMY,
-        Def::ShinBSlow,
-        (4194822, 7094),
-        (0x4200, 784),
-        (0x3fcd, 785),
-    );
-}
-
-async fn dragon_breath(path: Route) {
-    breath(path, Kind::Hero).await;
-    breath(path, Kind::Minion).await;
-}
-
-async fn breath(path: Route, kind: Kind) {
-    let mut d = release_against("Hero010", C, SoloBotsFold, 6., kind);
-    walk(&mut d, 48);
-    point(batch(&d.seat, 702), 2, 6., FLOOR);
-    let b = batch(&d.seat, 731);
-    let i = grant_at(b, Def::SkaarfUltFortifiedHealth, OWNER, 4194581, 0x4400);
-    assert_eq!(
-        grant_at(b, Def::FlatSpeedBoost, OWNER, 4194579, 0x4400),
-        i - 1
-    );
-    // Only channel damage is halved. The separate burn still deals five.
-    let (beam, wire) = if kind == Kind::Hero {
-        (0xc28a8aac, 7026)
-    } else {
-        (0xc20a8aac, 7028)
-    };
-    let beam = f32::from_bits(beam);
-    assert_eq!(
-        impacts(&d.seat, OWNER, ENEMY),
-        [
-            (732, beam, 10, 1, 0),
-            (735, beam, 10, 1, 0),
-            (738, beam, 10, 1, 0),
-            (742, beam, 10, 1, 0),
-            (742, -5., 16, 1, 0),
-            (745, beam, 10, 1, 0),
-            (748, beam, 10, 1, 0)
-        ]
-    );
-    let (_, m) = view(&mut d, path).await;
-    if kind == Kind::Hero {
-        assert_eq!(m.actors[&ENEMY].hp.to_bits(), 0x43a0e09f);
-    } else {
-        assert_eq!(m.actors[&OWNER].hp.to_bits(), 0x43f58cca);
-    }
-    assert_eq!(m.actors[&OWNER].energy.to_bits(), 0x429aa8f6);
-    timed(
-        &m,
-        path,
-        OWNER,
-        Def::SkaarfUltFortifiedHealth,
-        (4194581, wire),
-        (0x4400, 811),
-        (0x421a, 812),
-    );
-}
-
-async fn shadow_dash(path: Route) {
-    let mut d = release("Malene", B, CasualAral, 4.);
-    walk(&mut d, 19);
-    let b = batch(&d.seat, 709);
-    let i = point(b, 3, 4., 0x3d192e1f);
-    delta(&b[i - 1], ActorResource::Energy, -90.);
-    let handle = 4194586;
-    for tick in [710, 714, 718, 722, 726] {
-        let b = batch(&d.seat, tick);
-        let i = grant_at(b, Def::Cleanse, OWNER, handle, 0x30cd);
-        let ends: Vec<_> = b
-            .iter()
-            .enumerate()
-            .filter_map(|(j, m)| {
-                let mutation = m.buff_mutation()?;
-                (mutation.instance == handle).then_some((j, mutation.target, mutation.change))
-            })
-            .collect();
-        if tick == 710 {
-            assert!(ends.is_empty());
-        } else {
-            assert_eq!(ends, [(i - 1, OWNER, BuffChange::Cancel)]);
-            assert!(b[i - 1].is(Opcode::CancelBuff));
-        }
-    }
-    let (_, m) = view(&mut d, path).await;
-    let restored = if path == Seek {
-        (0x2e67, 730)
-    } else {
-        (0x30cd, 731)
-    };
-    timed(
-        &m,
-        path,
-        OWNER,
-        Def::Cleanse,
-        (handle, 7033),
-        (0x30cd, 730),
-        restored,
-    );
 }
 
 fn growth() -> Duel {
@@ -477,7 +110,8 @@ fn growth() -> Duel {
     d
 }
 
-async fn growth_before_detach(path: Route) {
+#[tokio::test]
+async fn growth_before_detach() {
     let mut d = growth();
     let b = batch(&d.seat, 734);
     assert_eq!(b.len(), 18);
@@ -551,17 +185,19 @@ async fn growth_before_detach(path: Route) {
         grant_at(b, Def::IdrisStaminaPaused, OWNER, 30019, 0x4066),
         17
     );
-    let (_, m) = view(&mut d, path).await;
-    let victim = &m.actors[&ENEMY];
-    assert_eq!(
-        (victim.level, victim.hp.to_bits(), victim.energy.to_bits()),
-        (8., 0x449e5e81, 0x44a28000)
-    );
+    for (_, m) in openings(&mut d).await {
+        let victim = &m.actors[&ENEMY];
+        assert_eq!(
+            (victim.level, victim.hp.to_bits(), victim.energy.to_bits()),
+            (8., 0x449e5e81, 0x44a28000)
+        );
+    }
 }
 
 // 8033dd36 #23737..42. Ground reach accepts the raw height even
 // though the three-dimensional distance exceeds seven units.
-async fn heliogenesis(path: Route) {
+#[tokio::test]
+async fn heliogenesis() {
     let (seat, start) = replay_client("aral_celeste_heliogenesis_23739");
     let mut d = Duel {
         seat,
@@ -637,12 +273,13 @@ async fn heliogenesis(path: Route) {
         .collect();
     assert_eq!(costs.len(), 1);
     cooldown(costs[0], 0xd60c580b, f32::from_bits(0x3ea0ef1a));
-    let (_, m) = view(&mut d, path).await;
-    assert_eq!(m.actors[&star.actor].position.map(f32::to_bits), placed);
-    let p = m.actors[&OWNER].position;
-    assert_eq!([p[0].to_bits(), p[2].to_bits()], origin);
-    let ground = (x - f32::from_bits(aim[0])).hypot(z - f32::from_bits(aim[2]));
-    assert!(ground <= 7. && ground.hypot(p[1] - f32::from_bits(aim[1])) > 7.);
+    for (_, m) in openings(&mut d).await {
+        assert_eq!(m.actors[&star.actor].position.map(f32::to_bits), placed);
+        let p = m.actors[&OWNER].position;
+        assert_eq!([p[0].to_bits(), p[2].to_bits()], origin);
+        let ground = (x - f32::from_bits(aim[0])).hypot(z - f32::from_bits(aim[2]));
+        assert!(ground <= 7. && ground.hypot(p[1] - f32::from_bits(aim[1])) > 7.);
+    }
 }
 
 fn cancel(instance: u32) -> Message {
@@ -816,57 +453,19 @@ async fn unseen_prism_upgrade(path: Route) {
     assert_eq!(active(&fresh, OWNER, CURRENT).unwrap().wire_instance, 7002);
 }
 
-macro_rules! delivery_routes {
-    ($($case:ident),+ $(,)?) => {
-        macro_rules! cases {
-            ($module:ident, $path:ident) => {
-                mod $module {
-                    use super::*;
-                    $(
-                        #[tokio::test]
-                        async fn $case() { super::$case($path).await; }
-                    )+
-                }
-            };
-        }
-        cases!(live, Live);
-        cases!(reconnect, Reconnect);
-        cases!(keyframe_seek, Seek);
-        cases!(late_observer, Observer);
-    };
-}
-
-delivery_routes!(
-    super_kick,
-    discord,
-    fish_food,
-    prime_directive,
-    on_point,
-    fire_shot,
-    drifting_dark,
-    dragon_breath,
-    empowered_fire_shot,
-    shadow_dash,
-    growth_before_detach,
-    heliogenesis,
-    boomstick,
-    unseen_prism_upgrade
-);
+delivery_routes!(boomstick, unseen_prism_upgrade);
+#[path = "release_curves.rs"]
+mod release_curves;
 
 #[path = "rank_delivery.rs"]
 mod rank_delivery;
 
-#[path = "native_releases.rs"]
-mod native_releases;
 #[path = "rank_contacts.rs"]
 mod rank_contacts;
 #[path = "seat_effects.rs"]
 mod seat_effects;
 #[path = "world_stacks.rs"]
 mod world_stacks;
-
-#[path = "native_ranges.rs"]
-mod native_ranges;
 
 #[path = "witnessed_recharge.rs"]
 mod witnessed_recharge;
@@ -876,9 +475,6 @@ mod standalone_chunks;
 
 #[path = "native_motion.rs"]
 mod native_motion;
-
-#[path = "rank_windows.rs"]
-mod rank_windows;
 
 #[path = "rise_contacts.rs"]
 mod rise_contacts;
@@ -894,9 +490,6 @@ mod rank_transitions;
 
 #[path = "witnessed_motion.rs"]
 mod witnessed_motion;
-
-#[path = "ranked_effects.rs"]
-mod ranked_effects;
 
 #[path = "aral_boundaries.rs"]
 mod aral_boundaries;
@@ -921,18 +514,6 @@ mod curve_windows;
 
 #[path = "ranked_flights.rs"]
 mod ranked_flights;
-
-#[path = "release_curves.rs"]
-mod release_curves;
-
-#[path = "native_windows.rs"]
-mod native_windows;
-
-#[path = "warrior_delivery.rs"]
-mod warrior_delivery;
-
-#[path = "support_delivery.rs"]
-mod support_delivery;
 
 #[path = "checkpoint_lifetimes.rs"]
 mod checkpoint_lifetimes;

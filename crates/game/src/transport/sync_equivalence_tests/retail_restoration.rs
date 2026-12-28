@@ -102,7 +102,8 @@ releases! {
         &[(21, 0xc2ad1cdb, 5, 0)], 0x443a3230, [100068, 7105, 7156, 7161];
 }
 
-async fn ylva_charge(path: Route) {
+#[tokio::test]
+async fn ylva_charge() {
     let (mut d, start) = captured("aral_8033_ylva_charge_13213");
     assert_eq!(
         actions(&d, start),
@@ -114,16 +115,18 @@ async fn ylva_charge(path: Route) {
             (8, Compact(OWNER, 1048, 4194611, 0x3e66))
         ]
     );
-    let (_, m) = view(&mut d, path).await;
-    for (def, slot, wire, bits, end) in [
-        (1047, 4194653, 7059, 0x4600, 128),
-        (1048, 4194611, 7060, 0x3e66, 40),
-    ] {
-        controller(&m, path, def, (slot, wire), bits, end);
+    for (path, m) in openings(&mut d).await {
+        for (def, slot, wire, bits, end) in [
+            (1047, 4194653, 7059, 0x4600, 128),
+            (1048, 4194611, 7060, 0x3e66, 40),
+        ] {
+            controller(&m, path, def, (slot, wire), bits, end);
+        }
     }
 }
 
-async fn tony_jawbreaker(path: Route) {
+#[tokio::test]
+async fn tony_jawbreaker() {
     let (mut d, start) = captured("rise_tony_jawbreaker_12464");
     assert_eq!(
         actions(&d, start),
@@ -135,29 +138,30 @@ async fn tony_jawbreaker(path: Route) {
             (3, Compact(OWNER, 863, 4194659, 0x4400))
         ]
     );
-    let (_, m) = view(&mut d, path).await;
-    assert_eq!(m.actors[&OWNER].energy.to_bits(), 0x43700000);
-    for (def, slot, wire) in [(860, 4194656, 7039), (863, 4194659, 7040)] {
-        controller(
-            &m,
-            path,
-            def,
-            (slot, wire),
-            if path == Live { 0x4400 } else { 0x43e6 },
-            83,
-        );
-    }
-    if matches!(path, Live | Seek) {
-        controller(
-            &m,
-            path,
-            61,
-            (30000, 7038),
-            if path == Live { 0x4066 } else { 0x404c },
-            47,
-        );
-    } else {
-        assert!(active(&m, OWNER, Def::Revealed).is_none());
+    for (path, m) in openings(&mut d).await {
+        assert_eq!(m.actors[&OWNER].energy.to_bits(), 0x43700000);
+        for (def, slot, wire) in [(860, 4194656, 7039), (863, 4194659, 7040)] {
+            controller(
+                &m,
+                path,
+                def,
+                (slot, wire),
+                if path == Live { 0x4400 } else { 0x43e6 },
+                83,
+            );
+        }
+        if matches!(path, Live | Seek) {
+            controller(
+                &m,
+                path,
+                61,
+                (30000, 7038),
+                if path == Live { 0x4066 } else { 0x404c },
+                47,
+            );
+        } else {
+            assert!(active(&m, OWNER, Def::Revealed).is_none());
+        }
     }
 }
 
@@ -224,8 +228,6 @@ delivery_routes!(
     ringo_karas,
     vox_krul,
     ylva_skye,
-    ylva_charge,
-    tony_jawbreaker,
     fold_ramp
 );
 

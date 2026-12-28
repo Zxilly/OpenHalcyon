@@ -742,61 +742,103 @@ async fn lethal(path: Route, def: Def) {
     );
 }
 
-macro_rules! delivery_cases {
-    ($module:ident, $path:ident) => {
-        mod $module {
+#[tokio::test]
+async fn six_preparation_icons_at_tick_200() {
+    for path in ROUTES {
+        countdown(path).await;
+    }
+}
+
+#[tokio::test]
+async fn dead_idris_before_the_upgrade() {
+    for path in ROUTES {
+        crystal_path(path, false).await;
+    }
+}
+
+#[tokio::test]
+async fn dead_idris_after_the_upgrade() {
+    for path in ROUTES {
+        crystal_path(path, true).await;
+    }
+}
+
+#[tokio::test]
+async fn bonesaw_purchase_during_death() {
+    for path in ROUTES {
+        bonesaw_views(path, false).await;
+    }
+}
+
+#[tokio::test]
+async fn travel_and_bonesaw_on_respawn() {
+    for path in ROUTES {
+        bonesaw_views(path, true).await;
+    }
+}
+
+#[tokio::test]
+async fn lethal_heartthrob() {
+    for path in ROUTES {
+        lethal(path, Def::BlackfeatherHeartThrob).await;
+    }
+}
+
+#[tokio::test]
+async fn lethal_wolf_bleed() {
+    for path in ROUTES {
+        lethal(path, Def::FortressBleeding).await;
+    }
+}
+
+#[tokio::test]
+async fn lethal_krul_weakness() {
+    for path in ROUTES {
+        lethal(path, Def::KrulSpectralSmiteDebuff).await;
+    }
+}
+
+#[tokio::test]
+async fn rise_core_charge_before_growth() {
+    for path in ROUTES {
+        pre_level_charge(path).await;
+    }
+}
+
+#[tokio::test]
+async fn leo_turbo_with_chargers() {
+    for path in ROUTES {
+        capped_walk(path).await;
+    }
+}
+
+#[tokio::test]
+async fn blitz_spellfire_after_final_barrage_contact() {
+    for path in ROUTES {
+        volley(path).await;
+    }
+}
+
+// Rebuild only scenarios whose setup depends on the route. For state-only
+// comparisons use snapshots() on one duel at a single checkpoint.
+const ROUTES: [Route; 4] = [Live, Seek, Observer, Reconnect];
+
+macro_rules! delivery_routes {
+    ($($case:ident),+ $(,)?) => {
+        mod routes {
             use super::*;
-            #[tokio::test]
-            async fn six_preparation_icons_at_tick_200() {
-                countdown($path).await;
-            }
-            #[tokio::test]
-            async fn dead_idris_before_the_upgrade() {
-                crystal_path($path, false).await;
-            }
-            #[tokio::test]
-            async fn dead_idris_after_the_upgrade() {
-                crystal_path($path, true).await;
-            }
-            #[tokio::test]
-            async fn bonesaw_purchase_during_death() {
-                bonesaw_views($path, false).await;
-            }
-            #[tokio::test]
-            async fn travel_and_bonesaw_on_respawn() {
-                bonesaw_views($path, true).await;
-            }
-            #[tokio::test]
-            async fn lethal_heartthrob() {
-                lethal($path, Def::BlackfeatherHeartThrob).await;
-            }
-            #[tokio::test]
-            async fn lethal_wolf_bleed() {
-                lethal($path, Def::FortressBleeding).await;
-            }
-            #[tokio::test]
-            async fn lethal_krul_weakness() {
-                lethal($path, Def::KrulSpectralSmiteDebuff).await;
-            }
-            #[tokio::test]
-            async fn rise_core_charge_before_growth() {
-                pre_level_charge($path).await;
-            }
-            #[tokio::test]
-            async fn leo_turbo_with_chargers() {
-                capped_walk($path).await;
-            }
-            #[tokio::test]
-            async fn blitz_spellfire_after_final_barrage_contact() {
-                volley($path).await;
-            }
+            $(
+                #[tokio::test]
+                async fn $case() {
+                    for path in ROUTES {
+                        eprintln!("{} via {path:?}", stringify!($case));
+                        super::$case(path).await;
+                    }
+                }
+            )+
         }
     };
 }
-delivery_cases!(live, Live);
-delivery_cases!(keyframe_seek, Seek);
-delivery_cases!(late_tcp, Observer);
-delivery_cases!(reconnect, Reconnect);
 
 #[path = "release_paths.rs"]
 mod release_paths;

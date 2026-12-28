@@ -3,7 +3,8 @@ use super::*;
 use halcyon_protocol::BuffStack;
 use rank_delivery::rank_two;
 
-async fn repeated_slow(path: Route) {
+#[tokio::test]
+async fn repeated_slow() {
     let mut d = rank_two(BlitzBotsSolo, "Karas");
     cast(&mut d, A, 6.);
     walk(&mut d, 4);
@@ -35,22 +36,23 @@ async fn repeated_slow(path: Route) {
         })
         .collect();
     assert_eq!(grants, [(703, 4194822)]);
-    let (_, m) = view(&mut d, path).await;
-    let remaining = if path == Seek {
-        (0x3d33, 738)
-    } else {
-        (0x3e33, 743)
-    };
-    timed(
-        &m,
-        path,
-        ENEMY,
-        slow,
-        (4194822, 7086),
-        (0x3f00, 738),
-        remaining,
-    );
-    assert_eq!(m.actors[&ENEMY].hp.to_bits(), 0x44d4e674);
+    for (path, m) in openings(&mut d).await {
+        let remaining = if path == Seek {
+            (0x3d33, 738)
+        } else {
+            (0x3e33, 743)
+        };
+        timed(
+            &m,
+            path,
+            ENEMY,
+            slow,
+            (4194822, 7086),
+            (0x3f00, 738),
+            remaining,
+        );
+        assert_eq!(m.actors[&ENEMY].hp.to_bits(), 0x44d4e674);
+    }
 }
 
 async fn crucible_pair(path: Route) {
@@ -119,7 +121,8 @@ async fn crucible_pair(path: Route) {
     }
 }
 
-async fn reap_controller(path: Route) {
+#[tokio::test]
+async fn reap_controller() {
     let (rooms, _, room, _, _) = confirm_seeded_solo_room(
         SoloBotsFold.as_str(),
         Some(["Baptiste", "Gwen", "Ardan", "Lance", "Lyra", "Ringo"]),
@@ -186,19 +189,20 @@ async fn reap_controller(path: Route) {
         })
         .collect();
     assert_eq!(stream, [(1, &meter), (2, &reset)]);
-    let (_, m) = view(&mut d, path).await;
-    if matches!(path, Live | Seek) {
-        let g = active(&m, OWNER, def).unwrap();
-        assert_eq!(
-            (g.prefix.instance, g.wire_instance),
-            path.ids(3150759, 7001)
-        );
-        assert_eq!(
-            (g.prefix.duration_bits, g.expires, g.stacks),
-            (0xbc00, None, 0)
-        );
-    } else {
-        assert!(active(&m, OWNER, def).is_none());
+    for (path, m) in openings(&mut d).await {
+        if matches!(path, Live | Seek) {
+            let g = active(&m, OWNER, def).unwrap();
+            assert_eq!(
+                (g.prefix.instance, g.wire_instance),
+                path.ids(3150759, 7001)
+            );
+            assert_eq!(
+                (g.prefix.duration_bits, g.expires, g.stacks),
+                (0xbc00, None, 0)
+            );
+        } else {
+            assert!(active(&m, OWNER, def).is_none());
+        }
     }
 }
 
@@ -250,7 +254,8 @@ fn single_anchor(b: &[Message], actor: u32, index: usize) {
     );
 }
 
-async fn ylva_root(path: Route) {
+#[tokio::test]
+async fn ylva_root() {
     let mut d = rank_two(CasualAral, "Ylva");
     cast(&mut d, C, 2.);
     walk(&mut d, 52);
@@ -263,21 +268,23 @@ async fn ylva_root(path: Route) {
     assert_eq!(grant_at(b, Def::YlvaMineImpact, actor, 30007, 0x2e66), 15);
     assert!(b[16].is(Opcode::HealthImpact));
     assert_eq!(impacts(&d.seat, OWNER, actor), [(756, -450., 0x040a, 1, 0)]);
-    let (_, m) = view(&mut d, path).await;
-    timed(
-        &m,
-        path,
-        actor,
-        Def::YlvaMineRoot,
-        (4346117, 7032),
-        (0x3f33, 792),
-        (0x3f33, 792),
-    );
-    let s = &m.actors[&actor];
-    assert_eq!((s.hp, s.position[0], s.position[2]), (125., 1., 0.));
+    for (path, m) in openings(&mut d).await {
+        timed(
+            &m,
+            path,
+            actor,
+            Def::YlvaMineRoot,
+            (4346117, 7032),
+            (0x3f33, 792),
+            (0x3f33, 792),
+        );
+        let s = &m.actors[&actor];
+        assert_eq!((s.hp, s.position[0], s.position[2]), (125., 1., 0.));
+    }
 }
 
-async fn bulwark_contact(path: Route) {
+#[tokio::test]
+async fn bulwark_contact() {
     let mut d = rank_two(CasualAral, "Lyra");
     d.order(Command::Cast {
         slot: B,
@@ -305,27 +312,28 @@ async fn bulwark_contact(path: Route) {
         impacts(&d.seat, OWNER, ENEMY),
         [(709, f32::from_bits(0xc2f470de), 10, 1, 0)]
     );
-    let (_, m) = view(&mut d, path).await;
-    let s = &m.actors[&actor];
-    assert_eq!((s.hp, s.position[0], s.position[2]), (415., 1., 0.));
-    timed(
-        &m,
-        path,
-        actor,
-        Def::LyraBulwarkSlow,
-        (30001, 7026),
-        (0x3e00, 739),
-        (0x3e00, 739),
-    );
-    timed(
-        &m,
-        path,
-        actor,
-        Def::LyraBulwarkImmunity,
-        (30003, 7028),
-        (0x4100, 759),
-        (0x4100, 759),
-    );
+    for (path, m) in openings(&mut d).await {
+        let s = &m.actors[&actor];
+        assert_eq!((s.hp, s.position[0], s.position[2]), (415., 1., 0.));
+        timed(
+            &m,
+            path,
+            actor,
+            Def::LyraBulwarkSlow,
+            (30001, 7026),
+            (0x3e00, 739),
+            (0x3e00, 739),
+        );
+        timed(
+            &m,
+            path,
+            actor,
+            Def::LyraBulwarkImmunity,
+            (30003, 7028),
+            (0x4100, 759),
+            (0x4100, 759),
+        );
+    }
 }
 
 #[tokio::test]
@@ -409,13 +417,7 @@ async fn blitz_slow_replacement_across_phases() {
     }
 }
 
-delivery_routes!(
-    repeated_slow,
-    crucible_pair,
-    reap_controller,
-    ylva_root,
-    bulwark_contact
-);
+delivery_routes!(crucible_pair);
 
 // The two events become separate batches in the same tick. Phase four
 // cannot apply the update while phase five still holds its declaration.

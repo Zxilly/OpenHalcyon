@@ -340,7 +340,8 @@ async fn devour_continuous_walk(path: Route) {
     carrier(path, true).await;
 }
 
-async fn published_leg(path: Route) {
+#[tokio::test]
+async fn published_leg() {
     let mut d = rank_two(SoloBots, "Inara");
     d.seat
         .room
@@ -383,15 +384,16 @@ async fn published_leg(path: Route) {
         );
         assert_eq!(hero.waypoint, Some(old));
     }
-    let (_, m) = view(&mut d, path).await;
-    assert_eq!(
-        m.actors[&OWNER].position.map(f32::to_bits),
-        if path == Live {
-            [0, ground, 0]
-        } else {
-            [1f32.to_bits(), ground, 0]
-        }
-    );
+    for (path, m) in openings(&mut d).await {
+        assert_eq!(
+            m.actors[&OWNER].position.map(f32::to_bits),
+            if path == Live {
+                [0, ground, 0]
+            } else {
+                [1f32.to_bits(), ground, 0]
+            }
+        );
+    }
 }
 
 pub(super) fn grants(b: &[Message], def: Def) -> Vec<(u32, u16)> {
@@ -552,7 +554,6 @@ delivery_routes!(
     pursuit_continuous_walk,
     devour_first_correction,
     devour_continuous_walk,
-    published_leg,
     strafe_before_expiry,
     strafe_expiry_tick,
     strafe_reclaimed,

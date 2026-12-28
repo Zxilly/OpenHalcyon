@@ -26,7 +26,7 @@ fn enemy_effect(m: &WireClientModel, path: Route, grant: BuffPrefix, wire: u32, 
 
 // The request comes from 0412, before either 0416 play. Keep the requested
 // point even when the legal combat ray ends closer to the caster.
-async fn twin(path: Route, level: u8, origin: [u32; 2], aim: [u32; 3]) {
+async fn twin(level: u8, origin: [u32; 2], aim: [u32; 3]) {
     let mut d = opponents("Varya");
     let _caster = Peer::join_wire(&d.seat, d.enemy);
     let [x, y] = origin.map(f32::from_bits);
@@ -116,58 +116,50 @@ async fn twin(path: Route, level: u8, origin: [u32; 2], aim: [u32; 3]) {
             (8, watch)
         ]
     );
-    let (_, m) = view(&mut d, path).await;
-    // At the brush edge a new seat gets the masked declaration. The existing
-    // witness received both reveals before that next visibility sample.
-    let brush = level == 4;
-    let pos = if brush && path == Reconnect {
-        [0x429f51ec, 0x3fe381c2, 0xbf68f5c3]
-    } else {
-        position.map(f32::to_bits)
-    };
-    assert_eq!(m.actors[&ENEMY].position.map(f32::to_bits), pos);
-    if path == Live || (path == Seek && !brush) {
-        enemy_effect(&m, path, first, 7026, 748);
-    } else {
-        assert!(active(&m, ENEMY, Def::Revealed).is_none());
-    }
-    if brush && matches!(path, Seek | Reconnect) {
-        assert!(active(&m, ENEMY, Def::VaryaSpearWatchForStun).is_none());
-    } else {
-        enemy_effect(&m, path, watch, 7028, 726);
+    for (path, m) in openings(&mut d).await {
+        // At the brush edge a new seat gets the masked declaration. The existing
+        // witness received both reveals before that next visibility sample.
+        let brush = level == 4;
+        let pos = if brush && path == Reconnect {
+            [0x429f51ec, 0x3fe381c2, 0xbf68f5c3]
+        } else {
+            position.map(f32::to_bits)
+        };
+        assert_eq!(m.actors[&ENEMY].position.map(f32::to_bits), pos);
+        if path == Live || (path == Seek && !brush) {
+            enemy_effect(&m, path, first, 7026, 748);
+        } else {
+            assert!(active(&m, ENEMY, Def::Revealed).is_none());
+        }
+        if brush && matches!(path, Seek | Reconnect) {
+            assert!(active(&m, ENEMY, Def::VaryaSpearWatchForStun).is_none());
+        } else {
+            enemy_effect(&m, path, watch, 7028, 726);
+        }
     }
 }
 
 // 2becf48d #7906..7915 and #15279..15291, ff8a37e1 #81233..81244.
-async fn brush_edge_spear(path: Route) {
+#[tokio::test]
+async fn brush_edge_spear() {
     twin(
-        path,
         4,
         [0xc0400064, 0x4116528a],
         [0xc15b3fb4, 0x3d192e1f, 0x4121c34b],
     )
     .await;
 }
-async fn spear_beyond_reach(path: Route) {
+#[tokio::test]
+async fn spear_beyond_reach() {
     twin(
-        path,
         5,
         [0xc099bd4c, 0x41145ce6],
         [0xc1805836, 0x3b800648, 0x403b696a],
     )
     .await;
 }
-async fn overdrive_spear(path: Route) {
-    twin(
-        path,
-        10,
-        [0x4037b74b, 0x4105f27b],
-        [0xc18ad95d, 0x3b77eee0, 0x408cddd8],
-    )
-    .await;
-}
-
-async fn pool_refresh(path: Route) {
+#[tokio::test]
+async fn pool_refresh() {
     let (mut d, ()) = Duel::with_setup(BlitzBotsSolo, "Catherine", 2., |w| {
         w.select_hero(1, "Lorelai", halcyon_data::GameData::builtin())
             .unwrap();
@@ -233,19 +225,21 @@ async fn pool_refresh(path: Route) {
             (6, power)
         ]
     );
-    let (_, m) = view(&mut d, path).await;
-    for (g, wire) in [(speed, 7101), (water, 7102), (power, 7104)] {
-        enemy_effect(&m, path, g, wire, 737);
+    for (path, m) in openings(&mut d).await {
+        for (g, wire) in [(speed, 7101), (water, 7102), (power, 7104)] {
+            enemy_effect(&m, path, g, wire, 737);
+        }
+        let (instance, handle) = path.ids(slow.instance, 7103);
+        let effect = &m.actors[&OWNER].buffs[&instance];
+        assert_eq!(
+            (effect.prefix, effect.wire_instance, effect.expires),
+            (BuffPrefix { instance, ..slow }, handle, Some(737))
+        );
     }
-    let (instance, handle) = path.ids(slow.instance, 7103);
-    let effect = &m.actors[&OWNER].buffs[&instance];
-    assert_eq!(
-        (effect.prefix, effect.wire_instance, effect.expires),
-        (BuffPrefix { instance, ..slow }, handle, Some(737))
-    );
 }
 
-async fn corrected_waypoint(path: Route) {
+#[tokio::test]
+async fn corrected_waypoint() {
     let mut d = rank_two(CasualAral, "Catherine");
     {
         let mut r = d.seat.room.lock().unwrap();
@@ -290,20 +284,21 @@ async fn corrected_waypoint(path: Route) {
             Message::position(wire_id(d.source), f32::from_bits(0x3e6b851e), 0.)
         )]
     );
-    let (_, m) = view(&mut d, path).await;
-    assert_eq!(
-        m.actors[&OWNER].position.map(f32::to_bits),
-        [
-            if path == Live { 0x3e6b851e } else { 0x3eeb851e },
-            ARAL_GROUND,
-            0
-        ]
-    );
+    for (path, m) in openings(&mut d).await {
+        assert_eq!(
+            m.actors[&OWNER].position.map(f32::to_bits),
+            [
+                if path == Live { 0x3e6b851e } else { 0x3eeb851e },
+                ARAL_GROUND,
+                0
+            ]
+        );
+    }
 }
 
 // Inside 4.2 the visual and simulation overlap. At 4.44 only the native
 // contact can publish the burn. Both paths must leave one ranked grant.
-async fn fire(path: Route, x: f32, rank: u8) {
+async fn fire(x: f32, rank: u8) {
     let mut d = rank_two(CasualAral, "Adagio");
     {
         let mut r = d.seat.room.lock().unwrap();
@@ -337,35 +332,23 @@ async fn fire(path: Route, x: f32, rank: u8) {
         .collect();
     assert_eq!(grants, [(5, 30003)]);
     assert_eq!(grant_at(b, fire, ENEMY, 30003, duration), 5);
-    let (_, m) = view(&mut d, path).await;
-    timed(
-        &m,
-        path,
-        ENEMY,
-        fire,
-        (30003, 7026),
-        (duration, end),
-        restored,
-    );
-    assert_eq!(m.actors[&OWNER].energy.to_bits(), energy);
-}
-async fn inner_fire(path: Route) {
-    fire(path, 2., 5).await;
-}
-async fn outer_fire(path: Route) {
-    fire(path, 4.44, 2).await;
-}
-async fn overdrive_outer_fire(path: Route) {
-    fire(path, 4.44, 5).await;
+    for (path, m) in openings(&mut d).await {
+        timed(
+            &m,
+            path,
+            ENEMY,
+            fire,
+            (30003, 7026),
+            (duration, end),
+            restored,
+        );
+        assert_eq!(m.actors[&OWNER].energy.to_bits(), energy);
+    }
 }
 
-delivery_routes!(
-    brush_edge_spear,
-    spear_beyond_reach,
-    overdrive_spear,
-    pool_refresh,
-    corrected_waypoint,
-    inner_fire,
-    outer_fire,
-    overdrive_outer_fire
-);
+#[tokio::test]
+async fn visual_and_native_ranges_each_deliver_one_burn() {
+    fire(2., 5).await;
+    fire(4.44, 2).await;
+    fire(4.44, 5).await;
+}

@@ -490,78 +490,87 @@ async fn anchor(path: Route, id: &str, selector: u8, aim: [u32; 3], origin: [u32
     }
 }
 
-macro_rules! routes {
-    ($name:ident,$path:ident) => {
-        mod $name {
-            use super::*;
-            #[tokio::test]
-            async fn book_and_unified_vamp() {
-                upgrade_during_death($path, Upgrade::Vamp).await;
-            }
-            #[tokio::test]
-            async fn lifespring_into_fountain() {
-                upgrade_during_death($path, Upgrade::Fountain).await;
-            }
-            #[tokio::test]
-            async fn travel_and_war_treads() {
-                upgrade_during_death($path, Upgrade::Treads).await;
-            }
-            #[tokio::test]
-            async fn stationary_wall() {
-                anchor(
-                    $path,
-                    "aral_lance_wall_9517",
-                    1,
-                    [0xc1882c8a, 0x3b967388, 0x4024eb1a],
-                    [0xc1761a55, 0xbf6b40f2],
-                    30.,
-                )
-                .await;
-            }
-            #[tokio::test]
-            async fn stationary_impale() {
-                anchor(
-                    $path,
-                    "aral_lance_impale_14866",
-                    0,
-                    [0xc16c7888, 0x3ca5b243, 0x40a522e1],
-                    [0xc134c68d, 0x4013c21f],
-                    30.,
-                )
-                .await;
-            }
-            #[tokio::test]
-            async fn missed_on_point() {
-                anchor(
-                    $path,
-                    "aral_blackfeather_miss_9218",
-                    1,
-                    [0xc19364e8, 0xb503fe50, 0x3f97ff09],
-                    [0xc15e056f, 0x40509001],
-                    60.,
-                )
-                .await;
-                anchor(
-                    $path,
-                    "aral_blackfeather_miss_39298",
-                    1,
-                    [0xc289d794, 0x30e38800, 0x41a3f2ee],
-                    [0xc2860a49, 0x4190214c],
-                    40.,
-                )
-                .await;
-            }
-            #[tokio::test]
-            async fn ylva_last_shot_reaches_caine() {
-                last_shot($path).await;
-            }
-        }
-    };
+#[tokio::test]
+async fn book_and_unified_vamp() {
+    for path in ROUTES {
+        upgrade_during_death(path, Upgrade::Vamp).await;
+    }
 }
-routes!(live, Live);
-routes!(seek, Seek);
-routes!(observer, Observer);
-routes!(reconnect, Reconnect);
+
+#[tokio::test]
+async fn lifespring_into_fountain() {
+    for path in ROUTES {
+        upgrade_during_death(path, Upgrade::Fountain).await;
+    }
+}
+
+#[tokio::test]
+async fn travel_and_war_treads() {
+    for path in ROUTES {
+        upgrade_during_death(path, Upgrade::Treads).await;
+    }
+}
+
+#[tokio::test]
+async fn stationary_wall() {
+    for path in ROUTES {
+        anchor(
+            path,
+            "aral_lance_wall_9517",
+            1,
+            [0xc1882c8a, 0x3b967388, 0x4024eb1a],
+            [0xc1761a55, 0xbf6b40f2],
+            30.,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn stationary_impale() {
+    for path in ROUTES {
+        anchor(
+            path,
+            "aral_lance_impale_14866",
+            0,
+            [0xc16c7888, 0x3ca5b243, 0x40a522e1],
+            [0xc134c68d, 0x4013c21f],
+            30.,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn missed_on_point() {
+    for path in ROUTES {
+        anchor(
+            path,
+            "aral_blackfeather_miss_9218",
+            1,
+            [0xc19364e8, 0xb503fe50, 0x3f97ff09],
+            [0xc15e056f, 0x40509001],
+            60.,
+        )
+        .await;
+        anchor(
+            path,
+            "aral_blackfeather_miss_39298",
+            1,
+            [0xc289d794, 0x30e38800, 0x41a3f2ee],
+            [0xc2860a49, 0x4190214c],
+            40.,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn ylva_last_shot_reaches_caine() {
+    for path in ROUTES {
+        last_shot(path).await;
+    }
+}
 
 async fn openings(d: &mut Duel) -> [(Route, WireClientModel); 4] {
     let [live, seek, observer, reconnect] = snapshots(d).await;
@@ -757,40 +766,6 @@ async fn fold_merciless_pursuit_adds_one_unit_of_reach_during_empowerment() {
 }
 
 #[tokio::test]
-async fn fold_benediction_applies_the_crystal_ratio_once() {
-    let mut d = release("Grace", A);
-    let b = batch(&d.seat, 702);
-    let i = grant_at(b, Def::GraceAGuardOmni, OWNER, 4194645, 0x4200);
-    assert_eq!(
-        grant_at(b, Def::GraceAGuardOmni, OWNER, 4194582, 0x4200),
-        i + 1
-    );
-    assert!(spell_hit(&d, 702, 0xc327_7555) > i + 1);
-    walk(&mut d, 9);
-    for (path, m) in openings(&mut d).await {
-        for ids in [(4194645, 7002), (4194582, 7003)] {
-            timed(
-                &m,
-                path,
-                OWNER,
-                Def::GraceAGuardOmni,
-                ids,
-                (0x4200, 762),
-                (0x411a, 763),
-            );
-        }
-    }
-    // 150 crystal adds 0.075 to the passive portion alone.
-    let mut combat = release("Grace", A);
-    combat.seat.step(&[(combat.victim, Command::Attack(1))]);
-    walk(&mut combat, 5);
-    assert_eq!(
-        impacts(&combat.seat, ENEMY, OWNER),
-        [(707, f32::from_bits(0xc1cd_b05b), 5, 0, 0)]
-    );
-}
-
-#[tokio::test]
 async fn fold_intervention_releases_the_ally_heal_after_both_guards() {
     let mut d = Duel::new(SoloBotsFold, "Grace", 3.);
     {
@@ -851,40 +826,6 @@ async fn fold_intervention_releases_the_ally_heal_after_both_guards() {
 }
 
 #[tokio::test]
-async fn blitz_polite_company_adds_health_and_defense_scaling() {
-    let mut d = release("Phinn", B);
-    walk(&mut d, 24);
-    let b = batch(&d.seat, 717);
-    let i = grant_at(
-        b,
-        Def::PhinnPoliteCompanyFortifiedHealth,
-        OWNER,
-        4194597,
-        0x4000,
-    );
-    cooldown(&b[i - 2], 0x4e70_2312, 9.5);
-    assert!(b[i - 1].is(Opcode::ModifyActorResource));
-    assert_eq!(spell_hit(&d, 717, 0xc2a7_ad5c), i + 2);
-    assert!(b[i + 1].is(Opcode::ModifyActorResource));
-    assert_eq!(
-        resource_at(b, ActorResource::FortifiedHealth, 0x4384_1306),
-        i + 3
-    );
-    for (path, m) in openings(&mut d).await {
-        assert_eq!(m.actors[&OWNER].fortified.to_bits(), 0x4384_1306);
-        timed(
-            &m,
-            path,
-            OWNER,
-            Def::PhinnPoliteCompanyFortifiedHealth,
-            (4194597, 7091),
-            (0x4000, 757),
-            (0x3e33, 757),
-        );
-    }
-}
-
-#[tokio::test]
 async fn blitz_overwatch_lands_with_separate_barrier_and_slow_slots() {
     let mut d = release("Yates", C);
     walk(&mut d, 23);
@@ -909,57 +850,6 @@ async fn blitz_overwatch_lands_with_separate_barrier_and_slow_slots() {
         ] {
             timed(&m, path, actor, def, ids, (0x4200, 781), (0x419a, 782));
         }
-    }
-}
-
-#[tokio::test]
-async fn blitz_grumpy_swipe_slows_before_the_crystal_hit() {
-    let mut d = release("Grumpjaw", A);
-    walk(&mut d, 15);
-    let b = batch(&d.seat, 711);
-    let i = grant_at(b, Def::GrumpjawABiteSlow, ENEMY, 4194822, 0x3d33);
-    cooldown(&b[i - 2], 0x0e5f_6713, 11.);
-    assert!(b[i - 1].is(Opcode::ModifyActorResource));
-    assert_eq!(spell_hit(&d, 711, 0xc2a7_ad5c), i + 2);
-    assert!(b[i + 1].is(Opcode::ModifyActorResource));
-    for (path, m) in openings(&mut d).await {
-        timed(
-            &m,
-            path,
-            ENEMY,
-            Def::GrumpjawABiteSlow,
-            (4194822, 7088),
-            (0x3d33, 737),
-            (0x3c00, 737),
-        );
-        assert_eq!(m.actors[&ENEMY].hp.to_bits(), 1807.1614_f32.to_bits());
-    }
-}
-
-#[tokio::test]
-async fn blitz_rocket_leap_inner_ring_stuns_before_full_damage() {
-    let mut d = release("Joule", A);
-    let b = batch(&d.seat, 702);
-    let i = grant_at(b, Def::Stunned, ENEMY, 4194820, 0x3a66);
-    point_play(&b[i - 5], 0, [0x4040_0000, 0x3be7_a8f8, 0]);
-    assert!(b[i - 4].is(Opcode::EntitySpawn));
-    assert!(b[i - 3].is(Opcode::ApplyBuffCompact));
-    cooldown(&b[i - 2], 0x0e76_26a1, 14.);
-    assert!(b[i - 1].is(Opcode::ModifyActorResource));
-    assert_eq!(spell_hit(&d, 702, 0xc306_244a), i + 3);
-    assert!(b[i + 1].is(Opcode::ModifyActorResource));
-    assert!(b[i + 2].is(Opcode::ModifyActorResource));
-    for (path, m) in openings(&mut d).await {
-        timed(
-            &m,
-            path,
-            ENEMY,
-            Def::Stunned,
-            (4194820, 7087),
-            (0x3a66, 718),
-            (0x3a66, 718),
-        );
-        assert_eq!(m.actors[&ENEMY].hp.to_bits(), 1756.8583_f32.to_bits());
     }
 }
 

@@ -472,80 +472,83 @@ fn simulated_chain(ticks: u64) -> Duel {
     d
 }
 
-async fn rose_contact(path: Route) {
+#[tokio::test]
+async fn rose_contact() {
     let mut d = simulated_chain(18);
     assert_eq!(d.tick(), 367);
-    let (_, m) = view(&mut d, path).await;
-    let mark = active(&m, 2089, Def::BlackfeatherHeartThrob).unwrap();
-    let (duration, expiry, extras) = match path {
-        Live => (0x4700, 493, None),
-        Seek => (0x464d, 494, None),
-        Observer | Reconnect => (
-            0x4700,
-            507,
-            Some(BuffExtras {
-                stacks: 2,
-                words: [0; 4],
-            }),
-        ),
-    };
-    assert_eq!(
-        (mark.prefix.duration_bits, mark.expires, mark.extras),
-        (duration, Some(expiry), extras)
-    );
-    assert_eq!(
-        m.actors[&OWNER].hp.to_bits(),
-        if path == Live { 0x448cdd0a } else { 0x440a50c7 }
-    );
-    assert!(
-        !m.actors[&2089]
-            .buffs
-            .values()
-            .any(|b| b.prefix.definition == 645)
-    );
-    let (logical, wire) = path.ids(4345385, 8558);
-    assert_eq!(
-        (
-            mark.prefix.source,
-            mark.prefix.target,
-            mark.prefix.instance,
-            mark.wire_instance,
-            mark.stacks
-        ),
-        (OWNER, 2089, logical, wire, 2)
-    );
-    let restored = if path == Seek {
-        (0x3a66, 383)
-    } else {
-        (0x399a, 382)
-    };
-    timed(
-        &m,
-        path,
-        OWNER,
-        Def::BlackfeatherUltBonusDefense,
-        (4194581, 8584),
-        (0x3b33, 383),
-        restored,
-    );
-    timed(
-        &m,
-        path,
-        OWNER,
-        Def::BlockDebuffs,
-        (4194586, 8585),
-        (0x3b33, 383),
-        restored,
-    );
-    // External damage is setup in the world. Only fresh declarations
-    // include that damage. The live handler sees the six Rose operands.
-    assert_eq!(
-        m.actors[&2089].hp.to_bits(),
-        if path == Live { 0x43d77d18 } else { 0x43906edf }
-    );
+    for (path, m) in openings(&mut d).await {
+        let mark = active(&m, 2089, Def::BlackfeatherHeartThrob).unwrap();
+        let (duration, expiry, extras) = match path {
+            Live => (0x4700, 493, None),
+            Seek => (0x464d, 494, None),
+            Observer | Reconnect => (
+                0x4700,
+                507,
+                Some(BuffExtras {
+                    stacks: 2,
+                    words: [0; 4],
+                }),
+            ),
+        };
+        assert_eq!(
+            (mark.prefix.duration_bits, mark.expires, mark.extras),
+            (duration, Some(expiry), extras)
+        );
+        assert_eq!(
+            m.actors[&OWNER].hp.to_bits(),
+            if path == Live { 0x448cdd0a } else { 0x440a50c7 }
+        );
+        assert!(
+            !m.actors[&2089]
+                .buffs
+                .values()
+                .any(|b| b.prefix.definition == 645)
+        );
+        let (logical, wire) = path.ids(4345385, 8558);
+        assert_eq!(
+            (
+                mark.prefix.source,
+                mark.prefix.target,
+                mark.prefix.instance,
+                mark.wire_instance,
+                mark.stacks
+            ),
+            (OWNER, 2089, logical, wire, 2)
+        );
+        let restored = if path == Seek {
+            (0x3a66, 383)
+        } else {
+            (0x399a, 382)
+        };
+        timed(
+            &m,
+            path,
+            OWNER,
+            Def::BlackfeatherUltBonusDefense,
+            (4194581, 8584),
+            (0x3b33, 383),
+            restored,
+        );
+        timed(
+            &m,
+            path,
+            OWNER,
+            Def::BlockDebuffs,
+            (4194586, 8585),
+            (0x3b33, 383),
+            restored,
+        );
+        // External damage is setup in the world. Only fresh declarations
+        // include that damage. The live handler sees the six Rose operands.
+        assert_eq!(
+            m.actors[&2089].hp.to_bits(),
+            if path == Live { 0x43d77d18 } else { 0x43906edf }
+        );
+    }
 }
 
-async fn rose_follow_up(path: Route) {
+#[tokio::test]
+async fn rose_follow_up() {
     let mut d = simulated_chain(32);
     assert_eq!(d.tick(), 381);
     let death: Vec<_> = batch(&d.seat, 381)
@@ -553,27 +556,29 @@ async fn rose_follow_up(path: Route) {
         .filter(|m| m.is(Opcode::ActorDeath))
         .collect();
     assert_eq!(death, [&Message::actor_death(2089, OWNER)]);
-    let (_, m) = view(&mut d, path).await;
-    timed(
-        &m,
-        path,
-        OWNER,
-        Def::BlackfeatherMoveSpeedAfterUlt,
-        (4194679, 8610),
-        (0x3c00, 399),
-        (0x3b33, 399),
-    );
-    if path == Live {
-        assert_eq!(m.actors[&OWNER].hp.to_bits(), 0x448d1ae1);
-        let lead = &m.actors[&2089];
-        assert_eq!((lead.life, lead.hp.to_bits()), (ClientLifeState::Dying, 0));
-    } else {
-        assert!(!m.actors.contains_key(&2089));
-        assert_eq!(m.actors[&OWNER].hp.to_bits(), 0x441e913e);
+    for (path, m) in openings(&mut d).await {
+        timed(
+            &m,
+            path,
+            OWNER,
+            Def::BlackfeatherMoveSpeedAfterUlt,
+            (4194679, 8610),
+            (0x3c00, 399),
+            (0x3b33, 399),
+        );
+        if path == Live {
+            assert_eq!(m.actors[&OWNER].hp.to_bits(), 0x448d1ae1);
+            let lead = &m.actors[&2089];
+            assert_eq!((lead.life, lead.hp.to_bits()), (ClientLifeState::Dying, 0));
+        } else {
+            assert!(!m.actors.contains_key(&2089));
+            assert_eq!(m.actors[&OWNER].hp.to_bits(), 0x441e913e);
+        }
     }
 }
 
-async fn heartthrob_stack_cap(path: Route) {
+#[tokio::test]
+async fn heartthrob_stack_cap() {
     const HEARTTHROB: u8 = 1;
     let (mut d, start) = lane(VAMP_LEAD, 2089);
     let stacks = |d: &Duel| {
@@ -620,19 +625,20 @@ async fn heartthrob_stack_cap(path: Route) {
         .map(|(t, p)| (t, p.target, p.selector))
         .collect();
     assert_eq!(plays, [(350, 2089, 8), (364, 2089, 7), (378, 2089, 8)]);
-    let (_, m) = view(&mut d, path).await;
-    let b = mark(&m);
-    let (id, wire) = path.ids(4345385, 8558);
-    assert_eq!(
-        (
-            b.prefix.target,
-            b.prefix.source,
-            b.prefix.instance,
-            b.wire_instance,
-            b.stacks
-        ),
-        (2089, OWNER, id, wire, 2)
-    );
+    for (path, m) in openings(&mut d).await {
+        let b = mark(&m);
+        let (id, wire) = path.ids(4345385, 8558);
+        assert_eq!(
+            (
+                b.prefix.target,
+                b.prefix.source,
+                b.prefix.instance,
+                b.wire_instance,
+                b.stacks
+            ),
+            (2089, OWNER, id, wire, 2)
+        );
+    }
 }
 
 delivery_routes!(
@@ -640,8 +646,5 @@ delivery_routes!(
     assisted_inara,
     first_tank_mark,
     first_lead_mark,
-    retail_heartthrob_impacts,
-    rose_contact,
-    rose_follow_up,
-    heartthrob_stack_cap
+    retail_heartthrob_impacts
 );

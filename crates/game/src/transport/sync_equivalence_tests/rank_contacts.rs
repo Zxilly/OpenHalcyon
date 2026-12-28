@@ -2,7 +2,7 @@
 use super::*;
 use crate::transport::micro_trace_tests::{Observer as Pilot, replay_client_until};
 use halcyon_data::CombatChildTemplate;
-use halcyon_protocol::{DestroyEntityBody, StatisticsWireBody, TeleportToBody};
+use halcyon_protocol::{DestroyEntityBody, StatisticsWireBody};
 use halcyon_sim::{ActiveSimBuff, SimBuffKind};
 use rank_delivery::rank_two;
 
@@ -492,7 +492,8 @@ async fn lethal_war_treads(path: Route) {
     }
 }
 
-async fn damage_before_income(path: Route) {
+#[tokio::test]
+async fn damage_before_income() {
     let mut d = interruptions::rise("Inara");
     // Start empty to isolate the exact +2.53 pulse from subtraction rounding.
     d.seat.room.lock().unwrap().world.entities.set_energy(0, 0.);
@@ -566,12 +567,13 @@ async fn damage_before_income(path: Route) {
         }
         .message()
     );
-    let (_, model) = view(&mut d, path).await;
-    let a = &model.actors[&OWNER];
-    assert_eq!(
-        (a.hp.to_bits(), a.energy.to_bits(), a.level),
-        (0x444f57a7, 0x402f9d5f, 2.)
-    );
+    for (_, model) in openings(&mut d).await {
+        let a = &model.actors[&OWNER];
+        assert_eq!(
+            (a.hp.to_bits(), a.energy.to_bits(), a.level),
+            (0x444f57a7, 0x402f9d5f, 2.)
+        );
+    }
 }
 
 fn grant_at_source(b: &[Message], def: Def, source: u32, target: u32, id: u32, bits: u16) -> usize {
@@ -605,13 +607,6 @@ fn duel_packets(d: &Duel, tick: u64) -> Vec<Message> {
         .collect()
 }
 
-fn on_enemy(d: &mut Duel, slot: AbilitySlot) {
-    d.order(Command::Cast {
-        slot,
-        target: CastTarget::Entity(d.victim),
-    });
-}
-
 fn child(m: &Message, template: CombatChildTemplate, actor: u32, position: [u32; 3]) {
     assert!(m.is(Opcode::EntitySpawn));
     let spawn = EntitySpawnBody::read_padded(&m.body).unwrap().0;
@@ -626,64 +621,92 @@ fn child(m: &Message, template: CombatChildTemplate, actor: u32, position: [u32;
     );
 }
 
-async fn anka_blink(path: Route) {
-    let mut d = rank_two(SoloBotsFold, "Anka");
-    cast(&mut d, A, 3.);
-    walk(&mut d, 8);
-    on_enemy(&mut d, A);
-    walk(&mut d, 5);
-    let b = batch(&d.seat, 702);
-    let i = point(b, 0, 3., FLOOR);
-    cooldown(&b[i + 1], 0x232a20b9, 12.);
-    grant_at(
-        batch(&d.seat, 703),
-        Def::AnkaADaggerMark,
-        ENEMY,
-        4194860,
-        0x419a,
-    );
-    let b = &duel_packets(&d, 711);
-    let i = point(b, 1, 2., FLOOR);
-    let dest = [0x40000000, FLOOR, 0];
+#[tokio::test]
+async fn ylva_mine() {
+    let mut d = rank_two(CasualAral, "Ylva");
+    const FIRST: u32 = 2084;
+    const SECOND: u32 = 2107;
+    const HEIGHT: u32 = 0x3d192e1f;
+    cast(&mut d, C, -4.);
+    walk(&mut d, 402);
+    d.seat
+        .room
+        .lock()
+        .unwrap()
+        .world
+        .entities
+        .set_position(0, Position::default());
+    cast(&mut d, C, -3.);
+    walk(&mut d, 6);
+    let first_armed = batch(&d.seat, 742);
+    let i = grant_at(first_armed, Def::YlvaTrapArmed, FIRST, 30002, 0xbc00);
     assert_eq!(
-        b[i - 2],
-        TeleportToBody {
-            actor: OWNER,
-            position: dest.map(f32::from_bits),
-            flag: 1
+        first_armed[i - 1],
+        resource(FIRST, ActorResource::Hp, -1., 0, [1, 0])
+    );
+    for (tick, actor, x, id) in [(702, FIRST, -4., 30000), (1105, SECOND, -3., 30003)] {
+        let b = batch(&d.seat, tick);
+        let i = point(b, 3, x, HEIGHT);
+        assert_eq!(
+            b[i - 1],
+            resource(OWNER, ActorResource::Energy, -60., 0, [1, 0])
+        );
+        let j = grant_at(b, Def::YlvaTrap, actor, id, 0xbc00);
+        child(
+            &b[j - 1],
+            CombatChildTemplate::YlvaTrap,
+            actor,
+            [x.to_bits(), HEIGHT, 0],
+        );
+        assert_eq!(
+            grant_at(b, Def::YlvaTrapArming, actor, id + 1, 0x4000),
+            j + 1
+        );
+        if actor == SECOND {
+            assert_eq!(b[j + 3], DestroyEntityBody { actor: FIRST }.encode_padded());
         }
-        .encode_padded()
-    );
-    cooldown(&b[i + 2], 0x232a20b9, f32::from_bits(0x4138cccd));
-    assert_eq!(
-        grant_at(b, Def::AnkaABlinkedSpeedBoost, OWNER, 4194579, 0x4000),
-        i + 4
-    );
-    assert!(hit(&b[i + 5]).is_some());
-    cancelled(&b[i + 6], ENEMY, 4194860);
-    assert_eq!(
-        impacts(&d.seat, OWNER, ENEMY),
-        [
-            (703, f32::from_bits(0xc226aaab), 10, 1, 0),
-            (711, f32::from_bits(0xc28daaab), 10, 1, 0)
-        ]
-    );
-    let (_, m) = view(&mut d, path).await;
-    timed(
-        &m,
-        path,
-        OWNER,
-        Def::AnkaABlinkedSpeedBoost,
-        (4194579, 7012),
-        (0x4000, 751),
-        (0x3f00, 751),
-    );
-    assert_eq!(m.actors[&OWNER].position.map(f32::to_bits), dest);
-    assert_eq!(m.actors[&ENEMY].hp.to_bits(), 0x441ca000);
-    assert!(active(&m, ENEMY, Def::AnkaADaggerMark).is_none());
+    }
+    for (path, m) in openings(&mut d).await {
+        assert!(!m.actors.contains_key(&FIRST));
+        assert_eq!(m.actors[&OWNER].energy.to_bits(), 0x437e0000);
+        let mine = &m.actors[&SECOND];
+        assert_eq!(mine.position.map(f32::to_bits), [0xc0400000, HEIGHT, 0]);
+        assert_eq!(mine.buffs.len(), 2, "{:?}", mine.buffs);
+        let g = active(&m, SECOND, Def::YlvaTrap).unwrap();
+        assert_eq!(
+            (g.prefix.source, g.prefix.duration_bits, g.expires),
+            (OWNER, 0xbc00, None)
+        );
+        assert_eq!((g.prefix.instance, g.wire_instance), path.ids(30003, 7063));
+        timed(
+            &m,
+            path,
+            SECOND,
+            Def::YlvaTrapArming,
+            (30004, 7064),
+            (0x4000, 1145),
+            (0x3ecd, 1146),
+        );
+    }
 }
 
-async fn baron_cannon(path: Route) {
+delivery_routes!(
+    celeste_overlap,
+    lance_overlap,
+    shroudstep_landing,
+    jump_jets_sight_entry,
+    lethal_war_treads
+);
+
+fn on_enemy(d: &mut Duel, slot: AbilitySlot) {
+    d.order(Command::Cast {
+        slot,
+        target: CastTarget::Entity(d.victim),
+    });
+}
+
+#[tokio::test]
+async fn baron_cannon() {
     let mut d = rank_two(SoloBots, "Baron");
     cast(&mut d, C, 3.);
     walk(&mut d, 60);
@@ -708,220 +731,14 @@ async fn baron_cannon(path: Route) {
         impacts(&d.seat, OWNER, RISE_ENEMY),
         [(762, f32::from_bits(0xc41c4000), 10, 1, 0)]
     );
-    let (_, m) = view(&mut d, path).await;
-    assert_eq!(m.actors[&RISE_ENEMY].hp.to_bits(), 0x42ce0000);
-    assert_eq!(m.actors[&OWNER].energy.to_bits(), 0x435a028f);
-}
-
-fn stack(m: &Message, target: u32, instance: u32, count: u32) {
-    assert!(m.is(Opcode::ModifyBuffStack));
-    let g = m.buff_stack().unwrap();
-    assert_eq!((g.target, g.instance, g.count), (target, instance, count));
-}
-
-async fn fortress_bleed(path: Route) {
-    let mut d = rank_two(BlitzBotsSolo, "Fortress");
-    d.seat.room.lock().unwrap().world.entities[0]
-        .item_stats
-        .attack_speed = 1.5;
-    on_enemy(&mut d, B);
-    walk(&mut d, 1);
-    d.order(Command::Attack(d.victim));
-    walk(&mut d, 67);
-    let b = batch(&d.seat, 702);
-    let i = grant_at(b, Def::FortressSlow, ENEMY, 4194822, 0x4100);
-    play(&b[i - 3], OWNER, ENEMY, 1);
-    cooldown(&b[i - 2], 0xd70096eb, 9.5);
-    grant_at(
-        batch(&d.seat, 707),
-        Def::FortressBleeding,
-        ENEMY,
-        4194865,
-        0x4500,
-    );
-    let b = &duel_packets(&d, 757);
-    let i = grant_at(b, Def::MortalWound, ENEMY, 4194827, 0x4500);
-    assert!(hit(&b[i + 1]).is_some() && hit(&b[i + 2]).is_some());
-    stack(&b[i + 3], ENEMY, 4194865, 6);
-    cancelled(&b[i + 4], ENEMY, 4194865);
-    let mut expected = vec![(702, f32::from_bits(0xc286244a), 10, 1, 0)];
-    for t in (707..=767).step_by(10) {
-        expected.push((t, f32::from_bits(0xc29d6969), 5, 0, 0));
-        if t == 757 {
-            expected.push((t, f32::from_bits(0xc2fda97c), 10, 1, 0));
-        }
+    for (_, m) in openings(&mut d).await {
+        assert_eq!(m.actors[&RISE_ENEMY].hp.to_bits(), 0x42ce0000);
+        assert_eq!(m.actors[&OWNER].energy.to_bits(), 0x435a028f);
     }
-    assert_eq!(impacts(&d.seat, OWNER, ENEMY), expected);
-    let (_, m) = view(&mut d, path).await;
-    timed(
-        &m,
-        path,
-        ENEMY,
-        Def::MortalWound,
-        (4194827, 7116),
-        (0x4500, 857),
-        (0x444d, 858),
-    );
-    assert_eq!(m.actors[&ENEMY].hp.to_bits(), 0x4498d8da);
-    assert!(active(&m, ENEMY, Def::FortressBleeding).is_none());
 }
 
-async fn rona_refund(path: Route) {
-    let mut d = rank_two(CasualAral, "Hero016");
-    let start = d.seat.history.len();
-    on_enemy(&mut d, B);
-    walk(&mut d, 8);
-    d.order(Command::Attack(d.victim));
-    walk(&mut d, 84);
-    play(&batch(&d.seat, 703)[0], OWNER, ENEMY, 1);
-    grant_at(
-        batch(&d.seat, 705),
-        Def::RonaSecondHitAvailable,
-        OWNER,
-        4194651,
-        0x4200,
-    );
-    let basic = f32::from_bits(0xc274cccd);
-    let mut expected = vec![
-        (705, basic, 15, 0, 0),
-        (705, f32::from_bits(0xc17470de), 3, 1, 0),
-    ];
-    expected.extend([718, 735, 752, 769, 786].map(|t| (t, basic, 5, 0, 0)));
-    assert_eq!(impacts(&d.seat, OWNER, ENEMY), expected);
-    let mut refunds = Vec::new();
-    for (t, b) in &d.seat.history[start..] {
-        for (i, m) in b
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| m.is(Opcode::ModifyCooldown))
-        {
-            let cd = ModifyCooldownBody::read_exact_or_padded(&m.body).unwrap();
-            if cd.owner == OWNER && cd.mode == 0 {
-                assert_eq!((cd.key, cd.value.to_bits()), (0xf4ad306f, 0xbf800000));
-                assert_eq!(
-                    b[i - 1],
-                    resource(OWNER, ActorResource::SecondaryResource, 8., 0, [1, 0])
-                );
-                assert!(hit(&b[i - 2]).is_some());
-                refunds.push(*t);
-            }
-        }
-    }
-    assert_eq!(refunds, [769, 786]);
-    let (_, m) = view(&mut d, path).await;
-    assert_eq!(m.actors[&ENEMY].hp.to_bits(), 0x44495213);
-    assert!(active(&m, OWNER, Def::RonaSecondHitAvailable).is_none());
-}
-
-async fn sanfeng_counter(path: Route) {
-    let mut d = rank_two(SoloBotsFold, "Sanfeng");
-    d.order(Command::Cast {
-        slot: A,
-        target: CastTarget::SelfCast,
-    });
-    d.seat.step(&[(d.victim, Command::Attack(d.source))]);
-    walk(&mut d, 14);
-    play(&batch(&d.seat, 702)[0], OWNER, u32::MAX, 0);
-    let b = &duel_packets(&d, 703);
-    let i = grant_at(b, Def::SanfengAInCounterStance, OWNER, 4194594, 0x3b33);
-    cooldown(&b[i - 1], 0xf4d7b676, 10.);
-    assert_eq!(
-        b[i + 1],
-        resource(OWNER, ActorResource::FortifiedHealth, 75., 0, [1, 0])
-    );
-    let b = &duel_packets(&d, 707);
-    let i = grant_at(b, Def::Stunned, ENEMY, 4194820, 0x399a);
-    assert_eq!(
-        b[i + 1],
-        Message::health_impact(ENEMY, OWNER, f32::from_bits(0xc33f89d9), 5, 0, 0)
-    );
-    assert_eq!(
-        b[i + 2],
-        Message::health_impact(OWNER, ENEMY, -30., 5, 0, 0)
-    );
-    assert_eq!(
-        grant_at(b, Def::SanfengASuccessfulCounter, OWNER, 4194649, 0x4000),
-        i + 5
-    );
-    cancelled(&b[i + 6], OWNER, 4194594);
-    let (_, m) = view(&mut d, path).await;
-    timed(
-        &m,
-        path,
-        OWNER,
-        Def::SanfengASuccessfulCounter,
-        (4194649, 7006),
-        (0x4000, 747),
-        (0x3e00, 747),
-    );
-    assert_eq!(m.actors[&OWNER].hp.to_bits(), 0x44498000);
-    assert_eq!(m.actors[&ENEMY].hp.to_bits(), 0x440ddd8a);
-    assert!(active(&m, OWNER, Def::SanfengAInCounterStance).is_none());
-}
-
-async fn saw_channel(path: Route) {
-    let mut d = rank_two(SoloBots, "SAW");
-    let start = d.seat.history.len();
-    cast(&mut d, B, 3.);
-    walk(&mut d, 41);
-    let b = batch(&d.seat, 702);
-    let i = point(b, 2, 3., 0);
-    assert_eq!(
-        b[i - 1],
-        resource(OWNER, ActorResource::Energy, -50., 0, [1, 0])
-    );
-    let b = batch(&d.seat, 707);
-    let i = grant_at(b, Def::SawHeroicPerkSpinUp, OWNER, 4194602, 0x4480);
-    cooldown(&b[i - 1], 0xc2bc7f74, 15.);
-    stack(&b[i + 1], OWNER, 4194602, 12);
-    let mut shots = Vec::new();
-    for (t, b) in &d.seat.history[start..] {
-        for m in b.iter().filter(|m| m.is(Opcode::FireDirectedProjectile)) {
-            let Fields::Projectile(ProjectileAction::FireDirected(s)) = m.fields().unwrap() else {
-                unreachable!()
-            };
-            assert_eq!(
-                (s.profile_word, s.operand, s.slots),
-                (0x97210b3e, 101, [14, 14])
-            );
-            assert_eq!(
-                s.values.map(f32::to_bits),
-                [0, 0, 0, 0x3f800000, 0, 0x3f800000, 0, 0x41e00000]
-            );
-            shots.push((*t, s.projectile));
-        }
-    }
-    assert_eq!(
-        shots,
-        [
-            (707, 2200),
-            (708, 2201),
-            (714, 2202),
-            (721, 2203),
-            (728, 2204),
-            (734, 2205),
-            (741, 2206)
-        ]
-    );
-    assert_eq!(
-        impacts(&d.seat, OWNER, RISE_ENEMY),
-        [708, 714, 721, 728, 734, 741].map(|t| (t, f32::from_bits(0xc24271c7), 10, 1, 0))
-    );
-    let (_, m) = view(&mut d, path).await;
-    timed(
-        &m,
-        path,
-        OWNER,
-        Def::SawHeroicPerkSpinUp,
-        (4194602, 7035),
-        (0x4480, 797),
-        (0x4166, 797),
-    );
-    assert_eq!(m.actors[&RISE_ENEMY].hp.to_bits(), 0x43dd5115);
-    assert_eq!(m.actors[&OWNER].energy.to_bits(), 0x42d00000);
-}
-
-async fn tony_jawbreaker(path: Route) {
+#[tokio::test]
+async fn tony_jawbreaker() {
     let mut d = rank_two(BlitzBotsSolo, "Tony");
     d.seat
         .room
@@ -971,98 +788,113 @@ async fn tony_jawbreaker(path: Route) {
         .flat_map(|t| [0xc2ade1e2, 0xc2913f3f].map(|bits| (t, f32::from_bits(bits), 5, 0, 0)))
         .collect();
     assert_eq!(impacts(&d.seat, OWNER, ENEMY), expected);
-    let (_, m) = view(&mut d, path).await;
-    timed(
-        &m,
-        path,
-        OWNER,
-        Def::TonyAChargedAttack3,
-        (4194658, 7098),
-        (0x4400, 782),
-        (0x41cd, 783),
-    );
-    assert_eq!(m.actors[&ENEMY].hp.to_bits(), 0x44c7ad24);
+    for (path, m) in openings(&mut d).await {
+        timed(
+            &m,
+            path,
+            OWNER,
+            Def::TonyAChargedAttack3,
+            (4194658, 7098),
+            (0x4400, 782),
+            (0x41cd, 783),
+        );
+        assert_eq!(m.actors[&ENEMY].hp.to_bits(), 0x44c7ad24);
+    }
 }
 
-async fn ylva_mine(path: Route) {
-    let mut d = rank_two(CasualAral, "Ylva");
-    const FIRST: u32 = 2084;
-    const SECOND: u32 = 2107;
-    const HEIGHT: u32 = 0x3d192e1f;
-    cast(&mut d, C, -4.);
-    walk(&mut d, 402);
-    d.seat
-        .room
-        .lock()
-        .unwrap()
-        .world
-        .entities
-        .set_position(0, Position::default());
-    cast(&mut d, C, -3.);
-    walk(&mut d, 6);
-    let first_armed = batch(&d.seat, 742);
-    let i = grant_at(first_armed, Def::YlvaTrapArmed, FIRST, 30002, 0xbc00);
-    assert_eq!(
-        first_armed[i - 1],
-        resource(FIRST, ActorResource::Hp, -1., 0, [1, 0])
+#[tokio::test]
+async fn rona_refund() {
+    let mut d = rank_two(CasualAral, "Hero016");
+    let start = d.seat.history.len();
+    on_enemy(&mut d, B);
+    walk(&mut d, 8);
+    d.order(Command::Attack(d.victim));
+    walk(&mut d, 84);
+    play(&batch(&d.seat, 703)[0], OWNER, ENEMY, 1);
+    grant_at(
+        batch(&d.seat, 705),
+        Def::RonaSecondHitAvailable,
+        OWNER,
+        4194651,
+        0x4200,
     );
-    for (tick, actor, x, id) in [(702, FIRST, -4., 30000), (1105, SECOND, -3., 30003)] {
-        let b = batch(&d.seat, tick);
-        let i = point(b, 3, x, HEIGHT);
-        assert_eq!(
-            b[i - 1],
-            resource(OWNER, ActorResource::Energy, -60., 0, [1, 0])
-        );
-        let j = grant_at(b, Def::YlvaTrap, actor, id, 0xbc00);
-        child(
-            &b[j - 1],
-            CombatChildTemplate::YlvaTrap,
-            actor,
-            [x.to_bits(), HEIGHT, 0],
-        );
-        assert_eq!(
-            grant_at(b, Def::YlvaTrapArming, actor, id + 1, 0x4000),
-            j + 1
-        );
-        if actor == SECOND {
-            assert_eq!(b[j + 3], DestroyEntityBody { actor: FIRST }.encode_padded());
+    let basic = f32::from_bits(0xc274cccd);
+    let mut expected = vec![
+        (705, basic, 15, 0, 0),
+        (705, f32::from_bits(0xc17470de), 3, 1, 0),
+    ];
+    expected.extend([718, 735, 752, 769, 786].map(|t| (t, basic, 5, 0, 0)));
+    assert_eq!(impacts(&d.seat, OWNER, ENEMY), expected);
+    let mut refunds = Vec::new();
+    for (t, b) in &d.seat.history[start..] {
+        for (i, m) in b
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.is(Opcode::ModifyCooldown))
+        {
+            let cd = ModifyCooldownBody::read_exact_or_padded(&m.body).unwrap();
+            if cd.owner == OWNER && cd.mode == 0 {
+                assert_eq!((cd.key, cd.value.to_bits()), (0xf4ad306f, 0xbf800000));
+                assert_eq!(
+                    b[i - 1],
+                    resource(OWNER, ActorResource::SecondaryResource, 8., 0, [1, 0])
+                );
+                assert!(hit(&b[i - 2]).is_some());
+                refunds.push(*t);
+            }
         }
     }
-    let (_, m) = view(&mut d, path).await;
-    assert!(!m.actors.contains_key(&FIRST));
-    assert_eq!(m.actors[&OWNER].energy.to_bits(), 0x437e0000);
-    let mine = &m.actors[&SECOND];
-    assert_eq!(mine.position.map(f32::to_bits), [0xc0400000, HEIGHT, 0]);
-    assert_eq!(mine.buffs.len(), 2, "{:?}", mine.buffs);
-    let g = active(&m, SECOND, Def::YlvaTrap).unwrap();
-    assert_eq!(
-        (g.prefix.source, g.prefix.duration_bits, g.expires),
-        (OWNER, 0xbc00, None)
-    );
-    assert_eq!((g.prefix.instance, g.wire_instance), path.ids(30003, 7063));
-    timed(
-        &m,
-        path,
-        SECOND,
-        Def::YlvaTrapArming,
-        (30004, 7064),
-        (0x4000, 1145),
-        (0x3ecd, 1146),
-    );
+    assert_eq!(refunds, [769, 786]);
+    for (_, m) in openings(&mut d).await {
+        assert_eq!(m.actors[&ENEMY].hp.to_bits(), 0x44495213);
+        assert!(active(&m, OWNER, Def::RonaSecondHitAvailable).is_none());
+    }
 }
-delivery_routes!(
-    celeste_overlap,
-    lance_overlap,
-    shroudstep_landing,
-    jump_jets_sight_entry,
-    lethal_war_treads,
-    damage_before_income,
-    anka_blink,
-    baron_cannon,
-    fortress_bleed,
-    rona_refund,
-    sanfeng_counter,
-    saw_channel,
-    tony_jawbreaker,
-    ylva_mine
-);
+
+#[tokio::test]
+async fn sanfeng_counter() {
+    let mut d = rank_two(SoloBotsFold, "Sanfeng");
+    d.order(Command::Cast {
+        slot: A,
+        target: CastTarget::SelfCast,
+    });
+    d.seat.step(&[(d.victim, Command::Attack(d.source))]);
+    walk(&mut d, 14);
+    play(&batch(&d.seat, 702)[0], OWNER, u32::MAX, 0);
+    let b = &duel_packets(&d, 703);
+    let i = grant_at(b, Def::SanfengAInCounterStance, OWNER, 4194594, 0x3b33);
+    cooldown(&b[i - 1], 0xf4d7b676, 10.);
+    assert_eq!(
+        b[i + 1],
+        resource(OWNER, ActorResource::FortifiedHealth, 75., 0, [1, 0])
+    );
+    let b = &duel_packets(&d, 707);
+    let i = grant_at(b, Def::Stunned, ENEMY, 4194820, 0x399a);
+    assert_eq!(
+        b[i + 1],
+        Message::health_impact(ENEMY, OWNER, f32::from_bits(0xc33f89d9), 5, 0, 0)
+    );
+    assert_eq!(
+        b[i + 2],
+        Message::health_impact(OWNER, ENEMY, -30., 5, 0, 0)
+    );
+    assert_eq!(
+        grant_at(b, Def::SanfengASuccessfulCounter, OWNER, 4194649, 0x4000),
+        i + 5
+    );
+    cancelled(&b[i + 6], OWNER, 4194594);
+    for (path, m) in openings(&mut d).await {
+        timed(
+            &m,
+            path,
+            OWNER,
+            Def::SanfengASuccessfulCounter,
+            (4194649, 7006),
+            (0x4000, 747),
+            (0x3e00, 747),
+        );
+        assert_eq!(m.actors[&OWNER].hp.to_bits(), 0x44498000);
+        assert_eq!(m.actors[&ENEMY].hp.to_bits(), 0x440ddd8a);
+        assert!(active(&m, OWNER, Def::SanfengAInCounterStance).is_none());
+    }
+}

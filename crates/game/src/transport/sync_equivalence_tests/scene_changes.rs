@@ -150,7 +150,8 @@ fn immunity() -> Duel {
     d
 }
 
-async fn x_retsu(path: Route) {
+#[tokio::test]
+async fn x_retsu() {
     let mut d = taka_reveal();
     let b = batch(&d.seat, 702);
     let anchors: Vec<_> = b
@@ -178,26 +179,30 @@ async fn x_retsu(path: Route) {
             [0, 0x3d192e1f, 0]
         )
     );
-    let (_, model) = view(&mut d, path).await;
-    let hero = &model.actors[&ENEMY];
-    assert_eq!(hero.position[0], if path == Live { 6. } else { 0. });
-    assert_eq!(
-        (hero.hp.to_bits(), hero.energy.to_bits()),
-        (0x448fa999, 0x43760000)
-    );
+    for (path, model) in openings(&mut d).await {
+        let hero = &model.actors[&ENEMY];
+        assert_eq!(hero.position[0], if path == Live { 6. } else { 0. });
+        assert_eq!(
+            (hero.hp.to_bits(), hero.energy.to_bits()),
+            (0x448fa999, 0x43760000)
+        );
+    }
 }
 
-async fn reza_departure(path: Route) {
+#[tokio::test]
+async fn reza_departure() {
     let mut d = homeguard();
-    let (_, m) = view(&mut d, path).await;
-    let a = &m.actors[&RISE_ENEMY];
-    assert_eq!(a.template, u32::from(EntityTemplate::Reza.as_raw()));
-    assert_eq!(a.move_speed[0].to_bits(), 3.9f32.to_bits());
-    assert_eq!((a.position[0], a.position[2]), (101., -3.));
-    assert_eq!(a.hp.to_bits(), 0x44590000);
+    for (_, m) in openings(&mut d).await {
+        let a = &m.actors[&RISE_ENEMY];
+        assert_eq!(a.template, u32::from(EntityTemplate::Reza.as_raw()));
+        assert_eq!(a.move_speed[0].to_bits(), 3.9f32.to_bits());
+        assert_eq!((a.position[0], a.position[2]), (101., -3.));
+        assert_eq!(a.hp.to_bits(), 0x44590000);
+    }
 }
 
-async fn rose_replacement(path: Route) {
+#[tokio::test]
+async fn rose_replacement() {
     let mut d = immunity();
     let b = batch(&d.seat, 702);
     let slot = 4194586;
@@ -217,22 +222,23 @@ async fn rose_replacement(path: Route) {
         impacts(&d.seat, OWNER, ENEMY),
         [(703, f32::from_bits(0xc349e969), 5, 0, 0)]
     );
-    let (_, m) = view(&mut d, path).await;
-    let restored = if path == Seek {
-        (0x3a00, 720)
-    } else {
-        (0x3933, 718)
-    };
-    timed(
-        &m,
-        path,
-        OWNER,
-        Def::BlockDebuffs,
-        (slot, if path == Live { 7089 } else { 7088 }),
-        (0x3b33, 720),
-        restored,
-    );
-    assert_eq!(active(&m, OWNER, Def::BlockDebuffs).unwrap().stacks, 1);
+    for (path, m) in openings(&mut d).await {
+        let restored = if path == Seek {
+            (0x3a00, 720)
+        } else {
+            (0x3933, 718)
+        };
+        timed(
+            &m,
+            path,
+            OWNER,
+            Def::BlockDebuffs,
+            (slot, if path == Live { 7089 } else { 7088 }),
+            (0x3b33, 720),
+            restored,
+        );
+        assert_eq!(active(&m, OWNER, Def::BlockDebuffs).unwrap().stacks, 1);
+    }
 }
 
 // Project the same posthumous contact for all six gameplay generations.
@@ -349,4 +355,4 @@ async fn caine_crystal(path: Route) {
         assert_eq!(viewer.actors[&actor].hp.to_bits(), 1000f32.to_bits());
     }
 }
-delivery_routes!(x_retsu, reza_departure, rose_replacement, caine_crystal);
+delivery_routes!(caine_crystal);

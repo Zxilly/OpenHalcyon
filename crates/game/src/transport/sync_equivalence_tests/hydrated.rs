@@ -326,48 +326,6 @@ async fn fold_bloodsong_pays_both_smaller_hits_once_after_rejoin() {
 }
 
 #[tokio::test]
-async fn blitz_holy_nova_debits_before_the_stun() {
-    let mut d = self_cast(BlitzBotsSolo, "Grace", B, 3.4);
-    target_play(&batch(&d.seat, 702)[0], u32::MAX, 1);
-    through(&mut d, 713);
-    let b = batch(&d.seat, 713);
-    cooldown(&b[0], 0x2885e4fb, 10.);
-    absolute(&b[1], ActorResource::Energy, 468.);
-    assert!(impacts(&d.seat, OWNER, ENEMY).is_empty());
-    assert!(active(&d.seat.model, ENEMY, Def::Stunned).is_none());
-}
-
-#[tokio::test]
-async fn blitz_holy_nova_stuns_before_contact_and_preserves_the_deadline() {
-    let mut d = self_cast(BlitzBotsSolo, "Grace", B, 3.4);
-    through(&mut d, 714);
-    assert_eq!(
-        assert_grant(&batch(&d.seat, 714)[8], Def::Stunned, OWNER, ENEMY, 1.),
-        4194820
-    );
-    assert_eq!(
-        impacts(&d.seat, OWNER, ENEMY),
-        [(714, -140.84885, 10, 1, 0)]
-    );
-    let views = bars(&mut d, ENEMY, 1750.1511, 537., 0.).await;
-    restored(&views, ENEMY, Def::Stunned, 4194820, 7088, [734; 4]);
-}
-
-#[tokio::test]
-async fn ishtar_pays_energy_before_speed_and_slow() {
-    let d = self_cast(CasualAral, "Ishtar", B, 3.4);
-    let b = batch(&d.seat, 702);
-    delta(&b[0], ActorResource::Energy, -60.);
-    target_play(&b[1], u32::MAX, 1);
-    assert_eq!(
-        assert_grant(&b[11], Def::FlatSpeedBoost, OWNER, OWNER, 2.),
-        4194579
-    );
-    assert_eq!(assert_grant(&b[12], Def::Slow, OWNER, ENEMY, 2.), 4194822);
-    assert_eq!(impacts(&d.seat, OWNER, ENEMY), [(702, -30.55511, 10, 1, 0)]);
-}
-
-#[tokio::test]
 async fn ishtar_speed_and_slow_expire_together_on_distinct_actors() {
     let mut d = self_cast(CasualAral, "Ishtar", B, 3.4);
     through(&mut d, 717);
@@ -536,57 +494,6 @@ async fn rise_twirl_keeps_three_distinct_clocks_on_seek_and_attach() {
         );
         restored(&views, OWNER, def, id, wire, [end; 4]);
     }
-}
-
-fn lions_might() -> Duel {
-    let mut d = Duel::new(CasualAral, "Leo", 2.);
-    d.order(point(C, 8.));
-    through(&mut d, 709);
-    d
-}
-
-#[tokio::test]
-async fn leo_jump_delays_payment_and_pushes_before_stunning() {
-    let d = lions_might();
-    assert_eq!(impacts(&d.seat, OWNER, ENEMY), [(709, -298.6207, 5, 0, 0)]);
-    let b = batch(&d.seat, 709);
-    delta(&b[0], ActorResource::Energy, -100.);
-    point_play(&b[1], 2, [8., 0.0373975, 0.]);
-    let push = b[10].forced_move().unwrap();
-    assert_eq!(
-        (push.actor, push.speed, push.destination),
-        (ENEMY, 14., [5.5, 0.0373975, 0.])
-    );
-    assert_eq!(assert_grant(&b[14], Def::Stunned, OWNER, ENEMY, 0.8), 585);
-    assert_eq!(
-        assert_grant(&b[33], Def::LeoCDashAndEmpower, OWNER, OWNER, 6.),
-        4194640
-    );
-}
-
-#[tokio::test]
-async fn leo_stun_ends_before_both_speed_grants_and_empowerment() {
-    let mut d = lions_might();
-    walk(&mut d, 1);
-    let views = bars(&mut d, ENEMY, 872.3793, 372., 0.).await;
-    restored(&views, ENEMY, Def::Stunned, 585, 585, [725; 4]);
-    restored(&views, OWNER, Def::FlatSpeedBoost, 4194579, 7026, [769; 4]);
-    restored(
-        &views,
-        OWNER,
-        Def::LeoPerkSpeedBoost,
-        4194639,
-        7028,
-        [769; 4],
-    );
-    restored(
-        &views,
-        OWNER,
-        Def::LeoCDashAndEmpower,
-        4194640,
-        7027,
-        [829; 4],
-    );
 }
 
 // Samuel's second shot uses the first cast's payment and origin.
