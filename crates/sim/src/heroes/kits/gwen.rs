@@ -52,10 +52,10 @@ pub(super) fn buckshot(
     }
     let vars = ctx.vars(BUCKSHOT, rank);
     let range = vars.var("Range", [10.; 5]);
-    let duration = vars.var("Slow_Duration", [2.; 5]);
+    let duration = vars.ranked("Slow_Duration");
     let strength = vars
         .var_wp("Slow Amount", [0.; 5], 0.002)
-        .min(vars.var("Slow Cap", [0.65; 5]));
+        .min(vars.ranked("Slow Cap"));
     let hits = victims(ctx, target, range);
     let multiplier = if ctx.talent_special()
         == TalentSpecial::Modeled(halcyon_data::ModeledTalent::SpeedLoader)

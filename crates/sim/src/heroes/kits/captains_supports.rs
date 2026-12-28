@@ -258,9 +258,7 @@ fn ardan_a_cast(
     let ally_idx = ctx.resolve_target_idx(target).unwrap_or(ctx.caster);
     if ally_idx != ctx.caster {
         let destination = ctx.room.entities.position(ally_idx);
-        let speed = ctx
-            .vars("Ability__Ardan__A", rank)
-            .var("DashSpeed", [16.0; 5]);
+        let speed = ctx.vars("Ability__Ardan__A", rank).ranked("DashSpeed");
         let origin = ctx.caster_pos();
         if ctx.move_self_forced(destination, crate::ForcedMoveKind::Dash, speed, 0.0)
             && ctx.caster_pos() != origin
@@ -2243,16 +2241,16 @@ fn viola_c_cast(
         (0.0, 0.0)
     };
     let v = ctx.vars("Ability__Viola__C0", rank);
-    let cleanse_dur = v.var3("CLEANSE_DURATION", [0.5; 3]);
+    let cleanse_dur = v.ranked("CLEANSE_DURATION");
     let move_speed = v.var3("MOVE_SPEED_STRENGTH", [1., 1.5, 2.]);
-    let move_dur = v.var3("MOVE_SPEED_DURATION", [3.; 3]);
+    let move_dur = v.ranked("MOVE_SPEED_DURATION");
     let attack_speed = v.var3("ATK_SPEED_BOOST", [0.15, 0.3, 0.45]);
     let cdr = v.var3("CDR_BOOST", [0.1, 0.15, 0.2]);
-    let haste_dur = v.var3("ATK_CDR_DURATION", [5.; 3]);
-    let drowsy_dur = v.var3("DROWSY_DURATION", [3.; 3]);
-    let sleep_dur = v.var3("SLEEP_DURATION", [3.; 3]);
+    let haste_dur = v.ranked("ATK_CDR_DURATION");
+    let drowsy_dur = v.ranked("DROWSY_DURATION");
+    let sleep_dur = v.ranked("SLEEP_DURATION");
     let lullaby_slow = v.var3("SLOW_STRENGTH", [1.; 3]);
-    let lullaby_immunity = v.var3("SONG_DOWN_TIME", [45.; 3]);
+    let lullaby_immunity = v.ranked("SONG_DOWN_TIME");
     match b_notes {
         0 => {
             // AAA: Tempesta — Cleanse + Move Speed

@@ -58,7 +58,7 @@ pub(super) fn cast(
     if ctx.room.bulwark_blocks_leap(ctx.caster, goal) {
         return Ok(true);
     }
-    let speed = ctx.vars(ABILITY, rank).var("DashSpeed", [16.; 5]);
+    let speed = ctx.vars(ABILITY, rank).ranked("DashSpeed");
     let target = ctx.room.entities[ally].id;
     Travel::dash(start, goal, speed, 1).launch(ctx, FixedDashKind::ArdanVanguard { rank, target });
     Ok(true)
@@ -83,23 +83,22 @@ pub(super) fn apply(ctx: &mut HeroKitContext<'_, '_>, rank: u8, ally_idx: usize)
     let (barrier, barrier_duration, speed, speed_duration, dmg) = {
         let v = ctx.vars(ABILITY, rank);
         let self_mult = if reduced {
-            v.var("BarrierStrengthOnSelf", [0.5; 5])
+            v.ranked("BarrierStrengthOnSelf")
         } else {
             1.0
         };
         let speed = if reduced {
-            v.var("SpeedBoostOnSelf", [1.0; 5])
+            v.ranked("SpeedBoostOnSelf")
         } else {
-            v.var("SpeedBoostOnAlly", [2.0; 5])
+            v.ranked("SpeedBoostOnAlly")
         };
         (
-            (v.var("BarrierStrength", [80.0, 120.0, 160.0, 200.0, 240.0])
-                + bonus_hp * v.var("Barrier_Health_Ratio", [0.35; 5]))
+            (v.ranked("BarrierStrength") + bonus_hp * v.ranked("Barrier_Health_Ratio"))
                 * self_mult
                 * b_mult,
-            v.var("Barrier_Duration", [2.0; 5]),
+            v.ranked("Barrier_Duration"),
             speed,
-            v.var("SpeedBoostDuration", [2.0; 5]),
+            v.ranked("SpeedBoostDuration"),
             v.dmg_cp(0, [60.0, 100.0, 140.0, 180.0, 220.0], 1.2) * d_mult,
         )
     };
@@ -108,9 +107,9 @@ pub(super) fn apply(ctx: &mut HeroKitContext<'_, '_>, rank: u8, ally_idx: usize)
     ctx.grant_barrier(ally_idx, barrier, barrier_duration, None);
     ctx.add_mark(ally_idx, marks::VANGUARD_GUARDED, 1, 1, barrier_duration);
     let v = ctx.vars(ABILITY, rank);
-    let radius = v.var("DamageRadius", [5.; 5]);
-    let strength = v.var("SlowStrength", [0.25; 5]);
-    let duration = v.var("SlowDuration", [2.; 5]);
+    let radius = v.ranked("DamageRadius");
+    let strength = v.ranked("SlowStrength");
+    let duration = v.ranked("SlowDuration");
     let mut targets = ctx.enemies_in_radius(ally_pos, radius, false);
     if ctx.room.is_aral_lane() {
         // #33409 applies 520 to enemy Scout Cam 6553 without taking

@@ -33,7 +33,7 @@ pub(super) fn cast(ctx: &mut HeroKitContext<'_, '_>, rank: u8, target: usize) {
         impact: vars.dmg3_cp(0, [250., 400., 550.], 0.75),
         multiplier: ctx.talent_dmg_mult(AbilitySlot::C),
         splash_radius: vars.var3("ImpactSplashRadius", [3.5; 3]),
-        burn_radius: vars.var3("BurnRadius", [3.; 3]),
+        burn_radius: vars.ranked("BurnRadius"),
         burn: vars.dmg3_cp(1, [55., 90., 125.], 0.4),
         duration: vars.var3("Burn_Duration", [4.; 3]),
         interval: interval(ctx, rank),

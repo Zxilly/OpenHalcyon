@@ -120,7 +120,7 @@ pub(super) fn launch(
         .resolve_target_idx(target)
         .ok_or("missing Crimson Fang target")?;
     let target = ctx.room.entities[victim].id;
-    let duration = ctx.vars(FANG, rank).var("DashTravelTime", [0.3; 5]);
+    let duration = ctx.vars(FANG, rank).ranked("DashTravelTime");
     TargetedStrike::CrimsonFang { rank, target }.launch(ctx, duration);
     Ok(true)
 }
@@ -133,12 +133,12 @@ pub(super) fn shattered_fang(ctx: &mut HeroKitContext<'_, '_>, goal: crate::Posi
     }
     let rank = ctx.room.entities.ability_ranks(ctx.caster)[2].max(1);
     let vars = ctx.vars(MINE, rank);
-    let arm = vars.var3("ArmDuration", [2.; 3]);
+    let arm = vars.ranked("ArmDuration");
     let lifetime = vars.var3("TrapDuration", [60.; 3]);
     let trigger = vars.var3("TrapTriggerRadius", [2.5; 3]);
     let radius = vars.var3("ExplosionRadius", [6.; 3]);
     let damage = vars.dmg3_cp(0, [300., 450., 600.], 1.5);
-    let root = vars.var3("RootDuration", [1.6, 1.8, 2.]);
+    let root = vars.ranked("RootDuration");
     let expires = ctx.tick + seconds_to_ticks(lifetime);
     let origin = ctx.caster_pos();
     let reveal = u64::from(!ctx.room.is_aral_lane());

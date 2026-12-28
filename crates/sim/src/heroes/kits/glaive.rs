@@ -172,9 +172,7 @@ pub(crate) fn twisted_stroke(ctx: &mut HeroKitContext<'_, '_>, rank: u8, victim:
         crate::heroes::engine::ValueSpec::dmg(0, [10., 20., 30., 40., 50.], 1.2, 0., 0.),
         inputs,
     ) * scale;
-    let cleave = ctx
-        .vars(STROKE, rank)
-        .var("CleaveDamage", [0.3, 0.35, 0.4, 0.45, 0.65]);
+    let cleave = ctx.vars(STROKE, rank).ranked("CleaveDamage");
     let others = cleave_targets(ctx, victim);
     // ARAL 02 #12155..63, #13611..29 and #16366..81. A lethal
     // weapon still grants the crystal component and its own vamp.
@@ -260,20 +258,20 @@ pub(super) fn cast(ctx: &mut HeroKitContext<'_, '_>, rank: u8) {
     let amount = (v.var3("Damage", [100., 200., 300.])
         + f32::from(stacks) * v.var3("DamagePerStack", [15., 20., 25.]))
         * ctx.talent_dmg_mult(AbilitySlot::C);
-    let radius = v.var3("Damage_Radius", [5.4; 3]);
+    let radius = v.ranked("Damage_Radius");
     // #14642/14673/14692: 115 * 0.85 becomes 68, 20, 10.
     // Round each part before per-target mitigation.
-    let first = (amount * v.var3("FirstSwingDamageMult", [0.7; 3])).round();
+    let first = (amount * v.ranked("FirstSwingDamageMult")).round();
     let damage = [
-        (amount * v.var3("SecondSwingDamageMult", [0.2; 3])).round(),
-        (amount * v.var3("ThirdSwingDamageMult", [0.1; 3])).round(),
+        (amount * v.ranked("SecondSwingDamageMult")).round(),
+        (amount * v.ranked("ThirdSwingDamageMult")).round(),
     ];
-    let second = ctx.tick + seconds_to_ticks(v.var3("SecondSwingDelay", [0.2; 3]));
-    let third = second + seconds_to_ticks(v.var3("ThirdSwingDelay", [0.1; 3]));
+    let second = ctx.tick + seconds_to_ticks(v.ranked("SecondSwingDelay"));
+    let third = second + seconds_to_ticks(v.ranked("ThirdSwingDelay"));
     // Each of the three authored swings has its own delay and damage row.
-    let count = v.var3("NumberOfSwings", [3.; 3]).round().clamp(1., 3.) as usize;
+    let count = v.ranked("NumberOfSwings").round().clamp(1., 3.) as usize;
     let last = [ctx.tick, second, third][count - 1];
-    let end = last + seconds_to_ticks(v.var3("PostCastLock", [0.2; 3]));
+    let end = last + seconds_to_ticks(v.ranked("PostCastLock"));
     let origin = ctx.caster_pos();
     let targets = ctx.enemies_in_radius(origin, radius, false);
     if ctx.talent_special() == TalentSpecial::GlaiveBloodsongStun {

@@ -10424,6 +10424,7 @@ mod hydrated_casts {
 }
 
     mod combat;
+    mod motion;
     mod supports;
     mod warriors;
 

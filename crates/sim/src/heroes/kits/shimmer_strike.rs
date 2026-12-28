@@ -85,9 +85,9 @@ pub(super) fn cast(
     let pre = v.var3("Pre Blink Delay", [DELAY; 3]);
     let post = v.var3("Post Blink Delay", [DELAY; 3]);
     let window = if hostile {
-        v.var3("Leap Off Enemy Time Window", [1.2; 3])
+        v.ranked("Leap Off Enemy Time Window")
     } else {
-        v.var3("Leap Off Ally Time Window", [2.8; 3])
+        v.ranked("Leap Off Ally Time Window")
     };
     let attach_at = ctx.tick + seconds_to_ticks(pre);
     ctx.open_recast_with_delay(
@@ -310,17 +310,17 @@ pub(super) fn leap(
 fn launch(ctx: &mut HeroKitContext<'_, '_>, center: Position, aim: Position) {
     ctx.kit_or_insert().shimmer_strike = None;
     let v = ctx.vars(ABILITY, rank(ctx));
-    let radius = v.var3("Sweep Radius", [4.; 3]);
+    let radius = v.ranked("Sweep Radius");
     let damage = v.dmg3(0, [150., 250., 350.], 0., 1.25, 0.) * ctx.talent_dmg_mult(AbilitySlot::C);
     let (distance, seconds) = if ctx.room.idris_unlocked_paths_index(ctx.caster).1 {
         (
-            v.var3("Crystal Path Leap Off Distance", [6.; 3]),
-            v.var3("Crystal Path Leap Off Duration", [0.5; 3]),
+            v.ranked("Crystal Path Leap Off Distance"),
+            v.ranked("Crystal Path Leap Off Duration"),
         )
     } else {
         (
-            v.var3("Weapon Path Leap Off Distance", [3.5; 3]),
-            v.var3("Weapon Path Leap Off Duration", [0.4; 3]),
+            v.ranked("Weapon Path Leap Off Distance"),
+            v.ranked("Weapon Path Leap Off Duration"),
         )
     };
     let source = ctx.caster_id();

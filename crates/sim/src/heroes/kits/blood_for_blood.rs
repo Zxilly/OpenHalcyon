@@ -19,7 +19,7 @@ const SLOT: AbilitySlot = AbilitySlot::B;
 /// sample follows the shorter travel lock (#3573: 18.0 - 18.1).
 pub(super) fn start(ctx: &mut HeroKitContext<'_, '_>, rank: u8, travel_ticks: u64) {
     let vars = ctx.vars(ABILITY, rank);
-    let first = seconds_to_ticks(vars.var("PostTravelLock", [0.2; 5]));
+    let first = seconds_to_ticks(vars.ranked("PostTravelLock"));
     let delay = seconds_to_ticks(vars.var("PostCastCooldownLock", [0.3; 5]));
     let sample = ctx.tick + travel_ticks + first;
     ctx.room.entities.cooldown_mut(ctx.caster)[SLOT.idx()] += travel_ticks + delay;
@@ -39,9 +39,9 @@ pub(super) fn basic_attack(ctx: &mut HeroKitContext<'_, '_>, critical: bool) {
     }
     let vars = ctx.vars(ABILITY, rank);
     let ratio = if critical {
-        vars.var("CooldownReducPerBasicAttackCrit", [0.075; 5])
+        vars.ranked("CooldownReducPerBasicAttackCrit")
     } else {
-        vars.var("CooldownReducPerBasicAttack", [0.05; 5])
+        vars.ranked("CooldownReducPerBasicAttack")
     };
     reduce(ctx, ratio);
 }
@@ -49,9 +49,7 @@ pub(super) fn basic_attack(ctx: &mut HeroKitContext<'_, '_>, critical: bool) {
 /// The extracted A profile grants half the meter to a max-rank ally cast.
 /// The 04 player stopped at A4, so only the earlier ranks have wire samples.
 pub(super) fn vanguard_overdrive(ctx: &mut HeroKitContext<'_, '_>, rank: u8) {
-    let ratio = ctx
-        .vars(VANGUARD, rank)
-        .var("Overdrive_Vengeance_Gain", [0.5; 5]);
+    let ratio = ctx.vars(VANGUARD, rank).ranked("Overdrive_Vengeance_Gain");
     if !ctx.room.uses_blood_for_blood_meter(ctx.caster) {
         ctx.add_resource(ctx.resource_max() * ratio);
     } else if ctx.room.entities.ability_ranks(ctx.caster)[SLOT.idx()] > 0 {
@@ -108,8 +106,7 @@ impl Room<'_> {
         // trigger immediately (#37364). Each later direct component counts.
         if !effect.triggers(crate::ecs::progression::Trigger::Vanguard)
             || (i != target
-                && guard.until
-                    == ctx.tick + seconds_to_ticks(vars.var("Barrier_Duration", [2.; 5])))
+                && guard.until == ctx.tick + seconds_to_ticks(vars.ranked("Barrier_Duration")))
         {
             return;
         }
@@ -118,7 +115,7 @@ impl Room<'_> {
             // 0x80000000 for all 70 self-guard samples, including #3783.
             0.
         } else {
-            -vars.var("VengenceGainWhenHit", [-0.05, -0.1, -0.15, -0.2, -0.3])
+            -vars.ranked("VengenceGainWhenHit")
         };
         let seconds = ctx.room.blood_for_blood_capacity(i) * ratio;
         if seconds > 0. {

@@ -61,7 +61,7 @@ fn alpha_on_basic_attack(
     if rank > 0 {
         let seconds = ctx
             .vars("Ability__Alpha__B", rank)
-            .var("-BCooldown per Default Attack", [1., 1., 1., 1., 1.2]);
+            .ranked("-BCooldown per Default Attack");
         ctx.reduce_slot_cd_for_event(AbilitySlot::B, seconds);
         ctx.after_impact(crate::HeroAbilityEvent::AlphaCoreChargeReduction {
             source: ctx.caster_id(),
@@ -336,7 +336,7 @@ pub(crate) fn land_core_charge(ctx: &mut HeroKitContext<'_, '_>, rank: u8, targe
         );
         let per_stack = ctx
             .vars("Ability__Alpha__B", rank)
-            .var("Bonus Damage Per Stack", [0.11, 0.11, 0.11, 0.11, 0.15]);
+            .ranked("Bonus Damage Per Stack");
         let stack_mult = 1.0 + f32::from(stacks) * per_stack;
         let crystal = base_dmg * stack_mult * ctx.talent_dmg_mult(AbilitySlot::B);
         // The primary strike uses the weapon coefficient from the first native
@@ -1532,10 +1532,7 @@ pub(crate) fn apply_weakness(
 ) -> (u8, f32) {
     let rank = ctx.room.entities.ability_ranks(ctx.caster)[AbilitySlot::B.idx()].max(1);
     let vars = ctx.vars("Ability__Krul__B", rank);
-    let cap = vars
-        .var("MAX_STACKS", [8.; 5])
-        .round()
-        .clamp(1., u8::MAX as f32) as u8;
+    let cap = vars.ranked("MAX_STACKS").round().clamp(1., u8::MAX as f32) as u8;
     let duration = vars.var_cp("DURATION", [4.; 5], 0.005);
     (
         ctx.add_mark(target, marks::WEAKNESS, count, cap, duration),
@@ -1865,10 +1862,10 @@ fn ozo_a_step(
     let (win, dmg, heal_per_hit, nonhero_ratio) = {
         let v = ctx.vars("Ability__Ozo__A1", rank);
         (
-            v.var("ComboWindowDuration", [5.0; 5]),
+            v.ranked("ComboWindowDuration"),
             v.dmg(0, [25.0, 35.0, 45.0, 55.0, 65.0], 0.75, 0.2, 1.0) * d_mult,
             v.var_cp("HealPerHeroHit", [20.0, 40.0, 60.0, 80.0, 100.0], 0.15) * h_mult,
-            v.var("HERO_VS_NON_HEROES", [0.3; 5]),
+            v.ranked("HERO_VS_NON_HEROES"),
         )
     };
     let pos = ctx.resolve_target_pos(target, 4.5);
@@ -2645,9 +2642,9 @@ pub(super) fn land_foesplitter(ctx: &mut HeroKitContext<'_, '_>, rank: u8, victi
 fn resolve_foesplitter(ctx: &mut HeroKitContext<'_, '_>, rank: u8, victim: usize) {
     let d_mult = ctx.talent_dmg_mult(AbilitySlot::B);
     let v = ctx.vars(FOESPLITTER, rank);
-    let rage = v.var("RageGainOnHit", [5., 10., 15., 20., 25.]);
-    let window = v.var("SecondHitWindow", [3.; 5]);
-    let speed = v.var("SpeedBoostStrength", [1.5; 5]);
+    let rage = v.ranked("RageGainOnHit");
+    let window = v.ranked("SecondHitWindow");
+    let speed = v.ranked("SpeedBoostStrength");
     let target = ctx.room.entities[victim].id;
     let ranks = [10., 20., 30., 40., 70.];
     if ctx.room.is_aral_lane() {
@@ -2729,7 +2726,7 @@ fn resolve_foesplitter_followup(
     if aral {
         // #9426..9486: 69.7436 at release, 72.0294 at contact. Both
         // components use the latter, before the weapon rewards another 8.
-        let rate = v.var("Rage_Spent_Multiplier", [0.01; 5]);
+        let rate = v.ranked("Rage_Spent_Multiplier");
         let scale = (1. + ctx.resource() * rate) * 0.5 * d_mult;
         Base::Crystal
             .sample(ctx, ability, rank, maximum)

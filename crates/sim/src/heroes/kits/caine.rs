@@ -138,7 +138,7 @@ pub(super) fn hit(ctx: &mut HeroKitContext<'_, '_>, victim: usize) {
     let rank = ctx.room.entities.ability_ranks(ctx.caster)[crate::AbilitySlot::B.idx()].max(1);
     let seconds = ctx
         .vars("Ability__Caine__B", rank)
-        .var("ATTACK_COOLDOWN_REDUCTION", [1.0; 5]);
+        .ranked("ATTACK_COOLDOWN_REDUCTION");
     ctx.reduce_slot_cd_for_event(crate::AbilitySlot::B, seconds);
     impact(ctx, victim, CaineImpact::OnceMoreReduction { seconds });
 }
@@ -189,7 +189,7 @@ pub struct CaineMarker {
 
 pub(super) fn execute_threshold(ctx: &HeroKitContext<'_, '_>, rank: u8) -> f32 {
     ctx.vars("Ability__Caine__C", rank)
-        .var3("EXECUTE_THRESHOLD", [0.15, 0.175, 0.20])
+        .ranked("EXECUTE_THRESHOLD")
         + ctx.talent_mod("EXECUTE_MODIFIER").unwrap_or(0.0)
 }
 

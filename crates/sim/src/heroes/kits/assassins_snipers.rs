@@ -1196,7 +1196,7 @@ fn idris_b_cast(
     ) * ctx.talent_dmg_mult(slot);
     let refund = ctx
         .vars("Ability__Idris__B", rank)
-        .var("Stamina From Hero Impacts", [10.; 5]);
+        .ranked("Stamina From Hero Impacts");
     let spread = (ctx.talent_special() == TalentSpecial::IdrisTripleChakram)
         .then(|| ctx.talent_mod("ANGLE_MODIFIER").unwrap_or(25.));
     let aim = ctx.resolve_target_pos(target, halcyon_data::ability_profiles::IDRIS_CHAKRAM_AIM);
@@ -2458,7 +2458,7 @@ fn saw_b_cast(
     let v = ctx.vars(ABILITY, rank);
     let duration = ValueSpec::var("Channel_Duration", [2.; 5]);
     let seconds = ctx.effect_measure(ABILITY, rank, duration, 0.2);
-    let pulses = v.var("TicksDuringChannel", [6.; 5]);
+    let pulses = v.ranked("TicksDuringChannel");
     let effects = [
         PrimitiveEffect::channel_beam(
             duration,
@@ -2483,7 +2483,7 @@ fn saw_b_cast(
             ValueSpec::zero(),
             crate::heroes::engine::BeamStructureDamage::Multiplier(0.25),
         )
-        .with_minion_mult(1. - v.var("MINION_DAMAGE_REDUCTION", [0.5; 5])),
+        .with_minion_mult(1. - v.ranked("MINION_DAMAGE_REDUCTION")),
         PrimitiveEffect::mark(MarkKind::Custom(marks::SPIN_UP), true, 12, 12, 4.5),
     ];
     ctx.exec_primitives(ABILITY, slot, rank, target, &effects);
@@ -3241,9 +3241,7 @@ fn vox_sonic_zoom_target(
 
 pub(crate) fn vox_sonic_zoom_volley(ctx: &mut HeroKitContext<'_, '_>, rank: u8) {
     if let Some(target) = vox_sonic_zoom_target(ctx, rank, ctx.caster_pos()) {
-        let scale = ctx
-            .vars("Ability__Vox__A", rank)
-            .var("Damage Scaling", [0.5, 0.6, 0.7, 0.8, 1.0]);
+        let scale = ctx.vars("Ability__Vox__A", rank).ranked("Damage Scaling");
         let damage = ctx.eval_inputs().wp * scale * ctx.talent_dmg_mult(AbilitySlot::A);
         for _ in 0..2 {
             ctx.launch_homing(

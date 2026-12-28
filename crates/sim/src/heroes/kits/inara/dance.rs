@@ -48,9 +48,9 @@ impl Dance {
     fn sample(ctx: &HeroKitContext<'_, '_>, rank: u8) -> Self {
         let v = ctx.vars(INARA_A, rank);
         Self {
-            radius: v.var("RANGE", [5.; 5]),
-            duration: v.var("SLOW_DURATION", [1.5; 5]),
-            slow: v.var("SLOW_STRENGTH", [0.3, 0.35, 0.4, 0.45, 0.5]),
+            radius: v.ranked("RANGE"),
+            duration: v.ranked("SLOW_DURATION"),
+            slow: v.ranked("SLOW_STRENGTH"),
             heal: (ctx.talent_special() == TalentSpecial::InaraDanceHealAllies)
                 .then(|| ctx.talent_mod("HEAL_AMOUNT").unwrap_or(125.0)),
         }

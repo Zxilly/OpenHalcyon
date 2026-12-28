@@ -18,7 +18,7 @@ const FORM_DELAY: u64 = TICK_HZ / 10;
 
 pub(super) fn cast(ctx: &mut HeroKitContext<'_, '_>, rank: u8, target: CastTarget) {
     let v = ctx.vars(ABILITY, rank);
-    let travel = v.var3("ArenaSpawnDelay", [1.; 3]);
+    let travel = v.ranked("ArenaSpawnDelay");
     let aim = ctx.resolve_target_pos(target, v.var3("Range", [8.; 3]));
     super::fixed_dash(
         ctx,
@@ -52,17 +52,17 @@ pub(crate) fn land(ctx: &mut HeroKitContext<'_, '_>, origin: Position, rank: u8)
     let center = ctx.caster_pos();
     let start = ctx.tick + FORM_DELAY;
     let v = ctx.vars(ABILITY, rank);
-    let end = start + seconds_to_ticks(v.var3("ArenaDuration", [6.; 3]));
-    let lock = ctx.tick + seconds_to_ticks(v.var3("PostTravelLock", [0.2; 3]));
+    let end = start + seconds_to_ticks(v.ranked("ArenaDuration"));
+    let lock = ctx.tick + seconds_to_ticks(v.ranked("PostTravelLock"));
     let field = Field {
         start,
         end,
-        strike_cooldown: seconds_to_ticks(v.var3("BCooldownSetTo", [0.; 3])),
-        radius: v.var3("ArenaRadius", [7.; 3]),
-        half_width: 0.5 * v.var3("ArenaWallThickness", [1.; 3]),
+        strike_cooldown: seconds_to_ticks(v.ranked("BCooldownSetTo")),
+        radius: v.ranked("ArenaRadius"),
+        half_width: 0.5 * v.ranked("ArenaWallThickness"),
         damage: v.dmg3_cp(0, [400., 500., 600.], 2.5) * ctx.talent_dmg_mult(AbilitySlot::C),
-        stun: v.var3("StunDuration", [0.6, 0.9, 1.2]),
-        immunity: v.var3("StunImmunityDuration", [2.2; 3]),
+        stun: v.ranked("StunDuration"),
+        immunity: v.ranked("StunImmunityDuration"),
         contacts: BTreeMap::new(),
     };
     ctx.kit_or_insert().forced_move_lock_until = lock;

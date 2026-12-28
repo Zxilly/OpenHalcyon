@@ -449,7 +449,7 @@ fn amael_b_cast(
     let (back, back_time, forward, forward_time) = {
         let v = ctx.vars("Ability__Amael__B", rank);
         (
-            v.var("BACKWARDS_DASH_DISTANCE", [-2.; 5]),
+            v.ranked("BACKWARDS_DASH_DISTANCE"),
             v.ranked("BACKWARDS_DASH_TIME"),
             v.ranked("FORWARD_DASH_DISTANCE") + extra_dist,
             v.ranked("FORWARD_DASH_TIME"),

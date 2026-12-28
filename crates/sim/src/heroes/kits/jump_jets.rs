@@ -29,7 +29,7 @@ pub(super) fn cast(
     if ctx.room.bulwark_blocks_leap(ctx.caster, landing) {
         return Ok(true);
     }
-    let speed = vars.var("Jump Speed", [13.; 5]);
+    let speed = vars.ranked("Jump Speed");
     let travel = Travel::arc(ctx.caster_pos(), landing, speed, BOUNCE_HEIGHT);
     if rank >= 5 && travel.ticks() > 0 {
         let until = ctx.tick + travel.ticks();
@@ -51,7 +51,7 @@ pub(crate) fn land(ctx: &mut HeroKitContext<'_, '_>, rank: u8) {
         0.003,
         0.,
     );
-    let dur = v.var("Quick Attack Duration", [2.1; 5]);
+    let dur = v.ranked("Quick Attack Duration");
     ctx.add_named_speed(crate::SimBuffKind::BaronJumpJetsHaste, spd, dur);
     // Landing from Jump Jets immediately reloads Baron's rocket launcher so his
     // next basic attack fires a rapid 2-rocket volley (3 rockets with Talent_Baron_TurboJets).

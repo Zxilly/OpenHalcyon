@@ -29,7 +29,7 @@ pub(super) fn cast(
     let start = ctx.caster_pos();
     let aim = ctx.room.entities.position(victim);
     let distance = start.dist(aim);
-    let speed = ctx.vars(ABILITY, rank).var("DashSpeed", [18.; 5]);
+    let speed = ctx.vars(ABILITY, rank).ranked("DashSpeed");
     // #3514..16 and #3534 put the destination two units short of Rona.
     // #90463 is 3.10 from tower 2014 at (35.78, 1.17).
     let reach = match ctx.room.entities[victim].kind {
@@ -95,7 +95,7 @@ fn strike(ctx: &mut HeroKitContext<'_, '_>, j: usize, rank: u8) {
     );
     let mut scale = ctx.talent_dmg_mult(AbilitySlot::B);
     if rank == 5 {
-        scale *= 1. + v.var("Overdrive_Bonus_Damage_Percent", [0.15; 5]);
+        scale *= 1. + v.ranked("Overdrive_Bonus_Damage_Percent");
     }
     damage.apply(
         ctx,

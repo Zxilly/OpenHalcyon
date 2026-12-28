@@ -40,7 +40,7 @@ impl Kick {
         target: CastTarget,
     ) -> Self {
         let vars = ctx.vars(ABILITY, rank);
-        let range = vars.var("RANGE", [5.; 5]);
+        let range = vars.ranked("RANGE");
         let origin = ctx.caster_pos();
         let aim = ctx.resolve_target_pos(target, range);
         // BWR is interpreted as bonus weapon power. ARAL 02 #3741,
@@ -55,12 +55,12 @@ impl Kick {
             origin,
             cone: Cone::directional(origin, aim, range, HALF_ANGLE_COS),
             damage: raw * ctx.talent_dmg_mult(slot),
-            reach: vars.var("KNOCKBACK_DISTANCE", [6.; 5])
+            reach: vars.ranked("KNOCKBACK_DISTANCE")
                 + ctx.talent_mod("BONUS_DISTANCE").unwrap_or(0.),
-            stun: vars.var("STUN_DURATION", [0.5; 5]),
-            mark: vars.var("ENEMY_MARK_DURATION", [3.; 5]),
-            backstep: vars.var("DASH_DISTANCE", [-4.5; 5]),
-            dash_time: vars.var("DASH_TIME", [0.2; 5]),
+            stun: vars.ranked("STUN_DURATION"),
+            mark: vars.ranked("ENEMY_MARK_DURATION"),
+            backstep: vars.ranked("DASH_DISTANCE"),
+            dash_time: vars.ranked("DASH_TIME"),
         }
     }
 

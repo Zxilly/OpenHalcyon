@@ -81,7 +81,7 @@ pub(super) fn charge_recovery(ctx: &mut HeroKitContext<'_, '_>, rank: u8) {
     // #8423..68. The shared timer is armed 200 ms after the new grant.
     let delay = ctx
         .vars("Ability__Alpha__B", rank)
-        .var("Post Damage Delay", [0.2; 5]);
+        .ranked("Post Damage Delay");
     let tick = ctx.tick + seconds_to_ticks(delay);
     let clock = ctx.room.entities.combat_clock_mut(ctx.caster);
     clock.next_attack = clock.next_attack.max(tick);
@@ -125,9 +125,7 @@ pub(super) fn core_charge(ctx: &mut HeroKitContext<'_, '_>, rank: u8, target: u3
     let start = ctx.caster_pos();
     let aim = ctx.room.entities.position(index);
     let distance = start.dist(aim);
-    let speed = ctx
-        .vars("Ability__Alpha__B", rank)
-        .var("Dash Speed", [16.; 5]);
+    let speed = ctx.vars("Ability__Alpha__B", rank).ranked("Dash Speed");
     let landing = FixedDashKind::CoreCharge { rank, target };
     if !ctx.room.is_aral_lane() {
         // Rise and Blitz stop 1.9 m short, including against camp units.
@@ -229,7 +227,7 @@ impl Phase {
                 false
             }
             Self::Launch { rank, tick } if ctx.tick >= tick => {
-                let speed = ctx.vars(ABILITY, rank).var("Shot Speed", [30.; 5]);
+                let speed = ctx.vars(ABILITY, rank).ranked("Shot Speed");
                 let seconds = range(ctx, rank) / speed + startup(ctx, rank);
                 // The first nine stops are at ~1 + 3n metres or the range
                 // limit. Reuse the initial offset as the sweep padding.
@@ -262,8 +260,8 @@ impl Phase {
             }
             Self::Dash { rank, tick } if ctx.tick >= tick => {
                 let vars = ctx.vars(ABILITY, rank);
-                let seconds = vars.var("Movement Animation Delay", [0.2; 5]);
-                let recovery = vars.var("Recovery Animation Delay", [0.4; 5]);
+                let seconds = vars.ranked("Movement Animation Delay");
+                let recovery = vars.ranked("Recovery Animation Delay");
                 ctx.events.push(
                     HeroAbilityEvent::AlphaThruster {
                         source: ctx.caster_id(),
