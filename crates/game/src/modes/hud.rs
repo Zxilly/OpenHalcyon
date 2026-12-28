@@ -21,6 +21,49 @@ enum QuickRejection {
     Unavailable,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QuickOutcome {
+    Accepted,
+    RateLimited,
+    ActorMismatch,
+    Unsupported,
+    InvalidOperands,
+    Unavailable,
+}
+
+impl From<&Result<(Quick, Option<u32>), QuickRejection>> for QuickOutcome {
+    fn from(result: &Result<(Quick, Option<u32>), QuickRejection>) -> Self {
+        match result {
+            Ok(_) => Self::Accepted,
+            Err(QuickRejection::RateLimited) => Self::RateLimited,
+            Err(QuickRejection::ActorMismatch) => Self::ActorMismatch,
+            Err(QuickRejection::Unsupported) => Self::Unsupported,
+            Err(QuickRejection::InvalidOperands) => Self::InvalidOperands,
+            Err(QuickRejection::Unavailable) => Self::Unavailable,
+        }
+    }
+}
+
+fn quick_selector_label(raw: u8) -> &'static str {
+    match Quick::from_raw(raw) {
+        Some(Quick::RecommendItem) => "RecommendItem",
+        Some(Quick::ItemCooldown) => "ItemCooldown",
+        Some(Quick::AbilityCooldown) => "AbilityCooldown",
+        Some(Quick::Missing) => "Missing",
+        Some(Quick::NotReady) => "NotReady",
+        Some(Quick::Together) => "Together",
+        Some(Quick::Careful) => "Careful",
+        Some(Quick::Teamfight) => "Teamfight",
+        Some(Quick::Vision) => "Vision",
+        Some(Quick::NeedHelp) => "NeedHelp",
+        Some(Quick::Sorry) => "Sorry",
+        Some(Quick::DontGiveUp) => "DontGiveUp",
+        Some(Quick::GoodLuck) => "GoodLuck",
+        Some(Quick::GoodGame) => "GoodGame",
+        None => "Unknown",
+    }
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Audience {
     Team,
@@ -64,9 +107,13 @@ pub(crate) fn submit(room: &mut Room, seat: usize, message: LiveFields<'_>) -> B
             let result = check_quick(&quick, actor, limited).and_then(|selector| {
                 quick_state(room, seat, selector, &mut quick).map(|target| (selector, target))
             });
+            let selector_label = quick_selector_label(quick.selector);
+            let outcome = QuickOutcome::from(&result);
             tracing::debug!(
                 target: "openhalcyon::client_message",
-                selector = quick.selector, ?result, "hud quick message"
+                selector = %selector_label,
+                ?outcome,
+                "hud quick message"
             );
             let Ok((selector, target)) = result else {
                 return Vec::new();

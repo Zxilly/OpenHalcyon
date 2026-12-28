@@ -158,9 +158,10 @@ EVENTS = (
     (
         re.compile(
             r"\bopenhalcyon::client_message: hud quick message "
-            r"selector=(Selector[012]|Missing|NotReady|Together|Careful|Teamfight|"
-            r"Vision|NeedHelp|OnMyWay|DontGiveUp|GoodLuck|GoodGame|Unknown) "
-            r"outcome=(Accepted|RateLimited|ActorMismatch|Unsupported|InvalidOperands)\b"
+            r"selector=(Selector[012]|RecommendItem|ItemCooldown|AbilityCooldown|"
+            r"Missing|NotReady|Together|Careful|Teamfight|"
+            r"Vision|NeedHelp|OnMyWay|Sorry|DontGiveUp|GoodLuck|GoodGame|Unknown) "
+            r"outcome=(Accepted|RateLimited|ActorMismatch|Unsupported|InvalidOperands|Unavailable)\b"
         ),
         r"game quick selector=\1 outcome=\2",
     ),
