@@ -7627,6 +7627,137 @@ mod cast_accounting {
             mod $mode {
                 use super::*;
                 #[test]
+                fn kaiten_prepays_the_crossing() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Sayoc", AbilitySlot::A, 55., |foe| {
+                            CastTarget::Entity(foe)
+                        }),
+                        1
+                    );
+                }
+                #[test]
+                fn x_retsu_prepays_the_wound() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Sayoc", AbilitySlot::C, 100., |foe| {
+                            CastTarget::Entity(foe)
+                        }),
+                        4
+                    );
+                }
+                #[test]
+                fn hellrazor_miss_keeps_the_initial_debit() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Hero009", AbilitySlot::C, 70., |_| point(
+                            -6.
+                        )),
+                        0
+                    );
+                }
+                #[test]
+                fn pulse_charges_once_through_slow_expiry() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Vox", AbilitySlot::B, 70., |_| {
+                            CastTarget::SelfCast
+                        }),
+                        0
+                    );
+                }
+                #[test]
+                fn rocket_leap_miss_still_pays_for_landing() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Joule", AbilitySlot::A, 115., |_| point(-5.)),
+                        0
+                    );
+                }
+                #[test]
+                fn lotus_strike_leaves_the_second_lunge_unspent() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Kensei", AbilitySlot::A, 25., |_| point(-3.)),
+                        0
+                    );
+                }
+                #[test]
+                fn grumpy_swipe_miss_never_refunds_the_dash() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Grumpjaw", AbilitySlot::A, 60., |_| point(
+                            -5.
+                        )),
+                        0
+                    );
+                }
+                #[test]
+                fn unused_pursuit_expires_without_refund() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Catherine", AbilitySlot::A, 40., |_| {
+                            CastTarget::SelfCast
+                        }),
+                        0
+                    );
+                }
+                #[test]
+                fn fairy_dust_prepays_six_pulses_and_detonation() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Flicker", AbilitySlot::B, 70., |_| {
+                            CastTarget::SelfCast
+                        }),
+                        7
+                    );
+                }
+                #[test]
+                fn arcane_passage_charges_once_for_both_ends() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Lyra", AbilitySlot::C, 175., |_| point(-5.)),
+                        0
+                    );
+                }
+                #[test]
+                fn discord_miss_still_charges_for_the_note() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Viola", AbilitySlot::B, 25., |_| point(-6.)),
+                        0
+                    );
+                }
+                #[test]
+                fn skedaddle_expiry_preserves_the_debit() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Gwen", AbilitySlot::B, 65., |_| {
+                            CastTarget::SelfCast
+                        }),
+                        0
+                    );
+                }
+                #[test]
+                fn unused_arc_recursion_dash_expires_without_rebilling() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Varya", AbilitySlot::B, 200., |_| {
+                            CastTarget::SelfCast
+                        }),
+                        0
+                    );
+                }
+                #[test]
+                fn hook_and_chain_miss_bills_once() {
+                    assert_eq!(
+                        map_cast(
+                            Arena::$arena,
+                            "Churnwalker",
+                            AbilitySlot::A,
+                            20.,
+                            |_| point(-6.)
+                        ),
+                        0
+                    );
+                }
+                #[test]
+                fn caustic_blessing_miss_prepays_the_field() {
+                    assert_eq!(
+                        map_cast(Arena::$arena, "Silvernail", AbilitySlot::B, 45., |_| point(
+                            -5.
+                        )),
+                        0
+                    );
+                }
+                #[test]
                 fn gust_bills_one_direct_contact() {
                     assert_eq!(
                         map_cast(Arena::$arena, "Karas", AbilitySlot::A, 65., |_| point(5.)),

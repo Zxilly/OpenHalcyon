@@ -4945,6 +4945,38 @@ mod lane_contacts {
             &[-79., 3.95, -34., 1.7],
         );
     }
+    // The weapon and crystal components pay 3.95 and 1.70 separately.
+    // Check both sides of each cap with the same independent damage rows.
+    fn vox_vamp(missing: f32) {
+        contact(
+            "Vox",
+            EntityTemplate::TankMinion,
+            &[490, 499, 459],
+            missing,
+            &[-79., 3.95, -34., 1.7],
+        );
+    }
+    #[test]
+    fn vox_full_health_displays_both_heals_without_credit() {
+        vox_vamp(0.);
+    }
+    #[test]
+    fn vox_weapon_vamp_consumes_fractional_headroom() {
+        vox_vamp(0.25);
+    }
+    #[test]
+    fn vox_weapon_vamp_exactly_fills_the_bar() {
+        vox_vamp(3.95);
+    }
+    #[test]
+    fn vox_crystal_vamp_receives_only_the_remainder() {
+        vox_vamp(4.);
+    }
+    #[test]
+    fn vox_both_vamps_exactly_fill_the_bar() {
+        vox_vamp(5.65);
+    }
+
     #[test]
     fn blackfeather_marks_a_tank_without_crystal_damage() {
         contact(
@@ -5212,6 +5244,23 @@ mod lane_contacts {
     #[test]
     fn rose_last_hit_clamps_during_the_last_component() {
         rose_chain(true, 35., true);
+    }
+
+    #[test]
+    fn rose_unmarked_weapon_vamp_fills_the_bar_exactly() {
+        rose_chain(false, 11.375, false);
+    }
+    #[test]
+    fn rose_unmarked_both_heals_fill_the_bar_exactly() {
+        rose_chain(false, 17.375, false);
+    }
+    #[test]
+    fn rose_marked_weapon_vamp_clamps_after_crystal_vamp() {
+        rose_chain(true, 8., false);
+    }
+    #[test]
+    fn rose_marked_last_component_clamps_after_two_credits() {
+        rose_chain(true, 16., false);
     }
 
     #[test]
