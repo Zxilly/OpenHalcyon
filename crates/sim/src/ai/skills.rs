@@ -12,6 +12,7 @@ use crate::Command;
 use crate::Kind;
 use crate::Position;
 use crate::Room;
+use crate::heroes::engine::ZoneKind;
 use halcyon_data::EntityTemplate;
 
 impl Room<'_> {
@@ -135,7 +136,7 @@ impl Room<'_> {
             .then_some(Command::Stop)
     }
 
-    fn ai_active_zone(&self, owner: u32, kind: u8) -> Option<(Position, f32, u64)> {
+    fn ai_active_zone(&self, owner: u32, kind: ZoneKind) -> Option<(Position, f32, u64)> {
         use crate::heroes::engine::{KitEffect, KitEffectKind};
 
         self.entities.spells::<KitEffect>().find_map(|effect| {
@@ -167,7 +168,7 @@ impl Room<'_> {
         let (center, radius, end) = if sigil {
             self.active_sigil_area(hero.id)?
         } else {
-            self.ai_active_zone(hero.id, crate::heroes::kits::WARHAWK_GRENADE_ZONE)?
+            self.ai_active_zone(hero.id, ZoneKind::WarhawkGrenade)?
         };
         let inside = |i| self.entities.position(i).dist(center) <= radius;
         let rescue = sigil
@@ -635,8 +636,7 @@ impl Room<'_> {
             && recast(C).is_some()
             && bb.mode != MacroMode::Retreat
             && let Some(ei) = enemy
-            && let Some((_, radius, _)) =
-                self.ai_active_zone(hero.id, crate::heroes::engine::RONA_WHIRLWIND_ZONE)
+            && let Some((_, radius, _)) = self.ai_active_zone(hero.id, ZoneKind::RonaRedMist)
             && hero_pos.dist(self.entities.position(ei)) <= radius
         {
             return None;

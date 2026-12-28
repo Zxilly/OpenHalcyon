@@ -6,6 +6,7 @@ use super::{
 };
 #[allow(unused_imports)]
 use crate::combat::{AbilitySlot, CastTarget};
+use crate::heroes::engine::ZoneKind;
 use crate::heroes::engine::over_time::{Damage, Repeating, Tail};
 
 #[allow(unused_imports)]
@@ -458,7 +459,7 @@ fn catherine_b_cast(
             dps,
             DamageSchool::Crystal,
         )
-        .with_zone_opts(9, 0.0, 0.0, true, (0.0, 0.0))
+        .with_zone_opts(ZoneKind::CatherineStormguard, 0.0, 0.0, true, (0.0, 0.0))
         .with_minion_mult(0.7),
         origin,
         origin,
@@ -654,7 +655,7 @@ fn churnwalker_b_cast(
                 dps,
                 DamageSchool::Crystal,
             )
-            .with_zone_opts(6, 0.0, 0.0, true, (0.0, 0.0))
+            .with_zone_opts(ZoneKind::ChurnwalkerTorment, 0.0, 0.0, true, (0.0, 0.0))
             .with_minion_mult(0.5),
             origin,
             origin,
@@ -750,7 +751,7 @@ static FLICKER_A_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::ground_aoe(
     ValueSpec::zero(),
 )
 .with_minion_mult(0.5)
-.with_zone_kind(4)];
+.with_zone_kind(ZoneKind::FlickerBinding)];
 
 fn flicker_b_cast(
     ctx: &mut HeroKitContext<'_, '_>,
@@ -786,7 +787,7 @@ fn flicker_b_cast(
             dps,
             DamageSchool::Crystal,
         )
-        .with_zone_opts(5, 0.0, 0.0, true, (0.0, 0.0))
+        .with_zone_opts(ZoneKind::FlickerDust, 0.0, 0.0, true, (0.0, 0.0))
         .with_slow(slow, 0)
         .with_zone_end(end_dmg, root_ticks, 0)
         .with_minion_mult(0.5),
@@ -1221,7 +1222,7 @@ fn lance_a_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    use halcyon_data::ability_profiles::{LANCE_IMPALE_RANGE, LANCE_IMPALE_SECONDS};
+    use halcyon_data::ability_profiles::LANCE_IMPALE_RANGE;
     let d_mult = ctx.talent_dmg_mult(slot);
     let imp = ctx.talent_mod("IMPALE_DAMAGE_MODIFIER").unwrap_or(1.0);
     let v = ctx.vars("Ability__Lance__A", rank);
@@ -1229,7 +1230,7 @@ fn lance_a_cast(
     let root = v
         .var_cp("Immobilize Duration", [1.0, 1.0, 1.0, 1.0, 1.2], 0.003)
         .min(v.ranked("Immobilize Duration Cap"));
-    let travel = v.var("Travel Time", [LANCE_IMPALE_SECONDS; 5]);
+    let travel = v.ranked("Travel Time");
     lance_dash(
         ctx,
         target,
@@ -1501,10 +1502,8 @@ pub(super) static LANCE: HeroKitSpec = HeroKitSpec::new(
 // 30. Lorelai (tid=409)
 // ============================================================================
 
-pub(crate) const LORELAI_POOL_ZONE: u8 = 30;
-
 fn lorelai_empowered(ctx: &HeroKitContext<'_, '_>) -> bool {
-    has_nearby_active_zone(ctx, ctx.caster_pos(), LORELAI_POOL_ZONE, 0.0)
+    has_nearby_active_zone(ctx, ctx.caster_pos(), ZoneKind::LorelaiPool, 0.0)
 }
 
 fn lorelai_consume_pool(ctx: &mut HeroKitContext<'_, '_>) -> bool {
@@ -1512,7 +1511,7 @@ fn lorelai_consume_pool(ctx: &mut HeroKitContext<'_, '_>) -> bool {
     let tick = ctx.tick;
     ctx.pop_owned_effect(|e| {
         matches!(
-            e.kind, KitEffectKind::GroundZone { zone_kind: LORELAI_POOL_ZONE, radius, end_tick, .. }
+            e.kind, KitEffectKind::GroundZone { zone_kind: ZoneKind::LorelaiPool, radius, end_tick, .. }
                 if tick < end_tick && e.position.dist(position) <= radius
                     && e.child.is_none_or(|child| tick >= child.visible_from)
         )
@@ -1610,7 +1609,7 @@ fn lorelai_a_cast(
             dps,
             DamageSchool::Crystal,
         )
-        .with_zone_opts(LORELAI_POOL_ZONE, 0.0, 0.0, false, (0.0, 0.0)),
+        .with_zone_opts(ZoneKind::LorelaiPool, 0.0, 0.0, false, (0.0, 0.0)),
         center,
         center,
         Child::LorelaiFishFood,
@@ -1668,7 +1667,7 @@ pub(crate) fn lorelai_spawn_splash(
             0.0,
             DamageSchool::Crystal,
         )
-        .with_zone_opts(LORELAI_POOL_ZONE, 0.0, speed, false, (0.0, 0.0))
+        .with_zone_opts(ZoneKind::LorelaiPool, 0.0, speed, false, (0.0, 0.0))
         .with_slow(slow, 0),
         center,
         center,
@@ -1802,7 +1801,7 @@ fn lyra_b_cast(
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
     let origin = ctx.caster_pos();
-    let rad = ctx.vars("Ability__Lyra__B", rank).var("Radius", [5.5; 5]);
+    let rad = ctx.vars("Ability__Lyra__B", rank).ranked("Radius");
     ctx.room
         .create_bulwark(ctx.caster, usize::from(rank - 1), ctx.events);
     if ctx.talent_special() == TalentSpecial::LyraGythianWardCleanseBarrier {
@@ -2472,7 +2471,7 @@ const YATES_B_EFFECTS: &[PrimitiveEffect] = &[
         ValueSpec::var("STUN_DURATION", [0.8, 0.8, 0.8, 0.8, 1.0]),
     )
     .with_minion_mult(0.7)
-    .with_zone_kind(55),
+    .with_zone_kind(ZoneKind::YatesOverwhelm),
     PrimitiveEffect::self_buff(
         BuffStatKind::MoveSpeedFlat,
         ValueSpec::var("MSPD_STRENGTH", [1.2, 1.2, 1.2, 1.2, 1.8]),
@@ -2616,10 +2615,10 @@ fn hero057_b_cast(
         let (range, rad, dmg, stun) = {
             let v = ctx.vars("Ability__Hero057__B_LeapOff", rank);
             (
-                v.var("RANGE", [6.0; 5]),
-                v.var("Radius", [4.0; 5]),
+                v.ranked("RANGE"),
+                v.ranked("Radius"),
                 v.var_cp("Damage", [100.0, 100.6, 101.2, 101.8, 102.4], 1.0),
-                v.var("STUN_DURATION", [0.5, 0.5, 0.5, 0.5, 0.7]),
+                v.ranked("STUN_DURATION"),
             )
         };
         let dest = ctx.resolve_target_pos(target, range);
@@ -2689,7 +2688,7 @@ fn hero057_c_cast(
             dmg,
             DamageSchool::Crystal,
         )
-        .with_zone_opts(57, 0.0, ms, true, (0.0, 0.0))
+        .with_zone_opts(ZoneKind::Hero057Cloud, 0.0, ms, true, (0.0, 0.0))
         .with_minion_mult(0.8),
         center,
         center,
@@ -2754,7 +2753,7 @@ const PROTO_C_EFFECTS: &[PrimitiveEffect] = &[PrimitiveEffect::ground_aoe(
     ValueSpec::constant(0.5),
 )
 .with_minion_mult(0.8)
-.with_zone_kind(58)];
+.with_zone_kind(ZoneKind::PrototypeBlast)];
 
 const fn proto_kit(tpl: T, perk_id: &'static str) -> HeroKitSpec {
     HeroKitSpec::new(
@@ -2793,7 +2792,7 @@ fn lanceball_a_cast(
         ctx.clear_recast(AbilitySlot::A);
         let (range, speed) = {
             let v = ctx.vars("Ability__LanceBall_Lance__ThrowBall", rank);
-            (v.var("RANGE", [8.0; 5]), v.var("SHOT_SPEED", [24.0; 5]))
+            (v.ranked("RANGE"), v.ranked("SHOT_SPEED"))
         };
         let (origin, _, end) = ctx.aim_ray(target, range);
         ctx.spawn_effect(

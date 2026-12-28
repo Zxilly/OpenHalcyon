@@ -8,6 +8,7 @@ use super::{
 };
 #[allow(unused_imports)]
 use crate::combat::{AbilitySlot, CastTarget};
+use crate::heroes::engine::ZoneKind;
 use crate::heroes::engine::over_time::{Damage, Repeating, Tail};
 
 #[allow(unused_imports)]
@@ -513,7 +514,7 @@ fn bad_mojo(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     const ABILITY: &str = "Ability__Baptiste__A";
-    let reduction = ctx.var(ABILITY, rank, "MINION_DAMAGE_REDUCTION", [0.5; 5]);
+    let reduction = ctx.vars(ABILITY, rank).ranked("MINION_DAMAGE_REDUCTION");
     let shot = PrimitiveEffect::skillshot(
         ValueSpec::var_scaled(
             "Damage",
@@ -1568,7 +1569,7 @@ fn krul_a_cast(
 ) -> Result<bool, &'static str> {
     if let Some(j) = ctx.resolve_target_idx(target) {
         let dest = ctx.room.entities.position(j);
-        let speed = ctx.var("Ability__Krul__A", rank, "Travel Speed", [8.; 5]);
+        let speed = ctx.vars("Ability__Krul__A", rank).ranked("Travel Speed");
         super::dash_at_speed(ctx, dest, speed);
         let dmg = ctx.dmg("Ability__Krul__A", rank, 0, [0.0; 5], (0.7, 1.4, 0.0))
             * ctx.talent_dmg_mult(slot);
@@ -1582,7 +1583,7 @@ fn krul_a_cast(
         [80.0, 200.0, 320.0, 440.0, 560.0],
         1.25,
     ) * ctx.talent_barrier_mult(slot);
-    let duration = ctx.var("Ability__Krul__A", rank, "BARRIER_TIME", [2.; 5]);
+    let duration = ctx.vars("Ability__Krul__A", rank).ranked("BARRIER_TIME");
     ctx.grant_barrier(ctx.caster, bar, duration, None);
     Ok(true)
 }
@@ -1934,9 +1935,9 @@ fn ozo_b_bounce_hop(
             v.ranked("SlowDuration"),
             v.var_cp("FinalDamage", [80.0, 160.0, 240.0, 320.0, 400.0], 0.7) * mult,
             v.ranked("FinalRadius"),
-            v.var("FinalBounceSpeedBoost", [3.0; 5])
+            v.ranked("FinalBounceSpeedBoost")
                 .min(v.ranked("Speed_Boost_Cap")),
-            v.var("SpeedBoostDuration", [2.0; 5])
+            v.ranked("SpeedBoostDuration")
                 .min(v.ranked("SpeedBoostDurationCap")),
         )
     };
@@ -2398,7 +2399,9 @@ fn rona_attack_reward(ctx: &mut HeroKitContext<'_, '_>, victim: usize) {
     // including #3350..51 before the first B and all 16 follow-ups.
     let slot = AbilitySlot::B;
     let rank = ctx.room.entities.ability_ranks(ctx.caster)[slot.idx()];
-    let seconds = ctx.var(FOESPLITTER, rank.max(1), "Cooldown_Drop_Per_Basic", [1.; 5]);
+    let seconds = ctx
+        .vars(FOESPLITTER, rank.max(1))
+        .ranked("Cooldown_Drop_Per_Basic");
     if ctx.room.is_aral_lane() && rank > 0 {
         ctx.reduce_slot_cd_for_event(slot, seconds);
         ctx.after_impact(crate::HeroAbilityEvent::AbilityCooldownReduction {
@@ -2620,7 +2623,7 @@ fn rona_b_cast(
     ctx.end_rona_whirlwind();
     if ctx.room.is_aral_lane() {
         let target = ctx.room.entities[victim].id;
-        let duration = ctx.vars(FOESPLITTER, rank).var("DashDuration", [0.29; 5]);
+        let duration = ctx.vars(FOESPLITTER, rank).ranked("DashDuration");
         super::TargetedStrike::Foesplitter { rank, target }.launch(ctx, duration);
     } else {
         move_toward_or_dash(
@@ -2701,19 +2704,15 @@ fn resolve_foesplitter_followup(
     ctx.clear_recast(AbilitySlot::B);
     // #5370..71, #9496..97, #23202..03 and #45378..79 select the
     // primary rank table. The child has different attack speed and duration.
-    let (ability, speeds, durations) = if aral {
-        (FOESPLITTER, [0.15, 0.2, 0.25, 0.3, 0.4], [4.; 5])
+    let ability = if aral {
+        FOESPLITTER
     } else {
-        (
-            "Ability__Rona__B_FollowUp",
-            [0.25, 0.3, 0.35, 0.4, 0.5],
-            [2., 2.5, 3., 3.5, 4.],
-        )
+        "Ability__Rona__B_FollowUp"
     };
     let v = ctx.vars(ability, rank);
-    let aspd = v.var("BonusASPDStrength", speeds);
-    let adur = v.var("Bonus_ASPD_Duration", durations);
-    let wound = v.var("MortalWoundDuration", [3.; 5]);
+    let aspd = v.ranked("BonusASPDStrength");
+    let adur = v.ranked("Bonus_ASPD_Duration");
+    let wound = v.ranked("MortalWoundDuration");
     let maximum = ValueSpec::var_scaled(
         "SecondHitMaxDamage",
         [20., 40., 60., 80., 140.],
@@ -2811,13 +2810,7 @@ fn rona_c_cast(
             dps,
             DamageSchool::Weapon,
         )
-        .with_zone_opts(
-            crate::heroes::engine::RONA_WHIRLWIND_ZONE,
-            0.0,
-            0.0,
-            true,
-            (0.0, 0.0),
-        )
+        .with_zone_opts(ZoneKind::RonaRedMist, 0.0, 0.0, true, (0.0, 0.0))
         .with_minion_mult(if aral { 0.5 } else { 0.8 }),
         pos,
         pos,
@@ -3078,12 +3071,7 @@ fn shin_a_cast(
             .is_some_and(|k| k.step_stage[0] == 1 && ctx.tick < k.recast_until[0])
     {
         ctx.clear_recast(AbilitySlot::A);
-        let range = ctx.var(
-            "Ability__Shin__A1",
-            rank,
-            "Range",
-            [8.0, 8.0, 8.0, 8.0, 9.0],
-        );
+        let range = ctx.vars("Ability__Shin__A1", rank).ranked("Range");
         let dmg = ctx.var_cp(
             "Ability__Shin__A",
             rank,
@@ -3169,17 +3157,12 @@ fn shin_b_cast(
         "Ability__Shin__B"
     };
     let range =
-        ctx.var(ability, rank, "Range", [6.; 5]) + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
+        ctx.vars(ability, rank).ranked("Range") + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
     let pos = ctx.resolve_target_pos(target, range);
     let d_mult = ctx.talent_dmg_mult(AbilitySlot::B);
     if recast {
         ctx.clear_recast(AbilitySlot::B);
-        let root_dur = ctx.var(
-            "Ability__Shin__B1",
-            rank,
-            "Root_Duration",
-            [0.7, 0.7, 0.7, 0.7, 1.0],
-        );
+        let root_dur = ctx.vars("Ability__Shin__B1", rank).ranked("Root_Duration");
         let dmg = ctx.var_cp(
             "Ability__Shin__B",
             rank,

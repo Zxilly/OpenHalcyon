@@ -10412,6 +10412,18 @@ mod hydrated_casts {
         read(&mut world, ranks);
     }
 
+    #[test]
+    fn native_windows_and_costs_follow_the_selected_rank() {
+        for (hero, slot, key, ranks) in [
+            (&SAMUEL, A, "Cooldown", &[4., 4., 4., 4., 3.][..]),
+            (&RONA, C, "RageCostPerSecond", &[25.; 3]),
+            (&RONA, B, "BonusASPDStrength", &[0.15, 0.2, 0.25, 0.3, 0.4]),
+            (&ISHTAR, C, "C_DURATION", &[8., 10., 12.]),
+        ] {
+            check_ranked_curve(hero, slot, key, ranks);
+        }
+    }
+
     macro_rules! curves {
     ($hero:ident, $slot:ident, $($test:ident, $key:literal, $ranks:expr;)+) => {
         $(

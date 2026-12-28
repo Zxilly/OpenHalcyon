@@ -1,7 +1,7 @@
 use super::{
     BuffStatKind, DamageKind, HeroKitContext, HomingImpact, KitEffect, KitEffectKind,
-    PrimitiveEffect, ProjectileImpact, RONA_WHIRLWIND_ZONE, ValueSpec, clamp_map_pos, dir_between,
-    marks, point_to_segment_dist, seconds_to_ticks, slot_from_idx,
+    PrimitiveEffect, ProjectileImpact, ValueSpec, ZoneKind, clamp_map_pos, dir_between, marks,
+    point_to_segment_dist, seconds_to_ticks, slot_from_idx,
 };
 use crate::combat::persistent_spells::{Phase, TimedSpell};
 use crate::combat::{AbilitySlot, CastTarget};
@@ -453,7 +453,7 @@ impl KitEffect {
             if matches!(
                 self.kind,
                 KitEffectKind::GroundZone {
-                    zone_kind: RONA_WHIRLWIND_ZONE,
+                    zone_kind: ZoneKind::RonaRedMist,
                     ..
                 }
             ) {
@@ -2155,7 +2155,6 @@ impl KitEffect {
                     });
                 }
                 let center = self.position;
-                let owner_type = world.entities[owner_idx].type_id;
                 let slot = slot_from_idx(*ability_slot);
                 let mut ctx = HeroKitContext::new(world, events, owner_idx);
                 if *ally_speed_bonus > 0.0 {
@@ -2171,7 +2170,16 @@ impl KitEffect {
                     }
                 }
                 if tick >= *next_tick {
-                    if *zone_kind == RONA_WHIRLWIND_ZONE {
+                    // Drifting Dark requires this post-cast balance to pulse.
+                    // The rank-five cast window leaves 10 energy and no field.
+                    // This is a compatibility threshold, not a native upkeep cost.
+                    const DARK_FIELD_MIN_ENERGY: f32 = 12.5;
+                    if *zone_kind == ZoneKind::SamuelDriftingDark
+                        && ctx.resource() < DARK_FIELD_MIN_ENERGY
+                    {
+                        return false;
+                    }
+                    if *zone_kind == ZoneKind::RonaRedMist {
                         if ctx.room.is_aral_lane() {
                             return crate::heroes::kits::red_mist::pulse(
                                 &mut ctx, next_tick, *radius,
@@ -2190,7 +2198,7 @@ impl KitEffect {
                         * ctx.talent_dmg_mult(slot);
                     if per_tick > 0. {
                         let eff_dmg = per_tick;
-                        let celeste_star = *zone_kind == crate::heroes::kits::CELESTE_STAR_ZONE;
+                        let celeste_star = *zone_kind == ZoneKind::CelesteStar;
                         let enemies: Vec<usize> = if celeste_star {
                             let team = ctx.caster_team();
                             (0..ctx.room.entities.len())
@@ -2237,9 +2245,7 @@ impl KitEffect {
                             } else {
                                 ctx.deal_damage(e, d, *school, 0.0, false);
                             }
-                            if owner_type == EntityTemplate::Samuel.as_raw()
-                                && slot == AbilitySlot::B
-                            {
+                            if *zone_kind == ZoneKind::SamuelDriftingDark {
                                 let rank = ctx.room.entities.ability_ranks(ctx.caster)[1].max(1);
                                 let v = ctx.vars("Ability__Samuel__B", rank);
                                 let hps = if is_hero {
@@ -2290,7 +2296,7 @@ impl KitEffect {
                             if *end_stun_ticks > 0 {
                                 ctx.apply_stun_ticks(e, *end_stun_ticks);
                             }
-                            if *zone_kind == crate::heroes::kits::WARHAWK_GRENADE_ZONE {
+                            if *zone_kind == ZoneKind::WarhawkGrenade {
                                 ctx.pull_toward(e, center, 2.5);
                             }
                         }

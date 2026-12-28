@@ -1,9 +1,9 @@
 use super::flight::Displacement;
 use super::{
     AbilityKitSpec, BuffStatKind, EvalInputs, HeroKitBook, HeroKitSpec, HeroKitState, HeroSlot,
-    KitEffect, KitEffectKind, KitStatBonus, MarkInstance, RONA_WHIRLWIND_ZONE, ResourceKind,
-    RonaWhirlwindFortification, TimedBuff, ValueSpec, apply_stat_to_bonus, clamp_map_pos,
-    dir_between, marks, seconds_to_ticks,
+    KitEffect, KitEffectKind, KitStatBonus, MarkInstance, ResourceKind, RonaWhirlwindFortification,
+    TimedBuff, ValueSpec, ZoneKind, apply_stat_to_bonus, clamp_map_pos, dir_between, marks,
+    seconds_to_ticks,
 };
 use crate::combat::casting::CooldownAt;
 
@@ -2062,7 +2062,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             matches!(
                 effect.kind,
                 KitEffectKind::GroundZone {
-                    zone_kind: RONA_WHIRLWIND_ZONE,
+                    zone_kind: ZoneKind::RonaRedMist,
                     ..
                 }
             )

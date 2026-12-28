@@ -9,6 +9,7 @@ use super::{
 use crate::combat::{AbilitySlot, CastTarget};
 #[allow(unused_imports)]
 use crate::ecs::score::DamageSchool;
+use crate::heroes::engine::ZoneKind;
 use crate::heroes::engine::summon::{Formation, Group, Spec as Summon, Species};
 #[allow(unused_imports)]
 use crate::heroes::engine::{
@@ -29,7 +30,6 @@ use halcyon_data::CombatChildTemplate as Child;
 // 10. Celeste (tid=285)
 // ============================================================================
 
-pub(crate) const CELESTE_STAR_ZONE: u8 = 1;
 const JULIAS_LIGHT_SECONDS: f32 = 1.5;
 
 fn celeste_on_basic_attack(
@@ -74,7 +74,7 @@ fn celeste_a_cast(
     };
     let tick = ctx.tick;
     let is_formed_star = |eff: &KitEffect| {
-        matches!(eff.kind, KitEffectKind::GroundZone { zone_kind: CELESTE_STAR_ZONE, end_tick, .. } if end_tick > tick)
+        matches!(eff.kind, KitEffectKind::GroundZone { zone_kind: ZoneKind::CelesteStar, end_tick, .. } if end_tick > tick)
             && eff.child.is_some_and(|child| tick >= child.visible_from)
     };
     if let Some(first) =
@@ -170,7 +170,7 @@ fn celeste_a_cast(
                 dot_dps,
                 DamageSchool::Crystal,
             )
-            .with_zone_opts(CELESTE_STAR_ZONE, 0.0, 0.0, false, (0.0, 0.0))
+            .with_zone_opts(ZoneKind::CelesteStar, 0.0, 0.0, false, (0.0, 0.0))
             .with_minion_mult(dot_minion_mult),
             pos,
             pos,
@@ -264,12 +264,7 @@ fn ishtar_on_cast(
     let levels = f32::from(ctx.room.entities.level(ctx.caster).saturating_sub(1));
     let damage =
         (50.0 + 4.0 * levels + 0.20 * inputs.cp + 0.55 * inputs.wp) * ctx.talent_dmg_mult(slot);
-    let duration = ctx.var(
-        "Ability__Ishtar__C",
-        rank,
-        "C_DURATION",
-        [8., 10., 12., 12., 12.],
-    );
+    let duration = ctx.vars("Ability__Ishtar__C", rank).ranked("C_DURATION");
     ctx.empower_next_attacks(1, damage, false, 0., 0., 0., 0., duration);
 }
 
@@ -339,7 +334,7 @@ fn ishtar_a_cast(
     });
     let ability = "Ability__Ishtar__A";
     let v = ctx.vars(ability, rank);
-    let dest = ctx.resolve_target_pos(target, v.var("Range", [8.; 5]));
+    let dest = ctx.resolve_target_pos(target, v.ranked("Range"));
     let damage = v.var_cp("DASH_DAMAGE", [30., 60., 90., 120., 150.], 0.5);
     ctx.exec_primitives(
         ability,
@@ -914,7 +909,7 @@ fn malene_c1_cast(
         (
             v.var_cp("Emp Bonus Damage", [30.0, 60.0, 90.0, 120.0, 150.0], 0.5)
                 * ctx.talent_dmg_mult(slot),
-            v.var("Dark Emp Duration", [6.0; 5]),
+            v.ranked("Dark Emp Duration"),
         )
     };
     ctx.empower_next_attacks(1, emp_dmg, true, 0.0, 0.0, 0.0, 0.0, dur);
@@ -933,9 +928,9 @@ fn malene_c2_cast(
         let v = ctx.vars("Ability__Malene__C2", rank);
         (
             v.dmg(0, [70.0; 5], 0.5, 0.0, 1.0) * ctx.talent_dmg_mult(slot),
-            v.var("Light Emp Slow", [0.25, 0.3, 0.35, 0.4, 0.45]),
-            v.var("Light Slow Duration", [1.0; 5]),
-            v.var("Light Emp Duration", [6.0; 5]),
+            v.ranked("Light Emp Slow"),
+            v.ranked("Light Slow Duration"),
+            v.ranked("Light Emp Duration"),
         )
     };
     ctx.empower_next_attacks(1, emp_dmg, true, 0.0, slow, slow_dur, 0.0, dur);
@@ -981,8 +976,8 @@ fn malene_a2_cast(
         0.0
     };
     let v = ctx.vars("Ability__Malene__A2", rank);
-    let range = v.var("RANGE", [8.5; 5]);
-    let speed = v.var("Shot Speed", [20.; 5]);
+    let range = v.ranked("RANGE");
+    let speed = v.ranked("Shot Speed");
     let damage = v.dmg_cp(0, [30., 60., 90., 120., 150.], 0.65);
     let (origin, (dx, dy), _) = ctx.aim_ray(target, range);
     for angle in [0.0_f32, -0.22, 0.22] {
@@ -1022,14 +1017,17 @@ fn malene_b2_cast(
         let v = ctx.vars("Ability__Malene__B2", rank);
         (
             v.dmg_cp(0, [80.0, 160.0, 240.0, 320.0, 480.0], 0.7) * ctx.talent_dmg_mult(slot),
-            v.var("Shadow Slow Amount", [0.3, 0.35, 0.4, 0.45, 0.5]),
-            v.var("Shadow Slow Duration", [2.0; 5]),
+            v.ranked("Shadow Slow Amount"),
+            v.ranked("Shadow Slow Duration"),
         )
     };
     let origin = ctx.caster_pos();
-    let travel = ctx.var("Ability__Malene__B2", rank, "Travel Time", [1.5; 5]);
+    let travel = ctx.vars("Ability__Malene__B2", rank).ranked("Travel Time");
     let release = ctx.tick
-        + seconds_to_ticks(ctx.var("Ability__Malene__B2", rank, "Shadow Burst Delay", [2.; 5]));
+        + seconds_to_ticks(
+            ctx.vars("Ability__Malene__B2", rank)
+                .ranked("Shadow Burst Delay"),
+        );
     ctx.spawn_child_effect(
         KitEffectKind::delayed_blast(slot.idx() as u8, release, 3.5, dmg, DamageSchool::Crystal),
         origin,
@@ -1152,7 +1150,7 @@ fn petal_c_cast(
             }
         }
     }
-    let heal_rad = ctx.var("Ability__Petal__C", rank, "Heal Radius", [5.; 5]);
+    let heal_rad = ctx.vars("Ability__Petal__C", rank).ranked("Heal Radius");
     for a in ctx.allies_in_radius(center, heal_rad, true, true) {
         ctx.heal_unit(a, heal);
     }
@@ -1323,8 +1321,6 @@ pub(super) static PETAL: HeroKitSpec = HeroKitSpec::new(
 // 42. Samuel (tid=276)
 // ============================================================================
 
-const SAMUEL_DARK_ZONE: u8 = 42;
-
 fn samuel_perk_attack(
     ctx: &mut HeroKitContext<'_, '_>,
     target: usize,
@@ -1365,10 +1361,12 @@ fn samuel_a_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let empowered = has_nearby_active_zone(ctx, ctx.caster_pos(), SAMUEL_DARK_ZONE, 0.0);
+    let empowered =
+        has_nearby_active_zone(ctx, ctx.caster_pos(), ZoneKind::SamuelDriftingDark, 0.0);
     let v = ctx.vars("Ability__Samuel__A", rank);
     let range = if empowered {
-        ctx.var("Ability__Samuel__A_Empowered", rank, "Range", [12.; 5])
+        ctx.vars("Ability__Samuel__A_Empowered", rank)
+            .ranked("Range")
     } else {
         v.ranked("Range")
     };
@@ -1430,11 +1428,11 @@ fn samuel_a_cast(
 }
 
 fn v_cooldown_samuel(ctx: &HeroKitContext<'_, '_>, rank: u8) -> f32 {
-    ctx.var("Ability__Samuel__A", rank, "Cooldown", [4., 4., 4., 4., 3.])
+    ctx.vars("Ability__Samuel__A", rank).ranked("Cooldown")
 }
 
 fn samuel_perk_tick(ctx: &mut HeroKitContext<'_, '_>) {
-    if has_nearby_active_zone(ctx, ctx.caster_pos(), SAMUEL_DARK_ZONE, 0.0) {
+    if has_nearby_active_zone(ctx, ctx.caster_pos(), ZoneKind::SamuelDriftingDark, 0.0) {
         ctx.add_mark(ctx.caster, marks::SAMUEL_IN_DARK_FIELD, 1, 1, 0.15);
     } else {
         ctx.consume_mark(ctx.caster, marks::SAMUEL_IN_DARK_FIELD);
@@ -1476,7 +1474,7 @@ fn samuel_b_cast(
             DamageSchool::Crystal,
         )
         .with_zone_opts(
-            SAMUEL_DARK_ZONE,
+            ZoneKind::SamuelDriftingDark,
             0.0,
             0.0,
             false,
@@ -1761,12 +1759,8 @@ fn skye_basic_lock(ctx: &mut HeroKitContext<'_, '_>, tid: u32) -> u64 {
     }
     let b_rank = ctx.room.entities.ability_ranks(ctx.caster)[1];
     let bonus_dur = if b_rank > 0 {
-        ctx.var(
-            "Ability__Skye__B",
-            b_rank,
-            "LockOnDurationBonus",
-            [1.0, 1.5, 2.0, 2.5, 4.0],
-        )
+        ctx.vars("Ability__Skye__B", b_rank)
+            .ranked("LockOnDurationBonus")
     } else {
         0.0
     };
@@ -1791,7 +1785,7 @@ fn skye_circle_strafe(ctx: &mut HeroKitContext<'_, '_>) {
 }
 
 pub(crate) fn skye_barrage_cooldown(ctx: &HeroKitContext<'_, '_>, rank: u8) -> f32 {
-    ctx.var("Ability__Skye__A", rank, "Cooldown", [6., 6., 6., 6., 5.])
+    ctx.vars("Ability__Skye__A", rank).ranked("Cooldown")
 }
 
 pub(crate) fn skye_barrage_damage(ctx: &HeroKitContext<'_, '_>, rank: u8) -> f32 {
@@ -1829,7 +1823,10 @@ fn skye_spawn_barrage_shot(
         DamageSchool::Crystal,
     )
     .with_slow(slow, TICK_HZ / 5)
-    .with_minion_mult(ctx.var("Ability__Skye__A", rank, "NONHERO_DAMAGE_PERCENT", [1.; 5]));
+    .with_minion_mult(
+        ctx.vars("Ability__Skye__A", rank)
+            .ranked("NONHERO_DAMAGE_PERCENT"),
+    );
     if ctx.talent_special() == TalentSpecial::SkyePiercingBarrage {
         shot = shot.with_piercing();
     }
@@ -1849,7 +1846,7 @@ fn skye_a_cast(
 ) -> Result<bool, &'static str> {
     let range = 9.0 + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
     let v = ctx.vars("Ability__Skye__A", rank);
-    let dur = v.var("Duration", [3.0; 5]).min(v.ranked("MAX_DURATION"));
+    let dur = v.ranked("Duration").min(v.ranked("MAX_DURATION"));
     let shots_per_second = v.frequency("ShotsPerSecond", 10.);
     let slow = v
         .var_scaled("Slow Amount", [0.; 5], 0., 0., 0.003, 0.)
@@ -2484,12 +2481,7 @@ fn varya_b_dash(
     if stage == 0 {
         return Ok(false);
     }
-    let range = ctx.var(
-        "Ability__Varya__B_Move",
-        rank,
-        "Range",
-        [4.5, 4.5, 4.5, 4.5, 6.5],
-    );
+    let range = ctx.vars("Ability__Varya__B_Move", rank).ranked("Range");
     let aim = ctx.resolve_target_pos(target, range);
     let origin = ctx.caster_pos();
     // The same move can come from a recast or an ordinary movement order.
@@ -2735,8 +2727,6 @@ fn warhawk_a_cast(
     Ok(true)
 }
 
-pub(crate) const WARHAWK_GRENADE_ZONE: u8 = 54;
-
 fn warhawk_b_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     slot: AbilitySlot,
@@ -2763,7 +2753,7 @@ fn warhawk_b_cast(
                 matches!(
                     eff.kind,
                     KitEffectKind::GroundZone {
-                        zone_kind: WARHAWK_GRENADE_ZONE,
+                        zone_kind: ZoneKind::WarhawkGrenade,
                         ..
                     }
                 )
@@ -2797,7 +2787,7 @@ fn warhawk_b_cast(
             0.0,
             DamageSchool::Crystal,
         )
-        .with_zone_opts(WARHAWK_GRENADE_ZONE, 0.0, 0.0, false, (0.0, 0.0))
+        .with_zone_opts(ZoneKind::WarhawkGrenade, 0.0, 0.0, false, (0.0, 0.0))
         .with_zone_end(dmg, 0, seconds_to_ticks(stun))
         .with_minion_mult(0.7),
         center,
@@ -2909,7 +2899,7 @@ pub(crate) fn warhawk_fire_barrage(
                 burn / dur,
                 DamageSchool::Crystal,
             )
-            .with_zone_opts(55, 0.0, 0.0, false, (0.0, 0.0))
+            .with_zone_opts(ZoneKind::WarhawkBarrage, 0.0, 0.0, false, (0.0, 0.0))
             .with_slow(slow, 0)
             .with_minion_mult(0.67),
             pos,

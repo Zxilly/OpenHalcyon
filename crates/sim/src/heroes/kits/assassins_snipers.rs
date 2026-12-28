@@ -7,6 +7,7 @@ use super::{
 };
 #[allow(unused_imports)]
 use crate::combat::{AbilitySlot, CastTarget};
+use crate::heroes::engine::ZoneKind;
 use crate::heroes::engine::over_time::{Damage, Repeating, Tail};
 
 #[allow(unused_imports)]
@@ -463,10 +464,8 @@ fn caine_b_cast(
     if ctx.talent_special() == TalentSpecial::CaineOnceMoreInvuln {
         ctx.set_untargetable(ctx.caster, 0.4);
     }
-    use halcyon_data::ability_profiles::{CAINE_DASH_RANGE, CAINE_DASH_SECONDS};
-    let range = ctx
-        .vars("Ability__Caine__B", rank)
-        .var("RANGE", [CAINE_DASH_RANGE; 5]);
+    use halcyon_data::ability_profiles::CAINE_DASH_SECONDS;
+    let range = ctx.vars("Ability__Caine__B", rank).ranked("RANGE");
     super::fixed_dash(
         ctx,
         target,
@@ -475,20 +474,11 @@ fn caine_b_cast(
         super::FixedDashKind::OnceMore,
     );
     let double = ctx.talent_special() == TalentSpecial::CaineDoubleBullets;
-    let loaded = ctx.var(
-        "Ability__Caine__B",
-        rank,
-        if double {
-            "AMMOLOADEDTALENT"
-        } else {
-            "AMMOLOADED"
-        },
-        if double {
-            [4.0, 6.0, 8.0, 10.0, 12.0]
-        } else {
-            [2.0, 3.0, 4.0, 5.0, 6.0]
-        },
-    ) as u8;
+    let loaded = ctx.vars("Ability__Caine__B", rank).ranked(if double {
+        "AMMOLOADEDTALENT"
+    } else {
+        "AMMOLOADED"
+    }) as u8;
     super::caine::once_more(ctx, loaded);
     Ok(true)
 }
@@ -863,7 +853,8 @@ fn idris_a_cast(
         idris_shroudstep_dash(ctx, goal);
     }
     let movement = if wp_path {
-        ctx.var("Ability__Idris__A", rank, "Pre Blink Delay", [0.1; 5])
+        ctx.vars("Ability__Idris__A", rank)
+            .ranked("Pre Blink Delay")
     } else {
         0.5
     };
@@ -877,19 +868,13 @@ fn idris_a_cast(
         let duration = v.ranked("Barrier Duration");
         ctx.grant_barrier(ctx.caster, bar, duration, None);
     }
-    let emp_amp = ctx.var(
-        "Ability__Idris__A",
-        rank,
-        "Empowered Damage Amp",
-        [0.3, 0.3, 0.3, 0.3, 0.5],
-    );
+    let emp_amp = ctx
+        .vars("Ability__Idris__A", rank)
+        .ranked("Empowered Damage Amp");
     let bonus_wp = ctx.room.entities[ctx.caster].weapon_power() * emp_amp;
-    let window = ctx.var(
-        "Ability__Idris__A",
-        rank,
-        "Empowered Available Duration",
-        [4.; 5],
-    );
+    let window = ctx
+        .vars("Ability__Idris__A", rank)
+        .ranked("Empowered Available Duration");
     ctx.empower_next_attacks(1, bonus_wp, false, 0.0, 0.0, 0.0, 0.0, window);
     Ok(true)
 }
@@ -1622,7 +1607,7 @@ fn koshka_a_cast(
     ctx.reset_attack_cd();
     if let Some(j) = ctx.resolve_target_idx(target) {
         let dest = ctx.room.entities.position(j);
-        let speed = ctx.var("Ability__Koshka__A", rank, "TravelSpeed", [20.; 5]);
+        let speed = ctx.vars("Ability__Koshka__A", rank).ranked("TravelSpeed");
         super::dash_at_speed(ctx, dest, speed);
         let dmg = ctx.dmg(
             "Ability__Koshka__A",
@@ -1830,7 +1815,7 @@ fn miho_b_slash(
 ) -> Result<bool, &'static str> {
     ctx.clear_recast(AbilitySlot::B);
     let v = ctx.vars("Ability__Miho__B_Slash", rank);
-    let range = v.var("RANGE", [9.0; 5]);
+    let range = v.ranked("RANGE");
     let dmg =
         v.dmg(0, [100.0, 145.0, 190.0, 235.0, 325.0], 0.85, 0.5, 0.0) * ctx.talent_dmg_mult(slot);
     let goal = ctx.resolve_target_pos(target, range);
@@ -2758,7 +2743,7 @@ fn silvernail_b_cast(
                 dot_tick * 0.5,
                 DamageSchool::Crystal,
             )
-            .with_zone_opts(46, 0.0, 0.0, false, (0.0, 0.0))
+            .with_zone_opts(ZoneKind::SilvernailCaustic, 0.0, 0.0, false, (0.0, 0.0))
             .with_minion_mult(0.7),
             c,
             c,
@@ -3514,7 +3499,7 @@ fn ylva_b_cast(
         .vars("Ability__Ylva__B", rank)
         .ranked("DamageMultiplier");
     super::ylva::shattered_fang(ctx, origin);
-    let travel = ctx.var("Ability__Ylva__B", rank, "DashTravelTime", [0.3; 5]);
+    let travel = ctx.vars("Ability__Ylva__B", rank).ranked("DashTravelTime");
     super::dash_over_time(ctx, dest, travel);
     ctx.deal_damage(
         victim,

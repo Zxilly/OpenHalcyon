@@ -20,7 +20,7 @@ const SLOT: AbilitySlot = AbilitySlot::B;
 pub(super) fn start(ctx: &mut HeroKitContext<'_, '_>, rank: u8, travel_ticks: u64) {
     let vars = ctx.vars(ABILITY, rank);
     let first = seconds_to_ticks(vars.ranked("PostTravelLock"));
-    let delay = seconds_to_ticks(vars.var("PostCastCooldownLock", [0.3; 5]));
+    let delay = seconds_to_ticks(vars.ranked("PostCastCooldownLock"));
     let sample = ctx.tick + travel_ticks + first;
     ctx.room.entities.cooldown_mut(ctx.caster)[SLOT.idx()] += travel_ticks + delay;
     let capacity = ctx.room.blood_for_blood_capacity(ctx.caster);

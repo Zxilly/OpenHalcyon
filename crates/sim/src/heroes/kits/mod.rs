@@ -25,6 +25,7 @@ mod targeted_strike;
 mod warriors_brawlers;
 pub(crate) mod ylva;
 
+use crate::heroes::engine::ZoneKind;
 pub(crate) use assassins_snipers::{
     anka_dagger_impact, baron_rocket_splash, baron_rocket_splash_at, caine_check_basic_ammo,
     caine_execution_impact, caine_fire_basic, idris_unlocked_paths_for_room, kinetic_plasma_impact,
@@ -38,9 +39,8 @@ pub(crate) use captains_supports::{
 };
 pub(crate) use inara::inara_treant_leap;
 pub(crate) use mages::{
-    CELESTE_STAR_ZONE, WARHAWK_GRENADE_ZONE, magnus_apply_mark, magnus_oblivion, magnus_split,
-    petal_seed_tick, skye_barrage_cooldown, skye_barrage_damage, varya_beam, varya_chain_charge,
-    warhawk_fire_barrage,
+    magnus_apply_mark, magnus_oblivion, magnus_split, petal_seed_tick, skye_barrage_cooldown,
+    skye_barrage_damage, varya_beam, varya_chain_charge, warhawk_fire_barrage,
 };
 #[cfg(test)]
 mod event_inventory;
@@ -391,7 +391,7 @@ pub(super) fn move_toward_or_dash(ctx: &mut HeroKitContext<'_, '_>, goal: Positi
 pub(super) fn has_nearby_active_zone(
     ctx: &HeroKitContext<'_, '_>,
     pos: Position,
-    zone_kind: u8,
+    zone_kind: ZoneKind,
     pad: f32,
 ) -> bool {
     let owner_id = ctx.caster_id();

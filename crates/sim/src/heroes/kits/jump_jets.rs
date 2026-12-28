@@ -22,7 +22,7 @@ pub(super) fn cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let vars = ctx.vars(ABILITY, rank);
-    let goal = ctx.resolve_target_pos(target, vars.var("Range", [10.; 5]));
+    let goal = ctx.resolve_target_pos(target, vars.ranked("Range"));
     let Some(landing) = ctx.room.project_spell_landing(goal) else {
         return Ok(true);
     };

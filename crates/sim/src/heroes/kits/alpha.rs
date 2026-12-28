@@ -331,8 +331,8 @@ pub(crate) fn scan(
     };
     let goal = endpoint(ctx, index, through);
     let vars = ctx.vars(ABILITY, rank);
-    let strength = vars.var("Slow", [0.4, 0.5, 0.6, 0.7, 0.8]);
-    let seconds = vars.var("Slow Duration", [1.5; 5]);
+    let strength = vars.ranked("Slow");
+    let seconds = vars.ranked("Slow Duration");
     let tick = ctx.tick + seconds_to_ticks(startup(ctx, rank));
     ctx.events.push(
         HeroAbilityEvent::AlphaDash {
@@ -387,7 +387,7 @@ fn components(ctx: &HeroKitContext<'_, '_>, rank: u8, stacks: u8) -> (f32, f32) 
 fn strike(ctx: &mut HeroKitContext<'_, '_>, rank: u8) {
     let stacks = ctx.mark_stacks(ctx.caster, marks::CORE_OVERLOAD);
     let (weapon, crystal) = components(ctx, rank, stacks);
-    let radius = ctx.vars(ABILITY, rank).var("AOE Radius", [4.5; 5]);
+    let radius = ctx.vars(ABILITY, rank).ranked("AOE Radius");
     let center = ctx.caster_pos();
     let mut targets: Vec<_> = ctx
         .room

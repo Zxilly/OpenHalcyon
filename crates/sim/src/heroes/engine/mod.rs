@@ -432,7 +432,7 @@ pub(crate) enum PrimitiveEffect {
         drifts_toward_aim: bool,
         minion_mult: f32,
         applies_mark: Option<(MarkKind, u8, f32)>,
-        zone_kind: u8,
+        zone_kind: ZoneKind,
     },
     DelayedBlast {
         delay: ValueSpec,
@@ -681,7 +681,7 @@ impl PrimitiveEffect {
             drifts_toward_aim: false,
             minion_mult: 1.0,
             applies_mark: None,
-            zone_kind: 0,
+            zone_kind: ZoneKind::Generic,
         }
     }
 
@@ -1120,7 +1120,7 @@ impl PrimitiveEffect {
         self
     }
 
-    pub(crate) const fn with_zone_kind(mut self, zk: u8) -> Self {
+    pub(crate) const fn with_zone_kind(mut self, zk: ZoneKind) -> Self {
         if let Self::GroundAoE { zone_kind, .. } = &mut self {
             *zone_kind = zk;
         }
@@ -2132,7 +2132,33 @@ pub(crate) const MISTRAL_SPEED_PER_STACK: f32 = 0.4;
 
 const MISTRAL_SPEED_STACK_CAP: usize = 3;
 
-pub(crate) const RONA_WHIRLWIND_ZONE: u8 = 42;
+/// Ground effects dispatch on this tag. Keep the numeric snapshot format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[repr(u8)]
+#[serde(into = "u8")]
+pub(crate) enum ZoneKind {
+    Generic = 0,
+    CelesteStar = 1,
+    FlickerBinding = 4,
+    FlickerDust = 5,
+    ChurnwalkerTorment = 6,
+    CatherineStormguard = 9,
+    LorelaiPool = 30,
+    RonaRedMist = 41,
+    SamuelDriftingDark = 42,
+    SilvernailCaustic = 46,
+    WarhawkGrenade = 54,
+    WarhawkBarrage = 55,
+    YatesOverwhelm = 56,
+    Hero057Cloud = 57,
+    PrototypeBlast = 58,
+}
+
+impl From<ZoneKind> for u8 {
+    fn from(kind: ZoneKind) -> Self {
+        kind as u8
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct RonaWhirlwindFortification {
@@ -2899,7 +2925,7 @@ pub(crate) enum KitEffectKind {
     },
     GroundZone {
         ability_slot: u8,
-        zone_kind: u8,
+        zone_kind: ZoneKind,
         radius: f32,
         ticks_interval: u64,
         next_tick: u64,
@@ -3121,7 +3147,7 @@ impl KitEffectKind {
     ) -> Self {
         Self::GroundZone {
             ability_slot,
-            zone_kind: 0,
+            zone_kind: ZoneKind::Generic,
             radius,
             ticks_interval,
             next_tick,
@@ -3452,7 +3478,7 @@ impl KitEffectKind {
 
     pub(crate) fn with_zone_opts(
         mut self,
-        zk: u8,
+        zk: ZoneKind,
         heal: f32,
         ally_spd: f32,
         follow: bool,

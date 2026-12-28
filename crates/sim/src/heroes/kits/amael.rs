@@ -108,9 +108,7 @@ fn amael_a_release(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let duration = ctx
-        .vars("Ability__Amael__A", rank)
-        .var("Chargetime", [1.4; 5])
+    let duration = ctx.vars("Ability__Amael__A", rank).ranked("Chargetime")
         * ctx.talent_mod("CHARGE_TIME").unwrap_or(1.);
     let charge = ctx.kit().map_or(1., |k| {
         if ctx.tick >= k.timers[0] {

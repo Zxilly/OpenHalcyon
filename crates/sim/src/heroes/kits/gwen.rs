@@ -51,7 +51,7 @@ pub(super) fn buckshot(
         return Ok(false);
     }
     let vars = ctx.vars(BUCKSHOT, rank);
-    let range = vars.var("Range", [10.; 5]);
+    let range = vars.ranked("Range");
     let duration = vars.ranked("Slow_Duration");
     let strength = vars
         .var_wp("Slow Amount", [0.; 5], 0.002)
