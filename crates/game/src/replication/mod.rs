@@ -3827,13 +3827,27 @@ impl Room {
                     }
                 } else if stream_set.contains(&id) && receives_secondary_delta(id) {
                     if let Some(play) = frame.contacts.stamina_play(ev_idx) {
-                        // Keep the debit and its plays together, after the
-                        // declarations and before this cast's forced movement.
+                        // Use the same event-time anchor as 0415. A later
+                        // contact owns the endpoint only after its 0403.
+                        let departure = self.world.entities.gameplay_index(id).and_then(|i| {
+                            let point = self.world.entities.position(i);
+                            let origin = frame.contacts.at_release(ev_idx, id, point);
+                            (origin != point).then_some(origin)
+                        });
+                        let cast = play.messages.iter().map(|message| match departure {
+                            Some(p) if message.is(crate::Opcode::MoveToCorrection) => {
+                                Message::position(wire_id(id), p.x, p.y)
+                            }
+                            Some(p) if message.is(crate::Opcode::StopActor) => {
+                                slots::point_move::stop(&self.world, id, p)
+                            }
+                            _ => message.clone(),
+                        });
                         for &seat in &team_seats {
                             if self.scene_views[seat].knows(id) {
                                 let out = &mut seat_frames[seat].phase1_declare_aoi;
                                 out.push(msg.clone());
-                                out.extend_from_slice(&play.messages);
+                                out.extend(cast.clone());
                             }
                         }
                     } else if legacy_aral

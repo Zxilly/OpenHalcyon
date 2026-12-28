@@ -136,6 +136,82 @@ fn casual_aral() -> (Rooms, Uuid, Uuid) {
 }
 
 #[tokio::test]
+async fn lance_cast_precedes_same_tick_punch_at_its_origin() {
+    use crate::replication::aral_tests::{connect, room_with_six_seats};
+    use halcyon_sim::{CombatEvent, DisplacementLock, ForcedMoveKind};
+
+    let shared = room_with_six_seats();
+    let room = &mut *shared.lock().unwrap();
+    room.world.use_aral_lane().unwrap();
+
+    let origin = Position {
+        x: -6.717991,
+        y: 1.971875,
+    };
+    let destination = Position {
+        x: 1.708608,
+        y: 4.002798,
+    };
+    let data = halcyon_data::GameData::builtin();
+    room.world.select_hero(1, "Lance", data).unwrap();
+    room.world.select_hero(3, "Amael", data).unwrap();
+    room.world.enable_builtin_hero_kits();
+    room.phase(RoomPhase::Running);
+    room.world.tick = 1644;
+    let seats: Vec<_> = (0..6).map(|seat| connect(room, seat)).collect();
+    for i in 0..6 {
+        room.world.entities.set_position(i, origin);
+    }
+    room.replicate(&[]);
+    room.world.entities.set_position(1, destination);
+    room.replicate(&[
+        CombatEvent::CastStarted {
+            source: 2,
+            slot: AbilitySlot::B,
+            target: CastTarget::Point(Position { x: -10.83, y: 2.99 }),
+            windup_ticks: 0,
+            energy_spent: None,
+            selector_override: None,
+            aim_height: None,
+        }
+        .into(),
+        stamina(2, 70., -30.),
+        CombatEvent::ForcedMove {
+            actor: 2,
+            source: 4,
+            kind: ForcedMoveKind::Knockback,
+            origin,
+            destination,
+            speed: 24.,
+            height: 0.,
+            duration_seconds: 0.36,
+            lock: Some(DisplacementLock {
+                instance: 5000,
+                stun: None,
+            }),
+        }
+        .into(),
+    ]);
+    for mut rx in seats {
+        let batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .collect();
+        let cast = batch
+            .iter()
+            .position(|m| m.is(Opcode::PlayPointAbility))
+            .unwrap();
+        let push = batch
+            .iter()
+            .position(|m| m.forced_move().is_some())
+            .unwrap();
+        assert!(cast + 1 < push);
+        let anchor = Message::position(1501, origin.x, origin.y);
+        assert_eq!(batch[cast + 1], anchor);
+        assert_eq!(batch[push + 1], anchor);
+    }
+}
+
+#[tokio::test]
 async fn aral_stamina_replays_each_step_and_rebases_only_on_reconnect() {
     let data = halcyon_data::GameData::builtin();
     let (rooms, match_id, player) = casual_aral();
