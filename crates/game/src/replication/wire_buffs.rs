@@ -226,6 +226,11 @@ struct Binding {
 #[derive(Clone, Copy)]
 enum BoundInstance {
     Known(u32),
+    /// A seek can omit the continuous end at the next chunk boundary.
+    BoundaryRefresh {
+        wire: u32,
+        remaining: f32,
+    },
     /// A continuous stream closes an expired field pulse before replacing
     /// it. A standalone scene cannot name a pulse that ended before seek.
     ContinuousEnd(u32),
@@ -353,6 +358,14 @@ impl BuffReservation {
                 .ok_or(ErrorKind::InvalidData)?;
             match binding.instance {
                 BoundInstance::Known(wire) => Ok(Some(wire)),
+                BoundInstance::BoundaryRefresh { wire, remaining } => {
+                    if stream == Stream::Standalone {
+                        let mut update = message.buff_mutation().ok_or(ErrorKind::InvalidData)?;
+                        update.change = BuffChange::Duration(remaining);
+                        *message = update.to_message().map_err(|e| e.kind())?;
+                    }
+                    Ok(Some(wire))
+                }
                 BoundInstance::ContinuousEnd(wire) => {
                     Ok((stream == Stream::Continuous).then_some(wire))
                 }
@@ -407,7 +420,7 @@ impl BuffReservation {
 
 fn rewrite_visible(
     messages: &mut Vec<Message>,
-    mut resolve: impl FnMut(&Message, Subject) -> Result<Option<u32>, ErrorKind>,
+    mut resolve: impl FnMut(&mut Message, Subject) -> Result<Option<u32>, ErrorKind>,
 ) -> Result<(), ErrorKind> {
     let mut result = Ok(());
     messages.retain_mut(|message| {
@@ -434,6 +447,26 @@ fn write_instance(message: &mut Message, subject: Subject, wire: u32) -> Result<
     message.body[subject.offset..subject.offset + size_of::<u32>()]
         .copy_from_slice(&wire.to_be_bytes());
     Ok(())
+}
+
+// The VGR timestamp and 0441 duration are independent binary32 fields.
+// A tick-aligned refresh can therefore extend beyond a seek boundary
+// even though its 0445 is continuous-only. Encode the exact interval
+// from the stored timestamp in that case. Leave fractional timers alone.
+fn boundary_refresh(tick: u64, message: &Message) -> Option<f32> {
+    use crate::transport::recording::CHUNK_TICKS;
+    let BuffChange::Duration(duration) = message.buff_mutation()?.change else {
+        return None;
+    };
+    let steps = (duration * TICK_HZ as f32).round() as u64;
+    let end = tick.checked_add(steps)?;
+    if steps == 0 || !end.is_multiple_of(CHUNK_TICKS) || duration != seconds(steps) as f32 {
+        return None;
+    }
+    let at = f64::from(tick as f32 / TICK_HZ as f32);
+    let remaining = seconds(end) - at;
+    (remaining > 0. && remaining < f64::from(duration) && f64::from(remaining as f32) == remaining)
+        .then_some(remaining as f32)
 }
 
 type Slot = (Key, usize);
@@ -932,6 +965,10 @@ impl WireBuffInstances {
                             }))
                 {
                     BoundInstance::ContinuousEnd(wire)
+                } else if subject.role == Role::Duration
+                    && let Some(remaining) = boundary_refresh(self.current_tick, message)
+                {
+                    BoundInstance::BoundaryRefresh { wire, remaining }
                 } else if let Some(rose) = viewer
                     .and(slot)
                     .and_then(|slot| self.rose(slot, message, &messages[..position]))
@@ -2119,6 +2156,59 @@ mod tests {
             .unwrap();
         assert_eq!(wire(&checkpoint[1..]), [7_000, 7_002]);
         assert_eq!(apply(&table, 1500, internal, PERMANENT), 7_001);
+    }
+
+    #[test]
+    fn blood_rush_refresh_ends_exactly_at_seek_without_changing_the_live_timer() {
+        let table = SharedWireBuffInstances::default();
+        let internal = 0x50_0001;
+        table.set_tick(14850);
+        let owner = send(
+            &table,
+            &[application(
+                1501,
+                internal,
+                BuffDefinition::KoshkaHeroicPerkBloodRush.as_raw(),
+                0x4200,
+            )],
+        );
+        let refresh = |seconds| {
+            BuffMutation {
+                target: 1501,
+                instance: internal,
+                change: BuffChange::Duration(seconds),
+                padding: &[0; 2],
+            }
+            .to_message()
+            .unwrap()
+        };
+        table.set_tick(14899);
+        send(&table, &[refresh(3.)]);
+        table.set_tick(14954);
+        let mut update = vec![refresh(2.3)];
+        let reserved = table.reserve(&update);
+        table.set_tick(15000);
+        let mut end = vec![reference(Opcode::CancelBuff, 1501, internal)];
+        let close = table.reserve(&end);
+        assert_eq!(wire(&close.rewritten(&end).unwrap()), owner);
+        close.rewrite(&mut end).unwrap();
+        assert!(end.is_empty());
+        let live = reserved.rewritten(&update).unwrap();
+        assert_eq!(
+            live[0].buff_mutation().unwrap().change,
+            BuffChange::Duration(2.3)
+        );
+        assert_eq!(wire(&live), owner);
+        let length = live[0].body.len();
+        reserved.rewrite(&mut update).unwrap();
+        assert_eq!(wire(&update), owner);
+        assert_eq!(update[0].body.len(), length);
+        let BuffChange::Duration(seconds) = update[0].buff_mutation().unwrap().change else {
+            panic!()
+        };
+        assert_eq!(f64::from(747.7_f32) + f64::from(seconds), 750.);
+        assert_eq!(boundary_refresh(14954, &refresh(2.301)), None);
+        assert_eq!(boundary_refresh(14955, &refresh(2.3)), None);
     }
 
     #[test]
