@@ -5375,6 +5375,39 @@ class BlitzBoostTests(unittest.TestCase):
 
 
 class TurretBarrierTests(unittest.TestCase):
+    def test_fold_reflex_block_accounts_for_the_entire_absorbed_shot(self):
+        # Fold da793974, chunk 87. Reflex Block 268 and BlockDebuffs 18.
+        # The 79.6875 loss predicts 129.4921875 then 179.296875 on Reim.
+        packets = [
+            (877.6, 0x448, "00009cae"),
+            (877.6, 0x44c, "000005df00009caeffffffff000000000000000002"),
+            (877.6, 0x43e, "000005df000005df406600001563003d"),
+            (877.6, 0x43e, "000005df000005df3e0000001564010c"),
+            (877.6, 0x41d, "000005df440aa2e8040001000000"),
+            (877.6, 0x43e, "000005df000005df3e00000015650012"),
+            (878.65, 0x41d, "000005dfc29f6000040001000000"),
+            (879.05, 0x446, "000005df00001564"),
+            (879.05, 0x41d, "000005dfc3ed6dd0040001000000"),
+        ]
+        for change in ("", "item", "source", "duration", "definition", "debit", "timeout",
+                       "residual", "duplicate", "expired", "death", "cancel"):
+            rows = []
+            for j, (t, op, body) in enumerate(packets):
+                for name, index, offset in (("item", 1, 7), ("source", 3, 7), ("duration", 3, 8),
+                                            ("definition", 5, 15), ("debit", 6, 6), ("timeout", 7, 7),
+                                            ("residual", 8, 6)):
+                    if (name, index) == (change, j):
+                        bad = bytearray.fromhex(body)
+                        bad[offset] ^= 1
+                        body = bad.hex()
+                if j == 6 and change in ("death", "cancel"):
+                    rows.append((87, 878., 0x430 if change == "death" else 0x445, bytes.fromhex(packets[7][2])))
+                if j == 6 and change == "expired":
+                    t = 879.05
+                rows.extend([(87, wire.binary32(t), op, bytes.fromhex(body))] * (2 if j == 6 and change == "duplicate" else 1))
+            result = wire.fold_reflex_loss(rows, 3, 1503)
+            self.assertEqual(result, None if change else (rows[3][1], rows[6][1], 79.6875), change)
+
     def test_base_turret_needs_barrier_plating_and_benediction_before_cap(self):
         # HF_BaseTurret 300, ff8a37e1 #83706/84116/86328 multipliers.
         # Fold d0f36fff: the first HP payment precedes Guard's effect.

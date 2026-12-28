@@ -2109,6 +2109,66 @@ def confirmed_tony_opener(hero, first_hit, shots, hits, resets, pairs) -> Option
     return None
 
 
+REFLEX_BLOCK, BLOCK_DEBUFFS = 268, 18
+OP_REQUEST_ACTIVATE_SELF = 0x0448
+
+
+def fold_reflex_loss(rows, i, hero):
+    """Fold da793974. Kindred 268/18 last 1.5 s. A single shield
+    debit plus the 0446 residual must account for the entire grant.
+    The tower verifier still requires independent 1.625x and 2.25x hits.
+    """
+    ci, at, _, body = rows[i]
+    tick = simulation_tick(at)
+    grant = aral_grant(body)
+    if (tick is None or i < 3 or i+2 >= len(rows) or not grant or not grant[3]
+            or grant[:3] != (hero, hero, 0x3e00) or grant[4] != REFLEX_BLOCK):
+        return None
+    sequence = rows[i-3:i+3]
+    if ([r[:3] for r in sequence] != [(ci, at, op) for op in (
+            OP_REQUEST_ACTIVATE_SELF, OP_ITEM_ACTIVATED, OP_APPLY_BUFF_COMPACT,
+            OP_APPLY_BUFF_COMPACT, OP_MOD_RES, OP_APPLY_BUFF_COMPACT)]):
+        return None
+    request, action, reveal, _, resource, immunity = [r[3] for r in sequence]
+    item = aral_actor(request)
+    if (not item or not zero_padded(request, 4) or not zero_padded(action, 21)
+            or action[:21] != struct.pack(">III8xB", hero, item, 0xffffffff, 2)):
+        return None
+    seen = {0, grant[3]}
+    for b, duration, definition in ((reveal, 0x4066, 61), (immunity, 0x3e00, BLOCK_DEBUFFS)):
+        marker = aral_grant(b)
+        if (not marker or marker[:3] != (hero, hero, duration)
+                or marker[4] != definition or marker[3] in seen):
+            return None
+        seen.add(marker[3])
+    if not zero_padded(resource, 11) or aral_actor(resource) != hero or resource[8:11] != bytes((4, 0, 1)):
+        return None
+    amount = struct.unpack_from(">f", resource, 4)[0]
+    loss = timeout = None
+    for j in range(i+3, len(rows)):
+        chunk, t, op, b = rows[j]
+        if chunk != ci or t > binary32((tick+29)/REPLAY_TICK_HZ):
+            break
+        if aral_actor(b) != hero:
+            continue
+        if op in (OP_ACTOR_DEATH, OP_ACTOR_RESPAWN, OP_HEALTH_IMPACT):
+            return None
+        if op in (OP_MOD_BUFF_DURATION, OP_CANCEL_BUFF, OP_TIMEOUT_BUFF) and aral_actor(b[4:]) == grant[3]:
+            if (op != OP_TIMEOUT_BUFF or not zero_padded(b, 8) or timeout or simulation_tick(t) != tick+29):
+                return None
+            timeout = t
+        if op == OP_MOD_RES and b[8:9] == bytes([RESOURCE_BARRIER]):
+            if not zero_padded(b, 11) or b[9:11] != bytes((0, 1)):
+                return None
+            debit = -struct.unpack_from(">f", b, 4)[0]
+            if timeout == t and loss and 0 < debit < amount and binary32(debit + loss[2]) == amount:
+                return loss
+            if loss or not 0 < debit < amount or simulation_tick(t) != tick+21:
+                return None
+            loss = at, t, debit
+    return None
+
+
 def confirmed_turret_barrier(
     tower, hero, burst, shots, hits, resets, barriers, verified_losses, previous_cap, barrage, evidence
 ) -> Optional[AbsorbedTurretShot]:
@@ -11310,6 +11370,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                         turret_evidence.allied_guards[tgt].append((src, guard))
             if df == TONY_PERK_BARRIER:
                 pending_tony_grants.pop(tgt, None)
+            if fold and df == REFLEX_BLOCK and op == OP_APPLY_BUFF_COMPACT and tgt in hero_set:
+                if loss := fold_reflex_loss(records, record_index, tgt):
+                    verified_barrier_losses[tgt].append(loss)
             if df == HERO_BARRIER:
                 if tgt in pending_tony_grants and (src != tgt or pending_tony_grants[tgt].granted != t):
                     del pending_tony_grants[tgt]
