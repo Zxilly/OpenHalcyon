@@ -46,8 +46,9 @@ pub use ecs::score::{
     PlayerScore, TeamScore,
 };
 pub use ecs::world::{
-    Command, Entity, FlatSpeedDecay, HeroStatLayers, HeroWireItemSlot, Kind, MoveSpeedSnapshot,
-    Position, Room, RoomState, SlowOrigin, TICK_HZ, World, rules_digest, rules_version,
+    Command, Entity, FlatSpeedDecay, HeroStatLayers, HeroWireItemSlot, Kind, MAX_CLIENT_AIM_COORD,
+    MAX_CLIENT_AIM_HEIGHT, MoveSpeedSnapshot, Position, Room, RoomState, SlowOrigin, TICK_HZ,
+    World, is_valid_client_point, is_valid_client_vector, rules_digest, rules_version,
     sim_buff_instance,
 };
 pub use halcyon_data::RULES_VERSION;

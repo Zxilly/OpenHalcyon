@@ -1344,7 +1344,7 @@ fn decode_cast_intent(
             let Ok(Fields::Live(LiveFields::AbilityPoint { vector, selector })) = m.fields() else {
                 return None;
             };
-            if !vector.iter().all(|v| v.is_finite()) {
+            if !halcyon_sim::is_valid_client_vector(vector) {
                 return None;
             }
             let spec = selector_spec(hero, selector)?;

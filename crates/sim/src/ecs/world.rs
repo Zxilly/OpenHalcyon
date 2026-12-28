@@ -26,6 +26,28 @@ pub fn rules_digest(_data: Option<&GameData>) -> String {
     RULES_VERSION.to_owned()
 }
 
+/// Maximum finite horizontal world coordinate accepted from client aim/target requests.
+/// Covers Halcyon Fold 3v3, Sovereign's Rise 5v5, and generous off-edge minimap taps
+/// while rejecting malformed extreme floats (`f32::MAX`, `1e35`) that overflow vector norms.
+pub const MAX_CLIENT_AIM_COORD: f32 = 1_000.0;
+/// Maximum finite elevation coordinate accepted from client 3D aim vectors.
+pub const MAX_CLIENT_AIM_HEIGHT: f32 = 250.0;
+
+pub fn is_valid_client_point(p: Position) -> bool {
+    p.x.is_finite()
+        && p.y.is_finite()
+        && p.x.abs() <= MAX_CLIENT_AIM_COORD
+        && p.y.abs() <= MAX_CLIENT_AIM_COORD
+}
+
+pub fn is_valid_client_vector(vector: [f32; 3]) -> bool {
+    is_valid_client_point(Position {
+        x: vector[0],
+        y: vector[2],
+    }) && vector[1].is_finite()
+        && vector[1].abs() <= MAX_CLIENT_AIM_HEIGHT
+}
+
 pub const TICK_HZ: u64 = 20;
 pub(crate) const BASIC_ATTACK_WINDUP_TICKS: u64 = 3;
 // c65272bb: no 040D. Of 30 observed 0415→961 pairs, 18 span zero
@@ -3133,7 +3155,7 @@ impl Room<'_> {
         let i = self.command_actor(id)?;
         let target = CastTarget::Point(Position { x, y });
         self.validate_order(i, Command::Cast { slot, target })?;
-        if !height.is_finite() {
+        if !is_valid_client_vector([x, height, y]) {
             return Err("invalid cast target");
         }
         self.issue_cast(i, slot, target, Some(height))?;
@@ -11483,5 +11505,51 @@ mod tests {
         assert_eq!(w_5v5.stats[5].sight(), 9.0);
         assert_eq!(w_5v5.stats[6].sight(), 9.0);
         assert_eq!(w_5v5.stats[7].sight(), 9.0);
+    }
+
+    #[test]
+    fn extreme_finite_client_aim_and_item_points_are_rejected() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(7, 2, data).unwrap();
+        w.select_hero(0, "Kestrel", data).unwrap();
+        w.command(1, Command::Learn(AbilitySlot::A)).unwrap();
+        let huge = Position {
+            x: f32::MAX,
+            y: f32::MAX,
+        };
+        assert_eq!(
+            w.command(
+                1,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Point(huge),
+                },
+            ),
+            Err("invalid cast target")
+        );
+        assert_eq!(
+            w.command_cast_point(1, AbilitySlot::A, [0.0, f32::MAX, 0.0]),
+            Err("invalid cast target")
+        );
+        assert_eq!(
+            w.command(
+                1,
+                Command::ActivateItem {
+                    instance: 1,
+                    target: ItemTarget::Point(huge),
+                },
+            ),
+            Err("invalid item target")
+        );
+        assert_eq!(
+            w.command(
+                1,
+                Command::DeployVisionTotem {
+                    instance: 1,
+                    point: huge,
+                },
+            ),
+            Err("invalid vision point")
+        );
     }
 }

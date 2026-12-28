@@ -473,7 +473,7 @@ impl Room<'_> {
         if pending.is_none() && self.entities.cast(i).is_some() {
             return Err("cast in progress");
         }
-        if matches!(target, CastTarget::Point(p) if !p.x.is_finite() || !p.y.is_finite()) {
+        if matches!(target, CastTarget::Point(p) if !crate::is_valid_client_point(p)) {
             return Err("invalid cast target");
         }
         let policy = self.actor_cast_policy(i, slot);

@@ -2018,6 +2018,9 @@ impl Room<'_> {
         instance: u32,
         target: ItemTarget,
     ) -> Result<(), &'static str> {
+        if matches!(target, ItemTarget::Point(p) if !crate::is_valid_client_point(p)) {
+            return Err("invalid item target");
+        }
         let hero = &self.entities[i];
         if self.entities.hp(i) <= 0. || hero.kind != Kind::Hero || self.entities.is_rebooting(i) {
             return Err("actor cannot activate item");

@@ -485,6 +485,9 @@ impl Room<'_> {
         instance: u32,
         point: Option<Position>,
     ) -> Result<(), &'static str> {
+        if point.is_some_and(|p| !crate::is_valid_client_point(p)) {
+            return Err("invalid vision point");
+        }
         if self.vision_device_ids.len() >= 256
             || self.entities[i].kind != Kind::Hero
             || self.entities.hp(i) <= 0.

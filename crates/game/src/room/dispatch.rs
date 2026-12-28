@@ -634,7 +634,7 @@ impl Room {
 
     fn handle_item_vector_request(&mut self, i: usize, vector_bits: [u32; 3], instance: u32) {
         let [x, height, y] = vector_bits.map(f32::from_bits);
-        if x.is_finite() && y.is_finite() && height.is_finite() {
+        if halcyon_sim::is_valid_client_vector([x, height, y]) {
             let before = self.world.vision_devices().len();
             let point = self.world.native_item_point(i, instance, Position { x, y });
             let cmd = if instance == halcyon_sim::AralStarter::VisionTotem.grant().instance {
