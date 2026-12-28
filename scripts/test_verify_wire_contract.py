@@ -2314,6 +2314,64 @@ class AralWireTests(unittest.TestCase):
                         fields.contact(rows, i)
                 self.assertEqual(fields.stakes, set() if change else {(1500, 1501, t)}, (blocked, change))
 
+    def test_last_rank_three_stake_with_two_camera_ticks(self):
+        from verify_wire_contract import FieldContacts
+        # ARAL 1106a106 #9322..9374. Keep the two unrelated HP ticks.
+        for change in ("", "energy", "amount", "template", "repeat", "charge", "late", "silence"):
+            fields = FieldContacts({1501: 432, 2093: 392, 2095: 388 if change == "template" else 392})
+            rows = [
+                (0, 1., 0x41d, struct.pack(">IfBBB", 1501, -45. if change == "energy" else -40., 2, 0, 1)),
+                (0, 1., 0x416, struct.pack(">IfffB", 1501, 0., 0., 0., 2)),
+                (0, 1., 0x3f2, self.spawn(433, 1501)),
+                (0, 1., 0x419, struct.pack(">II4f", 0xf5ad877e, 1501, 0., 0., 0., 1.)),
+                (0, 1., 0x41d, bytes.fromhex("0000082dbd088889000001000000")),
+                (0, 1., 0x41d, struct.pack(">IfBBB", 2093 if change == "repeat" else 2095,
+                                          -.03 if change == "amount" else -1/30, 0, 0, 1)),
+                (0, 1., 0x429, struct.pack(">IIIB", 1501, 2, int(change == "charge"), 1)),
+            ]
+            at = self.at_tick(29 if change == "late" else 28)
+            rows.extend([(0, at, 0x43e, self.grant(1503, 1501, 35, 1.)),
+                         (0, at, 0x43e, self.grant(1503, 1501, 32, 1. if change == "silence" else 1.5, 43)),
+                         (0, at, 0x41e, self.hit(1503, 1501, -95.133339))])
+            for i in range(len(rows)):
+                fields.observe(rows, i, aral=True)
+            fields.contact(rows, len(rows)-1)
+            self.assertEqual(fields.stakes, set() if change else {(1501, 1503, at)}, change)
+
+    def test_blitz_drifting_dark_needs_owned_motion_and_paired_damage_and_healing(self):
+        from verify_wire_contract import blitz_dark_pulse
+        # Blitz f1fbeff7, rank four, no CP. Use an axis-aligned field.
+        for change in ("", "rank", "debit", "owner", "grant", "motion", "duplicate",
+                       "damage", "heal", "previous", "end", "late", "aim"):
+            caster = bytearray(hero(276, 1501, 2, 18))
+            victim = bytearray(hero(261, 1500, 1, 17))
+            struct.pack_into(">I", caster, 570, 3 if change == "rank" else 4)
+            struct.pack_into(">f", victim, 202, 53.73)
+            field = bytearray(self.spawn(278, 1500 if change == "owner" else 1501))
+            struct.pack_into(">f", field, 24, 1.)
+            rows = [
+                (0, 0., 0x3f3, caster), (0, 0., 0x3f3, victim),
+                (0, .25, 0x416, struct.pack(">IfffB", 1501, -5. if change == "aim" else 5., 0., 0., 3)),
+                (0, self.at_tick(12), 0x428, struct.pack(">IIfB", 1501, 0x7e077a24, 25. if change == "debit" else 26., 1)),
+                (0, 1., 0x3f2, field),
+                (0, 1., 0x43e, self.grant(4000, 1501, 767, 5. if change == "grant" else 6.)),
+            ]
+            for step in range(1, 22):
+                t = self.at_tick(20 + step)
+                if step % 4 == 0:
+                    x = step * .14 + (change == "motion" and step == 8)
+                    rows.append((0, t, 0x409, struct.pack(">IfffB", 4000, x, 0., 0., 0)))
+                if change == "end" and step == 12:
+                    rows.append((0, t, 0x445, struct.pack(">II", 4000, 42)))
+                if step in (10, 21 if change == "late" else 20):
+                    damage = -16.262278 + (change == "damage" or change == "previous" and step == 10)
+                    hit = (0, t, 0x41e, self.hit(1500, 1501, damage))
+                    rows.append(hit)
+                    rows.append((0, t, 0x41d, struct.pack(">IfBBB", 1501, 3. if change == "heal" else 4., 0, 0, 1)))
+            if change == "duplicate":
+                rows.extend(rows[-2:])
+            self.assertEqual(blitz_dark_pulse(rows, len(rows)-2), not change, change)
+
     def test_owned_fields_require_exact_cast_child_and_contact(self):
         from verify_wire_contract import FieldContacts
         for flicker in (True, False):

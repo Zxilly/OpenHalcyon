@@ -3309,6 +3309,7 @@ class FieldContacts:
     LIGHT_PULSES = (1, 11, 21, 31)
     SLOW, SILENCE = 35, 32
     STAKE_PFX = 0xF5AD877E
+    SCOUT_CAMERA = 392
     BLOCKED_TEXT = 7
 
     def __init__(self, templates):
@@ -3463,8 +3464,25 @@ class FieldContacts:
                 return False
             if op == OP_PLAY_PT_ABILITY and aral_actor(b) == owner:
                 debit = rows[j-1]
-                if (debit[:3] != (ci, t, OP_MOD_RES) or not zero_padded(debit[3], 11)
-                        or debit[3][:11] != struct.pack(">IfBBB", owner, -50., 2, 0, 1)):
+                if debit[:3] != (ci, t, OP_MOD_RES) or not zero_padded(debit[3], 11):
+                    return False
+                if debit[3][:11] == struct.pack(">IfBBB", owner, -40., 2, 0, 1):
+                    # 1106a106 #9322..9344. Rank three (+3144) spends
+                    # its last charge with two Scout Camera HP ticks
+                    # before 0429. Neither tick pays A.
+                    traps = set()
+                    for chunk, at, code, hp in rows[i+2:i+4]:
+                        trap = aral_actor(hp)
+                        if ((chunk, at, code) != (ci, t, OP_MOD_RES) or not zero_padded(hp, 11)
+                                or self.templates.get(trap) != self.SCOUT_CAMERA
+                                or hp[4:11] != struct.pack(">fBBB", -1/30, 0, 0, 1)):
+                            return False
+                        traps.add(trap)
+                    return (len(traps) == 2 and i+4 < len(rows)
+                            and rows[i+4][:3] == (ci, t, OP_MOD_CHARGES)
+                            and zero_padded(rows[i+4][3], CHARGE_BODY.size)
+                            and CHARGE_BODY.unpack_from(rows[i+4][3]) == (owner, 2, 0, CHARGE_SET_MODE))
+                if debit[3][:11] != struct.pack(">IfBBB", owner, -50., 2, 0, 1):
                     return False
                 break
         else:
@@ -4436,6 +4454,94 @@ BROKEN_MYTH = 496
 PIERCING_SHARD = 510
 HERO_CRYSTAL_OFFSET = 158
 SAMUEL_A_COOLDOWN = 0x81077EDD
+SAMUEL_B_COOLDOWN = 0x7E077A24
+SAMUEL_DARK_FIELD, SAMUEL_DARK_GRANT = 278, 767
+
+
+def blitz_dark_pulse(rows, i):
+    """Blitz f1fbeff7. An owned six-second Drifting Dark survives the
+    caster's last visible attack. Require its own grant, moving field,
+    rank-four damage and adjacent per-target healing on consecutive ticks
+    of the half-second pulse clock (Samuel B +4488/+4768/+4856/+5016/+5168).
+    """
+    ci, at, _, body = rows[i]
+    tick = simulation_tick(at)
+    if tick is None or not zero_padded(body, ARAL_IMPACT.size):
+        return False
+    target, actor, amount, *tags = ARAL_IMPACT.unpack_from(body)
+    caster = recent_declaration(rows, i, actor)
+    victim = recent_declaration(rows, i, target)
+    if (not caster or not victim or aral_actor(caster) != SAMUEL or caster[12:16] == victim[12:16]
+            or aral_actor(caster[HERO_RANKS_OFFSET+4:]) != 4
+            or any(struct.unpack_from(">3f", caster, HERO_CRYSTAL_OFFSET))
+            or tags != [CRYSTAL_IMPACT_WORD, 1, 0]):
+        return False
+    base, flat, pct = struct.unpack_from(">3f", victim, HERO_SHIELD_OFFSET)
+    if (not base > 0 or flat or pct or not math.isclose(-amount, 25 * 100 / (100 + base), abs_tol=.001)):
+        return False
+    for j in range(i-1, -1, -1):
+        chunk, start, op, child = rows[j]
+        if chunk != ci or at-start > 6:
+            return False
+        if (op == OP_ENTITY_SPAWN and len(child) > ENTITY_SLOT_OFFSET and aral_actor(child) == SAMUEL_DARK_FIELD
+                and aral_actor(child[ENTITY_OWNER_OFFSET:]) == actor):
+            break
+    else:
+        return False
+    born, field = simulation_tick(start), aral_actor(child[8:])
+    grant = aral_grant(rows[j+1][3])
+    if (not field or born is None or tick-born not in range(20, 121, 10)
+            or rows[j+1][:3] != (ci, start, OP_APPLY_BUFF_COMPACT) or not grant
+            or grant[:3] != (field, actor, 0x4600) or not grant[3] or grant[4] != SAMUEL_DARK_GRANT):
+        return False
+    # The 0.4 s formation follows the cooldown debit, after the point cast.
+    debit = cast = None
+    for k in range(j-1, -1, -1):
+        c, t, op, b = rows[k]
+        if c != ci or start-t > 1:
+            break
+        if aral_actor(b) != actor:
+            continue
+        if op == OP_MOD_COOLDOWN:
+            if debit or simulation_tick(t) != born-8 or not zero_padded(b, 13):
+                return False
+            debit = struct.unpack_from(">IIfB", b)
+        if op == OP_PLAY_PT_ABILITY and debit:
+            if simulation_tick(t) != born-15 or not zero_padded(b, 17) or b[16] != 3:
+                return False
+            cast = b
+            break
+    if not cast or debit != (actor, SAMUEL_B_COOLDOWN, 26., 1):
+        return False
+    x, z = struct.unpack_from(">f4xf", child, 12)
+    dx, dz = struct.unpack_from(">f4xf", child, 24)
+    aim_x, aim_z = struct.unpack_from(">f4xf", cast, 4)
+    length = math.hypot(aim_x-x, aim_z-z)
+    if not (0 < length < math.inf and math.dist((dx, dz), ((aim_x-x)/length, (aim_z-z)/length)) < 1e-5):
+        return False
+    pulses, motion = [], []
+    for k in range(j+2, len(rows)):
+        chunk, t, op, b = rows[k]
+        if chunk != ci or t > at:
+            break
+        if aral_actor(b) == field:
+            if (op == OP_DESTROY_ENTITY or op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF)
+                    and aral_actor(b[4:]) == grant[3]):
+                return False
+            if op == OP_TELEPORT_TO:
+                if not zero_padded(b, 17) or b[16] or (step := simulation_tick(t)) is None:
+                    return False
+                drift = (step-born) * 2.8 / REPLAY_TICK_HZ
+                if not math.dist(struct.unpack_from(">f4xf", b, 4), (x+dx*drift, z+dz*drift)) < .0001:
+                    return False
+                motion.append(step-born)
+        if op == OP_HEALTH_IMPACT and b[:8] == body[:8] and t in (at, binary32((tick-10)/REPLAY_TICK_HZ)):
+            if (b != body or k+1 >= len(rows) or rows[k+1][:3] != (ci, t, OP_MOD_RES)
+                    or not zero_padded(rows[k+1][3], 11)
+                    or rows[k+1][3][:11] != struct.pack(">IfBBB", actor, 4., 0, 0, 1)):
+                return False
+            pulses.append(simulation_tick(t))
+    return pulses == [tick-10, tick] and motion == list(range(4, tick-born+1, 4))
 
 
 def ghostwing_reward(rows, i, born, owner, victim, team, templates):
@@ -11819,6 +11925,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     if (standard_blitz and unbacked_channel and entity_tpl.get(src) == LORELAI_TEMPLATE):
                         field_pulse |= fields.repeated_pool_hit(records, record_index, blitz=True)
                     if ((no_vis_2s or (unbacked_channel and not (beam_hit or field_pulse)))
+                            and not (standard_blitz and entity_tpl.get(src) == SAMUEL
+                                     and blitz_dark_pulse(records, record_index))
                             and not (standard_blitz and word == BASIC_ATTACK_IMPACT_WORD and ty == 1
                                      and blitz_retaliation(records, record_index))):
                         orphan_player_hits.append({
