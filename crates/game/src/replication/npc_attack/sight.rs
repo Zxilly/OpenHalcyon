@@ -103,13 +103,17 @@ impl Room {
     /// and minimum-rage delivery chains). Teammates see only the release
     /// pair in 8454884c #3453..3466. Do not extend team vision or duplicate
     /// the ordinary grant if contact had to re-establish lost sight.
-    pub(in crate::replication) fn rona_owner_contact(
+    pub(in crate::replication) fn bloodrage_owner_contact(
         &self,
         seat: usize,
         events: &[Event],
     ) -> Option<Message> {
         let hero = self.world.entities.view(seat);
-        if hero.type_id != EntityTemplate::Rona.as_raw() || hero.hp() <= 0.
+        if hero.hp() <= 0.
+            || !events.iter().any(|event| matches!(event,
+                Event::Progression(halcyon_sim::ProgressionEvent::Bloodrage { id, delta })
+                    if *id == hero.id && *delta > 0.
+            ))
             || self.world.attack_revealed_this_tick(seat)
             || !events.iter().any(|event| matches!(event,
                 Event::Combat(CombatEvent::Damage { source, target, presentation: Some(hit), .. })

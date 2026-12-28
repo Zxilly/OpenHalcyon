@@ -2318,6 +2318,10 @@ fn saw_perk_attack(
     base_damage: f32,
     _was_crit: bool,
 ) -> (f32, DamageSchool) {
+    // Spin Up is granted on release, before this weapon callback.
+    if ctx.mark_stacks(ctx.caster, marks::SPIN_UP) > 0 {
+        ctx.reveal_on_hit_proc(target_idx);
+    }
     if ctx.consume_mark(ctx.caster, marks::SAW_ROADIE) > 0 {
         let rank = ctx.room.entities.ability_ranks(ctx.caster)[0].max(1);
         let vars = ctx.vars("Ability__SAW__A", rank);

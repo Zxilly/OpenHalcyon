@@ -4,7 +4,6 @@ use super::{Contact, Receipt};
 use crate::ecs::events::ImpactTrigger;
 use crate::ecs::rules::Layout;
 use crate::{ImpactSight, Kind, Room};
-use halcyon_data::EntityTemplate;
 
 impl Room<'_> {
     pub(super) fn grant_impact_sight(
@@ -75,32 +74,15 @@ impl Room<'_> {
                             hit.contact.origin,
                             crate::DamageOrigin::BasicAttack | crate::DamageOrigin::AttackBonus
                         ) || effect == crate::ImpactEffect::VoxPerk);
-                    // Only verified ARAL profiles share the release timer:
-                    // 8033dd36 #5180, ff8a37e1 #10306, b98d3255 #6580/12400,
-                    // 8454884c #3453/6261/6323/10262, 36d93919 #10260/10547,
-                    // 2f7085e8 #8376 and 2becf48d #9994. Other kits can renew
-                    // on contact (e.g. Reim's Frostguard and Krul's Weakness).
+                    // An ordinary surviving contact shares its release. A
+                    // critical or fatal strike reveals again, as does a
+                    // separate hostile mark applied by the impact callback.
                     let hero_hit = post_kind == Kind::Hero
+                        && hit.hp_after > 0.
                         && self.is_aral_lane()
                         && !hit.contact.critical
                         && (hit.contact.origin == crate::DamageOrigin::BasicAttack
-                            || effect == crate::ImpactEffect::VoxPerk)
-                        && matches!(
-                            EntityTemplate::from_raw(self.entities[src_idx].type_id),
-                            Some(
-                                EntityTemplate::Ylva
-                                    | EntityTemplate::Lance
-                                    | EntityTemplate::Amael
-                                    | EntityTemplate::Ringo
-                                    | EntityTemplate::Vox
-                                    | EntityTemplate::Inara
-                                    | EntityTemplate::Rona
-                                    | EntityTemplate::Karas
-                                    | EntityTemplate::Ardan
-                                    | EntityTemplate::Magnus
-                                    | EntityTemplate::Skaarf
-                            )
-                        );
+                            || effect == crate::ImpactEffect::VoxPerk);
                     // c65272bb #16999..17001: 61/66 on release, no
                     // second 61 at the tower's 041E (#17091).
                     let tower_hit = hit.outer_tower

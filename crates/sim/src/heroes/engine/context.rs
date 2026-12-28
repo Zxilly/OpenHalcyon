@@ -60,6 +60,7 @@ pub(crate) struct HeroKitContext<'a, 'w> {
     pub room: &'a mut Room<'w>,
     pub events: &'a mut Vec<Event>,
     immediately_after: AfterImpact,
+    basic_target: Option<usize>,
     strike: Option<crate::ecs::progression::CommittedStrike>,
     settling: &'a [crate::ecs::progression::CommittedStrike],
     pub caster: usize,
@@ -82,6 +83,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             caster,
             tick,
             immediately_after: AfterImpact::default(),
+            basic_target: None,
             strike: None,
             settling: &[],
         }
@@ -1692,6 +1694,15 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         self.add_mark_with_duration(target_idx, mark, add, max, dur, dur as f32 / TICK_HZ as f32)
     }
 
+    /// An attack proc is a separate contact even when it shares the
+    /// weapon's impact tick. Ignore marks applied outside a basic callback.
+    pub(crate) fn reveal_on_hit_proc(&mut self, target: usize) {
+        if self.basic_target == Some(target) && self.room.entities[target].kind == Kind::Hero {
+            let team = self.room.entities[target].team;
+            self.room.reveal_attacker_to_team(self.caster, team);
+        }
+    }
+
     /// Keep the client's unrounded duration when the simulation deadline
     /// must be quantized to a whole tick (e.g. Super Punch with Galactic Punch).
     pub(crate) fn add_mark_with_duration(
@@ -1710,6 +1721,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         if buff_kind.is_some() && self.room.entities.hp(target_idx) <= 0.0 {
             return 0;
         }
+        self.reveal_on_hit_proc(target_idx);
         let src_id = self.caster_id();
         let target = self.room.entities[target_idx].id;
         let until = self.tick + dur;
@@ -4249,6 +4261,10 @@ impl Room<'_> {
             Kind::Hero | Kind::Neutral | Kind::Minion
         );
         let impact = self.basic_hit_with_critical(src_id, team, target, damage, attack, events);
+        // A spell-triggered weapon hit has no basic release of its own.
+        if impact.has_impact() && self.is_aral_lane() && self.entities[target].kind == Kind::Hero {
+            self.reveal_attacker_to_team(caster, self.entities[target].team);
+        }
         if living_target {
             self.on_5v5_basic_hit(src_id, target);
         }
@@ -4883,6 +4899,7 @@ impl Room<'_> {
         let mut ctx = HeroKitContext::new(self, events, attacker);
         if ctx.room.is_aral_lane() {
             ctx.immediately_after = immediately_after;
+            ctx.basic_target = Some(target_idx);
         }
         let lance =
             type_id == halcyon_data::EntityTemplate::Lance.as_raw() && ctx.room.is_aral_lane();

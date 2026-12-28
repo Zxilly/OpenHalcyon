@@ -4906,7 +4906,7 @@ impl Room {
             if self.legacy_aral() && self.scene_views[seat].knows(self.world.entities[seat].id) {
                 seat_frames[seat]
                     .phase3_cast_launch
-                    .extend(self.rona_owner_contact(seat, frame.events));
+                    .extend(self.bloodrage_owner_contact(seat, frame.events));
             }
         }
 

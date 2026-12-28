@@ -118,6 +118,7 @@ pub(crate) fn frost(ctx: &mut HeroKitContext<'_, '_>, j: usize) {
     let source = ctx.caster_id();
     let target = ctx.room.entities[j].id;
     let alive = ctx.room.entities.hp(j) > 0.;
+    ctx.reveal_on_hit_proc(j);
     // #14601..03 retains both contact markers on a fatal swing.
     let slow = (!alive || ctx.try_slow_ticks(j, 0.35, SLOW)).then_some((
         crate::ecs::world::sim_buff_instance(target, crate::SimBuffKind::Slow),
